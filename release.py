@@ -28,6 +28,7 @@
      新版本必须更大（--force 可跳过，用于重发同号）
   4. 发布：调 tools/deploy/publish_update.py（远端 sha256 复核 + latest.json 原子切换）
   5. 验证：公网 fetch_latest 解析 + 版本比较 + 包体 HEAD 可达性/大小一致
+     （--force 同号重发时线上版本不前进，跳过「旧客户端需更新」断言）
  命令：$env:AFT_SSH_PASS='Password'; python release.py; Remove-Item Env:AFT_SSH_PASS
  例如：$env:AFT_SSH_PASS='Password';
  python release.py --notes "修复运维面板搜索/翻页10秒卡死；导航更新状态图标；售后操作列UI对齐"
@@ -268,7 +269,13 @@ def publish(version, notes, mode, base_manifest, min_version,
 
 # ==================== 5. 线上验证 ====================
 
-def verify_online(version, mode, server_v_old):
+def verify_online(version, mode, server_v_old, allow_same=False):
+    """核对线上 latest.json 与包体；同号重发时不要求客户端判定需更新。
+
+    --force / --version 重发同号时线上版本没有前进，is_newer 必然为 False，
+    这是预期结果而非发布失败。此时改为 SKIP 并显式提示业务后果，避免把
+    已完成的发布误判成需要回滚。
+    """
     log("==== 步骤 5/5：线上验证 ====")
     try:
         from core.updater import fetch_latest, is_newer, resolve_package_url
@@ -277,6 +284,8 @@ def verify_online(version, mode, server_v_old):
         log(f"警告：验证模块导入失败（{e}），请手动 curl 验证")
         return
 
+    same_version = bool(server_v_old) and \
+        numeric_version(server_v_old) == numeric_version(version)
     ok = True
     try:
         entry = fetch_latest(PUBLIC_BASE_URL, "autowork")
@@ -288,8 +297,12 @@ def verify_online(version, mode, server_v_old):
     pkg = entry.get("package") or {}
     ok &= _assert(pkg.get("mode") == mode, f"发布模式 = {pkg.get('mode')}")
     if server_v_old and numeric_version(server_v_old)[0]:
-        ok &= _assert(is_newer(got, server_v_old),
-                      f"旧客户端({server_v_old})判定需更新 = True")
+        if same_version and allow_same:
+            print(f"  [SKIP] 同号重发：线上 {server_v_old} → {got}，"
+                  f"客户端不触发更新（预期行为）", flush=True)
+        else:
+            ok &= _assert(is_newer(got, server_v_old),
+                          f"旧客户端({server_v_old})判定需更新 = True")
 
     url = resolve_package_url(PUBLIC_BASE_URL, entry)
     try:
@@ -306,7 +319,11 @@ def verify_online(version, mode, server_v_old):
 
     if not ok:
         fail("线上验证存在失败项，请检查上方输出（必要时回滚 latest.json）")
-    log("线上验证全部通过 ✅")
+    if same_version and allow_same:
+        log("线上验证通过（同号重发）：包体已上线，但已装该版本的客户端不会自动更新")
+        log("  若需让客户端升级，请先让版本号前进（提交代码 → 重新构建 → 发布）")
+    else:
+        log("线上验证全部通过 ✅")
     log(f"客户端更新源：{PUBLIC_BASE_URL}/latest.json")
 
 
@@ -375,7 +392,9 @@ def main():
     if args.pack_only:
         log(f"--pack-only 完成，本地产物在 out/（未上传，未做线上验证）")
     else:
-        verify_online(version, mode, server_v)
+        # --force 与显式 --version 都可能是同号重发，此时不要求客户端判定更新
+        verify_online(version, mode, server_v,
+                      allow_same=args.force or bool(args.version.strip()))
 
     log(f"全部完成，用时 {time.time() - t0:.0f}s")
     return 0
