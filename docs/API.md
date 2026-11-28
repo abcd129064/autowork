@@ -1137,6 +1137,8 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 
 球桌表字段（`FIELDS`）：`name`、`roomName`、`onlineStatusName`、`remark`、`cameraPassExt`、`snk_code`（SNK 标识，手动维护）、`code`（设备编码，接口同步）。旧库自动惰性迁移：首次连接时 `ALTER TABLE ADD COLUMN` 补列并重建 FTS 索引，数据无损。
 
+**关键词搜索口径（2026-11-28）**：`query_page` 三级递进，上一级命中即停。L1 为原 FTS trigram / 8 列 `LIKE`（`SEARCH_FIELDS`）；L1 为 0 时 L2 用 `normalize_search_text` 归一关键词，SQL 侧 `REPLACE` 去空白并把全角冒号转半角后重扫 8 列，修「备注写 `todesk：122 338457`、表格显示 `122338457`」这类可见不可搜；L2 仍为 0 且关键词为不少于 6 位纯数字时 L3 到 `xqzg_status` 按去空格 `todesk_id` 反查 `device_code`，覆盖号码只在状态表、备注没写的设备。常态命中零额外 SQL，补充查询只发生在 0 结果时，导出 CSV 复用同一口径。回归见 `tests/test_table_search_todesk.py`。
+
 **版本号筛选 UI（2026-11-14）**：`windows/management/table_page.py` 工具栏「在线状态」右侧为版本号搜索框 + 比较口径下拉（包含/低于/不高于/高于/不低于/等于/区间）+ 常驻「反选」开关。三者经 `_version_args()` 统一取值后透传 `_query_tables_page_with_stats` → `query_page`，导出 CSV 复用同一份口径；非法条件不抛错，按不筛选处理并在状态栏标注「版本号条件无效，已忽略」+ InfoBar 提示。回归见 `tests/test_table_version_filter.py`。
 
 #### 安装清单视图（createTime 视角，2026-10-11）
@@ -1180,7 +1182,7 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 
 | 函数 | 说明 |
 |------|------|
-| `get_todesk_ids(codes)` | 按设备编码批量取最新非空 ToDesk 号与开关状态（球桌管理 todesk 列数据源） |
+| `get_todesk_ids(codes)` | 按设备编码取最新非空 ToDesk 号与开关状态（球桌管理 todesk 列数据源）。全量映射进程内缓存，避免每次分页扫 7 万行 `xqzg_status`；`save_xqzg` 与 `update_todesk_status` 写后失效，TTL 60 秒兜底跨进程同步，空 codes 不建缓存 |
 | `parse_todesk_id(item)` | 从 xqzg status 行提取 ToDesk 号 |
 | `parse_sunflower_id(item)` | 从 remark 文本提取向日葵识别码（球桌管理「向日葵」列数据源） |
 | `update_todesk_status(device_code, todesk_status)` | 开关指令确认后回写该设备最新分区行（返回受影响行数） |

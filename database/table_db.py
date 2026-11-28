@@ -36,6 +36,35 @@ FIELDS = ("name", "roomName", "onlineStatusName", "remark", "cameraPassExt", "sn
 # 用户常直接按其中的数字段搜索（如 200070 / 20058），故纳入 FTS 与 LIKE 两条路径。
 SEARCH_FIELDS = FIELDS + ("deviceVersion",)
 
+# 设备号在备注里常按三位分组书写（"todesk：122 338457\n向日葵：264 575 878"），
+# 界面列显示的是去空格的纯数字串。LIKE / FTS trigram 都只认连续子串，
+# 只 strip 关键词修不好「输入完整号却 0 行」，必须关键词与列值两侧同口径。
+_SEARCH_WS_RE = re.compile(r"[\s\u3000]+")
+_SEARCH_FULLWIDTH = str.maketrans({
+    "：": ":", "－": "-",
+    **{chr(0xFF10 + i): str(i) for i in range(10)},
+})
+
+
+def normalize_search_text(value) -> str:
+    """关键词归一：去全部空白，全角数字/冒号/连字符转半角。"""
+    return _SEARCH_WS_RE.sub("", str(value or "")).translate(_SEARCH_FULLWIDTH)
+
+
+def _norm_col_sql(col: str) -> str:
+    """列值归一表达式（SQLite / MySQL 通用），只在快路径未命中时执行。
+
+    CHAR(9/10/13) 覆盖制表符与换行；不加 LOWER，两套后端的 LIKE 默认
+    不区分大小写，多一层函数调用只会拖慢这次补充扫描。
+    """
+    expr = f"IFNULL({col}, '')"
+    for junk in (" ", "　"):
+        expr = f"REPLACE({expr}, '{junk}', '')"
+    for code in (9, 10, 13):
+        expr = f"REPLACE({expr}, CHAR({code}), '')"
+    return f"REPLACE({expr}, '：', ':')"
+
+
 # remark 中 snk 标识的提取规则（如 "... snk_001 ..." → "snk_001"），
 # 用于 frp xtcp 远程连接时定位设备（visitor serverName）
 _SNK_PATTERN = re.compile(r"snk[\w\-]*", re.IGNORECASE)
@@ -712,46 +741,85 @@ MANUAL_DEVICE_FLAG = "@s"
 TUIDAN_STATUS = "2"
 
 
-def get_todesk_ids(codes) -> dict:
-    """按设备编码批量取最新非空 ToDesk 号与开关状态（球桌管理 todesk 列数据源）
+# ToDesk 富集缓存：原实现每次分页都带 50 个 device_code 扫一遍 xqzg_status，
+# 生产 7.3 万行且无 device_code 索引，实测 82ms/次且随搜索次数线性累加。
+# 改为进程内一次性构建全量映射（约 1200 台设备），之后查表 O(1)；
+# 写入路径显式失效，TTL 兜底跨进程同步，后端切换由 identity 区分数据源。
+_todesk_cache_lock = threading.Lock()
+_todesk_cache = None
+_todesk_cache_identity = None
+_todesk_cache_ts = 0.0
+_TODESK_CACHE_TTL = 60.0
 
-    xqzg_status 按日期分区快照存储，同一设备存在多日记录；按 file_path
-    降序扫描，各字段独立取首个非空值（即最近一次上报）：
-    返回 {device_code: {"todesk_id": str, "todesk_status": '1'/'0'/''}}。
-    单条批量查询（分块防 SQLite 参数上限），无 N+1。
-    """
-    uniq, seen = [], set()
-    for c in codes:
-        c = str(c or "").strip()
-        if c and c not in seen:
-            seen.add(c)
-            uniq.append(c)
-    if not uniq:
-        return {}
-    conn = _get_conn()
-    result = {}
-    for i in range(0, len(uniq), 500):
-        chunk = uniq[i:i + 500]
-        ph = ",".join(["?"] * len(chunk))
+
+def _todesk_cache_key():
+    return (DB_PATH, backend.mysql_settings_generation(),
+            backend.get_state(), backend.is_mysql_test_mode())
+
+
+def invalidate_todesk_cache():
+    """xqzg_status 写入后调用，下一次查询重建映射。"""
+    global _todesk_cache, _todesk_cache_identity, _todesk_cache_ts
+    with _todesk_cache_lock:
+        _todesk_cache = None
+        _todesk_cache_identity = None
+        _todesk_cache_ts = 0.0
+
+
+def _get_todesk_cache(conn):
+    """全量 ToDesk 映射，归并口径与原逐块查询一致：分区倒序、各字段取首个非空。"""
+    global _todesk_cache, _todesk_cache_identity, _todesk_cache_ts
+    ident = _todesk_cache_key()
+    now = time.monotonic()
+    with _todesk_cache_lock:
+        if (_todesk_cache is not None and _todesk_cache_identity == ident
+                and now - _todesk_cache_ts < _TODESK_CACHE_TTL):
+            return _todesk_cache
+        data = {}
         try:
             cur = conn.execute(
-                f"SELECT device_code, todesk_id, todesk_status, todesk_action "
-                f"FROM xqzg_status "
-                f"WHERE device_code IN ({ph}) "
-                f"AND (todesk_id != '' OR todesk_status != '' OR todesk_action != '') "
-                f"ORDER BY file_path DESC", chunk)
-        except Exception:
-            # 旧库未迁移/测试隔离库无 xqzg_status：跳过该块，不阻断球桌管理
-            continue
-        for code, tid, tst, tact in cur.fetchall():
-            rec = result.setdefault(code, {"todesk_id": "", "todesk_status": "",
+                "SELECT device_code, todesk_id, todesk_status, todesk_action "
+                "FROM xqzg_status "
+                "WHERE (todesk_id != '' OR todesk_status != '' OR todesk_action != '') "
+                "ORDER BY file_path DESC")
+            for code, tid, tst, tact in cur.fetchall():
+                key = str(code or "").strip()
+                if not key:
+                    continue
+                rec = data.setdefault(key, {"todesk_id": "", "todesk_status": "",
                                            "todesk_action": ""})
-            if not rec["todesk_id"] and tid:
-                rec["todesk_id"] = str(tid)
-            if not rec["todesk_status"] and tst:
-                rec["todesk_status"] = str(tst)
-            if not rec["todesk_action"] and tact:
-                rec["todesk_action"] = str(tact)
+                if not rec["todesk_id"] and tid:
+                    rec["todesk_id"] = str(tid)
+                if not rec["todesk_status"] and tst:
+                    rec["todesk_status"] = str(tst)
+                if not rec["todesk_action"] and tact:
+                    rec["todesk_action"] = str(tact)
+        except Exception:
+            # 旧库缺表/缺列：缓存空映射，TTL 内不重复探测，不阻断球桌管理
+            data = {}
+        _todesk_cache = data
+        _todesk_cache_identity = ident
+        _todesk_cache_ts = now
+        return data
+
+
+def get_todesk_ids(codes) -> dict:
+    """按设备编码取最新非空 ToDesk 号与开关状态（走全量缓存，无逐页 SQL）。"""
+    keys = [str(c or "").strip() for c in codes]
+    keys = [k for k in keys if k]
+    if not keys:
+        # 空结果页不要为了富集去建一次全量映射；L3 需要时会自行触发
+        return {}
+    cache = _get_todesk_cache(_get_conn())
+    result = {}
+    seen = set()
+    for key in keys:
+        if key in seen:
+            continue
+        seen.add(key)
+        rec = cache.get(key)
+        if rec:
+            result[key] = dict(rec)
     return result
 
 
@@ -856,6 +924,24 @@ def build_version_cond(text: str, mode: str = "contains", invert: bool = False):
     return (f"NOT ({cond})" if invert else cond), params
 
 
+def _search_todesk_codes(conn, norm_kw: str, limit: int = 300) -> list:
+    """按去空格 ToDesk 号反查设备编码（第三级兜底，内存匹配零 SQL）。
+
+    ToDesk 号权威来源是 xqzg_status，生产库有约 190 台设备的号只写在那里、
+    备注没有；漏掉这一步这些设备仍会「看得见却搜不到」。映射由富集缓存提供，
+    旧库缺表时缓存为空，返回空列表而不是把正常查询打断。
+    """
+    cache = _get_todesk_cache(conn)
+    hits = []
+    for code, rec in cache.items():
+        tid = normalize_search_text(rec.get("todesk_id", ""))
+        if tid and norm_kw in tid:
+            hits.append(code)
+            if len(hits) >= limit:
+                break
+    return hits
+
+
 def query_page(page_no: int, page_size: int, keyword: str = "",
                include_test: bool = True, include_manual: bool = True,
                include_tuidan: bool = True,
@@ -875,6 +961,10 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
 
     Returns:
         (total, rows)  rows 为 list[dict]
+
+    关键词按三级递进，上一级命中就不付下一级的成本：
+    L1 原 FTS / 8 列 LIKE；L2 归一化列值（修带空格设备号）；
+    L3 跨表 ToDesk 号反查（修号码只存在于 xqzg_status 的设备）。
     """
     conn = _get_conn()
     conds = []
@@ -904,31 +994,57 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         conds.append("IFNULL(status, '') != ?")
         params.append(TUIDAN_STATUS)
     kw = keyword.strip()
+    norm_kw = normalize_search_text(kw)
+
+    def _run(kw_cond, kw_params):
+        """同一套筛选条件下替换关键词条件，重跑 COUNT 与分页 SELECT。"""
+        all_conds = conds + ([kw_cond] if kw_cond else [])
+        all_params = params + list(kw_params)
+        where = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM billiard_tables{where}", all_params).fetchone()[0]
+        if total == 0:
+            # COUNT 已判空就别再跑分页 SELECT；L1/L2 未命中时各省一条 SQL，
+            # 三级搜索最多只付三次轻量 COUNT 而不是六条查询。
+            return 0, []
+        offset = (page_no - 1) * page_size
+        cursor = conn.execute(
+            f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
+            f"deviceVersion, status "
+            f"FROM billiard_tables{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+            all_params + [page_size, offset])
+        cols = [d[0] for d in cursor.description]
+        return total, [dict(zip(cols, r)) for r in cursor.fetchall()]
+
+    # L1 快路径：FTS trigram 或原 8 列 LIKE，命中时零额外查询。
     if kw:
-        # 优先 FTS5 trigram 索引（子串匹配），短关键词/不可用时回退多列 LIKE
         fts = _fts_cond("tables_fts", kw)
         if fts:
-            conds.append(fts[0])
-            params.extend(fts[1])
+            fast_cond, fast_params = fts[0], fts[1]
         else:
             like = f"%{kw}%"
-            kw_cond = " OR ".join([f"{f} LIKE ?" for f in SEARCH_FIELDS])
-            conds.append(f"({kw_cond})")
-            params.extend([like] * len(SEARCH_FIELDS))
+            fast_cond = "(" + " OR ".join(
+                f"{f} LIKE ?" for f in SEARCH_FIELDS) + ")"
+            fast_params = [like] * len(SEARCH_FIELDS)
+    else:
+        fast_cond, fast_params = "", []
+    total, rows = _run(fast_cond, fast_params)
 
-    where = (" WHERE " + " AND ".join(conds)) if conds else ""
+    # L2：仅 L1 为 0 时扫一次归一化列。生产实测 1409 行约 20ms，
+    # 替换关键词条件而非 OR 合并，避免把 L1 那条 SQL 再跑一遍。
+    if kw and total == 0 and norm_kw:
+        like = f"%{norm_kw}%"
+        norm_cond = "(" + " OR ".join(
+            f"{_norm_col_sql(f)} LIKE ?" for f in SEARCH_FIELDS) + ")"
+        total, rows = _run(norm_cond, [like] * len(SEARCH_FIELDS))
 
-    total = conn.execute(
-        f"SELECT COUNT(*) FROM billiard_tables{where}", params).fetchone()[0]
-
-    offset = (page_no - 1) * page_size
-    cursor = conn.execute(
-        f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
-        f"deviceVersion, status "
-        f"FROM billiard_tables{where} ORDER BY id DESC LIMIT ? OFFSET ?",
-        params + [page_size, offset])
-    cols = [d[0] for d in cursor.description]
-    rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
+    # L3：ToDesk 号只存在于 xqzg_status 的设备兜底。纯数字长号才触发，
+    # 普通 miss 不会去扫 7 万行状态表；命中编码回主表按同一套筛选重跑。
+    if kw and total == 0 and len(norm_kw) >= 6 and norm_kw.isdigit():
+        codes = _search_todesk_codes(conn, norm_kw)
+        if codes:
+            ph = ",".join("?" * len(codes))
+            total, rows = _run(f"code IN ({ph})", codes)
     # ToDesk 号/开启状态富集：billiard_tables.code ↔ xqzg_status.device_code
     # 关联，取最新分区非空值（异常兜底空值，xqzg 数据缺失不影响球桌管理）
     try:
@@ -1422,6 +1538,7 @@ def update_todesk_status(device_code: str, todesk_status) -> int:
     cur = conn.execute(
         "UPDATE xqzg_status SET todesk_action = ? WHERE id = ?", (action, row[0]))
     conn.commit()
+    invalidate_todesk_cache()
     return cur.rowcount
 
 
@@ -1479,6 +1596,7 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
         # table_id ↔ 球桌号 合并进 billiard_tables（安装清单页数据源），
         # 随本事务一并提交
         _apply_sales_transfer(conn, rows)
+    invalidate_todesk_cache()
     return len(data)
 
 
