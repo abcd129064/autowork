@@ -184,8 +184,12 @@ autowork/
 │   ├── theme_qss.py           #   窗口级 QSS 应用（apply_window_qss/current_accent_hex）
 │   ├── updater.py             #   程序内自动更新（检查/下载/校验/staging/移交 updater）
 │   ├── utils.py               #   错误分类、自然排序、统一提示 show_info_bar
-│   ├── version.py             #   版本号自动计算（主.次.git提交数，BASE=3.13）
-│   └── visitor_probe.py       #   XTCP visitor 打洞质量探测
+│   ├── newlog.py              #   视频/日志批量整理主流程（Excel 驱动，可 CLI 独立运行；2026-11-30 由 windows/tools 下沉）
+│   ├── single_shot_video.py   #   单杆视频渲染（比分条模板 + PIL 水印合成；2026-11-30 由 windows/tools 下沉）
+│   ├── single_video_tool.py   #   单杆 json 生成（日志解析/开球局提取；2026-11-30 由 windows/tools 下沉）
+│   ├── video_enhance.py       #   画质提升引擎（ffmpeg 滤镜链拼装/执行/客观评分；2026-11-30 由 windows/tools 下沉）
+│   ├── video_repair.py        #   视频修复（无 moov 的 mp4 借参考文件 VOL 头无损重封装；2026-11-30 由 windows/tools 下沉）
+\1│   └── visitor_probe.py       #   XTCP visitor 打洞质量探测
 │
 ├── win_api/                   # Windows API 层（ctypes 声明）
 │   └── windows_api.py         #   显示设置/窗口嵌入/进程挂起恢复
@@ -239,27 +243,26 @@ autowork/
 │   ├── mysql_sync_card.py     #   MySQL 连接配置卡片（运维/售后/跑视频面板共用）
 │   ├── single_video_dialog.py #   单杆视频参数对话框/默认值常量
 │   ├── stat_charts.py         #   统计图表自助分析（pygwalker）
+│   ├── pivot_page.py          #   Pivot 二级导航容器页基建（Hub 公共基类，2026-11-30 由 main_window 下沉）
+│   ├── hub_widgets.py         #   Hub 页面通用控件助手（语义色/终端输出区/滚动容器/分隔条）
 │   └── tools/                 #   工具页（ToolHub）功能后端（运行时业务逻辑）
-│       ├── single_shot_video.py #  单杆视频渲染（比分条模板 + PIL 水印合成）
-│       ├── single_video_tool.py #  单杆 json 生成（日志解析/开球局提取）
 │       ├── port_fake.py       #   端口占用模拟器（真实监听指定端口）
-│       ├── newlog.py          #   视频/日志批量整理主流程（Excel 驱动，可 CLI 独立运行）
-│       ├── video_repair.py    #   视频修复（无 moov 的 mp4 借参考文件 VOL 头无损重封装）
-│       ├── video_enhance.py   #   画质提升引擎（ffmpeg 滤镜链拼装/执行/客观评分）
 │       └── video_enhance_hub.py # 画质提升工作台（五子页 UI）
+│           （newlog / video_repair / video_enhance / single_shot_video / single_video_tool
+│             五个纯逻辑模块 2026-11-30 已下沉 core/，此处留同名兼容壳）
 │
 ├── main_window/               # 主窗口层（Mixin + Hub 页面）
 │   ├── main_window.py         #   MainWindow 主类（组合 Mixin，注册导航 Hub）
 │   ├── hub_pages.py           #   业务域容器页（ManagementHub/AftersaleHub/LedgerHub/SettingsHub/About）
 │   ├── tool_hub.py            #   工具页（六工作区：单杆视频/端口占用/上传清单/批量整理/视频修复/画质提升）
-│   ├── pivot_page.py          #   Pivot 二级导航容器页基建
+│   ├── pivot_page.py          #   Pivot 二级导航容器页基建的兼容壳（实现已下沉 windows/pivot_page.py）
 │   ├── hub_popout.py          #   Hub 弹出为独立窗口（HubPopoutWindow）
 │   ├── setting_cards.py       #   统一设置页卡片组件（SettingGroup/SettingRow）
 │   ├── settings_mixin.py      #   配置读写、快捷键
 │   ├── process_mixin.py       #   三端进程管理（启动/关闭/暂停/分辨率）
 │   ├── shutdown.py            #   主窗口关闭清理（B4：closeEvent 资源释放）
-│   ├── ui/                    #   可独立拆分的 UI 资产（关于/亚克力菜单/快捷键/批量整理/状态栏/右键菜单/菜单 Action/导航/设置对话框/QSS/主题）
-│   └── ui_mixin.py            #   状态栏/菜单栏 Action/右键菜单/主题
+│   ├── ui/                    #   可独立拆分的 UI 资产（关于/亚克力菜单/快捷键/批量整理/状态栏/右键菜单/菜单 Action/导航/设置对话框/QSS/主题；其中六个模块末尾各含一个子 mixin）
+│   └── ui_mixin.py            #   UIMixin：六个子 mixin 的组合，另留主题判定 staticmethod 与 worker 释放
 │
 ├── tools/                     # 开发/运维脚本（一律不参与运行时，规范见 AGENTS.md）
 │   ├── inventory.py           #   只读目录盘点

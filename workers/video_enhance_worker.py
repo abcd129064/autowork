@@ -5,7 +5,7 @@
 是分钟级、minterpolate 补帧在 1080p 上能跑到 0.1x 实时速度。放在主线程里整个
 FluentWindow 会冻住，连左侧导航都点不动。
 
-命令拼装、滤镜链、进度解析全在 windows.tools.video_enhance（纯 stdlib，不 import
+命令拼装、滤镜链、进度解析全在 core.video_enhance（纯 stdlib，不 import
 Qt），本文件只负责三件事：把 stage 分派到对应的批处理循环、把引擎的回调翻成 Qt
 信号、以及取消与半成品的收口。
 
@@ -26,7 +26,7 @@ import uuid
 
 from PySide6.QtCore import QThread, Signal
 
-from windows.tools import video_enhance as ve
+from core import video_enhance as ve
 
 # stage 取值：
 #   probe    批量 ffprobe，填任务表的分辨率/帧率/时长/大小

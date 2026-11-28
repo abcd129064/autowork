@@ -2364,6 +2364,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
 UI 辅助（状态栏、菜单栏 Action、右键菜单、主题切换、布局切换）。`AboutDialog` / `VisibleAcrylicMenu` / `_ShortcutKeyEdit` / `NewLogDialog` 已迁至 `main_window.ui` 包；本模块仍 re-export 这些名字，旧的 `from main_window.ui_mixin import AboutDialog` 写法继续可用。
 
+2026-11-30 起 `UIMixin` 是六个子 mixin 的组合：`StatusBarMixin` / `ContextMenuMixin` / `MenuBarMixin` / `SettingsDialogsMixin` / `NavigationMixin` / `AppearanceMixin`，定义在对应 `main_window/ui/` 模块的末尾。本类只留主题判定四个 staticmethod（`_parse_theme_color` / `_get_theme_mode` / `_system_is_dark` / `_effective_is_dark`）与 `_release_worker_safe`。下表的入口名全部不变，MainWindow 上照常 `self._xxx` 调用，顶层 mixin 顺序不动。
+
 | 方法 | 说明 |
 |------|------|
 | `_init_statusbar()` | 初始化底部状态栏 |
@@ -2389,7 +2391,7 @@ UI 辅助（状态栏、菜单栏 Action、右键菜单、主题切换、布局�
 
 ### main_window.ui（UI 资产包）
 
-从 `main_window/ui_mixin.py` 拆出的零主窗口依赖资产；`ui_mixin` 保留同名 re-export 兼容旧导入路径。
+从 `main_window/ui_mixin.py` 拆出的零主窗口依赖资产；`ui_mixin` 保留同名 re-export 兼容旧导入路径。其中六个模块的末尾各定义一个同名子 mixin，由 `UIMixin` 组合（2026-11-30）。
 
 | 模块 | 内容 |
 |------|------|
@@ -2398,12 +2400,12 @@ UI 辅助（状态栏、菜单栏 Action、右键菜单、主题切换、布局�
 | `main_window/ui/acrylic_menu.py` | `VisibleAcrylicMenu` / `_VisibleAcrylicView` / `_create_menu` / `_patch_acrylic_exec` / `_patch_dropdown_button` / `_exec_menu` / `_ensure_menu_fit`（增强可见度亚克力菜单与几何兜底） |
 | `main_window/ui/shortcut_edit.py` | `_ShortcutKeyEdit`（Fluent 风格快捷键录入框——点击聚焦后按下目标组合键即记录，`keySequence()` 取当前序列） |
 | `main_window/ui/qss_runtime.py` | `load_qss` / `apply_business_qss` / `reset_qss_compose_trees` / `enforce_toolbar_radio_height` / `enforce_toolbar_button_height`（窗口 QSS 运行时原语，调用方传显式 widget） |
-| `main_window/ui/status_bar.py` | `init_statusbar` / `show_status_message` / `update_status_device/running/idle/paused/logs`（底部状态栏，host 持原属性名 `_statusbar_widget` 等） |
-| `main_window/ui/context_menus.py` | `init_context_menus` / `build_id_list_menu` / `build_log_list_menu` / `build_video_list_menu` / `id_list_context_menu` / `log_list_context_menu` / `local_video_list_context_menu` / `add_file_to_upload` / `on_upload_collect_done`（三个列表右键菜单与上传目录收集，host 暴露 `ui` 与日志/提示回调） |
-| `main_window/ui/menu_actions.py` | `init_menubar`（只创建 `_menubar_widget` 空壳与 5 个跨页面 QAction：`_act_theme_auto` / `_act_theme_light` / `_act_theme_dark`、`_act_layout_classic` / `_act_layout_panel`；这 5 个属性名是 `main_window/hub_pages.py:341-342,413-415` 的直接访问契约，不可改名） |
-| `main_window/ui/navigation.py` | `panel_entry_popout_enabled` / `open_table_panel` / `open_aftersale` / `open_conn_diag` / `open_tool_hub`（面板入口弹出策略、球桌/售后/工具页导航、连接诊断单例；host 提供 `_load_settings`、`switchTo`、`open_hub_popout` 与 `*_hub` 属性） |
-| `main_window/ui/settings_dialogs.py` | `modify_shortcuts` / `theme_color` / `theme_color_reset` / `apply_theme_color_set` / `set_font_size_inline` / `set_font_family_inline` / `set_dpi_scale_inline`（G5/G6 设置对话框与设置页内联外观回调；host 提供设置读写、日志与 InfoBar） |
-| `main_window/ui/appearance.py` | `apply_theme` / `apply_global_font` / `set_widget_font_recursive` / `apply_theme_color` / `init_system_theme_monitor` / `sync_theme_polling` / `poll_system_theme` / `on_theme_selected` / `on_layout_selected` / `apply_layout`（主题/字体/轮询/布局；host 提供设置读写与主题策略方法） |
+| `main_window/ui/status_bar.py` | `init_statusbar` / `show_status_message` / `update_status_device/running/idle/paused/logs`（底部状态栏，host 持原属性名 `_statusbar_widget` 等；模块末尾含 `StatusBarMixin`） |
+| `main_window/ui/context_menus.py` | `init_context_menus` / `build_id_list_menu` / `build_log_list_menu` / `build_video_list_menu` / `id_list_context_menu` / `log_list_context_menu` / `local_video_list_context_menu` / `add_file_to_upload` / `on_upload_collect_done`（三个列表右键菜单与上传目录收集，host 暴露 `ui` 与日志/提示回调；模块末尾含 `ContextMenuMixin`） |
+| `main_window/ui/menu_actions.py` | `init_menubar`（只创建 `_menubar_widget` 空壳与 5 个跨页面 QAction：`_act_theme_auto` / `_act_theme_light` / `_act_theme_dark`、`_act_layout_classic` / `_act_layout_panel`；这 5 个属性名是 `main_window/hub_pages.py:341-342,413-415` 的直接访问契约，不可改名；模块末尾含 `MenuBarMixin`） |
+| `main_window/ui/navigation.py` | `panel_entry_popout_enabled` / `open_table_panel` / `open_aftersale` / `open_conn_diag` / `open_tool_hub`（面板入口弹出策略、球桌/售后/工具页导航、连接诊断单例；host 提供 `_load_settings`、`switchTo`、`open_hub_popout` 与 `*_hub` 属性；模块末尾含 `NavigationMixin`） |
+| `main_window/ui/settings_dialogs.py` | `modify_shortcuts` / `theme_color` / `theme_color_reset` / `apply_theme_color_set` / `set_font_size_inline` / `set_font_family_inline` / `set_dpi_scale_inline`（G5/G6 设置对话框与设置页内联外观回调；host 提供设置读写、日志与 InfoBar；模块末尾含 `SettingsDialogsMixin`） |
+| `main_window/ui/appearance.py` | `apply_theme` / `apply_global_font` / `set_widget_font_recursive` / `apply_theme_color` / `init_system_theme_monitor` / `sync_theme_polling` / `poll_system_theme` / `on_theme_selected` / `on_layout_selected` / `apply_layout`（主题/字体/轮询/布局；host 提供设置读写与主题策略方法；模块末尾含 `AppearanceMixin`） |
 
 ---
 
@@ -2433,7 +2435,23 @@ UI 辅助（状态栏、菜单栏 Action、右键菜单、主题切换、布局�
 
 ## main_window/ Hub 页面（二级界面，2026-09）
 
-### main_window.pivot_page（Hub 基建：PivotPage / CardPage）
+### windows.hub_widgets（Hub 页面通用控件助手）
+
+remote_hub、video_enhance_hub 与 tool_hub 共用的控件助手，2026-11-30 从 main_window/tool_hub.py 下沉；tool_hub 按原名 re-import。
+
+| 名字 | 说明 |
+|------|------|
+| `_C_SUCCESS` / `_C_DANGER` / `_C_ACCENT` / `_C_MUTED` | 语义色，QColor，供逐单元格 setForeground |
+| `_term_font()` | 等宽字体，Consolas 加 Monospace 回退 |
+| `_make_terminal(parent, height=200)` | 黑底终端风格只读输出区；height 为 None 时垂直 Expanding |
+| `_make_vsplitter(parent, top, bottom)` | 上下两块之间插入可拖动分隔条 |
+| `_fmt_size(n)` | 字节数转人类可读，与运维面板 common._fmt_size 同规则 |
+| `_make_scroll(body, parent)` | 透明背景的通用滚动容器 |
+| `_transparent(widget)` | 工作区页面本体透明 |
+
+### windows.pivot_page（Hub 基建：PivotPage / CardPage）
+
+> 2026-11-30 起实现下沉到 windows 层：四个 windows 面板以它为基类，留在主窗口层会形成反向 import。旧路径 `main_window.pivot_page` 保留为兼容壳，导入到的是同一个类。
 
 FluentWindow 单窗口重构后，原独立面板降层为「Pivot 二级导航 + 工作区」容器页的基建。主窗口导航顺序：**工作台 / 运维管理 / 售后 / 跑视频 / 远程 / 工具**，底部 **设置 / 关于**。
 
@@ -2509,7 +2527,7 @@ Pivot 二级导航容器页基类（顶部横排 SegmentedWidget + 下方 QStack
 
 工作区类：`SingleVideoWork(QWidget)`、`PortFakeWork(QWidget)`、`UploadListWork(QWidget)`、`NewLogWork(QWidget)`（上表左列即其实例挂载的 Pivot 项）。
 
-busy 守卫共享 `_single_video_worker/_newlog_worker/_newlog_upload_worker`（任一在跑拒绝再启动）。配置键 `single_random_session_code`（默 True）/ `single_auto_open_dir`（默 False）位于 misc 域。辅助工厂 `_transparent()`（消工作区直角底色块）、`_make_terminal(parent, None)`（Expanding 终端，不设固定高）。
+busy 守卫共享 `_single_video_worker/_newlog_worker/_newlog_upload_worker`（任一在跑拒绝再启动）。配置键 `single_random_session_code`（默 True）/ `single_auto_open_dir`（默 False）位于 misc 域。辅助工厂 `_transparent()`（消工作区直角底色块）、`_make_terminal(parent, None)`（Expanding 终端，不设固定高）已下沉 `windows.hub_widgets`，本模块按原名 re-import，与 remote_hub、video_enhance_hub 共用。
 
 ### windows.remote_session.remote_hub（RemoteHub 远程页）
 
@@ -2609,10 +2627,12 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 ## windows/tools/ 工具页功能后端
 
 工具页（`main_window.tool_hub`）六工作区的运行时业务逻辑，由 `SingleVideoWorker` / `NewLogWorker` / `PortFakeWidget` 调用；
-单杆渲染相关部分从 single_json 项目收编。包内另有 `newlog.py`（批量整理，见上 Workers 节）、
-`video_repair.py`（视频修复）、`video_enhance.py` 与 `video_enhance_hub.py`（画质提升引擎与五子页工作台）。
+单杆渲染相关部分从 single_json 项目收编。包内另有 `video_enhance_hub.py`（画质提升五子页工作台）。
+`newlog.py`、`video_repair.py`、`video_enhance.py`、`single_shot_video.py`、`single_video_tool.py`
+五个纯逻辑模块 2026-11-30 下沉到 `core/`：worker 层要用它们，留在本包是反向依赖；
+旧路径保留为模块别名壳，导入到的是同一个模块对象。
 
-### windows.tools.single_shot_video
+### core.single_shot_video
 
 单杆视频渲染服务（计分水印合成）。
 
@@ -2625,7 +2645,7 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 
 > ⚠️ **禁止 cv2 HighGUI 调用**（`destroyAllWindows`/`imshow` 等）：运行环境 opencv 无 GUI 后端，调用抛异常导致「视频已写盘却报失败」。`tests/test_single_shot_bar.py` 用 AST 断言兜底。
 
-### windows.tools.single_video_tool
+### core.single_video_tool
 
 单杆 json 生成工具。
 

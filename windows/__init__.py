@@ -2,8 +2,8 @@
 """windows 包：独立对话框窗口（SFTP/SSH终端/远程桌面）
 
 窗口类走 PEP 562 懒加载：`from windows import SFTPWindow` 照旧可用，
-但 `import windows` 本身不再拉起 PySide6/paramiko——否则子包里的纯逻辑
-模块（如 windows.tools.single_shot_video 渲染、windows.tools.newlog 整理）
+但 `import windows` 本身不再拉起 PySide6/paramiko——否则依赖较重的纯逻辑
+模块（如 core.single_shot_video 渲染、core.newlog 整理）
 也会被连带拖进 GUI 依赖，脱离界面无法单独导入/测试。
 """
 

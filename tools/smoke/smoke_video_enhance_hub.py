@@ -2,7 +2,7 @@
 """冒烟：画质提升工作台（VideoEnhanceHub）骨架与八处集成点离屏自证。
 
 背景：工具页新增「画质提升」页签（design/video_enhance_tool.html），纯 ffmpeg
-   滤镜链。引擎在 windows/tools/video_enhance.py（离线单测 tests/test_video_enhance.py
+   滤镜链。引擎在 core/video_enhance.py（离线单测 tests/test_video_enhance.py
    已覆盖），线程在 workers/video_enhance_worker.py，本脚本只管界面与集成点。
 
    AGENTS.md §5.1：两个解释器都不完整——E:\\ANACONDA 缺 qfluentwidgets，

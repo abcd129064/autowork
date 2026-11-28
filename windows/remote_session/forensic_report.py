@@ -465,7 +465,7 @@ def _parse_lockup_switches(cmd_results: list) -> dict:
 
 
 def analyze_crash_evidence(cmd_results: list) -> dict:
-    """死机取证的确定性分析入口（纯函数）
+    """死机取证的确定性分析入口
 
     Args:
         cmd_results: [(标题, 命令, ok, 输出), ...]（死机组执行结果，
@@ -495,7 +495,7 @@ def analyze_crash_evidence(cmd_results: list) -> dict:
     verdict_parts = []
     if len(stop_findings) >= 2:
         verdict_parts.append(
-            "上次停机判定为**异常停止**（非正常关机）——多个独立来源"
+            "上次停机判定为——多个独立来源"
             "（journald 脏标记 / 文件系统脏标记 / wtmp crash 标记 / pstore）"
             f"中命中 {len(stop_findings)} 项。")
     elif len(stop_findings) == 1:

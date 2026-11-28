@@ -63,3 +63,16 @@ def init_menubar(host):
     host._theme_group.triggered.connect(host._on_theme_selected)
 
     return host._menubar_widget
+
+
+class MenuBarMixin:
+    """UIMixin 的菜单栏入口：方法体仍转交本模块的函数，入口名保持不变。
+
+    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
+    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
+    子 mixin 之间不互相 import。
+    """
+
+    def _init_menubar(self):
+        """初始化顶部菜单栏 Action 与空壳（实现见 ui.menu_actions）。"""
+        return init_menubar(self)

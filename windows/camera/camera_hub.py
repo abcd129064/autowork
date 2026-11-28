@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from qfluentwidgets import FluentIcon
 
-from main_window.pivot_page import PivotPage
+from windows.pivot_page import PivotPage
 from windows.camera.camera_page import DahuaCameraWork
 from windows.camera.encode_page import EncodePage
 

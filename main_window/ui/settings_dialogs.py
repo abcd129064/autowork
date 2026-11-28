@@ -139,3 +139,43 @@ def set_dpi_scale_inline(host, val):
     host._save_settings({"dpi_scale": val})
     host._append_log(f"[配置] 已设置缩放: {val}%（重启后生效）")
     host._show_info_bar(f"[配置] 已设置缩放: {val}%,需重启")
+
+
+class SettingsDialogsMixin:
+    """UIMixin 的设置对话框入口：方法体仍转交本模块的函数，入口名保持不变。
+
+    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
+    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
+    子 mixin 之间不互相 import。
+    """
+
+    # 下面这批入口的实现都在本模块，菜单 Action 按方法名连接；
+    # 改名或删方法会让菜单项静默失效，Qt 连不上槽是不抛异常的
+
+    def _on_modify_shortcuts(self):
+        """弹出快捷键修改对话框（实现见 ui.settings_dialogs）。"""
+        return modify_shortcuts(self)
+
+    def _on_theme_color(self):
+        """弹出主题强调色选择对话框（实现见 ui.settings_dialogs）。"""
+        return theme_color(self)
+
+    def _on_theme_color_reset(self):
+        """还原默认主题强调色（实现见 ui.settings_dialogs）。"""
+        return theme_color_reset(self)
+
+    def _apply_theme_color_set(self, color):
+        """应用主题强调色（实现见 ui.settings_dialogs）。"""
+        return apply_theme_color_set(self, color)
+
+    def _set_font_size_inline(self, val):
+        """内联字号回调（实现见 ui.settings_dialogs）。"""
+        return set_font_size_inline(self, val)
+
+    def _set_font_family_inline(self, family):
+        """内联字体回调（实现见 ui.settings_dialogs）。"""
+        return set_font_family_inline(self, family)
+
+    def _set_dpi_scale_inline(self, val):
+        """内联缩放回调（实现见 ui.settings_dialogs）。"""
+        return set_dpi_scale_inline(self, val)

@@ -2,7 +2,7 @@
 """画质提升 Hub —— 工具页「画质提升」页签的五子页容器（纯 ffmpeg 滤镜链）
 
 设计稿 design/video_enhance_tool.html。命令拼装、滤镜链、进度解析全在
-windows.tools.video_enhance（纯 stdlib，可离线单测），子进程与线程收尾在
+core.video_enhance（纯 stdlib，可离线单测），子进程与线程收尾在
 workers.video_enhance_worker，本文件只做界面与状态编排。
 
 五子页共享**同一份参数字典**（VideoEnhanceHub.params），任何一处改动都经
@@ -31,11 +31,11 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, StrongBodyLabel
                             SwitchButton, CheckBox)
 
 from core.design_tokens import TYPE_SCALE_PX
-from main_window.pivot_page import PivotPage
-from main_window.tool_hub import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
+from windows.pivot_page import PivotPage
+from windows.hub_widgets import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
                                   _fmt_size, _make_scroll, _make_terminal,
                                   _make_vsplitter, _term_font, _transparent)
-from windows.tools import video_enhance as ve
+from core import video_enhance as ve
 from workers.video_enhance_worker import VideoEnhanceWorker
 
 

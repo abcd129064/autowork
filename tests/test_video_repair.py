@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""视频修复后端（windows/tools/video_repair.py）离线单测。
+"""视频修复后端（实现在 core/video_repair.py，经旧路径兼容壳导入）离线单测。
 
 全部用合成字节，不碰 ffmpeg、不碰真实录像：盒结构与起始码是纯字节逻辑，
 能在 tmp_path 上完整复现。真文件端到端在 tools/smoke/smoke_video_repair_tab.py。

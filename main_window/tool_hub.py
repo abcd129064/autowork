@@ -12,11 +12,11 @@
   - 端口占用 → 真实 socket 监听（TCP listen / UDP bind），表格化管理
   - 上传清单 → 扫描 {videos_dir}/upload，勾选打包走 ZipUploadWorker(files=白名单)
   - 批量整理 → NewLogWorker + 整理产物 ZipUploadWorker（zip_prefix=newlog）
-  - 视频修复 → windows.tools.video_repair（掉电截断无 moov 的 mp4 借参考文件
+  - 视频修复 → core.video_repair（掉电截断无 moov 的 mp4 借参考文件
     VOL 头无损重封装），线程 workers.video_repair_worker
   - 切帧训练集 → workers.frame_extract_worker（多视频均匀粗抽 + 内容去重，
     产物按视频名分文件夹）
-  - 画质提升 → windows.tools.video_enhance（纯 ffmpeg 滤镜链）
+  - 画质提升 → core.video_enhance（纯 ffmpeg 滤镜链）
 
 busy 守卫：Worker 引用统一挂主窗口属性（_single_video_worker/_newlog_worker/
 _newlog_upload_worker/_video_probe_worker/_video_repair_worker/
@@ -43,7 +43,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, CardWidget,
                             ToolButton, MessageBox)
 
 from core.spin_fit_patch import FittedSpinBox
-from main_window.pivot_page import PivotPage
+from windows.pivot_page import PivotPage
 from windows.single_video_dialog import (
     _DEFAULT_SESSION_CODE, _DEFAULT_FORMAT, _DEFAULT_AVATAR_0,
     _DEFAULT_AVATAR_1, _DEFAULT_USER_0, _DEFAULT_USER_1,
@@ -53,99 +53,15 @@ from workers.single_video_worker import SingleVideoWorker
 from workers.collect_worker import ZipUploadWorker
 from workers.video_repair_worker import VideoRepairWorker
 from workers.frame_extract_worker import FrameExtractWorker
-from windows.tools import video_repair
+from core import video_repair
 
 
-# 语义色（对齐 core/design_tokens.py：success/warning/danger/info）
-_C_SUCCESS = QColor(0x1a, 0x9e, 0x6c)
-_C_DANGER = QColor(0xcf, 0x44, 0x52)
-_C_ACCENT = QColor(0x00, 0x83, 0x8f)
-_C_MUTED = QColor(0x6b, 0x72, 0x80)
-# 单元格着色统一走 setForeground(QColor)，不走 QSS：qfw 主题切换会周期性重合并
-# 样式表，只有逐单元格设置的前景色不会被下一次轮询冲掉。
-
-
-def _term_font():
-    """等宽字体，供日志视图与端口、大小这类需要按位对齐的列使用
-
-    Consolas 没有中文字形，实际显示时中文会回退到系统字体；这里设 Monospace
-    风格提示，回退时优先挑等宽中文字体，否则日志里的中文会把整列宽度顶歪。
-    """
-    mono = QFont("Consolas")
-    mono.setStyleHint(QFont.Monospace)
-    return mono
-
-
-def _make_terminal(parent, height=200):
-    """黑底终端风格输出区（设计稿：TextEdit 黑底，等宽字体）
-
-    height=None → 不设固定高度、垂直 Expanding（占满剩余空间）。
-    """
-    tv = TextEdit(parent)
-    tv.setReadOnly(True)
-    if height is not None:
-        tv.setFixedHeight(height)
-    else:
-        tv.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        tv.setMinimumHeight(180)
-    tv.setFont(_term_font())
-    tv.setStyleSheet(
-        "TextEdit{background:#1b1e23;color:#d4d8de;border:1px solid #2b2f36;"
-        "border-radius:6px;padding:6px 8px;}")
-    return tv
-
-
-def _make_vsplitter(parent, top_widget, bottom_widget):
-    """上下两块之间插入可拖动分隔条（2026-09-19 反馈：拖动改高度）
-
-    外观**对齐主界面列表之间的间隔**：工作台 4 列的 splitter 就是默认 QSplitter
-    + handleWidth=2（渲染出来约 4px 的细缝，不做任何配色），这里照抄同一套，
-    不再自造粗色条；鼠标移到缝上会变成上下调整光标。
-    - 上块保持自身高度，下块（输出区）吃掉窗口多余高度，不改原有比例；
-    - childrenCollapsible=False：两块都不会被拖没，最短高度各自的最小尺寸兜底。
-    """
-    sp = QSplitter(Qt.Orientation.Vertical, parent)
-    sp.setChildrenCollapsible(False)
-    sp.setHandleWidth(2)
-    sp.addWidget(top_widget)
-    sp.addWidget(bottom_widget)
-    sp.setStretchFactor(0, 0)
-    sp.setStretchFactor(1, 1)
-    return sp
-
-
-def _fmt_size(n: float) -> str:
-    """字节数 → 人类可读（与运维面板 common._fmt_size 同规则）"""
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if n < 1024 or unit == "TB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
-        n /= 1024
-
-
-def _make_scroll(body_widget, parent):
-    """工作区通用滚动容器（透明背景，与 SettingsHubPage._make_page 同模式）"""
-    scroll = QScrollArea(parent)
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    scroll.viewport().setAutoFillBackground(False)
-    scroll.setStyleSheet("QScrollArea { background: transparent; }")
-    scroll.setWidget(body_widget)
-    # setWidget() 会重建视口，透明设置必须在其后补（否则深色主题下视口呈黑块）
-    scroll.viewport().setStyleSheet("background: transparent;")
-    return scroll
-
-
-def _transparent(page_widget):
-    """工作区页面本体透明（消除卡片外直角底色块，2026-09-07 反馈）：
-    普通 QWidget 未注册进 styleSheetManager，widget 级 setStyleSheet 合法
-    且不会被 qfw 主题轮询/合并源重置。"""
-    # QWidget 只有开着 WA_StyledBackground 才会绘制自身样式表背景，关掉之后
-    # setStyleSheet 的 transparent 才真正透出父级卡片底色
-    page_widget.setAttribute(Qt.WA_StyledBackground, False)
-    page_widget.setAutoFillBackground(False)
-    page_widget.setStyleSheet("background: transparent;")
+# 语义色与工作区通用控件助手已下沉 windows/hub_widgets.py：remote_hub 与
+# video_enhance_hub 两个 windows 面板也要用，留在这里它们只能反向 import 主窗口层。
+# 按原名 re-import，本文件的调用点和测试的 patch 点都不用改。
+from windows.hub_widgets import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
+                                 _fmt_size, _make_scroll, _make_terminal,
+                                 _make_vsplitter, _term_font, _transparent)  # noqa: F401
 
 
 def _pair(grid, row_idx, label0, w0, label1, w1, parent):
@@ -1677,7 +1593,7 @@ class NewLogWork(QWidget):
             return
         try:
             # newlog 顶层 import openpyxl，缺依赖要在 UI 线程里就报出来，而不是在 worker 里崩。
-            from windows.tools import newlog  # noqa: F401  依赖守卫（newlog 顶层 import openpyxl）
+            from core import newlog  # noqa: F401  依赖守卫（newlog 顶层 import openpyxl）
         except ImportError as e:
             win._show_info_bar(f"无法加载 newlog 模块（请确认已安装 openpyxl）: {e}",
                                "error", duration=5000)
@@ -1886,7 +1802,7 @@ class VideoRepairWork(QWidget):
 
     流程三段：体检损坏文件的盒结构与码流起始码 → 确认参考文件，拿到 VOL 头与帧率
     → ffmpeg 流拷贝重封装并校验。设计稿 design/video_repair_tool.html，后端
-    windows.tools.video_repair，线程 workers.video_repair_worker。
+    core.video_repair，线程 workers.video_repair_worker。
 
     原文件全程只读，输出永远是另一个路径；修复只做流拷贝，不转码。
     """

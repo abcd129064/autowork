@@ -21,7 +21,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, CardWidget,
                             FluentIcon, SegmentedWidget, CheckableMenu,
                             ComboBox, LineEdit, SwitchButton, PushButton)
 
-from main_window.pivot_page import PivotPage
+from windows.pivot_page import PivotPage
 from main_window.setting_cards import (SettingGroup, SettingRow, make_switch,
                                        make_combo, make_button, make_spinbox)
 

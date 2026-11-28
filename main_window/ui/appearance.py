@@ -11,7 +11,12 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import setTheme, setThemeColor, Theme, setFontFamilies
 
+from core import ui_scale
 from core.design_tokens import pt_to_px
+
+# AppearanceMixin 的 QSS 委托落在 qss_runtime；按模块属性调用而非 from-import，
+# 运行期才解析，测试对 qss_runtime 的 monkeypatch 才会生效
+from . import qss_runtime
 
 
 def apply_theme_color(host):
@@ -196,3 +201,107 @@ def apply_layout(host):
     classic = settings.get("classic_layout", True)
     if classic:
         host.ui.switch_layout(classic=True)
+
+
+class AppearanceMixin:
+    """UIMixin 的外观入口：方法体仍转交本模块的函数，入口名保持不变。
+
+    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
+    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
+    子 mixin 之间不互相 import。
+    """
+
+    def _apply_theme_color(self):
+        """从 settings.json 加载主题强调色（实现见 ui.appearance）。"""
+        return apply_theme_color(self)
+
+    def _apply_font_size(self):
+        """字号变更入口，与字族一起收敛到全局字体应用。
+
+        不逐控件套字体：qfw 会持续新建控件与弹窗，逐个设置必然漏掉，
+        同一界面就会出现两种字号，只能整体下发。
+        """
+        self._apply_global_font()
+
+    def _apply_font_family(self):
+        """字体变更入口（统一走全局字体应用）"""
+        self._apply_global_font()
+
+    def _apply_global_font(self):
+        """统一应用全局字体（实现见 ui.appearance）。"""
+        return apply_global_font(self)
+
+    def _set_widget_font_recursive(self, widget, app_font):
+        """递归套字体（实现见 ui.appearance）。"""
+        return set_widget_font_recursive(widget, app_font)
+
+    def _apply_theme(self):
+        """应用 Fluent 主题 + 业务 QSS（实现见 ui.appearance）。"""
+        return apply_theme(self)
+
+    def _apply_business_qss(self):
+        """业务 QSS 挂到 stackedWidget（实现见 main_window.ui.qss_runtime）。"""
+        return qss_runtime.apply_business_qss(self)
+
+    def _reset_qss_compose_trees(self):
+        """清掉 qfw 的 StyleSheetCompose 嵌套膨胀（实现见 qss_runtime）。
+
+        qfw 每次 setStyleSheet 都会再包一层 compose 节点，反复切换主题后
+        树深只增不减，绘制逐次变慢，所以要主动清一次。
+        """
+        return qss_runtime.reset_qss_compose_trees()
+
+    def _enforce_toolbar_radio_height(self):
+        """把工具栏 RadioButton 固定到 32px（实现见 qss_runtime）。
+
+        QSS 给的高度常被带图标 RadioButton 的 sizeHint 顶掉，
+        只能建完后用代码兜底，否则工具栏会一高一低。
+        """
+        return qss_runtime.enforce_toolbar_radio_height(self.ui)
+
+    def _enforce_toolbar_button_height(self):
+        """工具栏按钮/输入控件固定 32px（实现见 qss_runtime）。"""
+        return qss_runtime.enforce_toolbar_button_height(self.ui)
+
+    def _load_qss(self, theme_name):
+        """读取 styles 下对应主题的 qss 文本（实现见 qss_runtime）。
+
+        每次现读文件而不缓存内容：样式文件是可直接改的调试入口，
+        缓存住以后改样式必须重启才能看到效果。
+        """
+        return qss_runtime.load_qss(theme_name)
+
+    # Qt 不暴露系统主题变更消息，只能定时轮询；手动指定深浅色时轮询会停掉
+
+    def _init_system_theme_monitor(self):
+        """初始化系统主题变化轮询（实现见 ui.appearance）。"""
+        return init_system_theme_monitor(self)
+
+    def _sync_theme_polling(self):
+        """按主题模式启停轮询（实现见 ui.appearance）。"""
+        return sync_theme_polling(self)
+
+    def _poll_system_theme(self):
+        """轮询系统深浅色（实现见 ui.appearance）。"""
+        return poll_system_theme(self)
+
+    def _on_theme_selected(self, action):
+        """主题子菜单互斥选择（实现见 ui.appearance）。"""
+        return on_theme_selected(self, action)
+
+    def _on_layout_selected(self, action):
+        """布局子菜单互斥选择（实现见 ui.appearance）。"""
+        return on_layout_selected(self, action)
+
+    def _apply_layout(self):
+        """从 settings.json 加载布局偏好（实现见 ui.appearance）。"""
+        return apply_layout(self)
+
+    @staticmethod
+    def apply_dpi_scale(settings):
+        """在 QApplication 建起来之前设置 DPI 缩放（实现已下沉 core.ui_scale）。
+
+        做成 staticmethod 是因为此刻还没有 MainWindow 实例可依附；
+        晚于 QApplication 再设就来不及了，Qt 已按旧缩放建好内部尺寸。
+        """
+        return ui_scale.apply_dpi_scale(settings)

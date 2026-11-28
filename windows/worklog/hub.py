@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 from qfluentwidgets import TitleLabel, CaptionLabel
 
 from core.design_tokens import TYPE_SCALE_PX
-from main_window.pivot_page import PivotPage
+from windows.pivot_page import PivotPage
 from windows.worklog.common import Hairline, text_color_tier
 
 

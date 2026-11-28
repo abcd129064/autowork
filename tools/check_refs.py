@@ -41,7 +41,6 @@ KNOWN_STALE = {
     "docs/架构评审与SQL代码优化方案.md",
     "design/remote_session_v2.html",
     "main_window/hub_pages.py",
-    "main_window/pivot_page.py",
     "overview.md",
     "tools/deploy/prod_ssh.py",   # 用法示例里的 _recon.sh 是用户自备脚本
 }

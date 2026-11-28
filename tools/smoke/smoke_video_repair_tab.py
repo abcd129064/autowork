@@ -2,7 +2,7 @@
 """冒烟：工具页「视频修复」页签的双注册与真 ffmpeg 端到端（离屏）。
 
 背景：掉电截断的 mp4（mdat size=0 吃到 EOF、moov 没落盘）借参考文件 VOL 头无损
-   重封装。设计稿 design/video_repair_tool.html，引擎 windows/tools/video_repair.py
+   重封装。设计稿 design/video_repair_tool.html，引擎 core/video_repair.py
    （离线单测 tests/test_video_repair.py 已覆盖纯字节逻辑），线程
    workers/video_repair_worker.py，本脚本只管「注册对不对」与「真文件修不修得好」。
 

@@ -71,3 +71,32 @@ def open_tool_hub(host, work=None):
         page = getattr(hub, work, None)
         if page is not None:
             hub.switchTo(page)
+
+
+class NavigationMixin:
+    """UIMixin 的导航入口：方法体仍转交本模块的函数，入口名保持不变。
+
+    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
+    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
+    子 mixin 之间不互相 import。
+    """
+
+    def _panel_entry_popout_enabled(self):
+        """面板入口是否弹出独立窗口（实现见 ui.navigation）。"""
+        return panel_entry_popout_enabled(self)
+
+    def _on_open_table_panel(self):
+        """打开球桌管理（实现见 ui.navigation）。"""
+        return open_table_panel(self)
+
+    def _on_open_aftersale(self):
+        """打开售后面板（实现见 ui.navigation）。"""
+        return open_aftersale(self)
+
+    def _on_open_conn_diag(self):
+        """打开连接诊断面板（实现见 ui.navigation）。"""
+        return open_conn_diag(self)
+
+    def _on_open_tool_hub(self, work=None):
+        """工具入口统一跳转工具页（实现见 ui.navigation）。"""
+        return open_tool_hub(self, work)

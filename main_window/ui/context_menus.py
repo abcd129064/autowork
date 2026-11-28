@@ -346,3 +346,56 @@ def on_upload_collect_done(host, device_id, copied, missing, worker):
         host._append_log(f"[上传] {device_id} 收集完成: 复制 {copied} 个文件到 upload 目录")
         host._show_info_bar(
             f"{device_id}: {copied} 个文件已添加到上传目录", "success")
+
+
+class ContextMenuMixin:
+    """UIMixin 的右键菜单入口：方法体仍转交本模块的函数，入口名保持不变。
+
+    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
+    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
+    子 mixin 之间不互相 import。
+    """
+
+    def _init_context_menus(self):
+        """给各列表装右键菜单策略，并把菜单对象预先构建好缓存起来。
+
+        不在右键时才构建：首次弹出会把构建耗时暴露成卡顿，
+        信号也必须在构建期一次接好，否则第一次点击没有反应。
+        """
+        return init_context_menus(self)
+
+    def _build_id_list_menu(self):
+        """预构建设备列表右键菜单（实现见 ui.context_menus）。"""
+        return build_id_list_menu(self)
+
+    def _build_log_list_menu(self):
+        """预构建日志列表右键菜单（实现见 ui.context_menus）。"""
+        return build_log_list_menu(self)
+
+    def _build_video_list_menu(self):
+        """预构建本地视频列表右键菜单（实现见 ui.context_menus）。"""
+        return build_video_list_menu(self)
+
+    def _id_list_context_menu(self, pos):
+        """在列表控件坐标 pos 处弹出设备列表菜单（实现见 ui.context_menus）。
+
+        坐标换算交给实现做：本层再 mapToGlobal 一次，菜单会弹到别处。
+        """
+        return id_list_context_menu(self, pos)
+
+    def _log_list_context_menu(self, pos):
+        """弹出日志列表右键菜单（实现见 ui.context_menus）。"""
+        return log_list_context_menu(self, pos)
+
+    def _local_video_list_context_menu(self, pos):
+        """弹出本地视频列表右键菜单（实现见 ui.context_menus）。"""
+        return local_video_list_context_menu(self, pos)
+
+    def _add_file_to_upload(self, file_path):
+        """把日志/视频收集到上传目录（实现见 ui.context_menus）。"""
+        return add_file_to_upload(self, file_path)
+
+    def _on_upload_collect_done(self, device_id, copied, missing, worker):
+        """上传目录收集完成回调（实现见 ui.context_menus）。"""
+        return on_upload_collect_done(
+            self, device_id, copied, missing, worker)

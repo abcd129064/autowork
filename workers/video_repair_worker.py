@@ -4,7 +4,7 @@
 体检与修复都必须离开 UI 线程：mmap 扫起始码在几百 MB 的录像上是秒级操作，放在
 主线程会把整个 FluentWindow 冻住，连左侧导航都点不动。
 
-后端逻辑全在 windows.tools.video_repair，纯文件与子进程操作、不 import Qt；
+后端逻辑全在 core.video_repair，纯文件与子进程操作、不 import Qt；
 本文件只做「参数进 → 信号出」以及取消与异常的收口。
 """
 import os
@@ -48,7 +48,7 @@ class VideoRepairWorker(QThread):
 
     def run(self):
         try:
-            from windows.tools import video_repair as vr
+            from core import video_repair as vr
         except ImportError as e:
             self.error.emit(f"无法加载视频修复模块: {e}")
             return

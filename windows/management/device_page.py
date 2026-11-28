@@ -55,8 +55,6 @@ from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
                                     fuzzy_match_device_dir, norm_device_suffix)
 from database import table_db
 from windows.mysql_sync_card import MysqlSyncCard
-from windows.management.moyu_widgets import (Game2048Widget, SnakeWidget,
-                                                  MoyuReaderWidget)
 from windows.management.image_viewer import is_image_file
 
 logger = logging.getLogger(__name__)
@@ -564,30 +562,18 @@ class FileListPanel(QWidget):
                           "warning", title="本地无此文件", parent=self, duration=4000,
                           bottom_offset=self._info_raise())
             return
-        main_win = self._find_main_window()
-        if main_win is None:
+        # 回调从所在窗口取：内嵌时 self.window() 就是主窗口；弹出面板时是
+        # HubPopoutWindow，由它把该调用转发给主窗口。这里不再 import 主窗口类，
+        # 也不遍历顶层控件反查——面板只需要一个能定位日志的回调。
+        focus_log = getattr(self.window(), "focus_log_file", None)
+        if focus_log is None:
             show_info_bar("主窗口未打开", "error",
                           title="无法跳转", parent=self, duration=3000,
                           bottom_offset=self._info_raise())
             return
         # 跳转交给主窗口：日志页的加载、定位、滚动都由它统一处理，
         # 这里只把设备目录/日期/文件名三件事实传过去。
-        main_win.focus_log_file(device_dir, date_str, log_fname)
-
-    def _find_main_window(self):
-        """从 QApplication 顶层窗口中查找主窗口实例（延迟导入避免循环依赖）
-
-        每次现查而不缓存引用：主窗口可能关闭后重开，缓存会指向已销毁对象，
-        跳转时崩在 C++ 侧。延迟导入则避免与 main_window 互相 import。
-        """
-        try:
-            from main_window.main_window import MainWindow
-        except Exception:
-            return None
-        for w in QApplication.topLevelWidgets():
-            if isinstance(w, MainWindow):
-                return w
-        return None
+        focus_log(device_dir, date_str, log_fname)
 
     # ---------- 滑入 / 滑出动画 ----------
 

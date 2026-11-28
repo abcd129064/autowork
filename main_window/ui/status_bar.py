@@ -77,3 +77,44 @@ def update_status_logs(host, count):
     # 状态栏用「行」、面板头用「条」是既有文案，两处断言都按现状写死。
     host.status_logs.setText(f"日志: {count} 行")
     host.ui.log_status_count.setText(f"日志: {count} 条")
+
+
+class StatusBarMixin:
+    """UIMixin 的状态栏入口：方法体仍转交本模块的函数，入口名保持不变。
+
+    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
+    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
+    子 mixin 之间不互相 import。
+    """
+
+    def _init_statusbar(self):
+        """初始化底部状态栏（实现见 main_window.ui.status_bar）。"""
+        return init_statusbar(self)
+
+    def _show_status_message(self, msg, timeout=0):
+        """在状态栏打一条消息，timeout 原样透传给实现。
+
+        默认值不在这里另设一份：两处各写默认值，改一处就会让
+        「常驻」和「几秒后消失」的语义对不上。
+        """
+        return show_status_message(self, msg, timeout)
+
+    def _update_status_device(self, device_code):
+        """同步当前设备（实现见 status_bar）。"""
+        return update_status_device(self, device_code)
+
+    def _update_status_running(self, exe_name):
+        """状态栏置运行中（实现见 status_bar）。"""
+        return update_status_running(self, exe_name)
+
+    def _update_status_idle(self):
+        """状态栏置空闲（实现见 status_bar）。"""
+        return update_status_idle(self)
+
+    def _update_status_paused(self, exe_name):
+        """状态栏置已暂停（实现见 status_bar）。"""
+        return update_status_paused(self, exe_name)
+
+    def _update_status_logs(self, count):
+        """同步日志行数（实现见 status_bar）。"""
+        return update_status_logs(self, count)

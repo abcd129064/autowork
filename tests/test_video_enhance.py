@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""视频画质提升引擎层离线单测（windows/tools/video_enhance.py）
+"""视频画质提升引擎层离线单测（实现在 core/video_enhance.py，经旧路径兼容壳导入）
 
 只测纯函数：滤镜链拼装、命令 argv、进度解析、输出命名策略、ffmpeg 定位优先级。
 **不碰真 ffmpeg、不起子进程、不联网**——真机链路由 tools/_scratch 里的探针脚本

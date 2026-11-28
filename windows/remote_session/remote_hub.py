@@ -49,8 +49,8 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, StrongBodyLabel
                             InfoBarPosition, CheckBox, SearchLineEdit,
                             SegmentedWidget)
 
-from main_window.pivot_page import PivotPage
-from main_window.tool_hub import _transparent, _make_terminal
+from windows.pivot_page import PivotPage
+from windows.hub_widgets import _transparent, _make_terminal
 from core import credentials as cred
 from core.frp_remote import (get_session_manager, SOURCE_MANUAL,
                              SOURCE_SNK, _FRPC_SERVER_DEFAULTS)

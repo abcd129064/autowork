@@ -20,6 +20,8 @@
   - _release_worker_safe：转发主窗口（工作区收尾要调它回收 QThread，本窗口
     没有这个方法时 __getattr__ 会直接抛 AttributeError，槽内异常只打 traceback，
     界面收尾被静默跳过）
+  - focus_log_file：转发主窗口。设备状态页文件清单的「在主窗口分析」经
+    self.window() 取这个回调，页面因此不必 import 主窗口类去反查。
   - videos_dir：实时读主窗口属性（设置保存后会更新）
   - busy 守卫属性（_single_video_worker 等）：经 __getattr__/__setattr__
     读写主窗口 —— 弹出窗口与内嵌视图共享互斥，防止双开 worker。
@@ -132,6 +134,17 @@ class HubPopoutWindow(FluentWindow):
         """
         fn = getattr(self._main, "open_hub_popout", None)
         return fn(hub) if fn is not None else None
+
+    def focus_log_file(self, device_dir, date_str, log_fname):
+        """日志定位转发主窗口，实现见 MainWindow.focus_log_file
+
+        设备状态页的文件清单只找所在窗口的 focus_log_file：内嵌时是主窗口，
+        弹出时是本窗口。这里不转发，弹出面板里点「在主窗口分析」就会落到
+        「主窗口未打开」的提示。
+        """
+        fn = getattr(self._main, "focus_log_file", None)
+        if fn is not None:
+            fn(device_dir, date_str, log_fname)
 
     @property
     def videos_dir(self):
