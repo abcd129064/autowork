@@ -208,3 +208,213 @@ def test_safe_close_transport_keeps_active_until_inactive():
     t.is_active.return_value = False
     utils._reap_retired_transports()
     assert t not in utils._retired_transports
+
+
+# ---------------- GUI 线程不做同步 DB IO ----------------
+
+def test_todesk_confirmed_write_runs_in_worker(monkeypatch):
+    """确认回写是 best-effort：必须在后台 worker 跑，不能同步卡住 GUI。"""
+    from windows.management import table_page as tp
+    from database import table_db
+
+    created = []
+
+    class _Sig:
+        def connect(self, slot):
+            self.slot = slot
+
+    class _FakeWorker:
+        def __init__(self, func, *args):
+            created.append((func, args))
+            self.result_ready = _Sig()
+            self.error = _Sig()
+            self.started = False
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(tp, "_DBQueryWorker", _FakeWorker)
+    monkeypatch.setattr(tp, "show_info_bar", lambda *a, **k: None)
+    direct = []
+    monkeypatch.setattr(table_db, "update_todesk_status",
+                        lambda *a: direct.append(a))
+
+    p = MagicMock()
+    p._todesk_ctx_for = lambda w: {"device_code": "D1", "name": "49-01"}
+    worker = MagicMock()
+    worker.device_code = "D1"
+    tp.TablePage._on_todesk_confirmed(p, "1", worker)
+
+    assert direct == [], "GUI 线程不得同步写库"
+    assert len(created) == 1
+    assert created[0][1] == ("D1", "1")
+    assert callable(created[0][0])
+
+
+def test_query_time_disconnect_marks_degraded(monkeypatch):
+    """查询中途被 RST（2013/2006）也要降级，否则每次操作重撞 read_timeout。"""
+    import pymysql
+    from database import backend
+
+    calls = []
+    monkeypatch.setattr(backend, "mark_degraded",
+                        lambda: calls.append(1) or False)
+    a = backend.MysqlConnectionAdapter(MagicMock())
+    a._mark_unhealthy_if_connection_error(
+        pymysql.err.OperationalError(2013, "Lost connection"))
+    assert a.healthy is False
+    assert calls == [1]
+
+    calls.clear()
+    b = backend.MysqlConnectionAdapter(MagicMock())
+    b._mark_unhealthy_if_connection_error(
+        pymysql.err.OperationalError(1205, "Lock wait timeout"))
+    assert b.healthy is False
+    assert calls == [], "普通查询错误只标失效，不应触发全局降级"
+
+
+# ---------------- 另外两处 GUI 线程同步 DB 的异步化 ----------------
+
+class _FakeSignal:
+    """记录 connect 进来的槽，便于手工触发 worker 回执。"""
+
+    def __init__(self):
+        self.slots = []
+
+    def connect(self, slot):
+        self.slots.append(slot)
+
+
+class _RecordingDBWorker:
+    """_DBQueryWorker 替身：只记录构造参数，不起真线程。"""
+
+    created = []
+
+    def __init__(self, func, *args):
+        self.func, self.args = func, args
+        self.result_ready = _FakeSignal()
+        self.error = _FakeSignal()
+        self.started = False
+        _RecordingDBWorker.created.append(self)
+
+    def start(self):
+        self.started = True
+
+
+@pytest.fixture
+def fake_db_worker(monkeypatch):
+    """把页面里的 _DBQueryWorker 换成记录型替身，并返回已创建实例列表。"""
+    from windows.management import table_page as tp
+
+    _RecordingDBWorker.created = []
+    monkeypatch.setattr(tp, "_DBQueryWorker", _RecordingDBWorker)
+    monkeypatch.setattr(tp, "show_info_bar", lambda *a, **k: None)
+    return _RecordingDBWorker.created
+
+
+def test_remote_precheck_runs_in_worker(fake_db_worker, monkeypatch):
+    """SSH/SFTP 离线前置检查不得在 GUI 线程同步查库。"""
+    from windows.management import table_page as tp
+    from database import table_db
+
+    direct = []
+    monkeypatch.setattr(table_db, "get_latest_kd_status",
+                        lambda t: direct.append(t) or {})
+    p = MagicMock()
+    p._remote_check_worker = None
+    p._open_remote_after_check = MagicMock()
+    tp.TablePage._open_remote_session(p, "ssh", "SNK1", "49-01")
+
+    assert direct == [], "前置检查不得同步查库"
+    assert len(fake_db_worker) == 1
+    w = fake_db_worker[0]
+    assert w.args == ("49-01",)
+    assert w.started
+
+    w.result_ready.slots[0]({"status": "0"})
+    assert p._open_remote_after_check.call_count == 1
+    # 查询失败沿用原语义：空结果照常续接，而不是放弃连接
+    w.error.slots[0]("db down")
+    assert p._open_remote_after_check.call_count == 2
+    assert p._open_remote_after_check.call_args.args[3] == {}
+
+
+def test_remote_precheck_dedupes_while_running(fake_db_worker, monkeypatch):
+    """前一次检查还在跑时不重复起 worker，避免叠出多个离线确认框。"""
+    from windows.management import table_page as tp
+
+    busy = MagicMock()
+    busy.isRunning.return_value = True
+    p = MagicMock()
+    p._remote_check_worker = busy
+    tp.TablePage._open_remote_session(p, "ssh", "SNK1", "49-01")
+    assert fake_db_worker == []
+
+
+def test_open_remote_after_check_cancel_skips_connect(monkeypatch):
+    """离线时取消确认则不发起连接；在线时直接交给会话中心。"""
+    from windows.management import table_page as tp
+
+    monkeypatch.setattr(tp, "_confirm_offline_connect", lambda *a: False)
+    monkeypatch.setattr(tp, "show_info_bar", lambda *a, **k: None)
+    p = MagicMock()
+    bridge = p.window.return_value._remote_bridge
+
+    tp.TablePage._open_remote_after_check(
+        p, "ssh", "SNK1", "49-01",
+        {"status": "0", "file_path": "2026/11/28"}, "k")
+    assert bridge.open_session.call_count == 0
+
+    tp.TablePage._open_remote_after_check(
+        p, "ssh", "SNK1", "49-01", {"status": "1"}, "k")
+    assert bridge.open_session.call_count == 1
+
+
+def test_edit_snk_write_runs_in_worker(fake_db_worker, monkeypatch):
+    """保存 SNK 的 UPDATE 放后台，成功/失败回执都有落点。"""
+    from windows.management import table_page as tp
+    from database import table_db
+
+    class _FakeDlg:
+        def __init__(self, parent, name, current):
+            self.yesButton = MagicMock()
+            self.cancelButton = MagicMock()
+            self.edit = MagicMock()
+            self.edit.text.return_value = "SNK-NEW"
+
+        def exec(self):
+            return True
+
+    monkeypatch.setattr(tp, "EditSnkDialog", _FakeDlg)
+    direct = []
+    monkeypatch.setattr(table_db, "update_snk_by_name",
+                        lambda *a: direct.append(a) or 1)
+    p = MagicMock()
+    p._on_snk_saved = MagicMock()
+    p._on_snk_save_error = MagicMock()
+
+    tp.TablePage._edit_snk(p, "49-01", "OLD")
+    assert direct == [], "保存不得同步写库"
+    assert len(fake_db_worker) == 1
+    w = fake_db_worker[0]
+    assert w.args == ("49-01", "SNK-NEW")
+    assert w.started
+
+    w.result_ready.slots[0](1)
+    assert p._on_snk_saved.call_count == 1
+    w.error.slots[0]("db down")
+    assert p._on_snk_save_error.call_count == 1
+
+
+def test_on_snk_saved_refreshes_only_when_affected(monkeypatch):
+    """0 行表示桌号已被同步改掉，不能刷新表格假装保存成功。"""
+    from windows.management import table_page as tp
+
+    monkeypatch.setattr(tp, "show_info_bar", lambda *a, **k: None)
+    p = MagicMock()
+    tp.TablePage._on_snk_saved(p, "49-01", "NEW", 1, "k")
+    assert p._load_local.call_count == 1
+
+    p._load_local.reset_mock()
+    tp.TablePage._on_snk_saved(p, "49-01", "NEW", 0, "k")
+    assert p._load_local.call_count == 0

@@ -39,7 +39,7 @@ from qfluentwidgets.components.widgets.table_view import TableItemDelegate
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
-from core.frp_remote import get_session_manager
+from core.frp_remote import get_session_manager, _session_bar_key
 from core.frps_admin import get_frps_client
 from core.perf import (is_acrylic_enabled, is_animation_enabled,
                        apply_table_smooth_mode)
@@ -946,26 +946,49 @@ class TablePage(QWidget):
             menu.addAction(act)
 
     def _open_remote_session(self, kind, snk, table_id):
-        """委托统一远程会话中心建立 xtcp 隧道并打开会话
+        """后台查设备状态 → 离线确认 → 委托会话中心建立 xtcp 隧道。
 
-        与全应用共享同一 frpc 进程/TOML（RemoteSessionManager 单例），
-        同一 snk 已建隧道时直接复用；面板关闭不再 shutdown，
-        frpc 由主窗口 closeEvent 统一关闭。
+        与全应用共享同一 frpc 进程/TOML，同一 snk 已建隧道时直接复用。
+        前置检查放后台：MySQL 连接被 RST 时同步查询会占住 GUI 线程直到
+        read_timeout(30s)，整窗转圈圈。
         """
-        # A2 远程前置检查：查 kd 最新分区该设备状态，离线时先确认；
-        # 单条轻量 SQL，查询失败静默跳过检查照常连接
+        # 与会话中心共用同一个 key：后续「正在建立远程连接」就地更新这条，
+        # 全程只有一条提示，不会退回此前反馈过的连续两条 InfoBar。
+        bar_key = _session_bar_key(kind, snk, self)
+        # 检查放后台后用户可能等不及连点；不防重会叠出多个离线确认框
+        pending = getattr(self, '_remote_check_worker', None)
+        if pending is not None and pending.isRunning():
+            show_info_bar("正在检查设备状态，请稍候", "warning",
+                          title="远程连接", parent=self, key=bar_key)
+            return
+        show_info_bar("正在检查设备状态…", "info", title="远程连接",
+                      parent=self, duration=15000, key=bar_key)
+        w = _DBQueryWorker(table_db.get_latest_kd_status, table_id)
+        self._remote_check_worker = w
+        w.result_ready.connect(
+            lambda latest, k=kind, s=snk, t=table_id, b=bar_key:
+            self._open_remote_after_check(k, s, t, latest, b))
+        # 查询失败沿用原语义：静默跳过前置检查，照常尝试连接
+        w.error.connect(
+            lambda _m, k=kind, s=snk, t=table_id, b=bar_key:
+            self._open_remote_after_check(k, s, t, {}, b))
+        w.start()
+
+    def _open_remote_after_check(self, kind, snk, table_id, latest, bar_key):
+        """前置检查回执：离线时先确认，再统一交给远程会话中心。"""
         try:
-            latest = table_db.get_latest_kd_status(table_id)
             if latest and latest.get("status") == "0":
                 if not _confirm_offline_connect(
                         self, latest.get("file_path") or "未知"):
+                    show_info_bar("已取消连接", "info", title="远程连接",
+                                  parent=self, key=bar_key)
                     return
         except Exception:
             pass
         bridge = getattr(self.window(), "_remote_bridge", None)
         if bridge is None:
             show_info_bar("远程桥接未初始化", "error",
-                          title="无法远程", parent=self, duration=3000)
+                          title="无法远程", parent=self, key=bar_key)
             return
         bridge.open_session(kind, snk, table_id, notifier=self, source="球桌管理")
 
@@ -1035,7 +1058,8 @@ class TablePage(QWidget):
         """弹窗手动写入/修改指定球桌的 snk 标识，保存后刷新当前页
 
         受影响行数为 0 说明桌号在最近一次同步里被改了，提示后不刷新表格，
-        避免用户误以为已经保存成功。
+        避免用户误以为已经保存成功。写库放后台：MySQL 闪断时同步 UPDATE
+        会让 GUI 线程干等到 read_timeout(30s)。
         """
         dlg = EditSnkDialog(self, table_name, current)
         dlg.yesButton.setText("保存")
@@ -1043,14 +1067,31 @@ class TablePage(QWidget):
         if not dlg.exec():
             return
         new_snk = dlg.edit.text().strip()
-        affected = table_db.update_snk_by_name(table_name, new_snk)
+        bar_key = f"snk:{id(self)}:{table_name}"
+        show_info_bar("正在保存 SNK 标识…", "info", title="SNK",
+                      parent=self, duration=15000, key=bar_key)
+        w = _DBQueryWorker(table_db.update_snk_by_name, table_name, new_snk)
+        w.result_ready.connect(
+            lambda affected, t=table_name, v=new_snk, b=bar_key:
+            self._on_snk_saved(t, v, affected, b))
+        w.error.connect(
+            lambda msg, b=bar_key: self._on_snk_save_error(msg, b))
+        w.start()
+
+    def _on_snk_saved(self, table_name, new_snk, affected, bar_key):
+        """保存回执：成功才重查当前页，0 行说明桌号已被同步改掉。"""
         if affected:
             self._load_local()
-            show_info_bar(f"球桌「{table_name}」SNK 标识已更新为「{new_snk or '空'}」", "success",
-                          title="已保存", parent=self, duration=2500)
+            show_info_bar(f"球桌「{table_name}」SNK 标识已更新为「{new_snk or '空'}」",
+                          "success", title="已保存", parent=self, key=bar_key)
         else:
             show_info_bar("未找到匹配的球桌记录", "warning",
-                          title="未修改", parent=self, duration=2500)
+                          title="未修改", parent=self, key=bar_key)
+
+    def _on_snk_save_error(self, msg, bar_key):
+        """写库失败就地更新那一条提示，不再往日志里打整段 traceback。"""
+        show_info_bar(f"保存失败：{str(msg).split(chr(10))[0]}", "error",
+                      title="SNK 保存失败", parent=self, key=bar_key)
 
     # ---------- ToDesk 开关（右键指令下发 + 轮询确认） ----------
 
@@ -1245,11 +1286,16 @@ class TablePage(QWidget):
         ctx = self._todesk_ctx_for(worker)
         if not ctx:
             return
-        try:
-            dev = str(getattr(worker, "device_code", "") or "")
-            table_db.update_todesk_status(dev, status)
-        except Exception:
-            logger.exception("回写 todesk_status 失败（不影响界面刷新）")
+        # 回写只是辅助记账，失败不该影响界面；更不能在 GUI 线程同步等 MySQL。
+        # 确认往往在指令下发十几秒之后，这期间 thread-local 连接可能已被
+        # 服务端/中间设备 RST，同步查询会干等到 read_timeout(30s)，整窗转圈圈。
+        dev = str(getattr(worker, "device_code", "") or "")
+        w = _DBQueryWorker(table_db.update_todesk_status, dev, status)
+        # worker 自带模块级保活集合，无需额外强引用；两个信号都要有落点
+        w.result_ready.connect(lambda _n: None)
+        w.error.connect(
+            lambda m: logger.warning("回写 todesk_status 失败（不影响界面刷新）: %s", m))
+        w.start()
         self._set_todesk_cell(ctx['device_code'], status=str(status or ""))
         verb = "开启" if _is_todesk_on(status) else "关闭"
         show_info_bar(f"球桌「{ctx.get('name', '')}」ToDesk 已确认{verb}",

@@ -309,7 +309,12 @@ class MysqlConnectionAdapter:
         return self._healthy
 
     def _mark_unhealthy_if_connection_error(self, exc: Exception):
-        """仅在连接级异常后标记失效，避免每次操作额外 ping 一次。"""
+        """连接级异常标记失效；查询中途断线还要同步触发全局降级。
+
+        _get_conn 只在「建连失败」时 mark_degraded，查询期间被 RST 的
+        OperationalError 2013/2006 会绕过它，此后每个操作都要重新撞一次
+        read_timeout。这里补上降级，让后续调用立刻走 SQLite 节流兜底。
+        """
         try:
             import pymysql
             connection_errors = (pymysql.err.OperationalError,
@@ -318,6 +323,9 @@ class MysqlConnectionAdapter:
             return
         if isinstance(exc, connection_errors):
             self._healthy = False
+            code = exc.args[0] if exc.args else None
+            if code in (2006, 2013):
+                mark_degraded()
 
     def execute(self, sql, params=None) -> MysqlCursorAdapter:
         # SQLite 专有指令静默跳过
