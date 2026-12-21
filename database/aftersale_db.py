@@ -398,6 +398,33 @@ def mark_resolved_batch(rec_ids) -> int:
     return cur.rowcount
 
 
+def restore_resolved(previous: dict) -> int:
+    """撤销「标记已解决」：按 {记录id: 原 resolved 值} 恢复该字段。
+
+    只改 resolved 与 updated_at，不整行回写，避免覆盖期间他人对其它字段
+    的修改；原值为「是」的分一组、其余（含空值）按「否」恢复。
+    """
+    items = [(i, v) for i, v in (previous or {}).items() if i]
+    if not items:
+        return 0
+    yes_ids = [i for i, v in items if str(v or "").strip() == "是"]
+    no_ids = [i for i, _v in items if str(_v or "").strip() != "是"]
+    conn = _conn()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    total = 0
+    for ids, val in ((yes_ids, "是"), (no_ids, "否")):
+        if not ids:
+            continue
+        qs = ", ".join(["?"] * len(ids))
+        cur = conn.execute(
+            f"UPDATE aftersale_records SET resolved = ?, updated_at = ? "
+            f"WHERE id IN ({qs})", [val, now_str] + ids)
+        total += cur.rowcount
+    conn.commit()
+    _invalidate_field_cands_cache()
+    return total
+
+
 def delete_records(rec_ids) -> int:
     """按 id 批量删除记录，返回受影响行数"""
     ids = [i for i in rec_ids if i]
@@ -647,6 +674,21 @@ def set_auto_refresh(enabled: bool) -> None:
 def set_auto_refresh_interval(seconds: int) -> None:
     """写自动刷新间隔秒数（<5 秒的入参按 5 秒下限钳制）。"""
     return aftersale_settings.set_auto_refresh_interval(seconds)
+
+
+def load_entry_draft() -> dict:
+    """填写录入页未提交草稿（config/aftersale.json；无则空 dict）。"""
+    return aftersale_settings.load_entry_draft()
+
+
+def save_entry_draft(draft: dict) -> None:
+    """保存填写录入页草稿（空草稿等价于清除）。"""
+    return aftersale_settings.save_entry_draft(draft)
+
+
+def clear_entry_draft() -> None:
+    """清除填写录入页草稿。"""
+    return aftersale_settings.clear_entry_draft()
 
 
 def change_fingerprint() -> tuple:

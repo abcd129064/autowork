@@ -34,9 +34,10 @@ class _Host:
         self.calls.append(("switch", widget))
 
 
-def test_panel_entry_popout_default_true_and_exception():
-    host = _Host()
-    assert navigation.panel_entry_popout_enabled(host) is True
+def test_panel_entry_popout_is_always_false_after_convergence():
+    """双入口收敛后入口一律走主窗口内跳转：旧设置即使为 True 也不再弹旧面板"""
+    host = _Host({"panel_entry_popout": True})
+    assert navigation.panel_entry_popout_enabled(host) is False
 
     host._settings = {"panel_entry_popout": False}
     assert navigation.panel_entry_popout_enabled(host) is False
@@ -45,21 +46,23 @@ def test_panel_entry_popout_default_true_and_exception():
         raise RuntimeError("settings unavailable")
 
     host._load_settings = boom
-    assert navigation.panel_entry_popout_enabled(host) is True
+    assert navigation.panel_entry_popout_enabled(host) is False
 
 
-def test_open_table_panel_popout_and_inline():
-    hub = object()
+def test_open_table_panel_switches_to_hub_and_subpage():
+    hub = types.SimpleNamespace(
+        table_page=object(),
+        switchTo=lambda w: host.calls.append(("sub", w)))
     host = _Host()
     host.management_hub = hub
-    host._panel_entry_popout_enabled = lambda: True
     navigation.open_table_panel(host)
-    assert host.calls == [("popout", hub)]
+    assert host.calls == [("switch", hub), ("sub", hub.table_page)]
 
+    # Hub 没有子页/切换方法时只切 Hub，不抛异常
     host.calls.clear()
-    host._panel_entry_popout_enabled = lambda: False
+    host.management_hub = object()
     navigation.open_table_panel(host)
-    assert host.calls == [("switch", hub)]
+    assert len(host.calls) == 1 and host.calls[0][0] == "switch"
 
     host.calls.clear()
     del host.management_hub
@@ -67,18 +70,19 @@ def test_open_table_panel_popout_and_inline():
     assert host.calls == []
 
 
-def test_open_aftersale_popout_and_inline():
-    hub = object()
+def test_open_aftersale_switches_to_hub_entry_page():
+    hub = types.SimpleNamespace(
+        entry_page=object(),
+        switchTo=lambda w: host.calls.append(("sub", w)))
     host = _Host()
     host.aftersale_hub = hub
-    host._panel_entry_popout_enabled = lambda: True
     navigation.open_aftersale(host)
-    assert host.calls == [("popout", hub)]
+    assert host.calls == [("switch", hub), ("sub", hub.entry_page)]
 
     host.calls.clear()
-    host._panel_entry_popout_enabled = lambda: False
+    host.aftersale_hub = object()
     navigation.open_aftersale(host)
-    assert host.calls == [("switch", hub)]
+    assert len(host.calls) == 1 and host.calls[0][0] == "switch"
 
 
 def test_open_conn_diag_singleton(monkeypatch):

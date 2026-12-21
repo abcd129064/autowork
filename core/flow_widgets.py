@@ -6,7 +6,9 @@
 不重写 heightForWidth 把高度接进布局，第二行控件必被裁掉。
 """
 
-from PySide6.QtWidgets import QScrollArea, QSizePolicy, QFrame
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QScrollArea, QSizePolicy, QFrame, QWidget
+from qfluentwidgets import FlowLayout
 
 
 class FlowToolbarScrollArea(QScrollArea):
@@ -88,3 +90,33 @@ class FlowToolbarScrollArea(QScrollArea):
         # 只在高度真的变化时 setFixedHeight：无变化也调用会触发一次多余重排
         if h > 0 and h != self.height():
             self.setFixedHeight(h)
+
+
+def make_flow_toolbar(parent, max_height=132, is_tight=True):
+    """按全仓统一范式搭一条流式工具栏，返回 (滚动容器, 内容控件, FlowLayout)。
+
+    球桌管理/安装清单/设备状态/售后记录/售后排行共用同一份装配参数：
+    FlowLayout 负责折行（窄窗不挤到截断），FlowToolbarScrollArea 负责按宽度
+    锁高（折行变高、超上限滚动）。隐藏控件不占位（is_tight=True），
+    否则「筛选展开后隐藏的状态条」也会白占一行把工具栏撑高。
+
+    调用方只需把控件 addWidget 进返回的布局，再把滚动容器 addWidget 进页面；
+    流式布局必须是内容控件的直接 layout，不能再包进 QHBoxLayout（qfw 的
+    FlowLayout 嵌进 QHBoxLayout 会在事件过滤时访问已删条目而崩溃）。
+    """
+    scroll = FlowToolbarScrollArea(parent)
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setVerticalScrollBarPolicy(
+        Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    # 约 3 行控件：再多就该在工具栏内部滚动，不能继续挤压表格首屏
+    scroll.setMaximumHeight(max_height)
+    widget = QWidget(parent)
+    scroll.setWidget(widget)
+    layout = FlowLayout(widget)
+    layout.isTight = is_tight
+    layout.setHorizontalSpacing(4)
+    layout.setVerticalSpacing(4)
+    layout.setContentsMargins(2, 4, 2, 4)
+    return scroll, widget, layout

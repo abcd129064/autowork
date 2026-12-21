@@ -67,6 +67,31 @@ _STALE_BG_DARK = QColor(64, 57, 28)
 
 from windows.management.common import *  # noqa: F401,F403
 
+
+def _make_page_error_banner(parent):
+    """页面级常驻错误条（原因 + 重试），健康度页与趋势页共用。
+
+    返回 (bar, lbl_msg, btn_retry)，默认隐藏；失败时展示完整原因首行并
+    常驻到下一次成功，避免失败只体现在标题/状态小字里被用户忽略。
+    """
+    bar = QWidget(parent)
+    bar.setObjectName("healthErrorBanner")
+    bar.setStyleSheet(
+        "QWidget#healthErrorBanner { background: rgba(207, 68, 82, 0.10);"
+        " border: 1px solid rgba(207, 68, 82, 0.35); border-radius: 6px; }")
+    lay = QHBoxLayout(bar)
+    lay.setContentsMargins(12, 6, 12, 6)
+    lay.setSpacing(8)
+    lbl = BodyLabel("", bar)
+    lbl.setWordWrap(True)
+    lay.addWidget(lbl, 1)
+    btn = PushButton(FluentIcon.SYNC, "重试", bar)
+    btn.setToolTip("重新执行刚才失败的查询")
+    lay.addWidget(btn)
+    bar.setVisible(False)
+    return bar, lbl, btn
+
+
 # ==================== 健康度趋势看板（C3） ====================
 
 # 折线序列配色：错误率=警示红、操作率=信息蓝、精度=琥珀金（虚线）
@@ -351,6 +376,12 @@ class TrendPage(QWidget):
         # 窗口被拉高时空白留在底部，而不是把三块均匀撑开。
         title = TitleLabel("健康度趋势", self)
         root.addWidget(title)
+        # 页面级错误条：预警/排行/趋势任一查询失败都挂在这里，带重试
+        self._error_bar, self._error_label, self._btn_retry = \
+            _make_page_error_banner(self)
+        self._btn_retry.clicked.connect(self._on_retry_error)
+        self._retry_failed = None
+        root.addWidget(self._error_bar)
 
         # ---------- 预警区（置顶红色提示，点击跳转设备页） ----------
         alert_card = CardWidget(self)
@@ -516,8 +547,32 @@ class TrendPage(QWidget):
         setattr(self, attr, worker)
         worker.result_ready.connect(on_ok)
         worker.error.connect(
-            lambda msg: logger.warning("趋势页查询失败: %s", msg))
+            lambda msg, a=attr, f=func, ag=args, ok=on_ok:
+            self._on_query_error(msg, lambda: self._run_query(a, f, ag, ok)))
         worker.start()
+
+    def _on_query_error(self, msg, retry):
+        """趋势页查询失败：日志留痕 + 页面级错误条（原因首行 + 重试）。
+
+        原先只写日志或把错误塞进标题，用户只看到空图/空表不知发生什么；
+        错误条常驻到下一次查询成功，重试按钮重发同一条查询。
+        """
+        first = str(msg).split(chr(10))[0]
+        logger.warning("趋势页查询失败: %s", msg)
+        self._retry_failed = retry
+        self._error_label.setText(f"查询失败：{first}")
+        self._error_bar.setVisible(True)
+
+    def _on_retry_error(self):
+        """错误条「重试」：重发最近一次失败的查询"""
+        cb = self._retry_failed
+        if callable(cb):
+            cb()
+
+    def _hide_query_error(self):
+        """任一查询成功即收起错误条（并清掉待重试回调）"""
+        self._retry_failed = None
+        self._error_bar.setVisible(False)
 
     def _refresh_all(self):
         """手动刷新按钮：预警与排行一起重查
@@ -551,6 +606,7 @@ class TrendPage(QWidget):
         因为布局末尾有一个 stretch 负责把条目顶到上方，插在它后面就沉底了。
         """
         self._last_refresh = datetime.now()
+        self._hide_query_error()
         self._clear_alert_rows()
         if not alerts:
             self._lbl_alert_empty.setText("暂无突增预警 — 各设备错误率平稳")
@@ -683,7 +739,12 @@ class TrendPage(QWidget):
             return
         self._lbl_trend_title.setText(f"{device_code}　近 30 天趋势")
         self._run_query("_trend_worker", table_db.query_kd_trend,
-                        (device_code, 30), self._chart.set_data)
+                        (device_code, 30), self._on_trend_data)
+
+    def _on_trend_data(self, rows):
+        """趋势数据落地：成功即收起错误条并交给折线图"""
+        self._hide_query_error()
+        self._chart.set_data(rows)
 
     # ---------- TOP N 排行 ----------
 
@@ -712,6 +773,7 @@ class TrendPage(QWidget):
         可能被改格式，UserRole 不会。
         """
         rows = result.get("rows", [])
+        self._hide_query_error()
         self._lbl_rank_date.setText(f"数据日期 {result.get('date') or '无'}")
         t = self._rank_table
         t.setRowCount(len(rows))
@@ -905,12 +967,22 @@ class HealthPage(QWidget):
         header.addWidget(self._lbl_sync)
         layout.addLayout(header)
 
-        # hint = CaptionLabel(
-        #     "基准 4000；>4000~5000 为健康度异常；"
-        #     ">5000 为严重异常。"
-        #     "勾选条目后点「已处理」，调用 xqzg 接口将健康度重置为 4000；"
-        #     "使用服务器 MySQL 时，他人标记的已处理在同步后自动对齐", self)
-        # layout.addWidget(hint)
+        # 口径说明常驻：阈值与 48 小时陈旧标记都只在代码里，不写出来用户
+        # 只能猜「4500 健康度异常」和标黄行是什么意思（原提示被注释掉过）
+        hint = CaptionLabel(
+            "健康度基准 4000；大于 4000 为健康度异常，大于 5000 为严重异常。"
+            "已处理超过 48 小时仍未恢复的行标黄并带 *。"
+            "勾选条目后点「标记已处理并重置」，将调用 xqzg 接口把健康度重置为 4000。", self)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        # 页面级错误条：拉取/落库/展示失败都挂在这里，原因 + 重试常驻，
+        # _lbl_sync 只留一行摘要（原先失败只在那行小字里，容易被忽略）
+        self._error_bar, self._error_label, self._btn_retry = \
+            _make_page_error_banner(self)
+        self._btn_retry.clicked.connect(self._on_retry_error)
+        self._retry_failed = None
+        layout.addWidget(self._error_bar)
 
         self._table = _HealthCopyTable(self)
         # 平滑滚动是全局开关，这里按管理面板的口径接入：同一个开关
@@ -946,7 +1018,7 @@ class HealthPage(QWidget):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        self._btn_resolved = PrimaryPushButton("已处理", self)
+        self._btn_resolved = PrimaryPushButton("标记已处理并重置", self)
         self._btn_resolved.setEnabled(False)
         self._btn_resolved.setToolTip(
             "通过 xqzg 接口将勾选设备健康度重置为 4000，并标记已处理")
@@ -965,6 +1037,7 @@ class HealthPage(QWidget):
         让过期结果先回来渲染一遍再被覆盖，只会让用户看到表格闪一下。
         """
         self._last_display_ts = time.monotonic()
+        self._hide_error()
         old = getattr(self, "_alerts_worker", None)
         if old is not None and old.isRunning():
             try:
@@ -974,9 +1047,31 @@ class HealthPage(QWidget):
         worker = _DBQueryWorker(table_db.query_health_alerts)
         self._alerts_worker = worker
         worker.result_ready.connect(self._on_alerts_loaded)
-        worker.error.connect(
-            lambda msg: self._lbl_sync.setText(f"查询失败: {msg}"))
+        worker.error.connect(self._on_display_fail)
         worker.start()
+
+    def _on_display_fail(self, msg):
+        """告警表查询失败：状态小字摘要 + 页面级错误条（重试重查）"""
+        first = str(msg).split(chr(10))[0]
+        self._lbl_sync.setText(f"查询失败: {first}")
+        self._show_error(msg, self._refresh_display)
+
+    def _show_error(self, msg, retry):
+        """显示页面级错误条并记录重试回调"""
+        self._retry_failed = retry
+        self._error_label.setText(f"操作失败：{str(msg).split(chr(10))[0]}")
+        self._error_bar.setVisible(True)
+
+    def _hide_error(self):
+        """收起页面级错误条（成功路径与重新发起请求时调用）"""
+        self._retry_failed = None
+        self._error_bar.setVisible(False)
+
+    def _on_retry_error(self):
+        """错误条「重试」：重发最近一次失败的操作"""
+        cb = self._retry_failed
+        if callable(cb):
+            cb()
 
     def _on_alerts_loaded(self, rows):
         """告警查询完成：回写行数据并重建表格（Worker 线程零界面操作）"""
@@ -1107,7 +1202,7 @@ class HealthPage(QWidget):
             self._update_resolved_enabled()
 
     def _update_resolved_enabled(self):
-        """按当前勾选情况开关「已处理」按钮
+        """按当前勾选情况开关「标记已处理并重置」按钮
 
         没有勾选时按钮禁用而不是允许点击后弹提示：这个按钮会真的调用远端接口
         改设备状态，禁用比事后报错更能表达「先选几台」。
@@ -1129,6 +1224,7 @@ class HealthPage(QWidget):
             return
         self._btn_sync.setEnabled(False)
         self._lbl_sync.setText("正在手动同步…")
+        self._hide_error()
         self._fetch_health_data()
 
     def _fetch_health_data(self):
@@ -1173,25 +1269,29 @@ class HealthPage(QWidget):
         # 而状态栏宽度有限，多几位日期会把条数挤出去。
         now = QDateTime.currentDateTime().toString("HH:mm:ss")
         self._lbl_sync.setText(f"数据获取于 {now}　{count} 条异常")
+        self._hide_error()
         self._refresh_display()
 
     def _on_sync_fail(self, msg):
-        """落库失败：仍先刷新展示，再报错
+        """落库失败：仍先刷新展示，再挂错误条 + 状态摘要
 
         写库失败不代表读不出旧数据，先把库里现有的告警刷出来，
         比让界面停在上一轮内容更像「还在工作」。
-        错误只显示首行：pymysql 的多行堆栈塞进标签会把标题栏撑变形。
         """
         self._refresh_display()
-        self._lbl_sync.setText(f"同步失败: {str(msg).split(chr(10))[0]}")
+        first = str(msg).split(chr(10))[0]
+        self._lbl_sync.setText(f"同步失败: {first}")
+        self._show_error(msg, self._on_manual_sync)
 
     def _on_fetch_fail(self, msg):
-        """拉取失败：恢复按钮并只显示错误首行
+        """拉取失败：恢复按钮、状态摘要 + 页面级错误条（重试重新拉取）
 
         按钮必须恢复，否则一次网络抖动就把同步入口锁死到下次重启。
         """
         self._btn_sync.setEnabled(True)
-        self._lbl_sync.setText(f"获取失败: {str(msg).split(chr(10))[0]}")
+        first = str(msg).split(chr(10))[0]
+        self._lbl_sync.setText(f"获取失败: {first}")
+        self._show_error(msg, self._on_manual_sync)
 
     # ---------- 处理交互 ----------
 
@@ -1247,7 +1347,9 @@ class HealthPage(QWidget):
         worker 不会挡住下次点击；而 late 槽置空可能抹掉新一轮正在运行的
         worker 引用，导致 QThread 运行中被析构触发 0xC0000409。
         """
-        self._btn_resolved.setText("已处理")
+        # 按钮文案保持动词，不改成结果词：接口成功到本地标记完成还有一段
+        # 异步，提前写「已处理」会让人分不清是动作还是状态，也盖掉了按钮语义
+        self._btn_resolved.setText("标记已处理并重置")
         if ok_names:
             self._mark_worker = AftersaleDBWorker(
                 table_db.mark_health_alerts_resolved, ok_names)
@@ -1268,6 +1370,7 @@ class HealthPage(QWidget):
         """
         # 先刷新再提示：刷新会把已处理的条目摘掉，用户看到的是处理后的状态，
         # 提示语只是补充说明失败细节。
+        self._btn_resolved.setText("标记已处理并重置")
         self._refresh_display()
         if db_err:
             show_info_bar(
@@ -1291,7 +1394,7 @@ class HealthPage(QWidget):
         不重新勾选任何行：用户刚勾的那几台还得再点一次，
         但保留勾选状态，至少不用重新找。
         """
-        self._btn_resolved.setText("已处理")
+        self._btn_resolved.setText("标记已处理并重置")
         self._update_resolved_enabled()
         show_info_bar(str(msg), "error", title="重置失败",
                       parent=self, duration=4000)

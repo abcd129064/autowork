@@ -205,6 +205,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
         # 初始化UI（内部创建菜单栏/状态栏控件）
         self.init_ui()
+        # 入口按钮文案与侧边导航对齐：同一目的地只保留一个名字
+        # （原「跑视频面板 / 售后面板 / 球桌管理」与侧边栏叫法不一致）
+        self.ui.btn_write_table.setText("跑视频")
+        self.ui.btn_aftersale.setText("售后")
+        self.ui.table_panel_btn.setText("运维管理")
 
         # 状态栏追加到最下方；菜单栏按 2026-09-06 需求整体移入统一设置页
         # （_init_menubar 仍执行，只为复用 Action 对象与状态，不再插入工作台顶部）
@@ -490,26 +495,20 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     # ---------- 弹出面板（2026-09-07 需求） ----------
 
-    # 有旧版独立窗口对应的 Hub → 直接开旧面板（重构前形态原样复活）；
-    # 无旧版对应的（工具/远程，二期新页面）→ 通用 HubPopoutWindow 嵌入
-    _POPOUT_LEGACY = {
-        "managementHub": ("windows.management.window",
-                          "ManagementPanelWindow", "运维管理面板"),
-        "aftersaleHub": ("windows.aftersale.window",
-                         "AftersalePanelWindow", "售后面板"),
-        "ledgerHub": ("windows.run_video.window",
-                      "LedgerPanelWindow", "跑视频面板"),
-    }
+    # 2026-12-21 交互整改：不再映射到旧独立面板窗口（ManagementPanelWindow /
+    # AftersalePanelWindow 多出「设置/管理设置」页，与 Hub 形成两套页面集合
+    # 与两套实例）。所有 Hub 统一走 HubPopoutWindow 承载同一 Hub 页面集合；
+    # 旧面板窗口仅保留给独立 shim 进程入口。字典保留为空以兼容外部读取。
+    _POPOUT_LEGACY = {}
 
     def open_hub_popout(self, hub):
         """Hub 右上「弹出面板」入口：把该面板复刻为独立窗口打开。
 
-        效果 = FluentWindow 单窗口重构前，主界面点导航弹出的子面板：
-        旧运维/售后/跑视频开原 FluentWindow 面板类；工具/远程用通用
-        HubPopoutWindow（新建 Hub 实例嵌入，busy 守卫/日志/设置全部经
-        代理与内嵌视图共享主窗口）。同面板已弹出则置顶复用。
+        所有 Hub 统一用通用 HubPopoutWindow（新建 Hub 实例嵌入同一套页面，
+        busy 守卫/日志/设置全部经代理与内嵌视图共享主窗口）；带 nav_icons
+        的 Hub 在弹窗里改左侧子导航，页面集合与内嵌 Hub 完全一致。
+        同面板已弹出则置顶复用。
         """
-        import importlib
         key = hub.objectName()
         existing = getattr(self, "_hub_popouts", None)
         if existing is None:
@@ -523,57 +522,67 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                 return win
             except RuntimeError:
                 existing.pop(key, None)  # C++ 已销毁，重建
-        spec = self._POPOUT_LEGACY.get(key)
         try:
-            if spec is not None:
-                mod_name, cls_name, title = spec
-                cls = getattr(importlib.import_module(mod_name), cls_name)
-                win = cls()
-            else:
-                from main_window.hub_popout import HubPopoutWindow
-                from qfluentwidgets import FluentIcon
-                title = {"toolHub": "工具面板",
-                         "remoteHub": "远程面板",
-                         "cameraHub": "相机面板",
-                         "videoEnhanceHub": "画质提升工作台",
-                         "worklogHub": "工作留痕面板"}.get(key, "面板")
-                # 远程/工具面板（远程 2026-09-21、工具 2026-09-22 需求）：
-                # 弹出后各视图改管理面板式左侧子导航；其余 Hub 维持内嵌 Pivot
-                # ⚠️ nav_icons 的键必须覆盖该 Hub 全部注册页（hub_popout 以
-                # len(entries) == len(meta) 判定，少一个就退回内嵌 Pivot 形态）
-                nav_icons = {
-                    "remoteHub": {"会话总览": FluentIcon.HOME,
-                                  "连接": FluentIcon.PEOPLE,
-                                  "连接质量": FluentIcon.PIE_SINGLE,
-                                  "frps 代理": FluentIcon.GLOBE,
-                                  "隧道配置": FluentIcon.SETTING,
-                                  "RDP": FluentIcon.VIDEO},
-                    "toolHub": {"单杆视频": FluentIcon.VIDEO,
-                                "端口占用": FluentIcon.CONNECT,
-                                "上传清单": FluentIcon.LIBRARY,
-                                "视频与日志批量整理": FluentIcon.FOLDER,
-                                "视频修复": FluentIcon.MOVIE,
-                                # 切帧训练集（2026-11-07）：七键逐字对齐 ToolHub 的
-                                # addPage 文本，少一个弹出面板就退回内嵌 Pivot
-                                "切帧训练集": FluentIcon.PHOTO,
-                                "画质提升": FluentIcon.BRUSH},
-                    # 画质提升（2026-11-06）：五键必须与 VideoEnhanceHub 的五个
-                    # addPage 文本逐字一致，少一个就退回内嵌 Pivot 形态
-                    "videoEnhanceHub": {"增强任务": FluentIcon.VIDEO,
-                                        "滤镜调参": FluentIcon.FILTER,
-                                        "编码输出": FluentIcon.SAVE_AS,
-                                        "环境检测": FluentIcon.COMMAND_PROMPT,
-                                        "质量对比": FluentIcon.PIE_SINGLE},
-                    # 工作留痕（2026-11-06）：五键必须与 WorkLogHub 的五个
-                    # addPage 文本逐字一致，少一个就退回内嵌 Pivot 形态
-                    "worklogHub": {"记录量化": FluentIcon.DOCUMENT,
-                                   "时间轴": FluentIcon.HISTORY,
-                                   "思维导图": FluentIcon.VIEW,
-                                   "统计汇总": FluentIcon.PIE_SINGLE,
-                                   "成员与分类": FluentIcon.PEOPLE},
-                }.get(key)
-                win = HubPopoutWindow(type(hub), self, title,
-                                      nav_icons=nav_icons)
+            from main_window.hub_popout import HubPopoutWindow
+            from qfluentwidgets import FluentIcon
+            title = {"toolHub": "工具面板",
+                     "remoteHub": "远程面板",
+                     "cameraHub": "相机面板",
+                     "videoEnhanceHub": "画质提升工作台",
+                     "worklogHub": "工作留痕面板",
+                     "managementHub": "运维管理面板",
+                     "aftersaleHub": "售后面板",
+                     "ledgerHub": "跑视频面板"}.get(key, "面板")
+            # 远程/工具面板（远程 2026-09-21、工具 2026-09-22 需求）：
+            # 弹出后各视图改管理面板式左侧子导航；其余 Hub 维持内嵌 Pivot
+            # ⚠️ nav_icons 的键必须覆盖该 Hub 全部注册页（hub_popout 以
+            # len(entries) == len(meta) 判定，少一个就退回内嵌 Pivot 形态）
+            nav_icons = {
+                # 2026-12-21 收敛：管理/售后/跑视频弹窗改承载同一 Hub 的页面，
+                # 不再开旧面板窗口（旧窗口的「设置/管理设置」页随之退出弹窗）
+                "managementHub": {"球桌管理": FluentIcon.LIBRARY,
+                                  "安装清单": FluentIcon.CALENDAR,
+                                  "设备状态": FluentIcon.IOT,
+                                  "设备健康度": FluentIcon.PIE_SINGLE,
+                                  "组件测试": FluentIcon.VIEW,
+                                  "小游戏": FluentIcon.GAME},
+                "aftersaleHub": {"填写录入": FluentIcon.EDIT,
+                                 "记录与统计": FluentIcon.LIBRARY,
+                                 "售后排行": FluentIcon.CERTIFICATE},
+                "ledgerHub": {"填写录入": FluentIcon.EDIT,
+                              "记录与统计": FluentIcon.LIBRARY},
+                "remoteHub": {"会话总览": FluentIcon.HOME,
+                              "连接": FluentIcon.PEOPLE,
+                              "连接质量": FluentIcon.PIE_SINGLE,
+                              "frps 代理": FluentIcon.GLOBE,
+                              "隧道配置": FluentIcon.SETTING,
+                              "RDP": FluentIcon.VIDEO},
+                "toolHub": {"单杆视频": FluentIcon.VIDEO,
+                            "端口占用": FluentIcon.CONNECT,
+                            "上传清单": FluentIcon.LIBRARY,
+                            "视频与日志批量整理": FluentIcon.FOLDER,
+                            "视频修复": FluentIcon.MOVIE,
+                            # 切帧训练集（2026-11-07）：七键逐字对齐 ToolHub 的
+                            # addPage 文本，少一个弹出面板就退回内嵌 Pivot
+                            "切帧训练集": FluentIcon.PHOTO,
+                            "画质提升": FluentIcon.BRUSH},
+                # 画质提升（2026-11-06）：五键必须与 VideoEnhanceHub 的五个
+                # addPage 文本逐字一致，少一个就退回内嵌 Pivot 形态
+                "videoEnhanceHub": {"增强任务": FluentIcon.VIDEO,
+                                    "滤镜调参": FluentIcon.FILTER,
+                                    "编码输出": FluentIcon.SAVE_AS,
+                                    "环境检测": FluentIcon.COMMAND_PROMPT,
+                                    "质量对比": FluentIcon.PIE_SINGLE},
+                # 工作留痕（2026-11-06）：五键必须与 WorkLogHub 的五个
+                # addPage 文本逐字一致，少一个就退回内嵌 Pivot 形态
+                "worklogHub": {"记录量化": FluentIcon.DOCUMENT,
+                               "时间轴": FluentIcon.HISTORY,
+                               "思维导图": FluentIcon.VIEW,
+                               "统计汇总": FluentIcon.PIE_SINGLE,
+                               "成员与分类": FluentIcon.PEOPLE},
+            }.get(key)
+            win = HubPopoutWindow(type(hub), self, title,
+                                  nav_icons=nav_icons)
         except Exception as e:
             self._show_info_bar(f"面板弹出失败：{e}", "error", duration=5000)
             return None
@@ -676,6 +685,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
         # 初始化状态栏、右键菜单、快捷键、菜单栏
         self._init_statusbar()
+        # 初始为「空闲」：暂停按钮在识别端真正运行前禁用，避免点了没有任何反应
+        self._apply_play_phase()
         self._init_context_menus()
         self._init_menubar()
         self._init_shortcuts()
@@ -862,6 +873,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if getattr(self, "_db_test_worker", None) and self._db_test_worker.isRunning():
             self._show_info_bar("已有测试进行中，请稍候", "warning", duration=2000)
             return
+        # 标签立刻切到「检测中」：测试要等网络超时，标签不变的话用户会以为
+        # 点击没生效而反复点；完成后由 _on_db_test_done 统一恢复状态文案
+        label = self.ui.db_status_label
+        label.setText("数据库: 检测中…")
+        label.setStyleSheet("color: #6B7280;")
         cfg = self._db_test_cfg()
         from workers.mysql_sync_worker import MysqlTestWorker
         # 引用留在实例上，上面那条「已有测试进行中」的守卫才有对象可查；
@@ -882,6 +898,15 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if backend.mark_online():
                 self._last_backend_state = backend.STATE_ONLINE
         self._refresh_db_status_text()
+        # 最近一次测试结果写进 tooltip，避免 3 秒 InfoBar 消失后无从回看；
+        # 用 getattr 取 setToolTip：测试替身标签只实现了 setText/setStyleSheet
+        label = self.ui.db_status_label
+        set_tip = getattr(label, "setToolTip", None)
+        if callable(set_tip):
+            now = QDateTime.currentDateTime().toString("HH:mm:ss")
+            verdict = "连接成功" if ok else "连接失败"
+            set_tip(f"最近测试 {now}：{verdict}（{msg}）\n"
+                    "左键：测试数据库连通性；右键：打开数据库设置")
         if ok:
             self._append_log(f"[数据库] 连接成功: {msg}")
             self._show_info_bar(msg, "success", title="MySQL 连接成功",
@@ -1740,32 +1765,16 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     @Slot()
     def _on_open_ledger(self):
-        """跑视频：默认弹出独立面板并预填当前球桌会话（2026-09-20 设置项
-        panel_entry_popout，默认开）；关闭该设置时回落为跳转主窗口
-        「跑视频」页并预填（表单确认后入库）。
+        """跑视频：切到主窗口「跑视频」Hub 的填写录入页并预填当前球桌会话。
 
-        未选设备时也可打开（球房预填空），表单内可手填/修改；
-        数据经 ledger_db 双后端路由写入（MySQL 开启时即服务器）。
-        原 LedgerPanelWindow 独立面板保留（shim 独立进程仍可用），
-        其 open_entry_with_context 与 Hub 同签名，弹出态同样预填。
+        2026-12-21 交互整改：不再默认弹旧 LedgerPanelWindow，入口与侧边栏
+        共用同一个 Hub 实例；未选设备时也可打开（球房预填空），表单内可
+        手填/修改；数据经 ledger_db 双后端路由写入（MySQL 开启时即服务器）。
         """
         hub = getattr(self, 'ledger_hub', None)
         if hub is None:
             return
         ctx = self._current_ledger_context()
-        if self._panel_entry_popout_enabled():
-            win = self.open_hub_popout(hub)
-            if win is not None:
-                try:
-                    win.open_entry_with_context(ctx)
-                except Exception:
-                    # 各面板的预填入口实现不一，旧面板可能没有这个方法；
-                    # 退化成「只弹出不预填」，比整次点击报错好。
-                    pass
-            self._append_log(
-                f"[跑视频] 已弹出跑视频面板并预填会话: 球房={ctx['room_name'] or '-'} "
-                f"视频={ctx['video_name'] or '-'} 帧={ctx['frame']}")
-            return
         self.switchTo(hub)
         hub.open_entry_with_context(ctx)
         self._append_log(

@@ -39,6 +39,8 @@ from qfluentwidgets.components.widgets.table_view import TableItemDelegate
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
+from core.flow_widgets import make_flow_toolbar
+from core.theme_qss import current_accent_hex
 from core.frp_remote import get_session_manager, _session_bar_key
 from core.frps_admin import get_frps_client
 from core.perf import (is_acrylic_enabled, is_animation_enabled,
@@ -55,6 +57,7 @@ from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
                                     fuzzy_match_device_dir, norm_device_suffix)
 from database import table_db
 from windows.mysql_sync_card import MysqlSyncCard
+from windows.table_skeleton import TableSkeleton
 from windows.management.image_viewer import is_image_file
 
 logger = logging.getLogger(__name__)
@@ -143,7 +146,7 @@ class TablePage(QWidget):
         self._xqzg_sync_worker = None  # xqzg 实时行同步 Worker（同步数据追加）
         self._hidden_cols = {2, 8}  # 在线状态/设备编码 默认隐藏（ToDesk号/向日葵 插列后设备编码 7→8），「筛选」菜单可勾选显示
         self._show_test = False    # 是否显示「公司测试」数据（默认不显示）
-        self._show_manual = False  # 是否显示手动版本设备（name 或 roomName 含 @s，默认不显示）
+        self._show_manual = False  # 是否显示手动版本设备（tableType=2，默认不显示）
         self._show_tuidan = False  # 是否显示退单设备（接口 status=2，默认不显示）
         # 搜索防抖：停止输入 300ms 后才查库重建表格，避免逐字触发同步查询
         self._search_timer = QTimer(self)
@@ -179,9 +182,8 @@ class TablePage(QWidget):
         root.setContentsMargins(20, 16, 20, 12)
         root.setSpacing(8)
 
-        # --- 工具栏 ---
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(4)
+        # --- 工具栏（统一流式范式：窄窗自动换行、折行超上限滚动） ---
+        toolbar_scroll, toolbar_widget, toolbar = make_flow_toolbar(self)
         # 搜索框只转发输入事件，防抖与查询交给 _on_search_input → _search_timer；
         # 直接在这里连 _load_local 会逐字查库，打一个字卡一次。
         self._search_edit = SearchLineEdit(self)
@@ -235,7 +237,6 @@ class TablePage(QWidget):
         self._ver_invert.toggled.connect(self._on_version_inverted)
         toolbar.addWidget(self._ver_invert)
         self._sync_version_placeholder()
-        toolbar.addStretch(1)
 
         # 导出的是「当前搜索结果」而非全库：关键词与三个显隐开关都要带上，
         # 与表格里看到的一致才有意义。
@@ -257,7 +258,7 @@ class TablePage(QWidget):
         self._refresh_btn.setToolTip("从服务器拉取全量数据")
         self._refresh_btn.clicked.connect(self._sync_from_api)
         toolbar.addWidget(self._refresh_btn)
-        root.addLayout(toolbar)
+        root.addWidget(toolbar_scroll)
 
         # --- 表格 ---
         # 列定义集中在 TABLE_COLUMNS：建列、填充、导出共用同一份元数据，
@@ -265,8 +266,13 @@ class TablePage(QWidget):
         self._table = TableWidget(self)
         # 性能（2026-08-26）：管理面板表格接入平滑滚动开关（覆盖→全局）
         apply_table_smooth_mode(self._table, panel="management")
-        self._table.setColumnCount(len(TABLE_COLUMNS))
-        self._table.setHorizontalHeaderLabels([c[1] for c in TABLE_COLUMNS])
+        # 行尾「操作」列（2026-12-21）：把原先只藏在右键菜单里的整行动作
+        # （修改 SNK / ToDesk 开关 / SSH / SFTP / 查看售后记录）做成可见入口；
+        # 列号取 len(TABLE_COLUMNS)，不进入 TABLE_COLUMNS，导出与隐藏列索引不受影响
+        self._ops_col = len(TABLE_COLUMNS)
+        self._table.setColumnCount(len(TABLE_COLUMNS) + 1)
+        self._table.setHorizontalHeaderLabels(
+            [c[1] for c in TABLE_COLUMNS] + ["操作"])
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
@@ -285,6 +291,8 @@ class TablePage(QWidget):
         # 统一在 _show_copy_menu 里按需拼装。
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_copy_menu)
+        # 操作列单击打开整行操作菜单（链接样式的文字 + 手型光标，见 _populate）
+        self._table.cellClicked.connect(self._on_ops_clicked)
         QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
             lambda: _copy_table_selection(self._table))
 
@@ -299,6 +307,8 @@ class TablePage(QWidget):
         for i in self._hidden_cols:
             self._table.setColumnHidden(i, True)
         root.addWidget(self._table, 1)
+        # 查询在途骨架屏：无数据行时叠灰行占位，延迟 150ms 避免快查询闪一下
+        self._skeleton = TableSkeleton(self._table)
 
         # --- 分页栏 ---
         # 分页栏控件只负责显示：页码、按钮可用性、计数文本统一由 _update_pager
@@ -352,14 +362,14 @@ class TablePage(QWidget):
         self._test_cb = CheckBox("公司测试", self)
         self._test_cb.setChecked(self._show_test)
         self._test_cb.setFixedSize(max(self._test_cb.sizeHint().width() + 30, 120), 36)
-        self._test_cb.setToolTip("显示内部测试球房（公司测试/办公室测试/外借测试）")
+        self._test_cb.setToolTip("显示内部测试球房（公司测试/公司球房测试/办公室测试/外借测试）")
         self._test_cb.checkStateChanged.connect(self._toggle_test_data)
         menu.addWidget(self._test_cb, selectable=False)
-        # 「手动版本」设备开关：默认不勾选（不显示 name/roomName 含 @s 的设备），勾选后才展示
+        # 「手动版本」设备开关：默认不勾选（不显示 tableType=2 的设备），勾选后才展示
         self._manual_cb = CheckBox("手动版本", self)
         self._manual_cb.setChecked(self._show_manual)
         self._manual_cb.setFixedSize(max(self._manual_cb.sizeHint().width() + 30, 120), 36)
-        self._manual_cb.setToolTip("显示手动版本设备（名称或球房名含 @s）")
+        self._manual_cb.setToolTip("显示手动版本设备（接口 tableType=2）")
         self._manual_cb.checkStateChanged.connect(self._toggle_manual_data)
         menu.addWidget(self._manual_cb, selectable=False)
         # 「退单设备」开关：默认不勾选（不显示接口 status=2 的设备），勾选后才展示
@@ -411,10 +421,16 @@ class TablePage(QWidget):
         self._query_worker.result_ready.connect(
             lambda result, kw=keyword, vt=self._version_tip(), ve=self._ver_err:
             self._on_query_finished(result, kw, vt, ve))
-        self._query_worker.error.connect(
-            lambda msg: show_info_bar(str(msg).split(chr(10))[0], "error",
-                                      title="查询失败", parent=self, duration=4000))
+        self._query_worker.error.connect(self._on_query_error)
+        # 骨架屏随查询发起进入延迟计时；结果/错误回调负责收起
+        self._skeleton.begin()
         self._query_worker.start()
+
+    def _on_query_error(self, msg):
+        """查询失败：收骨架屏再弹提示——占位行不能留在失败后的空表上"""
+        self._skeleton.end()
+        show_info_bar(str(msg).split(chr(10))[0], "error",
+                      title="查询失败", parent=self, duration=4000)
 
     def _on_query_finished(self, result, keyword="", ver_tip="", ver_err=""):
         """查询完成回调：更新表格与分页（高频统计已随分页同批返回）
@@ -423,6 +439,7 @@ class TablePage(QWidget):
         晚到也不影响表格先把结果画出来。条件文案随查询快照传入，不现读控件：
         结果回抛前用户可能又改了输入，现读会把新条件贴到旧结果上。
         """
+        self._skeleton.end()
         total, rows, hf_stats = result
         self._total = total
         self._populate(rows, hf_stats)
@@ -580,6 +597,16 @@ class TablePage(QWidget):
                                 cell.setToolTip(
                                     f"{tip}\nToDesk 状态：{state_txt}（右键可开关）")
                     self._table.setItem(r, c, cell)
+                # 行尾操作入口：文字链接样式，点击与右键同一套整行菜单
+                ops = QTableWidgetItem("操作")
+                ops.setForeground(QColor(current_accent_hex()))
+                ops.setToolTip(
+                    "点击打开操作菜单：修改 SNK 标识、ToDesk 开关、"
+                    "SSH 终端、SFTP 文件管理、查看售后记录")
+                ops.setTextAlignment(
+                    Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
+                ops.setFlags(ops.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self._table.setItem(r, self._ops_col, ops)
         finally:
             self._table.blockSignals(False)
             self._table.setUpdatesEnabled(True)
@@ -818,7 +845,7 @@ class TablePage(QWidget):
     def _toggle_manual_data(self, state):
         """「手动版本」设备显隐切换：回到第一页重新查询
 
-        判定依据是 name/roomName 含 @s，由查询层实现，本页只负责传标志位。
+        判定依据是接口 tableType=2，由查询层实现，本页只负责传标志位。
         """
         self._show_manual = (state == Qt.CheckState.Checked)
         self._page_no = 1
@@ -834,32 +861,53 @@ class TablePage(QWidget):
         self._load_local()
 
     def _show_copy_menu(self, pos):
-        """右键菜单：复制单元格；SNK 列额外提供修改入口与远程连接入口"""
+        """右键菜单：按所点列拼装（SNK 列给修改、ToDesk 号列给开关，其余给整行动作）"""
         idx = self._table.indexAt(pos)
+        if not idx.isValid():
+            return
         if not self._table.selectedItems():
-            if not idx.isValid():
-                return
             self._table.selectionModel().select(
                 idx, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        col = idx.column()
+        # 操作列（索引 = len(TABLE_COLUMNS)）不是数据列，右键按整行菜单处理
+        col_key = (TABLE_COLUMNS[col][0]
+                   if 0 <= col < len(TABLE_COLUMNS) else None)
+        menu = self._build_row_menu(idx.row(), col_key)
+        menu.exec_(self._table.viewport().mapToGlobal(pos),
+                   aniType=_popup_ani_type())
+
+    def _on_ops_clicked(self, row, col):
+        """点击行尾「操作」列：弹出整行操作菜单（与右键同一套动作）"""
+        if col != getattr(self, "_ops_col", -1) or row < 0:
+            return
+        menu = self._build_row_menu(row, None)
+        menu.exec_(QCursor.pos(), aniType=_popup_ani_type())
+
+    def _build_row_menu(self, row, col_key=None):
+        """构建指定行的操作菜单（右键与操作列共用）。
+
+        col_key 为右键命中的列键：SNK / ToDesk 项沿用「点哪列出哪项」的旧习惯；
+        操作列传 None 表示整行菜单，SNK 修改与 ToDesk 开关都给出。
+        """
         menu = RoundMenu(parent=self._table)
         act = Action(FluentIcon.COPY, "复制", self._table)
         act.triggered.connect(lambda: _copy_table_selection(self._table))
         menu.addAction(act)
-        # 右键 SNK 标识列：支持手动写入/修改（无 snk 设备的远程入口依赖此值）
-        if idx.isValid() and TABLE_COLUMNS[idx.column()][0] == "snk_code":
-            row = idx.row()
-            name_item = self._table.item(row, 0)
-            table_name = name_item.text().strip() if name_item else ""
-            if table_name:
-                snk_item = self._table.item(row, idx.column())
-                current = snk_item.text().strip() if snk_item else ""
-                act_snk = Action(FluentIcon.EDIT, "修改 SNK 标识", self._table)
-                act_snk.triggered.connect(
-                    lambda _=False, n=table_name, c=current: self._edit_snk(n, c))
-                menu.addAction(act_snk)
-        # 右键 ToDesk 号列：开关指令入口（实时下发 + 轮询确认）
-        if idx.isValid() and TABLE_COLUMNS[idx.column()][0] == "todesk_id":
-            td_item = self._table.item(idx.row(), idx.column())
+        # 列索引按 TABLE_COLUMNS 动态定位，避免插列后写死下标漂移
+        col_of = {k: i for i, (k, _t, _w) in enumerate(TABLE_COLUMNS)}
+        name_item = self._table.item(row, 0)
+        table_name = name_item.text().strip() if name_item else ""
+        # SNK 标识：无 snk 设备的远程入口依赖此值，支持手动写入/修改
+        if col_key in (None, "snk_code") and table_name:
+            snk_item = self._table.item(row, col_of.get("snk_code", 7))
+            current = snk_item.text().strip() if snk_item else ""
+            act_snk = Action(FluentIcon.EDIT, "修改 SNK 标识", self._table)
+            act_snk.triggered.connect(
+                lambda _=False, n=table_name, c=current: self._edit_snk(n, c))
+            menu.addAction(act_snk)
+        # ToDesk 开关：实时下发 + 轮询确认
+        if col_key in (None, "todesk_id"):
+            td_item = self._table.item(row, col_of.get("todesk_id", 5))
             if td_item and td_item.text().strip():
                 turn_on = str(td_item.data(Qt.ItemDataRole.UserRole) or "") != "1"
                 act_td = Action(
@@ -871,22 +919,17 @@ class TablePage(QWidget):
                     act_td.setToolTip("该球桌无设备编码，无法下发指令")
                 else:
                     act_td.triggered.connect(
-                        lambda _=False, r=idx.row(): self._toggle_todesk(r))
+                        lambda _=False, r=row: self._toggle_todesk(r))
                 menu.addAction(act_td)
         # 远程连接入口（SSH / SFTP），与设备状态页交互一致
-        if idx.isValid():
-            self._add_remote_actions(menu, idx.row())
-        # 售后记录入口：按桌号反查售后面板（单例窗口缓存于管理面板实例）
-        if idx.isValid():
-            row = idx.row()
-            name_item = self._table.item(row, 0)
-            table_name = name_item.text().strip() if name_item else ""
-            if table_name:
-                act_as = Action(FluentIcon.PEOPLE, "查看售后记录", self._table)
-                act_as.triggered.connect(
-                    lambda _=False, n=table_name: self._open_aftersale_for_table(n))
-                menu.addAction(act_as)
-        menu.exec_(self._table.viewport().mapToGlobal(pos), aniType=_popup_ani_type())
+        self._add_remote_actions(menu, row)
+        # 售后记录入口：按桌号反查售后面板
+        if table_name:
+            act_as = Action(FluentIcon.PEOPLE, "查看售后记录", self._table)
+            act_as.triggered.connect(
+                lambda _=False, n=table_name: self._open_aftersale_for_table(n))
+            menu.addAction(act_as)
+        return menu
 
     def _open_aftersale_for_table(self, table_name):
         """打开售后记录并按桌号预筛选（球桌 → 售后记录反查）
@@ -993,7 +1036,7 @@ class TablePage(QWidget):
     def _export_csv(self):
         """B6 导出当前搜索结果（含搜索条件）为 CSV（utf-8-sig，Excel 中文兼容）
 
-        导出上限 _EXPORT_MAX_ROWS 由查询层截断，与本页分页大小无关；
+        导出走查询层 unpaged 全量通道（不带 LIMIT，与分页大小无关）；
         utf-8-sig 带 BOM，否则 Excel 直接打开中文是乱码。
         """
         keyword = self._search_edit.text().strip()
@@ -1015,11 +1058,11 @@ class TablePage(QWidget):
             show_info_bar(self._ver_err, "warning", title="版本号条件无效",
                           parent=self, duration=3000, key=f"ver:{id(self)}")
         self._export_worker = _DBQueryWorker(
-            table_db.query_page, 1, _EXPORT_MAX_ROWS, keyword,
+            table_db.query_page, 1, 0, keyword,
             include_test=self._show_test, include_manual=self._show_manual,
             include_tuidan=self._show_tuidan,
             online_status=self._status_filter(), version_kw=ver_kw,
-            version_mode=ver_op, version_invert=ver_inv)
+            version_mode=ver_op, version_invert=ver_inv, unpaged=True)
         self._export_worker.result_ready.connect(
             lambda result, p=path: self._on_export_query(result, p))
         self._export_worker.error.connect(

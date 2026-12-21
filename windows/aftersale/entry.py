@@ -50,7 +50,20 @@ class EntryPage(QWidget):
         super().__init__(parent)
         self._save_worker = None
         self._cand_worker = None
+        # 草稿自动保存：输入停顿 400ms 后落盘，hideEvent 时强制落盘；
+        # _draft_loading 在程序化回填/清空期间屏蔽自动保存，避免把默认值当草稿
+        self._draft_timer = QTimer(self)
+        self._draft_timer.setInterval(400)
+        self._draft_timer.setSingleShot(True)
+        self._draft_timer.timeout.connect(self._save_draft_now)
+        self._draft_loading = False
+        self._draft_checked = False
+        self._draft_baseline = {}
         self._init_ui()
+        # 默认态快照（含预设自动选中的类型/地区/响应时间）：草稿判断只比较
+        # 与默认态的差异，不把预设值当作用户输入
+        self._draft_baseline = self.form.collect(remember_people=False)
+        self._wire_draft_autosave()
 
     def _init_ui(self):
         # 外边距与记录页一致（左右 20），标题不贴边
@@ -72,7 +85,9 @@ class EntryPage(QWidget):
                 UI["space"]["sm"], ui_qss("caption")))
 
         # 表单滚动区：内容按自身高度排布，不拉伸铺满整页；
-        # 操作条随内容放在最后一栏控件下方（与修改前一致）
+        # 操作条随内容放在最后一栏控件下方（与修改前一致）。草稿恢复保持
+        # 静默：上次内容直接回填到表单，顶部不挂提示条（下方「清空」即出口，
+        # 用户明确要求删除草稿长条）
         scroll = ScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(
@@ -141,14 +156,111 @@ class EntryPage(QWidget):
                 pass
 
     def showEvent(self, event):
-        """每次进入页面都刷新候选与周期芯片。
+        """每次进入页面都刷新候选与周期芯片，首次进入时恢复本地草稿。
 
         周期设置可能在别的页面改过，候选值也会随他人录入增长，
         缓存起来反而会让下拉框变旧。
         """
         super().showEvent(event)
+        self._restore_draft_if_any()
         self._refresh_candidates()
         self._refresh_cycle_chip()
+
+    def hideEvent(self, event):
+        """切页/关窗前把未落盘的草稿立即写盘（400ms 防抖可能还没到点）。"""
+        if self._draft_timer.isActive():
+            self._draft_timer.stop()
+            self._save_draft_now()
+        super().hideEvent(event)
+
+    # ---------- 草稿自动保存与恢复 ----------
+
+    def _wire_draft_autosave(self):
+        """把表单各输入信号接到草稿防抖保存（任一字段改动都触发）"""
+        f = self.form
+        sigs = (
+            f.type_combo.currentTextChanged,
+            f.occurred_picker.dateChanged,
+            f.creator_edit.textChanged,
+            f.room_edit.textChanged,
+            f.table_no_edit.textChanged,
+            f.region_combo.currentTextChanged,
+            f.problem_combo.currentTextChanged,
+            f.cause_edit.textChanged,
+            f.solution_edit.textChanged,
+            f.resolved_combo.currentItemChanged,
+            f.is_initiative_combo.currentItemChanged,
+            f.is_our_problem_combo.currentItemChanged,
+            f.is_important_check.stateChanged,
+            f.resolver_combo.currentTextChanged,
+            f.response_combo.currentTextChanged,
+        )
+        for sig in sigs:
+            try:
+                sig.connect(self._schedule_draft_save)
+            except Exception:
+                pass
+
+    def _schedule_draft_save(self, *_a):
+        if self._draft_loading:
+            return
+        self._draft_timer.start()
+
+    # 参与草稿差异比较的字段：不比较填写人（默认取上次记忆，非用户输入）
+    _DRAFT_KEYS = ("issue_type", "occurred_at", "table_no", "room_name",
+                   "region", "problem", "cause", "resolved", "is_initiative",
+                   "is_our_problem", "is_important", "solution", "resolver",
+                   "response_time", "snk_code")
+
+    def _form_has_content(self, d: dict) -> bool:
+        """判断表单快照相对默认态是否有用户输入。
+
+        默认态里预设控件会自动选中首项（类型/地区/响应时间），不能按
+        「字段非空」判断，只能与构造时记录的默认快照逐字段比较。
+        """
+        base = getattr(self, "_draft_baseline", None) or {}
+        for k in self._DRAFT_KEYS:
+            if str(d.get(k) or "") != str(base.get(k) or ""):
+                return True
+        return False
+
+    def _save_draft_now(self):
+        """把当前表单写入本地草稿；空表单则清除草稿"""
+        if self._draft_loading:
+            return
+        try:
+            snap = self.form.collect(remember_people=False)
+            if self._form_has_content(snap):
+                aftersale_db.save_entry_draft(snap)
+            else:
+                aftersale_db.clear_entry_draft()
+        except Exception:
+            pass
+
+    def _restore_draft_if_any(self):
+        """首次进入页面时恢复本地草稿（只尝试一次，已有内容不覆盖）"""
+        if self._draft_checked:
+            return
+        self._draft_checked = True
+        try:
+            draft = aftersale_db.load_entry_draft()
+        except Exception:
+            draft = {}
+        if not draft:
+            return
+        try:
+            cur = self.form.collect(remember_people=False)
+        except Exception:
+            cur = {}
+        if self._form_has_content(cur):
+            return
+        self._draft_loading = True
+        try:
+            self.form.set_values(draft)
+        finally:
+            self._draft_loading = False
+        self._draft_timer.stop()
+        self._update_required_progress()
 
     def _refresh_cycle_chip(self):
         """刷新本周期起止日期，周期设置改动后由 showEvent 重算。
@@ -201,7 +313,28 @@ class EntryPage(QWidget):
                     UI["radius"]["control"]))
 
     def _on_clear(self):
-        self.form.clear_form()
+        """清空表单：有内容时先确认，清空同时丢弃本地草稿"""
+        self._draft_timer.stop()
+        try:
+            has_content = self._form_has_content(
+                self.form.collect(remember_people=False))
+        except Exception:
+            has_content = True
+        if has_content:
+            box = MessageBox("清空表单",
+                             "确定清空表单全部内容吗？此操作不可撤销。",
+                             self.window())
+            box.yesButton.setText("清空")
+            box.cancelButton.setText("取消")
+            if not box.exec():
+                return
+        self._draft_loading = True
+        try:
+            self.form.clear_form()
+            self._draft_baseline = self.form.collect(remember_people=False)
+        finally:
+            self._draft_loading = False
+        aftersale_db.clear_entry_draft()
         self._update_required_progress()
 
     def _refresh_candidates(self):
@@ -234,6 +367,9 @@ class EntryPage(QWidget):
         if self._save_worker and self._save_worker.isRunning():
             return
         self._btn_submit.setEnabled(False)
+        # 按钮同时换文案：只置灰的话网络慢时用户分不清是「已提交」还是
+        # 「点了没反应」，容易重复操作或直接关窗
+        self._btn_submit.setText("提交中…")
         record = self.form.collect()
         self._save_worker = AftersaleDBWorker(aftersale_db.insert_record, record)
         # 提交成功才记住本次发生日期（「记住上次发生日期」开关控制，
@@ -251,9 +387,21 @@ class EntryPage(QWidget):
         否则「沿用上一条日期」的默认值会被一次空值抹掉。
         """
         self._btn_submit.setEnabled(True)
+        self._btn_submit.setText("提交记录")
         if occurred_at:
             aftersale_db.save_last_occurred(str(occurred_at))
-        self.form.clear_form()
+        # 清表单期间屏蔽草稿自动保存，并把本地草稿一并清掉
+        self._draft_timer.stop()
+        self._draft_loading = True
+        try:
+            self.form.clear_form()
+            self._draft_baseline = self.form.collect(remember_people=False)
+        finally:
+            self._draft_loading = False
+        try:
+            aftersale_db.clear_entry_draft()
+        except Exception:
+            pass
         self._update_required_progress()
         show_info_bar(f"售后记录已提交（编号 {rec_id}），可继续录入", "success",
                       title="提交成功", parent=self, duration=2500)
@@ -269,4 +417,5 @@ class EntryPage(QWidget):
         不清表单是为了让用户改完就能重试，错误信息由 InfoBar 展示。
         """
         self._btn_submit.setEnabled(True)
+        self._btn_submit.setText("提交记录")
         show_info_bar(msg, "error", title="提交失败", parent=self, duration=4000)

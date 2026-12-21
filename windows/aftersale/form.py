@@ -220,6 +220,20 @@ class AftersaleForm(QWidget):
                UI["space"]["sm"], ui_qss("caption")))
         self._link_bar.setVisible(False)
         sec2.content_layout.addWidget(self._link_bar)
+        # 关联失效提示条（琥珀色）：选了桌之后又改球房文本时展示。
+        # 不再静默清掉已填桌号——只提示「请确认桌号」，由用户决定改还是留
+        self._stale_bar = QLabel(self)
+        self._stale_bar.setObjectName("aftersaleLinkStaleBar")
+        self._stale_bar.setWordWrap(True)
+        self._stale_bar.setStyleSheet(
+            "QLabel#aftersaleLinkStaleBar { background: %s; color: %s;"
+            " border-radius: %dpx; padding: %dpx %dpx; %s }"
+            % (_hex_rgba(SEMANTIC["warning"], 26), SEMANTIC["warning"],
+               UI["radius"]["control"], UI["space"]["xs"],
+               UI["space"]["sm"], ui_qss("caption")))
+        self._stale_bar.setText("球房已改动，原桌号与 SNK 关联已失效，请确认桌号")
+        self._stale_bar.setVisible(False)
+        sec2.content_layout.addWidget(self._stale_bar)
         root.addWidget(sec2)
 
         # ---------- 板块三：问题描述 ----------
@@ -447,9 +461,15 @@ class AftersaleForm(QWidget):
         发起一次异步查询；作废旧值是为了避免把上一家球房的关联写错。
         """
         self._search_kw = str(text or "").strip()
-        # 球房一变，桌号与 SNK 立即作废：留着会把上一家的关联写到新球房
-        self._snk_code = ""  # 文本变动后旧的关联失效
-        self.table_no_edit.clear()  # 旧桌号失效，防止错带到新球房
+        # 球房一变，SNK 关联立即作废（不能把上一家的 SNK 写到新球房）；
+        # 已填桌号不静默清空：用户可能只是改球房错别字，直接清掉会让他
+        # 提交后才发现缺桌号。改为保留桌号 + 琥珀色提示「请确认桌号」
+        was_linked = bool(self._snk_code) or self._link_bar.isVisible()
+        self._snk_code = ""
+        if was_linked and self.table_no_edit.text().strip():
+            self._show_link_stale()
+        else:
+            self._hide_link_stale()
         self._set_linked(False)  # 旧关联确认条/带出芯片失效
         # 地区：仅当当前文本是上次带出的城市时联动清空（手填/改过的地区保留）
         if (self._last_city and
@@ -543,7 +563,16 @@ class AftersaleForm(QWidget):
             # 避免换球房后地区仍显示旧城市；手填的地区不受影响
             self.region_combo.setText("")
             self._last_city = ""
+        self._hide_link_stale()
         self._set_linked(True, row)
+
+    def _show_link_stale(self):
+        """显示关联失效提示（球房已改但桌号仍保留，需要用户确认）"""
+        self._stale_bar.setVisible(True)
+
+    def _hide_link_stale(self):
+        """收起关联失效提示（重新选桌 / 清空表单时调用）"""
+        self._stale_bar.setVisible(False)
 
     def _set_linked(self, on, row=None):
         """显示/隐藏关联确认条，让隐藏字段 snk_code 可见。
@@ -625,15 +654,17 @@ class AftersaleForm(QWidget):
         self._last_city = ""  # 编辑回填不参与城市联动
         self.clear_error()
 
-    def collect(self) -> dict:
+    def collect(self, remember_people: bool = True) -> dict:
         """把表单读成一条记录 dict，不做必填校验。
 
         顺带记住本次填写人/解决人，下次打开面板默认带出。校验与取值分开，
-        是为了编辑场景能只取不校验。
+        是为了编辑场景能只取不校验；草稿自动保存传 remember_people=False，
+        避免每次防抖落盘都去改一次「上次填写人」配置。
         """
-        aftersale_db.save_last_people(
-            self.creator_edit.text().strip(),
-            self.resolver_combo.currentText().strip())
+        if remember_people:
+            aftersale_db.save_last_people(
+                self.creator_edit.text().strip(),
+                self.resolver_combo.currentText().strip())
         return {
             "issue_type": self.type_combo.currentText().strip(),
             "occurred_at": self.occurred_picker.date.toString("yyyy-MM-dd"),
@@ -721,5 +752,6 @@ class AftersaleForm(QWidget):
         self._snk_code = ""
         self._last_city = ""
         self._set_linked(False)
+        self._hide_link_stale()
         self.clear_error()
         self._hide_candidates()

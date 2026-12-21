@@ -13,14 +13,15 @@ _apply_smooth_mode/_load_cycles_then_data 等）保持不变。
 """
 
 import os
+import subprocess
 from datetime import datetime, timedelta
 
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
-    QListWidgetItem, QFileDialog, QApplication,
+    QListWidgetItem, QFileDialog, QApplication, QStackedWidget,
     QDialog, QPushButton as _QPushButton, QGridLayout)
-from PySide6.QtCore import (Qt, QTimer, QPointF, QDate, Signal, QEvent)
-from PySide6.QtGui import QColor, QPainter, QPen, QFont
+from PySide6.QtCore import (Qt, QTimer, QPointF, QDate, Signal, QEvent, QUrl)
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QDesktopServices
 from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
     PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
     LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
@@ -34,17 +35,19 @@ import json
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC, lighten, darken
-from core.flow_widgets import FlowToolbarScrollArea
+from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import is_acrylic_enabled, apply_table_smooth_mode
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
 from windows.mysql_sync_card import MysqlSyncCard
+from windows.table_skeleton import TableSkeleton
 
 from windows.aftersale.common import *  # noqa: F401,F403
 from windows.aftersale.records import query_state as qs
 from windows.aftersale.records.controller import RecordsController
+from windows.aftersale.records.task_feedback import TaskFeedback
 from windows.aftersale.records.table_adapter import (
     data_cells, row_background,
     FONT_BOLD, FONT_SMALL, OPS_LINKS_RESOLVED, OPS_LINKS_UNRESOLVED)
@@ -89,6 +92,70 @@ def _web_link_html():
 
 # ==================== 板块二：记录与统计页 ====================
 
+class _RecordsStatePanel(QWidget):
+    """表格区的状态占位：首次加载中 / 空结果 / 失败且无旧数据时替换表格。
+
+    只在表格没有任何可展示行时出现；已有旧数据的加载与失败走顶部提示条，
+    不把用户正在看的行突然藏掉，避免「一刷新表格就空了」的错觉。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("recordsStatePanel")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setSpacing(8)
+        lay.addStretch(1)
+        self.title = BodyLabel("", self)
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setWordWrap(True)
+        lay.addWidget(self.title)
+        self.desc = CaptionLabel("", self)
+        self.desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.desc.setWordWrap(True)
+        lay.addWidget(self.desc)
+        self._actions = QHBoxLayout()
+        self._actions.setSpacing(8)
+        self._actions.addStretch(1)
+        self.btn_primary = PrimaryPushButton("", self)
+        self.btn_secondary = PushButton("", self)
+        self._actions.addWidget(self.btn_primary)
+        self._actions.addWidget(self.btn_secondary)
+        self._actions.addStretch(1)
+        lay.addLayout(self._actions)
+        lay.addStretch(1)
+        self._on_primary = None
+        self._on_secondary = None
+        self.btn_primary.clicked.connect(self._fire_primary)
+        self.btn_secondary.clicked.connect(self._fire_secondary)
+        self._set_actions_visible(False, False)
+
+    def _set_actions_visible(self, primary, secondary):
+        self.btn_primary.setVisible(bool(primary))
+        self.btn_secondary.setVisible(bool(secondary))
+
+    def _fire_primary(self):
+        if callable(self._on_primary):
+            self._on_primary()
+
+    def _fire_secondary(self):
+        if callable(self._on_secondary):
+            self._on_secondary()
+
+    def show_state(self, title, desc="", primary=None, secondary=None):
+        """设置占位文案与动作按钮；primary/secondary 为 (文案, 回调) 或 None"""
+        self.title.setText(str(title or ""))
+        self.desc.setText(str(desc or ""))
+        self.desc.setVisible(bool(desc))
+        self._on_primary = primary[1] if primary else None
+        self._on_secondary = secondary[1] if secondary else None
+        if primary:
+            self.btn_primary.setText(primary[0])
+        if secondary:
+            self.btn_secondary.setText(secondary[0])
+        self._set_actions_visible(primary, secondary)
+
+
 class RecordsPage(QWidget):
     """记录与统计页：周期概览指标卡 + 筛选/分页/批量操作/一键解决/编辑/删除/导出/导入
 
@@ -116,6 +183,11 @@ class RecordsPage(QWidget):
         self._cycles_loaded = False
         self._manual_refresh = False  # 手动刷新标志：完成/失败时弹 infobar 反馈
         self._stats_dialog = None  # 售后统计弹窗（非模态，复用实例）
+        # 工具栏异步任务反馈的上下文：导出成功后要定位刚写入的文件，
+        # 导入预览确认后要继续用同一路径提交，统计成功要回报分析行数
+        self._export_path = ""
+        self._preview_path = ""
+        self._stats_count = None
         # S3（2026-09-06）：周期物化列兜底回填只跑一次（首次加载前）
         self._recalc_done = False
         # 自动刷新（2026-09-16 需求：他人填写免手动同步）：轮询轻量指纹，
@@ -125,11 +197,21 @@ class RecordsPage(QWidget):
         self._auto_timer.timeout.connect(self._auto_refresh_tick)
         self._last_fingerprint = None   # 上次全表指纹快照（None=需重建基线）
         self._preserve_view = None      # 静默重查待恢复的 (滚动偏移, 勾选id集)
+        # 表格三态：加载中 / 失败 / 空结果。_last_success_ts 用于失败时
+        # 标注表格里残留的是哪个时刻的数据，避免旧数据被当成当前结果
+        self._loading = True
+        self._load_failed = False
+        self._last_success_ts = ""
+        self._last_error_msg = ""
+        # 最近一次「标记已解决」前的 resolved 原值 {id: 原值}，供 8 秒内撤销
+        self._resolve_backup = None
         self._init_ui()
         self._sync_auto_timer()
         # pygwalker 统计图表（独立浏览器窗口，工具栏「统计图表」按钮触发）
         self._stats_opener = StatsOpener(_aftersale_options, "aftersale", self)
         self._stats_opener.finished.connect(self._on_stats_finished)
+        self._stats_opener.phase_changed.connect(self._on_stats_phase)
+        self._stats_opener.cancelled.connect(self._on_stats_cancelled)
 
     # ---------- 信号接线（controller → 视图） ----------
 
@@ -150,9 +232,13 @@ class RecordsPage(QWidget):
         c.mutation_failed.connect(self._on_mutation_failed)
         c.export_done.connect(self._on_export_done)
         c.export_failed.connect(self._on_export_error)
+        c.export_progress.connect(self._on_export_progress)
+        c.export_cancelled.connect(self._on_export_cancelled)
         c.import_preview_ready.connect(self._on_import_preview_ready)
         c.import_done.connect(self._on_import_done)
         c.import_failed.connect(self._on_import_error)
+        c.import_progress.connect(self._on_import_progress)
+        c.import_cancelled.connect(self._on_import_cancelled)
 
     def detach_workers(self):
         """请求中断本页所有后台线程，关窗或切页时由 pivot_page 调用。
@@ -161,11 +247,15 @@ class RecordsPage(QWidget):
         线程会让它回摸已销毁的控件，崩在 C++ 层且没有栈可看。
         """
         self._controller.stop_all()
+        opener = getattr(self, "_stats_opener", None)
+        if opener is not None:
+            opener.cancel()
 
     # 写操作完成后的 InfoBar 文案（tag → (标题, 文案模板)）与失败标题
     _MUTATION_DONE = {
         "quick_resolve": ("操作成功", "记录已标记为已解决"),
         "batch_resolve": ("批量操作", "已标记 {0} 条为已解决"),
+        "undo_resolve": ("已撤销", "已恢复为未解决"),
         "batch_delete": ("批量操作", "已删除 {0} 条记录"),
         "duplicate": ("复制成功", "记录已复制并新增"),
         "update": ("保存成功", "记录已更新"),
@@ -174,6 +264,7 @@ class RecordsPage(QWidget):
     _MUTATION_ERROR_TITLE = {
         "quick_resolve": "操作失败",
         "batch_resolve": "批量操作失败",
+        "undo_resolve": "撤销失败",
         "batch_delete": "批量操作失败",
         "duplicate": "复制失败",
         "update": "保存失败",
@@ -184,7 +275,8 @@ class RecordsPage(QWidget):
         """写操作成功：按 tag 弹 InfoBar，然后重查当前页。
 
         成功后无条件重查而不是就地改单元格：写操作可能影响排序键和周期
-        归属，就地改会让界面顺序与数据库对不上。
+        归属，就地更新会让界面顺序与数据库对不上。「标记已解决」类操作
+        在提示条上挂 8 秒「撤销」按钮，误点不必再进编辑窗逐条改回。
         """
         if tag == "duplicate":
             # 复制新增成功后同样记住该发生日期（保持「下一条=这条的日期」）
@@ -192,9 +284,27 @@ class RecordsPage(QWidget):
         title, text = self._MUTATION_DONE.get(tag, ("操作成功", "操作已完成"))
         if "{0}" in text:
             text = text.format(payload)
+        action = None
+        duration = 2500 if tag.startswith("batch_") else 2000
+        if tag in ("quick_resolve", "batch_resolve"):
+            backup = self._resolve_backup
+            self._resolve_backup = None
+            if backup:
+                # 闭包绑定本次原值快照：连续两次操作时，旧提示条的撤销
+                # 仍只恢复它自己那一批，不会误撤后一次操作
+                action = ("撤销", lambda b=backup: self._undo_resolve(b))
+                duration = 8000
         show_info_bar(text, "success", title=title, parent=self,
-                      duration=2500 if tag.startswith("batch_") else 2000)
+                      duration=duration, action=action)
         self._load()
+
+    def _undo_resolve(self, backup):
+        """撤销「标记已解决」：按原值恢复 resolved 字段并重查当前页。"""
+        prev = {k: v for k, v in (backup or {}).items() if k}
+        if not prev:
+            return
+        self._controller.mutate(
+            "undo_resolve", aftersale_db.restore_resolved, prev)
 
     def _on_mutation_failed(self, tag, msg):
         """写操作失败：按操作类型给标题，原样展示后台的原因。
@@ -202,6 +312,8 @@ class RecordsPage(QWidget):
         标题要能区分删除失败还是保存失败，一句「操作失败」看不出该去
         查什么；停留 4 秒是留出读原因的时间。
         """
+        if tag in ("quick_resolve", "batch_resolve"):
+            self._resolve_backup = None
         show_info_bar(msg, "error",
                       title=self._MUTATION_ERROR_TITLE.get(tag, "操作失败"),
                       parent=self, duration=4000)
@@ -261,20 +373,13 @@ class RecordsPage(QWidget):
         total_card.clicked.connect(self._on_total_card_clicked)
 
         # --- 工具栏（与主界面同范式：库版 FlowLayout 换行 + 滚动容器锁高，
-        #     窄宽自动换行严禁重叠，折行超上限上下滚动） ---
-        toolbar_scroll = FlowToolbarScrollArea(self)
-        toolbar_scroll.setWidgetResizable(True)
-        toolbar_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        toolbar_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        toolbar_scroll.setMaximumHeight(132)  # 约 3 行控件，超出滚动
-        toolbar_widget = QWidget(self)
-        toolbar_scroll.setWidget(toolbar_widget)
-        toolbar = FlowLayout(toolbar_widget)
-        toolbar.setHorizontalSpacing(4)
-        toolbar.setVerticalSpacing(4)
-        toolbar.setContentsMargins(2, 4, 2, 4)
+        #     窄宽自动换行严禁重叠，折行超上限上下滚动；隐藏的任务反馈
+        #     由 is_tight 跳过，空闲时不白占一行把工具栏撑高） ---
+        self._toolbar_scroll, self._toolbar_widget, self._toolbar = \
+            make_flow_toolbar(self)
+        toolbar_scroll = self._toolbar_scroll
+        toolbar_widget = self._toolbar_widget
+        toolbar = self._toolbar
 
         # 周期筛选（默认当前周期；qfluentwidgets ComboBox 支持 findData/currentData，
         # 需求9 统一为 QFluentWidgets 组件；userData 周期值经 addItem 传入）
@@ -286,48 +391,24 @@ class RecordsPage(QWidget):
             lambda _i: self._on_filter_changed())
         toolbar.addWidget(self._cycle_combo)
 
-        # 类型筛选（与填写录入页同款 EditableComboBox：预置可选、可手输；
-        # 需求13 替换 FluentCombo 原生 QComboBox 为 qfluentwidgets 组件）
-        self._type_combo = EditableComboBox(self)
-        self._type_combo.addItem("全部类型")
-        self._type_combo.addItems(aftersale_db.ISSUE_TYPES)
-        self._type_combo.setFixedWidth(140)
-        self._type_combo.currentIndexChanged.connect(
-            lambda _i: self._on_filter_changed())
-        # 手输时无 index 变化，走防抖搜索（与关键词同一 300ms 防抖）
-        self._type_combo.currentTextChanged.connect(
-            lambda _t: self._search_timer.start())
-        toolbar.addWidget(self._type_combo)
-
-        # 是否解决筛选（与填写录入页同款分段开关，三态：全部/否/是）
-        self._resolved_seg = YesNoSegment("", self, include_all=True)
-        self._resolved_seg.currentItemChanged.connect(
-            lambda _k: self._on_filter_changed())
-        toolbar.addWidget(CaptionLabel("已解决：", self))
-        toolbar.addWidget(self._resolved_seg)
-
-        # 是否是我们的问题筛选
-        self._our_problem_seg = YesNoSegment("", self, include_all=True)
-        self._our_problem_seg.setToolTip("我方问题")
-        self._our_problem_seg.currentItemChanged.connect(
-            lambda _k: self._on_filter_changed())
-        toolbar.addWidget(CaptionLabel("是否是我们问题：", self))
-        toolbar.addWidget(self._our_problem_seg)
-
-        # 是否我们主动发起筛选
-        self._initiative_seg = YesNoSegment("", self, include_all=True)
-        self._initiative_seg.setToolTip("主动发起")
-        self._initiative_seg.currentItemChanged.connect(
-            lambda _k: self._on_filter_changed())
-        toolbar.addWidget(CaptionLabel("主动发起：", self))
-        toolbar.addWidget(self._initiative_seg)
-
         # 关键词搜索（防抖）
         self._search_edit = SearchLineEdit(self)
         self._search_edit.setPlaceholderText("搜索")
         self._search_edit.setFixedWidth(180)
         self._search_edit.textChanged.connect(self._on_search_input)
         toolbar.addWidget(self._search_edit)
+
+        # 高级筛选折叠按钮：类型 + 三组判定收进下面的 _filter_panel，
+        # 工具栏只留周期/搜索/动作按钮；徽标显示当前生效的筛选项数
+        self._btn_filter = PushButton(FluentIcon.FILTER, "筛选", self)
+        self._btn_filter.setToolTip("展开/收起类型、已解决、我方问题、主动发起筛选")
+        self._btn_filter.clicked.connect(self._toggle_filter_panel)
+        toolbar.addWidget(self._btn_filter)
+        self._btn_clear_filter = PushButton("清除筛选", self)
+        self._btn_clear_filter.setToolTip("清空关键词与全部筛选条件，回到全部周期")
+        self._btn_clear_filter.clicked.connect(self._clear_filters)
+        self._btn_clear_filter.setVisible(False)
+        toolbar.addWidget(self._btn_clear_filter)
 
         self._btn_add = PrimaryPushButton(FluentIcon.ADD, "新增", self)
         self._btn_add.setToolTip("新增一条售后记录")
@@ -338,11 +419,16 @@ class RecordsPage(QWidget):
         self._btn_import.setToolTip("一次性导入 售后问题汇总 xlsx 历史数据")
         self._btn_import.clicked.connect(self._on_import)
         toolbar.addWidget(self._btn_import)
+        # 每项异步任务的状态紧邻触发按钮，避免用户把别项任务的进度看串
+        self._import_feedback = TaskFeedback(toolbar_widget)
+        toolbar.addWidget(self._import_feedback)
 
         self._btn_export = PushButton(FluentIcon.DOWNLOAD, "导出", self)
         self._btn_export.setToolTip("按当前筛选条件导出")
         self._btn_export.clicked.connect(self._on_export)
         toolbar.addWidget(self._btn_export)
+        self._export_feedback = TaskFeedback(toolbar_widget)
+        toolbar.addWidget(self._export_feedback)
 
         self._btn_refresh = PushButton(FluentIcon.SYNC, "刷新", self)
         self._btn_refresh.setToolTip("重新查询数据库")
@@ -356,8 +442,66 @@ class RecordsPage(QWidget):
             "打开 pygwalker 自助分析窗口")
         self._btn_stats_chart.clicked.connect(self._on_open_stats_chart)
         toolbar.addWidget(self._btn_stats_chart)
+        self._stats_feedback = TaskFeedback(toolbar_widget)
+        toolbar.addWidget(self._stats_feedback)
+
+        self._import_feedback.cancel_requested.connect(self._on_import_cancel)
+        self._export_feedback.cancel_requested.connect(self._on_export_cancel)
+        self._stats_feedback.cancel_requested.connect(self._on_stats_cancel)
+        for feedback in (self._import_feedback, self._export_feedback,
+                         self._stats_feedback):
+            feedback.layout_changed.connect(self._refresh_toolbar_geometry)
 
         root.addWidget(toolbar_scroll)
+
+        # --- 高级筛选面板（默认折叠：类型 + 已解决 / 我方问题 / 主动发起） ---
+        # 12+ 控件全铺在工具栏会把首屏挤到 3 行并压缩表格；折叠后常用筛选
+        # （周期 + 关键词）仍一键可达，其余点「筛选」展开，生效数写在按钮上
+        self._filter_panel = QWidget(self)
+        fp_lay = FlowLayout(self._filter_panel)
+        fp_lay.setContentsMargins(2, 2, 2, 4)
+        fp_lay.setHorizontalSpacing(8)
+        fp_lay.setVerticalSpacing(4)
+
+        # 类型筛选（与填写录入页同款 EditableComboBox：预置可选、可手输；
+        # 需求13 替换 FluentCombo 原生 QComboBox 为 qfluentwidgets 组件）
+        self._type_combo = EditableComboBox(self._filter_panel)
+        self._type_combo.addItem("全部类型")
+        self._type_combo.addItems(aftersale_db.ISSUE_TYPES)
+        self._type_combo.setFixedWidth(140)
+        self._type_combo.currentIndexChanged.connect(
+            lambda _i: self._on_filter_changed())
+        # 手输时无 index 变化，走防抖搜索（与关键词同一 300ms 防抖）
+        self._type_combo.currentTextChanged.connect(
+            lambda _t: self._search_timer.start())
+        fp_lay.addWidget(CaptionLabel("类型：", self._filter_panel))
+        fp_lay.addWidget(self._type_combo)
+
+        # 是否解决筛选（与填写录入页同款分段开关，三态：全部/否/是）
+        self._resolved_seg = YesNoSegment("", self._filter_panel, include_all=True)
+        self._resolved_seg.currentItemChanged.connect(
+            lambda _k: self._on_filter_changed())
+        fp_lay.addWidget(CaptionLabel("已解决：", self._filter_panel))
+        fp_lay.addWidget(self._resolved_seg)
+
+        # 是否是我们的问题筛选
+        self._our_problem_seg = YesNoSegment("", self._filter_panel, include_all=True)
+        self._our_problem_seg.setToolTip("我方问题")
+        self._our_problem_seg.currentItemChanged.connect(
+            lambda _k: self._on_filter_changed())
+        fp_lay.addWidget(CaptionLabel("我方问题：", self._filter_panel))
+        fp_lay.addWidget(self._our_problem_seg)
+
+        # 是否我们主动发起筛选
+        self._initiative_seg = YesNoSegment("", self._filter_panel, include_all=True)
+        self._initiative_seg.setToolTip("主动发起")
+        self._initiative_seg.currentItemChanged.connect(
+            lambda _k: self._on_filter_changed())
+        fp_lay.addWidget(CaptionLabel("主动发起：", self._filter_panel))
+        fp_lay.addWidget(self._initiative_seg)
+
+        self._filter_panel.setVisible(False)
+        root.addWidget(self._filter_panel)
 
         # 搜索防抖定时器
         self._search_timer = QTimer(self)
@@ -366,9 +510,15 @@ class RecordsPage(QWidget):
         self._search_timer.timeout.connect(self._on_filter_changed)
 
         # --- 批量操作条（勾选行后出现：批量标记已解决 / 批量删除） ---
+        # 不放进 root 布局：作为 _table_stack 的子控件浮在表格底部，
+        # 勾选时不再把表格整体下推（原实现勾选一行全表跳一次）
         self._batch_bar = self._make_batch_bar()
         self._batch_bar.setVisible(False)
-        root.addWidget(self._batch_bar)
+
+        # --- 查询失败常驻错误条（表格上方，隐藏到首次失败） ---
+        self._error_banner = self._make_error_banner()
+        self._error_banner.setVisible(False)
+        root.addWidget(self._error_banner)
 
         # --- 表格 ---
         self._table = TableWidget(self)
@@ -411,12 +561,30 @@ class RecordsPage(QWidget):
         self._sort_asc = True
         header.setSortIndicatorShown(True)
         header.sectionClicked.connect(self._on_click_header)
-        root.addWidget(self._table, 1)
+
+        # 查询在途骨架屏：无数据行时叠灰行占位，延迟 150ms 避免快查询闪一下
+        self._skeleton = TableSkeleton(self._table)
+
+        # 表格与状态占位共用同一槽位：有行时只显示表格，0 行时换成
+        # 加载中/空结果/失败说明，不再让「空表 + 共 0 条」承担全部解释
+        self._table_stack = QStackedWidget(self)
+        self._table_stack.addWidget(self._table)
+        self._state_panel = _RecordsStatePanel(self)
+        self._table_stack.addWidget(self._state_panel)
+        # 构造即进入加载态：周期列表与首查都在途，表格 + 骨架灰行承接，
+        # 不再用纯文本占位（骨架延迟 150ms，快查询直接看到数据）
+        self._table_stack.setCurrentWidget(self._table)
+        self._skeleton.begin()
+        root.addWidget(self._table_stack, 1)
+        # 批量条浮在表格区底部：不占布局高度，勾选/取消勾选时表格行不再跳动
+        self._batch_bar.setParent(self._table_stack)
+        self._table_stack.installEventFilter(self)
+        self._batch_bar.raise_()
 
         # --- 分页 + 状态栏 ---
         bottom = QHBoxLayout()
         bottom.setSpacing(4)
-        self._lbl_stats = CaptionLabel("", self)
+        self._lbl_stats = CaptionLabel("正在查询…", self)
         bottom.addWidget(self._lbl_stats)
         bottom.addStretch(1)
         self._lbl_cycle = CaptionLabel("", self)
@@ -433,6 +601,14 @@ class RecordsPage(QWidget):
         self._btn_next.clicked.connect(lambda _=False: self._step_page(1))
         bottom.addWidget(self._btn_next)
         root.addLayout(bottom)
+        self._update_filter_badge()
+
+    def _refresh_toolbar_geometry(self):
+        """任务条显隐会改变流式工具栏的宽度需求，立即重排并回写滚动区高度。"""
+        self._toolbar.invalidate()
+        self._toolbar.activate()
+        self._toolbar_widget.updateGeometry()
+        self._toolbar_scroll.refreshHeight()
 
     def _apply_smooth_mode(self):
         """按当前生效的平滑滚动设置（本面板覆盖→全局）刷新表格滚动模式（即时）"""
@@ -477,6 +653,7 @@ class RecordsPage(QWidget):
         lay.addWidget(self._chk_all)
         self._lbl_selected = BodyLabel("已选 0 项", bar)
         lay.addWidget(self._lbl_selected)
+        lay.addWidget(CaptionLabel("仅当前页，翻页或重查后清空", bar))
         btn_resolve = _row_btn(
             "批量标记已解决", "primary", self._on_batch_resolve, bar)
         lay.addWidget(btn_resolve)
@@ -486,6 +663,122 @@ class RecordsPage(QWidget):
         lay.addWidget(btn_clear)
         lay.addStretch(1)
         return bar
+
+    def _make_error_banner(self) -> QWidget:
+        """查询失败常驻错误条：带原因、旧数据时间与重试按钮。
+
+        右下角 InfoBar 几秒就消失，失败后用户只剩底部一行小字可看；把失败
+        原因固定在表格上方，既不用回想刚才闪过的提示，也能一眼看出表格里
+        残留的是旧数据。
+        """
+        bar = QWidget(self)
+        bar.setObjectName("recordsErrorBanner")
+        bar.setStyleSheet(
+            "QWidget#recordsErrorBanner { background: "
+            f"{_hex_rgba(SEMANTIC['danger'], 18)};"
+            f" border: 1px solid {_hex_rgba(SEMANTIC['danger'], 90)};"
+            " border-radius: 6px; }")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(12, 6, 12, 6)
+        lay.setSpacing(8)
+        self._lbl_error = BodyLabel("", bar)
+        self._lbl_error.setWordWrap(True)
+        lay.addWidget(self._lbl_error, 1)
+        self._btn_retry = PushButton(FluentIcon.SYNC, "重试", bar)
+        self._btn_retry.setToolTip("按当前筛选条件重新查询")
+        self._btn_retry.clicked.connect(self._on_retry_clicked)
+        lay.addWidget(self._btn_retry)
+        return bar
+
+    def _has_active_filters(self) -> bool:
+        """当前是否存在收窄结果的筛选条件（空态据此决定文案与主操作）"""
+        if self._search_edit.text().strip():
+            return True
+        if self._type_combo.currentText().strip() not in ("", qs.ALL_TYPES_LABEL):
+            return True
+        for seg in (self._resolved_seg, self._our_problem_seg,
+                    self._initiative_seg):
+            if seg.value():
+                return True
+        return bool(self._cycle_combo.currentData())
+
+    def _clear_filters(self):
+        """空态主操作：清空关键词/类型/三组判定，并把周期切回全部周期"""
+        self._search_edit.blockSignals(True)
+        self._search_edit.setText("")
+        self._search_edit.blockSignals(False)
+        self._type_combo.blockSignals(True)
+        self._type_combo.setCurrentIndex(0)  # 第 0 项固定是「全部类型」
+        self._type_combo.blockSignals(False)
+        for seg in (self._resolved_seg, self._our_problem_seg,
+                    self._initiative_seg):
+            seg.blockSignals(True)
+            seg.setValue("")
+            seg.blockSignals(False)
+        idx = self._cycle_combo.findData("")
+        if idx >= 0:
+            self._cycle_combo.blockSignals(True)
+            self._cycle_combo.setCurrentIndex(idx)
+            self._cycle_combo.blockSignals(False)
+        self._page_no = 1
+        self._update_filter_badge()
+        self._load()
+
+    def _on_retry_clicked(self):
+        """错误条/空态「重试」：按当前筛选重查，不重置周期下拉"""
+        self._load()
+
+    def _refresh_table_state(self):
+        """按加载/失败/空结果切换表格与占位，并同步错误条显隐。
+
+        有旧数据时始终保留表格（加载中/失败只加提示，不把正在看的行藏掉）；
+        加载中且无行时切到表格 + 骨架灰行（延迟 150ms，快查询不闪）；
+        空结果/失败仍用占位说明原因，并给出重试或清除筛选的出口。
+        """
+        self._skeleton.end()
+        has_rows = self._table.rowCount() > 0
+        if self._load_failed:
+            if has_rows:
+                self._table_stack.setCurrentWidget(self._table)
+                self._error_banner.setVisible(True)
+            else:
+                self._error_banner.setVisible(False)
+                self._table_stack.setCurrentWidget(self._state_panel)
+                self._state_panel.show_state(
+                    "查询失败，暂时没有可显示的记录",
+                    f"{self._last_error_msg}。请检查数据库连接后重试。",
+                    primary=("重试", self._on_retry_clicked))
+            return
+        self._error_banner.setVisible(False)
+        if self._loading and not has_rows:
+            # 骨架屏替代纯文本占位：灰行更接近最终数据形态；延迟显示的空窗
+            # 由页脚「正在查询…」承担解释，不会是一张无解释的空表
+            self._table_stack.setCurrentWidget(self._table)
+            self._skeleton.begin()
+            return
+        if not has_rows:
+            self._table_stack.setCurrentWidget(self._state_panel)
+            if self._total > 0:
+                # 总数不为 0 但当前页没有行（如删除后页码越界被夹回）：
+                # 不能说「暂无记录」，提示刷新按修正后的页码重查
+                self._state_panel.show_state(
+                    "当前页没有可显示的记录",
+                    f"共 {self._total} 条记录，请点刷新重新加载当前页。",
+                    primary=("刷新", self._on_retry_clicked))
+            elif self._has_active_filters():
+                self._state_panel.show_state(
+                    "没有符合当前筛选条件的记录",
+                    "当前周期、类型、状态或关键词筛选下没有结果。",
+                    primary=("清除筛选", self._clear_filters),
+                    secondary=("刷新", self._on_retry_clicked))
+            else:
+                self._state_panel.show_state(
+                    "暂无售后记录",
+                    "点击「新增记录」录入第一条，或刷新重新查询。",
+                    primary=("新增记录", self._on_add),
+                    secondary=("刷新", self._on_retry_clicked))
+            return
+        self._table_stack.setCurrentWidget(self._table)
 
     @staticmethod
     def _short_dt(val: str) -> str:
@@ -523,7 +816,49 @@ class RecordsPage(QWidget):
         查回来是空表，用户会以为筛选把数据筛没了。
         """
         self._page_no = 1
+        self._update_filter_badge()
         self._load()
+
+    def _toggle_filter_panel(self):
+        """展开/收起高级筛选面板（类型 + 三组判定）"""
+        self._filter_panel.setVisible(not self._filter_panel.isVisible())
+
+    def _has_narrowing_filters(self) -> bool:
+        """工具栏「清除筛选」是否该出现：不含默认的当前周期。
+
+        默认停在当前周期是常态，若把它也算进去，按钮几乎常驻显示；
+        只有关键词/类型/三组判定生效，或周期被切到「全部/历史」时才显示。
+        """
+        if self._search_edit.text().strip():
+            return True
+        if self._type_combo.currentText().strip() not in ("", qs.ALL_TYPES_LABEL):
+            return True
+        for seg in (self._resolved_seg, self._our_problem_seg,
+                    self._initiative_seg):
+            if seg.value():
+                return True
+        cur = self._cycle_combo.currentData()
+        if not cur:
+            return False
+        try:
+            return str(cur) != str(aftersale_db.current_cycle_start())
+        except Exception:
+            return True
+
+    def _update_filter_badge(self):
+        """刷新「筛选（N）」徽标与「清除筛选」显隐（N=高级筛选生效项数）"""
+        n = 0
+        if self._type_combo.currentText().strip() not in ("", qs.ALL_TYPES_LABEL):
+            n += 1
+        for seg in (self._resolved_seg, self._our_problem_seg,
+                    self._initiative_seg):
+            if seg.value():
+                n += 1
+        self._btn_filter.setText(f"筛选（{n}）" if n else "筛选")
+        self._btn_filter.setToolTip(
+            f"已生效 {n} 项高级筛选，点击展开/收起" if n
+            else "展开/收起类型、已解决、我方问题、主动发起筛选")
+        self._btn_clear_filter.setVisible(self._has_narrowing_filters())
 
     def _update_source_label(self):
         """刷新数据源指示标签（读取时调用，反映最新后端状态）
@@ -615,12 +950,36 @@ class RecordsPage(QWidget):
                       title="统计联动", parent=self, duration=2000)
 
     def _on_open_stats_chart(self):
-        """打开 pygwalker 自助分析窗口，并让按钮置灰到窗口关闭。
+        """启动自助分析；加载与生成图表期间在原按钮旁反馈，并可请求取消。
 
-        起分析服务要几秒，不置灰的话用户会连点，开出多个浏览器标签页。
+        置灰只能防重复提交，用户在等待浏览器打开时仍需要知道任务做到哪一步。
         """
+        if self._stats_feedback.busy:
+            return
         self._btn_stats_chart.setEnabled(False)
-        self._stats_opener.open_analysis(self._current_filters())
+        self._stats_count = None
+        self._stats_feedback.begin("统计中…")
+        if not self._stats_opener.open_analysis(self._current_filters()):
+            self._stats_feedback.reset()
+            self._btn_stats_chart.setEnabled(True)
+
+    def _on_stats_phase(self, phase, count):
+        """数据取完后切到图表生成阶段，同时显示本次参与分析的行数。"""
+        if not self._stats_feedback.busy:
+            return
+        if phase == "generating":
+            self._stats_count = count
+            self._stats_feedback.set_phase(f"生成图表… {count} 条")
+
+    def _on_stats_cancel(self):
+        """取消加载或丢弃尚未打开的图表；已完成打开的动作不会重复撤销。"""
+        if self._stats_opener.cancel():
+            self._stats_feedback.mark_cancelling()
+
+    def _on_stats_cancelled(self):
+        self._btn_stats_chart.setEnabled(True)
+        self._stats_feedback.finish("已取消")
+        self._stats_count = None
 
     def _on_stats_finished(self, ok, msg):
         """分析窗口结束：恢复按钮，失败时把原因交给用户。
@@ -629,6 +988,13 @@ class RecordsPage(QWidget):
         主窗口这边没有别的反馈能说明「已经开了」。
         """
         self._btn_stats_chart.setEnabled(True)
+        if ok:
+            count = self._stats_count
+            self._stats_feedback.finish(
+                f"{count} 条" if count is not None else "已打开")
+        else:
+            self._stats_feedback.finish("统计失败")
+        self._stats_count = None
         show_info_bar(msg, message_type="success" if ok else "error",
                       parent=self)
 
@@ -750,12 +1116,33 @@ class RecordsPage(QWidget):
         QTimer.singleShot(0, _apply_scroll)
 
     def set_keyword(self, kw: str):
-        """外部入口：按桌号预筛选（球桌管理右键跳转）"""
+        """外部入口：按桌号/球房预筛选（球桌管理右键、排行明细跳转）。
+
+        跳转前清掉类型与三组判定筛选，周期放宽为全部：只改关键词会让上次
+        停留时的筛选残留下来，用户看到 0 条却不知道是哪条条件拦的。
+        信号统一屏蔽后由本方法发起一次查询，调用方再 refresh_async 也不会
+        因逐控件触发而连查多次。
+        """
+        self._search_edit.blockSignals(True)
         self._search_edit.setText(str(kw or ""))
+        self._search_edit.blockSignals(False)
+        self._type_combo.blockSignals(True)
+        self._type_combo.setCurrentIndex(0)  # 第 0 项固定是「全部类型」
+        self._type_combo.blockSignals(False)
+        for seg in (self._resolved_seg, self._our_problem_seg,
+                    self._initiative_seg):
+            seg.blockSignals(True)
+            seg.setValue("")
+            seg.blockSignals(False)
         # 跨球桌查询时周期放宽为全部，避免当前周期过滤掉历史记录
         idx = self._cycle_combo.findData("")
         if idx >= 0:
+            self._cycle_combo.blockSignals(True)
             self._cycle_combo.setCurrentIndex(idx)
+            self._cycle_combo.blockSignals(False)
+        self._page_no = 1
+        self._update_filter_badge()
+        self._load()
 
     # ---------- 数据加载 ----------
 
@@ -847,9 +1234,14 @@ class RecordsPage(QWidget):
         """按当前筛选异步查询（分页数据 + 统计一次返回）
 
         查询代数守卫保留在页面侧：即便旧查询结果已排队，回调时按 seq
-        丢弃过期帧（2026-09-08 搜索中新增竞态修复）。
+        丢弃过期帧（2026-09-08 搜索中新增竞态修复）。发起即置加载态：
+        页脚立刻显示「正在查询…」，表格无行时骨架灰行延迟 150ms 承接。
         """
         self._query_seq = getattr(self, "_query_seq", 0) + 1
+        self._loading = True
+        self._load_failed = False
+        self._lbl_stats.setText("正在查询…")
+        self._refresh_table_state()
         # 排序状态下推到 SQL：翻页/筛选后仍是全量数据的顺序，而非当前 60 行
         self._controller.query(
             self._current_filters(), self._page_no, self._page_size,
@@ -864,6 +1256,10 @@ class RecordsPage(QWidget):
         if seq is not None and seq != getattr(self, "_query_seq", None):
             return  # 过期查询结果（已被更新的筛选/翻页取代），丢弃
         total, rows, stats = result
+        self._loading = False
+        self._load_failed = False
+        self._last_error_msg = ""
+        self._last_success_ts = datetime.now().strftime("%H:%M:%S")
         self._total = total
         self._rows = rows
         self._populate(rows)
@@ -877,6 +1273,8 @@ class RecordsPage(QWidget):
         else:
             self._lbl_cycle.setText("周期: 全部")
             self._lbl_overview.setText("概览")
+        # 成功即收掉失败条并切回表格/空态占位（0 条时给清除筛选出口）
+        self._refresh_table_state()
         if self._manual_refresh:
             # 手动点击刷新后的完成反馈（筛选/翻页/静默刷新不弹）
             self._manual_refresh = False
@@ -890,15 +1288,26 @@ class RecordsPage(QWidget):
                 self._restore_view(pv)
 
     def _on_load_error(self, msg, seq=None):
-        """查询失败：原因写进状态栏，手动刷新时再额外弹一条错误提示。
+        """查询失败：状态栏写原因、表格上方挂常驻错误条，手动刷新再弹 InfoBar。
 
-        自动轮询失败不弹窗：网络抖动时每 30 秒弹一次，会把正在填表的人
-        逼疯；状态栏留着原因，需要时自己看。
+        自动轮询失败仍不弹窗（每 30 秒弹一次会把正在填表的人逼疯），但错误条
+        会留在表格上方并标明旧数据的时间；有旧数据时表格保持可见，不把用户
+        正在看的行藏掉。
         """
         if seq is not None and seq != getattr(self, "_query_seq", None):
             return  # 过期查询的错误，丢弃
+        self._loading = False
+        self._load_failed = True
+        self._last_error_msg = str(msg)
         self._lbl_stats.setText(f"查询失败: {msg}")
+        # 只有表格里真的还留着旧行时才标「旧数据时间」；0 行时说旧数据会误导
+        if self._table.rowCount() > 0 and self._last_success_ts:
+            stale = f"当前显示的是 {self._last_success_ts} 查询的结果，可能已过期"
+        else:
+            stale = "当前没有可显示的数据"
+        self._lbl_error.setText(f"查询失败：{msg}（{stale}）")
         self._update_source_label()
+        self._refresh_table_state()
         if self._manual_refresh:
             self._manual_refresh = False
             show_info_bar(f"刷新失败: {msg}", "error",
@@ -1055,10 +1464,31 @@ class RecordsPage(QWidget):
         if item.column() == _COL_CHECK:
             self._sync_batch_bar()
 
+    def _position_batch_bar(self):
+        """把批量条贴到表格区底部（悬浮覆盖，不参与布局，避免表格跳动）"""
+        bar = getattr(self, "_batch_bar", None)
+        stack = getattr(self, "_table_stack", None)
+        if bar is None or stack is None:
+            return
+        h = max(40, bar.sizeHint().height())
+        margin = 16
+        w = max(120, stack.width() - margin * 2)
+        bar.setGeometry(margin, max(0, stack.height() - h - margin), w, h)
+
+    def eventFilter(self, obj, event):
+        """表格区尺寸变化时重新贴齐悬浮批量条"""
+        if (obj is getattr(self, "_table_stack", None)
+                and event.type() == QEvent.Type.Resize):
+            self._position_batch_bar()
+        return super().eventFilter(obj, event)
+
     def _sync_batch_bar(self):
         """按勾选数显示/隐藏批量操作条，更新计数与全选状态"""
         n = len(self._checked_ids())
         self._batch_bar.setVisible(n > 0)
+        if n > 0:
+            self._position_batch_bar()
+            self._batch_bar.raise_()
         self._lbl_selected.setText(f"已选 {n} 项")
         total_rows = self._table.rowCount()
         self._chk_all.blockSignals(True)
@@ -1111,9 +1541,14 @@ class RecordsPage(QWidget):
         if self._controller.is_running("_batch_worker"):
             return
         if not MessageBox("批量标记已解决",
-                          f"确定将选中的 {len(ids)} 条记录标记为已解决？",
+                          f"确定将本页选中的 {len(ids)} 条记录标记为已解决？\n"
+                          "完成后 8 秒内可在提示条上撤销",
                           self.window()).exec():
             return
+        # 记录原值供撤销：只改 resolved 字段，撤销时按原值恢复
+        self._resolve_backup = {
+            rid: (self._rec_by_id.get(rid) or {}).get("resolved") or "否"
+            for rid in ids}
         self._controller.batch_mutate(
             "batch_resolve", aftersale_db.mark_resolved_batch, ids)
 
@@ -1195,6 +1630,8 @@ class RecordsPage(QWidget):
             return
         if self._controller.is_running("_batch_worker"):
             return
+        self._resolve_backup = {
+            rec.get("id"): rec.get("resolved") or "否"}
         self._controller.batch_mutate(
             "quick_resolve", aftersale_db.mark_resolved_batch,
             [rec.get("id")])
@@ -1357,7 +1794,7 @@ class RecordsPage(QWidget):
     def _on_export(self):
         """导出当前筛选结果：先让用户定路径，再交给后台写 xlsx。
 
-        导出期间按钮置灰，防止连点起两条任务写同一个文件；导出范围是
+        导出期间锁按钮防重复提交，进度与取消紧邻按钮显示；导出范围是
         全部筛选结果而不是当前页，所以默认文件名里不带页码。
         """
         if self._controller.is_running("_export_worker"):
@@ -1369,17 +1806,59 @@ class RecordsPage(QWidget):
         if not path:
             return
         self._btn_export.setEnabled(False)
-        self._controller.export_xlsx(path, f)
+        if not self._controller.export_xlsx(path, f):
+            self._btn_export.setEnabled(True)
+            return
+        # 结果信号由工作线程排队回到主线程，先记下路径再进入运行态
+        self._export_path = path
+        self._export_feedback.begin("导出中…")
+
+    def _on_export_progress(self, done, total):
+        self._export_feedback.update_progress(done, total)
+
+    def _on_export_cancel(self):
+        """只请求取消；最终以工作线程的取消或成功信号为准，不提前启用按钮。"""
+        if self._export_feedback.busy and self._controller.cancel_export():
+            self._export_feedback.mark_cancelling()
+
+    def _on_export_cancelled(self):
+        self._btn_export.setEnabled(True)
+        self._export_feedback.finish("已取消")
+        self._export_path = ""
 
     def _on_export_done(self, count):
-        """导出成功：恢复按钮并提示实际写入的条数。
+        """导出成功：恢复按钮，条数留在按钮旁，提示条保留定位文件的动作。
 
-        条数取后台统计的写入量，不取当前页行数——导出的是全部筛选结果，
-        两者口径不同。
+        条数取后台实际写入量，不取当前页行数；路径闭包要单独捕获，
+        避免用户紧接着导出另一个文件时，旧提示条定位到新路径。
         """
         self._btn_export.setEnabled(True)
+        self._export_feedback.finish(f"{count} 条")
         show_info_bar(f"已导出 {count} 条记录", "success",
-                      title="导出成功", parent=self, duration=3000)
+                      title="导出成功", parent=self, duration=8000,
+                      action=("打开所在文件夹",
+                              lambda p=self._export_path: self._open_export_folder(p)))
+
+    def _open_export_folder(self, path):
+        """在文件管理器中选中导出文件；文件已被移走时退到原父目录。"""
+        if not path:
+            return False
+        target = os.path.abspath(path)
+        folder = target if os.path.isdir(target) else os.path.dirname(target)
+        try:
+            if os.name == "nt":
+                if os.path.isfile(target):
+                    subprocess.Popen(["explorer", "/select," + os.path.normpath(target)])
+                else:
+                    os.startfile(folder)
+            elif not QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+                raise OSError("系统文件管理器不可用")
+            return True
+        except OSError:
+            # 提示条动作本身会关闭导出提示，失败原因另起一条，避免静默无反应
+            show_info_bar("无法打开所在文件夹", "warning",
+                          title="打开失败", parent=self, duration=4000)
+            return False
 
     def _on_export_error(self, msg):
         """导出失败：恢复按钮并原样展示原因。
@@ -1388,6 +1867,8 @@ class RecordsPage(QWidget):
         只能靠原文区分，统一翻成「导出失败」等于没给信息。
         """
         self._btn_export.setEnabled(True)
+        self._export_feedback.finish("导出失败")
+        self._export_path = ""
         show_info_bar(msg, "error", title="导出失败", parent=self, duration=4000)
 
     def _on_import(self):
@@ -1402,24 +1883,61 @@ class RecordsPage(QWidget):
             self, "选择售后汇总 Excel", "", "Excel 文件 (*.xlsx)")
         if not path:
             return
-        # 第一步：后台解析（不写库），成功后弹预览确认
+        # 第一步：后台解析（不写库），成功后弹预览确认给出行级计数
         self._btn_import.setEnabled(False)
         self._preview_path = path
-        self._controller.parse_excel(path)
+        if not self._controller.parse_excel(path):
+            self._btn_import.setEnabled(True)
+            self._preview_path = ""
+            return
+        self._import_feedback.begin("解析中…")
+
+    def _on_import_progress(self, done, total):
+        # 解析传扫描行数，提交传百分比；同一控件按比例呈现，文案由阶段决定
+        self._import_feedback.update_progress(done, total)
+
+    def _on_import_cancel(self):
+        """解析与写库共用一个取消入口；提交中取消也要等实际结果再解锁。"""
+        if self._import_feedback.busy and self._controller.cancel_import():
+            self._import_feedback.mark_cancelling()
+
+    def _on_import_cancelled(self):
+        self._btn_import.setEnabled(True)
+        self._import_feedback.finish("已取消")
+        self._preview_path = ""
 
     def _on_import_preview_ready(self, result):
-        """解析完成：弹预览让用户核对，确认后才真正写库。
+        """解析完成：先把写入、跳过、错误计数交给预览让用户核对。
 
         按钮在这里先解锁、提交前再锁上：预览是模态的，它弹着的时候
-        不需要防连点，否则取消一次就得等下次才能再点。
+        不需要防连点，否则取消一次就得等下次才能再点。旧控制器只回
+        二元组，此时无跳过与错误明细，按零处理以保持调用兼容。
         """
         self._btn_import.setEnabled(True)
-        excel_headers, rows = result
-        dlg = ImportPreviewDialog(excel_headers, rows, self)
+        if hasattr(result, "headers") and hasattr(result, "rows"):
+            excel_headers = result.headers
+            rows = result.rows
+            skipped = result.skipped
+            errors = result.errors
+        else:
+            excel_headers, rows = result
+            skipped = 0
+            errors = 0
+        self._import_feedback.finish(f"{len(rows)} 条")
+        dlg = ImportPreviewDialog(excel_headers, rows, self,
+                                  skipped=skipped, errors=errors)
         if dlg.exec() != QDialog.DialogCode.Accepted:
+            # 预览条数不是入库结果，用户拒绝后要收起，避免看起来已经导入
+            self._import_feedback.finish("已取消")
+            self._preview_path = ""
             return
         self._btn_import.setEnabled(False)
-        self._controller.commit_import(self._preview_path)
+        if not self._controller.commit_import(self._preview_path):
+            self._btn_import.setEnabled(True)
+            self._import_feedback.reset()
+            self._preview_path = ""
+            return
+        self._import_feedback.begin("导入中…")
 
     def _on_import_done(self, count):
         """导入完成：恢复按钮、提示条数，并重拉周期选项。
@@ -1427,6 +1945,8 @@ class RecordsPage(QWidget):
         新导入的记录可能落在下拉里还没有的周期上，不刷新周期就筛不到它们。
         """
         self._btn_import.setEnabled(True)
+        self._import_feedback.finish(f"{count} 条")
+        self._preview_path = ""
         show_info_bar(f"已导入 {count} 条历史记录", "success",
                       title="导入成功", parent=self, duration=3000)
         self._cycles_loaded = False
@@ -1439,4 +1959,6 @@ class RecordsPage(QWidget):
         所以不再加统一前缀。
         """
         self._btn_import.setEnabled(True)
+        self._import_feedback.finish("导入失败")
+        self._preview_path = ""
         show_info_bar(msg, "error", title="导入失败", parent=self, duration=4000)

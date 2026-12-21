@@ -62,6 +62,16 @@ def update_status_running(host, exe_name):
     host.status_state.setText(f"状态: 运行中 - {exe_name}")
 
 
+def update_status_preparing(host, detail=""):
+    """状态栏置准备中（解码/复制配置），detail 说明当前阶段。
+
+    启动识别端前要先等 detect.json 就绪，这段时间程序还没起来，
+    不能沿用「运行中」；状态栏如实写准备中，按钮才不会被误当成可结束。
+    """
+    suffix = f" - {detail}" if detail else ""
+    host.status_state.setText(f"状态: 准备中{suffix}")
+
+
 def update_status_idle(host):
     """状态栏置空闲。"""
     host.status_state.setText("状态: 空闲")
@@ -106,6 +116,10 @@ class StatusBarMixin:
     def _update_status_running(self, exe_name):
         """状态栏置运行中（实现见 status_bar）。"""
         return update_status_running(self, exe_name)
+
+    def _update_status_preparing(self, detail=""):
+        """状态栏置准备中（实现见 status_bar）。"""
+        return update_status_preparing(self, detail)
 
     def _update_status_idle(self):
         """状态栏置空闲（实现见 status_bar）。"""

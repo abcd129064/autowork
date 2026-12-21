@@ -164,12 +164,15 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
 
 
 def show_info_bar(message, message_type="info", title=None, duration=2500,
-                  parent=None, bottom_offset=0, key=None):
+                  parent=None, bottom_offset=0, key=None, action=None):
     """统一 InfoBar 提示：位置固定 BOTTOM_RIGHT，标题按类型自动映射。
 
     参数与主窗口 _show_info_bar 一致（message/message_type/title/duration），
     额外提供 parent（默认取当前活动窗口兜底）；返回 InfoBar 实例，
     便于调用方追加 Action/Widget（如「打开文件夹」按钮）。
+
+    action：可选 (文案, 回调)，在提示条右侧挂一个可点按钮（如「撤销」）。
+    点击后先执行回调再关闭提示条；只在新建提示条时生效。
 
     key：同一次业务操作的多个阶段（受理 → 成功/失败）传同一个 key，后续
     调用会**就地更新已有那一条**而不是再叠一条。异步链路常常连续发好几条
@@ -230,6 +233,26 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
     if key is not None:
         _keyed_bars[key] = bar
         bar.closedSignal.connect(lambda: _keyed_bars.pop(key, None))
+    if action:
+        # 撤销/定位这类后续动作挂在提示条上：用户看到提示的几秒内可直接点，
+        # 不必再去别处找入口；点击后关闭提示条避免残留可重复触发的按钮
+        from qfluentwidgets import PushButton
+        act_text, callback = action
+        btn = PushButton(str(act_text), bar)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _run_action(_checked=False, cb=callback, b=bar):
+            try:
+                cb()
+            finally:
+                try:
+                    b.close()
+                except RuntimeError:
+                    pass
+
+        btn.clicked.connect(_run_action)
+        bar.addWidget(btn)
+        bar.actionButton = btn
     bar.show()
     return bar
 

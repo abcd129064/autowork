@@ -40,6 +40,7 @@ from qfluentwidgets.components.widgets.table_view import TableItemDelegate
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
+from core.flow_widgets import make_flow_toolbar
 from core.frp_remote import get_session_manager
 from core.perf import (is_acrylic_enabled, is_animation_enabled,
                        apply_table_smooth_mode)
@@ -55,6 +56,7 @@ from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
                                     fuzzy_match_device_dir, norm_device_suffix)
 from database import table_db
 from windows.mysql_sync_card import MysqlSyncCard
+from windows.table_skeleton import TableSkeleton
 from windows.management.image_viewer import is_image_file
 
 logger = logging.getLogger(__name__)
@@ -212,6 +214,16 @@ class FileListPanel(QWidget):
             btn_row.addWidget(btn, 1)
         layout.addWidget(self._migrate_wrap)
 
+        # 显式收集入口：把选中文件复制到 upload 待上传区（不改服务端分类）。
+        # 此前收集只作为迁移成功后的副作用存在，空态提示又指向一个不存在的
+        # 「收集」按钮，用户照着提示找不到入口；这里给一个始终可见的动作。
+        self._btn_collect = PushButton(FluentIcon.DOWNLOAD, "收集到上传区", self)
+        self._btn_collect.setToolTip(
+            "把选中的文件复制到 upload 待上传区（不改变服务端分类）")
+        self._btn_collect.setEnabled(False)
+        self._btn_collect.clicked.connect(self._on_collect_btn)
+        layout.addWidget(self._btn_collect)
+
         # 这行提示是面板唯一的功能发现入口：三个操作都没有常驻按钮
         hint = CaptionLabel("拖选复制、双击打开图片、右键更多", self)
         layout.addWidget(hint)
@@ -366,6 +378,7 @@ class FileListPanel(QWidget):
         enabled = bool(rows)
         for btn in self._migrate_btns.values():
             btn.setEnabled(enabled)
+        self._btn_collect.setEnabled(enabled)
         preview_ok = False
         if enabled and 0 <= rows[0] < len(self._entries):
             preview_ok = is_image_file(self._entries[rows[0]][0])
@@ -428,6 +441,18 @@ class FileListPanel(QWidget):
             return
         fname, src_cat = self._entries[rows[0]]
         self._device_page.migrate_file(fname, src_cat, dest_cat)
+
+    def _on_collect_btn(self):
+        """底部「收集到上传区」：把当前选中条目交给页面复制到 upload。
+
+        只收集选中文件，不改变服务端分类；与迁移成功后的自动收集共用
+        DevicePage 的同一条收集链路，复制口径与提示保持一致。
+        """
+        rows = sorted({it.row() for it in self._list.selectedItems()})
+        names = [self._entries[r][0] for r in rows
+                 if 0 <= r < len(self._entries)]
+        if names:
+            self._device_page.collect_entries(self._row, names)
 
     def _show_context_menu(self, pos):
         """右键条目：复制选中（拖选文本）/ 复制文件名 / 复制全部（迁移已移至底部固定按钮）
@@ -494,12 +519,12 @@ class FileListPanel(QWidget):
         return fname[:idx] if idx > 0 else fname
 
     def _info_raise(self) -> int:
-        """面板贴底 InfoBar 抬升量：避开底部迁移按钮行或提示行
+        """面板贴底 InfoBar 抬升量：避开底部迁移按钮行、收集按钮与提示行
 
-        数字对应实际布局高度：有按钮行时约 64px，只剩提示行时约 40px。
-        改底部布局必须同步这里，否则提示会被按钮盖掉一半。
+        数字对应实际布局高度：有迁移按钮行时约 104px，只剩收集按钮与
+        提示行时约 72px。改底部布局必须同步这里，否则提示会被按钮盖掉。
         """
-        return 64 if self._migrate_wrap.isVisible() else 40
+        return 104 if self._migrate_wrap.isVisible() else 72
 
     def _copy_all_names(self):
         """复制面板中全部文件名到剪贴板（每行一个，均截取 kd 前缀）
@@ -768,32 +793,35 @@ class DevicePage(QWidget):
         root.setContentsMargins(20, 16, 20, 12)
         root.setSpacing(8)
 
-        # --- 工具栏 ---
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(4)
-        toolbar.addWidget(QLabel("日期:", self))
+        # --- 工具栏（统一流式范式：窄窗自动换行、折行超上限滚动） ---
+        toolbar_scroll, toolbar_widget, toolbar = make_flow_toolbar(self)
+        # 日期标签 + 选择器 + 步进按钮装进一个容器再进入流式布局：
+        # FlowLayout 只能直接摆控件，拆开摆换行时标签会和日期框分家
+        date_box = QWidget(self)
+        date_group = QHBoxLayout(date_box)
+        date_group.setContentsMargins(0, 0, 0, 0)
+        date_group.setSpacing(4)
+        date_group.addWidget(QLabel("日期:", date_box))
         # 日历用缓存视图（见 _apply_calendar_cache）而不是默认构造：默认每次
         # 弹出都要现生成七万多个日期项，首次打开要等半秒
-        self._date_picker = CalendarPicker(self)
+        self._date_picker = CalendarPicker(date_box)
         self._date_picker.setFixedWidth(160)
         self._date_picker.dateChanged.connect(self._on_date_changed)
         # 日期步进按钮：紧贴日期选择器组成一组，连续点击逐日前移/后移
-        self._btn_date_prev = ToolButton(FluentIcon.LEFT_ARROW, self)
+        self._btn_date_prev = ToolButton(FluentIcon.LEFT_ARROW, date_box)
         self._btn_date_prev.setFixedWidth(26)
         self._btn_date_prev.setToolTip("前一天")
         self._btn_date_prev.clicked.connect(lambda _=False: self._step_date(-1))
-        self._btn_date_next = ToolButton(FluentIcon.RIGHT_ARROW, self)
+        self._btn_date_next = ToolButton(FluentIcon.RIGHT_ARROW, date_box)
         self._btn_date_next.setFixedWidth(26)
         self._btn_date_next.setToolTip("后一天")
         self._btn_date_next.clicked.connect(lambda _=False: self._step_date(1))
         # 步进按钮与选择器合成一组：查历史分区时连点「前一天」比开日历快，
-        # 间距压到 2px 让三者看起来像一个控件
-        date_group = QHBoxLayout()
-        date_group.setSpacing(4)
+        # 间距压到 4px 让三者看起来像一个控件
         date_group.addWidget(self._date_picker)
         date_group.addWidget(self._btn_date_prev)
         date_group.addWidget(self._btn_date_next)
-        toolbar.addLayout(date_group)
+        toolbar.addWidget(date_box)
 
         self._search_edit = SearchLineEdit(self)
         self._search_edit.setPlaceholderText("搜索")
@@ -801,7 +829,6 @@ class DevicePage(QWidget):
         self._search_edit.setFixedWidth(160)
         self._search_edit.textChanged.connect(self._on_search_input)
         toolbar.addWidget(self._search_edit)
-        toolbar.addStretch(1)
 
         # 右侧三个与文件相关的动作：导出只读、上传清单只预览、打包上传会同时
         # 改动服务器与本地目录，所以放在最右并按风险逐级加重提示。
@@ -826,7 +853,7 @@ class DevicePage(QWidget):
         self._sync_btn.setToolTip("从服务器拉取所选日期的设备数据")
         self._sync_btn.clicked.connect(self._search_from_api)
         toolbar.addWidget(self._sync_btn)
-        root.addLayout(toolbar)
+        root.addWidget(toolbar_scroll)
 
         # --- 表格 ---
         self._table = _SortableTableWidget(self)
@@ -870,6 +897,8 @@ class DevicePage(QWidget):
         for i, (_, _, w) in enumerate(DEVICE_COLUMNS):
             self._table.setColumnWidth(i, w)
         root.addWidget(self._table, 1)
+        # 查询在途骨架屏：无数据行时叠灰行占位，延迟 150ms 避免快查询闪一下
+        self._skeleton = TableSkeleton(self._table)
 
         # --- 状态栏（统一格式：共X条 | 每页:下拉 | 页码 | 数据时间） ---
         # 状态栏固定格式：左侧总数、右侧数据日期，中段页码与每页条数靠伸缩
@@ -1077,10 +1106,17 @@ class DevicePage(QWidget):
         self._query_worker.result_ready.connect(
             lambda result, d=date, kw=keyword: self._on_query_finished(result, d, kw))
         # 查询/排序出错不能静默：xqzg 旧库缺 status 列时列表头排序曾整表静默失败
-        self._query_worker.error.connect(
-            lambda msg: show_info_bar(str(msg).split(chr(10))[0], "error",
-                                      title="查询失败", parent=self, duration=4000, bottom_offset=self._info_raise()))
+        self._query_worker.error.connect(self._on_query_error)
+        # 骨架屏随查询发起进入延迟计时；结果/错误回调负责收起
+        self._skeleton.begin()
         self._query_worker.start()
+
+    def _on_query_error(self, msg):
+        """查询失败：收骨架屏再弹提示——占位行不能留在失败后的空表上"""
+        self._skeleton.end()
+        show_info_bar(str(msg).split(chr(10))[0], "error",
+                      title="查询失败", parent=self, duration=4000,
+                      bottom_offset=self._info_raise())
 
     def _on_query_finished(self, result, date="", keyword=""):
         """查询完成回调：更新表格与分页（统计已随分页同批返回）
@@ -1088,6 +1124,7 @@ class DevicePage(QWidget):
         日历缓存故意延后到首查之后 800ms：构建要几十毫秒，放在首查前
         会直接拖慢用户看到的第一屏数据。
         """
+        self._skeleton.end()
         total, rows, hf_stats = result
         self._total = total
         self._populate(rows, hf_stats)
@@ -1679,7 +1716,7 @@ class DevicePage(QWidget):
         """
         fp = getattr(self, "_file_panel", None)
         if fp is not None and fp.isVisible():
-            return 64 if fp._migrate_wrap.isVisible() else 40
+            return 104 if fp._migrate_wrap.isVisible() else 72
         return 0
 
     def migrate_file(self, fname, src_cat, dest_cat):
@@ -1906,11 +1943,33 @@ class DevicePage(QWidget):
             return ""
         return os.path.join(videos_dir, "upload")
 
+    def collect_entries(self, row: dict, filenames: list):
+        """文件面板「收集到上传区」入口：把选中文件名复制到 upload 待上传区。
+
+        与自动收集共用 _collect_bases：显式收集不关联台账提交（sub_id 留空），
+        只把文件放进待上传目录，不改变服务端分类。
+        """
+        bases = [clip_base_name(f) for f in (filenames or [])]
+        self._collect_bases(row, bases, sub_id=None)
+
     def _auto_collect(self, row: dict, field: str):
         """迁移到精度/问题后自动收集设备文件到 upload 工作区
 
         视频/日志按文件列表的基础名收集；detect.bin 与 CPP 日志（daily_*.txt）
         只收集一次（目标已存在即跳过）。
+        """
+        # 按基础名收集并去重：同一文件可能同时挂在多个分类字段下，
+        # 重复收集只会让 Worker 反复判断目标已存在
+        bases = [clip_base_name(f) for f in (row.get(field) or [])]
+        # 文件列表为空说明没东西可收集，静默返回，避免弹个"收集 0 个"的无意义任务
+        if not any(bases):
+            return
+        # 捕获当前台账 id：收集完成后回填 collect_ok（C1）
+        sub_id = getattr(self, "_last_submission_id", None)
+        self._collect_bases(row, bases, sub_id=sub_id)
+
+    def _collect_bases(self, row: dict, bases: list, sub_id=None):
+        """把基础名列表复制到 upload 待上传区（自动收集与显式收集共用）。
 
         设备目录三级匹配（C4）：① device_mapping 持久化映射命中；
         ② table_id / device_code 精确同名目录；③ 模糊匹配（店号前缀
@@ -1919,6 +1978,9 @@ class DevicePage(QWidget):
         自愈向导（C5）：候选目录按相似度排序供用户点选或手动浏览，
         选中后落库 source='manual' 并立即继续收集；取消则走原失败提示。
         """
+        bases = sorted({b for b in bases if b})
+        if not bases:
+            return
         videos_dir = (_load_settings().get("videos_dir") or "").strip()
         if not videos_dir or not os.path.isdir(videos_dir):
             show_info_bar("videos_dir 未配置或目录不存在", "warning",
@@ -1939,17 +2001,9 @@ class DevicePage(QWidget):
                               bottom_offset=self._info_raise())
                 return
             fuzzy_note = f"已手动映射 → {device_id}"
-        # 按基础名收集并去重：同一文件可能同时挂在多个分类字段下，
-        # 重复收集只会让 Worker 反复判断目标已存在
-        bases = sorted({b for b in (clip_base_name(f) for f in (row.get(field) or [])) if b})
-        # 文件列表为空说明没东西可收集，静默返回，避免弹个"收集 0 个"的无意义任务
-        if not bases:
-            return
         # Worker 存进列表持有引用：QThread 被 GC 会连同信号一起消失，
         # 这个列表就是收集任务的生命周期
         worker = CollectFilesWorker(videos_dir, device_id, bases)
-        # 捕获当前台账 id：收集完成后回填 collect_ok（C1）
-        sub_id = getattr(self, "_last_submission_id", None)
         worker.done.connect(
             lambda dev, n, miss, w=worker, sid=sub_id:
             self._on_collect_done(dev, n, miss, w, sid))
@@ -2058,9 +2112,11 @@ class DevicePage(QWidget):
         if not root:
             return
         if not os.path.isdir(root) or not os.listdir(root):
-            show_info_bar("暂无待上传文件，请先点击精度/问题收集文件", "info",
-                          title="上传清单", parent=self, duration=3000,
-                          bottom_offset=self._info_raise())
+            show_info_bar(
+                "暂无待上传文件：点设备行的文件数量列打开文件面板，"
+                "选中文件后点「收集到上传区」", "info",
+                title="上传清单", parent=self, duration=4000,
+                bottom_offset=self._info_raise())
             return
         UploadListDialog(root, self).exec()
 
@@ -2077,9 +2133,10 @@ class DevicePage(QWidget):
         if not root:
             return
         if not os.path.isdir(root) or not os.listdir(root):
-            show_info_bar("upload 目录为空，请先点击精度/问题收集文件", "info",
-                          title="提示", parent=self, duration=3000,
-                          bottom_offset=self._info_raise())
+            show_info_bar(
+                "upload 目录为空：先在文件面板选中文件并点「收集到上传区」",
+                "info", title="提示", parent=self, duration=4000,
+                bottom_offset=self._info_raise())
             return
         if self._upload_worker is not None and self._upload_worker.isRunning():
             show_info_bar("已有上传进行中，请稍候", "warning",
@@ -2310,17 +2367,17 @@ class DevicePage(QWidget):
                           title="提示", parent=self, duration=2000, bottom_offset=self._info_raise())
             return
         keyword = self._search_edit.text().strip()
-        # 复用异步查询机制：按当前条件一次拉取全部记录后写文件
-        # 借分页接口一次拉全量（上限 _EXPORT_MAX_ROWS）再写文件：导出要的是
-        # 完整结果集，这里只是复用它拼好的搜索与排序条件。
+        # 复用异步查询机制：按当前条件一次拉取全部记录后写文件。
+        # unpaged=True 全量通道（不带 LIMIT）：分页口径夹 1..500 后，
+        # 旧「借百万页大小拉全量」的写法会被截成 500 行。
         if src == "xqzg":
             self._export_worker = _DBQueryWorker(
-                table_db.query_xqzg_page, 1, _EXPORT_MAX_ROWS, keyword,
-                self._sort_key, self._sort_desc)
+                table_db.query_xqzg_page, 1, 0, keyword,
+                self._sort_key, self._sort_desc, unpaged=True)
         else:
             self._export_worker = _DBQueryWorker(
-                table_db.query_kd_page, 1, _EXPORT_MAX_ROWS, keyword, date,
-                self._sort_key, self._sort_desc)
+                table_db.query_kd_page, 1, 0, keyword, date,
+                self._sort_key, self._sort_desc, unpaged=True)
         self._export_worker.result_ready.connect(
             lambda result, p=path, s=src: self._on_export_query(result, p, s))
         self._export_worker.error.connect(

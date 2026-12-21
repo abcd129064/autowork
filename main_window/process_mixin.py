@@ -62,14 +62,110 @@ class ProcessMixin:
             # 传空串即清掉自定义样式，回到 Fluent 默认外观
             setCustomStyleSheet(self.ui.start, "", "")
 
+    # ==================== 启动阶段状态机 ====================
+    # 启动识别端不是瞬时动作：detect.json 解码/复制可能持续数十秒。界面必须
+    # 把「准备中」和「运行中」分开，否则按钮已红成「结束」、状态栏写「运行中」
+    # 时程序其实还没起来，失败后也找不到可操作的出口。
+
+    def _play_phase(self):
+        """当前启动阶段：preparing（解码/复制配置）/ running / idle。
+
+        只从挂起路径与进程引用派生，不读按钮文字：文字会被其他流程改写。
+        """
+        if getattr(self, "_pending_exe_path", None):
+            return "preparing"
+        if getattr(self, "running_process", None) is not None:
+            return "running"
+        return "idle"
+
+    def _set_pause_enabled(self, enabled):
+        """暂停按钮只在识别端真正运行时可用；禁用时用 tooltip 说明原因"""
+        btn = self.ui.pause_btn
+        btn.setEnabled(bool(enabled))
+        btn.setToolTip("暂停/恢复识别端进程" if enabled
+                       else "仅在识别端运行时可用")
+
+    def _apply_play_phase(self):
+        """按当前阶段统一刷新播放/暂停按钮，状态只从 _play_phase 派生"""
+        phase = self._play_phase()
+        if phase == "preparing":
+            # 准备中不套红底「结束」：程序尚未启动，红底会让人以为已在运行
+            self.ui.start.setText("取消启动")
+            setCustomStyleSheet(self.ui.start, "", "")
+            self._set_pause_enabled(False)
+        elif phase == "running":
+            self._update_play_btn(True)
+            self._set_pause_enabled(True)
+        else:
+            self._update_play_btn(False)
+            self._set_pause_enabled(False)
+            self._process_suspended = False
+            self.ui.pause_btn.setText("暂停")
+
+    def _abort_pending_start(self, message):
+        """准备阶段失败/取消的统一收尾：清挂起态、释放占位进程并复位界面。
+
+        _start_program 在准备开始前就建了 running_process 占位，不释放的话
+        按钮会一直停在可结束状态，再点「结束」还会提示「程序已终止」。
+        """
+        self._pending_exe_path = None
+        self._pending_detect_json = None
+        self.running_process = None
+        self._process_suspended = False
+        self._update_status_idle()
+        self._apply_play_phase()
+        if message:
+            self._append_log(f"[播放] {message}")
+            self._show_info_bar(message, "error", duration=4000)
+
+    def _cancel_pending_start(self):
+        """准备阶段点「取消启动」：丢弃挂起启动并终止解码进程。
+
+        迟到的 decode finished / copy_finished 回调靠 sender 与当前引用比对
+        丢弃，避免取消后马上重新启动时，上一轮回调被当成新一轮的结果。
+        """
+        self._append_log("\n[播放] 已取消启动")
+        self._pending_exe_path = None
+        self._pending_detect_json = None
+        proc = getattr(self, "_decode_process", None)
+        if proc is not None:
+            self._decode_process = None
+            try:
+                proc.disconnect(self)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                proc.kill()
+            except RuntimeError:
+                pass
+        worker = getattr(self, "_file_copy_worker", None)
+        if worker is not None:
+            self._file_copy_worker = None
+            try:
+                worker.disconnect(self)
+            except (RuntimeError, TypeError):
+                pass
+            try:
+                worker.requestInterruption()
+            except RuntimeError:
+                pass
+        self.running_process = None
+        self._process_suspended = False
+        self._update_status_idle()
+        self._apply_play_phase()
+        self._show_info_bar("已取消启动", "info", duration=2000)
+
     @Slot()
     def on_start_clicked(self):
-        """播放/结束切换按钮。
+        """播放/结束/取消启动三态切换按钮。
 
-        用「有没有进程对象」判断状态而不是读按钮文字：文字会被其它流程
-        改写，进程引用才是唯一事实。
+        用阶段判断而不是读按钮文字：准备中点它是取消，运行中点它是结束，
+        空闲点它才是启动。
         """
-        if self.running_process is not None:
+        phase = self._play_phase()
+        if phase == "preparing":
+            self._cancel_pending_start()
+        elif phase == "running":
             self.on_end_clicked()
         else:
             self._start_program()
@@ -96,19 +192,35 @@ class ProcessMixin:
         self.running_process.readyReadStandardOutput.connect(self._on_program_output)
         self.running_process.readyReadStandardError.connect(self._on_program_error)
         self.running_process.finished.connect(self._on_program_finished)
+        self.running_process.errorOccurred.connect(self._on_program_error_occurred)
         # 先记待启动路径：解码/复制是异步的，回调里只能靠它知道要启动谁
         self._pending_exe_path = exe_path
-        self._update_play_btn(True)
+        self._apply_play_phase()
         # 三种返回：'decode'/'copy' 需等回调，False 表示可以直接启动
         need_decode = self._prepare_detect_json()
         if need_decode == 'decode':
             self._append_log(f"\n[播放] 等待 detect.json 解码完成后启动...")
-            self._update_status_running(exe_name)
+            self._update_status_preparing("正在解码配置…")
         elif need_decode == 'copy':
             self._append_log(f"\n[播放] 等待 detect.json 复制完成后启动...")
-            self._update_status_running(exe_name)
+            self._update_status_preparing("正在复制配置…")
         else:
             self._launch_program(exe_path, exe_name, exe_dir)
+
+    def _on_program_error_occurred(self, error):
+        """QProcess 启动失败（路径失效/权限不足）：复位并明确报错，不再静默。
+
+        被 kill 触发的 Crashed 等错误由 finished 链路收尾，这里只处理
+        FailedToStart，否则主动结束会被误报成启动失败。
+        """
+        if error != QProcess.ProcessError.FailedToStart:
+            return
+        proc = self.sender()
+        if proc is not None and proc is not getattr(self, "running_process", None):
+            return
+        exe_name = self.ui.choose_exe.currentText()
+        self._append_log(f"[错误] 识别端程序启动失败: {exe_name}")
+        self._abort_pending_start(f"识别端程序启动失败: {exe_name}")
 
     def _on_program_output(self):
         """把识别端 stdout 转发到日志区。
@@ -141,12 +253,14 @@ class ProcessMixin:
         不复用 on_end_clicked：那条路径是用户主动结束，会写「已强制终止」
         并弹提示；自然退出只需静默清状态。
         """
+        proc = self.sender()
+        if proc is not None and proc is not getattr(self, "running_process", None):
+            return  # 已由「结束/启动失败」链路收尾的进程，迟到的 finished 不再重复复位
         self._append_log(f"\n[程序结束] 退出码: {exit_code}")
-        # 先清引用再刷界面：_update_play_btn 只认实际进程，残留引用会让按钮卡住
+        # 先清引用再刷界面：_apply_play_phase 只认实际进程，残留引用会让按钮卡住
         self.running_process = None
         self._process_suspended = False
-        self.ui.pause_btn.setText("暂停")
-        self._update_play_btn(False)
+        self._apply_play_phase()
         self._update_status_idle()
 
     @Slot()
@@ -168,8 +282,7 @@ class ProcessMixin:
         self._show_info_bar("程序已终止", "info")
         self.running_process = None
         self._process_suspended = False
-        self.ui.pause_btn.setText("暂停")
-        self._update_play_btn(False)
+        self._apply_play_phase()
         self._update_status_idle()
 
     # ==================== 三端启动 ====================
@@ -485,7 +598,7 @@ class ProcessMixin:
         # exe_path 已由调用方 _start_program 写入 self._pending_exe_path
         worker = FileCopyWorker(detect_json_path, target_path)
         worker.copy_finished.connect(self._on_detect_copy_finished)
-        worker.error.connect(lambda err: self._on_detect_copy_error(err))
+        worker.error.connect(self._on_detect_copy_error)
         self._file_copy_worker = worker
         worker.start()
         return 'copy'
@@ -516,6 +629,9 @@ class ProcessMixin:
         复制走 FileCopyWorker 而不是 shutil：目标目录可能在另一块盘上，
         同步复制会卡住 UI 线程。
         """
+        worker = self.sender()
+        if worker is not None and worker is not getattr(self, "_file_copy_worker", None):
+            return  # 已取消/被替换的旧复制任务，迟到的完成回调不能再触发启动
         self._file_copy_worker = None
         target_path = os.path.join(self.exe_dir, "detect.json")
         self._append_log(f"[detect] 已更新 detect.json -> {target_path}")
@@ -527,34 +643,40 @@ class ProcessMixin:
         不中断启动：程序会退回读自己目录下的旧 detect.json，比完全不起
         更容易让用户看出问题出在配置上。
         """
+        worker = self.sender()
+        if worker is not None and worker is not getattr(self, "_file_copy_worker", None):
+            return
         self._file_copy_worker = None
         self._append_log(f"[detect] 复制失败: {err}")
         self._do_launch_after_detect()
 
     def _on_decode_finished(self, exit_code, exit_status):
         """解码完成：失败复位待启动状态；成功则把 detect.json 复制到程序目录后启动"""
+        proc = self.sender()
+        # 取消后立刻重新启动时，上一轮解码进程迟到的 finished 不能动新一轮状态
+        if proc is not None and proc is not getattr(self, "_decode_process", None):
+            return
         self._decode_process = None
         # 路径在发起解码时已记下：这里不能重算，期间用户可能换了选中设备
         detect_json_path = self._pending_detect_json
+        if not self._pending_exe_path or not detect_json_path:
+            # 用户已取消启动：挂起路径被清空，这里只做收尾，不弹错误
+            self._abort_pending_start("")
+            return
         if exit_code != 0:
             self._append_log(f"[detect] 解码失败，退出码: {exit_code}")
-            # 失败必须清挂起路径并复位状态栏，否则下次点击会误以为还有挂起启动，直接卡死
-            self._pending_exe_path = None
-            self._pending_detect_json = None
-            self._update_status_idle()
+            self._abort_pending_start(
+                f"detect.json 解码失败（退出码 {exit_code}），程序未启动")
             return
         if not os.path.exists(detect_json_path):
-            self._append_log(f"[detect] 警告: 解码后未生成 detect.json")
-            # 同样复位挂起状态，防后续启动流程卡在等待回调
-            self._pending_exe_path = None
-            self._pending_detect_json = None
-            self._update_status_idle()
+            self._append_log("[detect] 警告: 解码后未生成 detect.json")
+            self._abort_pending_start("detect.json 解码后未生成，程序未启动")
             return
         target_path = os.path.join(self.exe_dir, "detect.json")
         # 解码成功后再开一路异步复制，程序要等 copy_finished 回调才真正启动
         worker = FileCopyWorker(detect_json_path, target_path)
         worker.copy_finished.connect(self._on_detect_copy_finished)
-        worker.error.connect(lambda err: self._on_detect_copy_error(err))
+        worker.error.connect(self._on_detect_copy_error)
         self._file_copy_worker = worker
         worker.start()
 
@@ -587,6 +709,7 @@ class ProcessMixin:
         self._append_log(f"\n[播放] 已启动程序: {exe_name}")
         self._append_log(f"  - 工作目录: {exe_dir}")
         self._show_info_bar(f"已启动程序: {exe_name}", "success")
+        self._apply_play_phase()
         self._update_status_running(exe_name)
 
     def _update_cfg_json(self, video_path, frame):
@@ -640,11 +763,19 @@ class ProcessMixin:
 
         通过 Windows API SuspendThread/ResumeThread 对进程所有线程
         执行挂起或恢复操作，并同步更新暂停按钮文字和状态栏。"""
+        phase = self._play_phase()
+        if phase == "preparing":
+            # 准备阶段线程还没起来，点暂停只会静默无效；明确告诉用户还要等
+            self._show_info_bar("程序正在准备中，就绪后才能暂停", "info",
+                                duration=2000)
+            return
         if self.running_process is None:
+            self._show_info_bar("当前没有正在运行的程序", "info", duration=2000)
             return
         state = self.running_process.state()
         # 只在真正运行时允许挂起：Starting 阶段线程还没起来，挂起会留下死锁
         if state != QProcess.Running:
+            self._show_info_bar("程序尚未就绪，请稍候再试", "info", duration=2000)
             return
         # processId 返回 qint64，转成 int 才能传给 ctypes 封装的 Win32 API
         pid = int(self.running_process.processId())
@@ -653,10 +784,12 @@ class ProcessMixin:
                 self._process_suspended = False
                 self.ui.pause_btn.setText("暂停")
                 self._append_log("[播放] 程序已恢复")
+                self._show_info_bar("程序已恢复", "info", duration=2000)
                 exe_name = self.ui.choose_exe.currentText()
                 self._update_status_running(exe_name)
             else:
                 self._append_log("[警告] 恢复进程失败")
+                self._show_info_bar("恢复进程失败", "warning", duration=3000)
         else:
             if win_suspend_process(pid):
                 self._process_suspended = True
@@ -667,3 +800,4 @@ class ProcessMixin:
                 self._update_status_paused(exe_name)
             else:
                 self._append_log("[警告] 暂停进程失败")
+                self._show_info_bar("暂停进程失败", "warning", duration=3000)

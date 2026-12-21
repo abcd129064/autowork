@@ -10,38 +10,44 @@ G9/G10 的旧弹窗与 NewLog 全链仍是待删死代码，不在本模块。
 
 
 def panel_entry_popout_enabled(host):
-    """工具栏面板入口（跑视频/售后/球桌管理）是否默认弹出独立面板。
+    """兼容旧调用：入口已收敛为主窗口内跳转，恒返回 False。
 
-    设置项 panel_entry_popout（ui 域，默认 True，2026-09-20）：
-    开 = 点入口弹出独立面板窗口（open_hub_popout）；
-    关 = 回落为主窗口内导航跳转（switchTo）。
+    2026-12-21 交互整改：工作台按钮曾按设置 panel_entry_popout 默认弹出
+    旧独立面板（ManagementPanelWindow / AftersalePanelWindow），与侧边栏
+    Hub 形成两套页面集合（弹窗多「设置/管理设置」）与两个实例。现在入口
+    一律切到主窗口内同一个 Hub，弹窗只保留 Hub 右上角「弹出面板」这一个
+    显式出口（且弹窗也承载同一 Hub 页面集合）。函数与委托保留，避免
+    旧脚本/测试导入报错。
     """
-    try:
-        return bool(host._load_settings().get("panel_entry_popout", True))
-    except Exception:
-        return True
+    return False
+
+
+def _switch_hub(host, hub, page_attr):
+    """切到主窗口内指定 Hub，并可选地落到它的某个子页。
+
+    子页可能尚未构建（懒加载/精简版），取不到就只切 Hub，不抛异常。
+    """
+    host.switchTo(hub)
+    page = getattr(hub, page_attr, None) if page_attr else None
+    switch = getattr(hub, "switchTo", None)
+    if page is not None and callable(switch):
+        switch(page)
 
 
 def open_table_panel(host):
-    """打开球桌管理：默认弹出独立面板；关闭设置时回落主窗口「运维管理」页。"""
+    """打开运维管理：主窗口内切到「运维管理」Hub 的球桌管理子页。"""
     hub = getattr(host, "management_hub", None)
     if hub is None:
         return
-    if host._panel_entry_popout_enabled():
-        host.open_hub_popout(hub)
-    else:
-        host.switchTo(hub)
+    _switch_hub(host, hub, "table_page")
 
 
 def open_aftersale(host):
-    """打开售后面板：默认弹出独立面板；关闭设置时回落主窗口「售后」页。"""
+    """打开售后：主窗口内切到「售后」Hub 的填写录入子页（与旧弹窗默认页一致）。"""
     hub = getattr(host, "aftersale_hub", None)
     if hub is None:
         return
-    if host._panel_entry_popout_enabled():
-        host.open_hub_popout(hub)
-    else:
-        host.switchTo(hub)
+    _switch_hub(host, hub, "entry_page")
 
 
 def open_conn_diag(host):

@@ -157,3 +157,31 @@ def set_auto_refresh_interval(seconds: int) -> None:
     # 5 秒下限是硬约束：间隔再短会让刷新线程持续压在数据库上，
     # 面板自身也会因为反复重查而卡顿
     app_settings.set(_AUTO_REFRESH_INTERVAL_KEY, max(5, v))
+
+
+# ==================== 填写录入页草稿 ====================
+# 草稿存 config/aftersale.json：切换页签/关窗时表单内容不丢，下次进入
+# 自动恢复；提交成功或用户主动丢弃即清。空草稿直接移除键，不留空壳。
+
+_ENTRY_DRAFT_KEY = "aftersale_entry_draft"
+
+
+def load_entry_draft() -> dict:
+    """读取录入草稿（非 dict 或损坏一律按空草稿处理）。"""
+    v = app_settings.get(_ENTRY_DRAFT_KEY)
+    if isinstance(v, dict):
+        return dict(v)
+    return {}
+
+
+def save_entry_draft(draft: dict) -> None:
+    """保存录入草稿；空草稿等价于清除。"""
+    if not isinstance(draft, dict) or not draft:
+        app_settings.remove(_ENTRY_DRAFT_KEY)
+        return
+    app_settings.set(_ENTRY_DRAFT_KEY, dict(draft))
+
+
+def clear_entry_draft() -> None:
+    """清除录入草稿（提交成功 / 清空表单时调用）。"""
+    app_settings.remove(_ENTRY_DRAFT_KEY)

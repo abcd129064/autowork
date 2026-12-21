@@ -146,6 +146,53 @@ class HubPopoutWindow(FluentWindow):
         if fn is not None:
             fn(device_dir, date_str, log_fname)
 
+    def switch_to_page(self, page):
+        """页面内跨页路由（与 MainWindow 同名）：Pivot 容器内页或直接子页都能切。
+
+        内嵌 Pivot 形态下子页在 hub.stack 里，要先切 hub 再切子页；左侧子导航
+        形态（nav_icons 覆盖全部页）子页已直接挂到窗口，直接 switchTo 即可。
+        """
+        container = getattr(page, "_hub_container", None)
+        if container is not None:
+            self.switchTo(container)
+            container.switchTo(page)
+        else:
+            self.switchTo(page)
+
+    def open_aftersale_records_for(self, table_no):
+        """球桌管理右键「查看售后记录」：转发主窗口切到售后 Hub 记录页。
+
+        不在弹窗里再开旧 AftersalePanelWindow（会多出一套页面集合的实例）；
+        主窗口切页后置顶，用户能直接看到筛选结果。
+        """
+        fn = getattr(self._main, "open_aftersale_records_for", None)
+        if fn is None:
+            return
+        fn(table_no)
+        try:
+            self._main.raise_()
+            self._main.activateWindow()
+        except Exception:
+            pass
+
+    # 页面通过 self.window() 反查兄弟页（entry 提交后刷记录页、健康度跳设备页），
+    # 弹出窗口把查询转发给内嵌 Hub；非对应 Hub 的弹窗取到 None，与主窗口口径一致
+    @property
+    def records_page(self):
+        return getattr(self.hub, "records_page", None)
+
+    @property
+    def table_page(self):
+        return getattr(self.hub, "table_page", None)
+
+    @property
+    def device_page(self):
+        return getattr(self.hub, "device_page", None)
+
+    @property
+    def health_page(self):
+        return getattr(self.hub, "health_page", None)
+
     @property
     def videos_dir(self):
         return getattr(self._main, "videos_dir", "") or ""

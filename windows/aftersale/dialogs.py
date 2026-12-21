@@ -65,6 +65,8 @@ class EditRecordDialog(MessageBoxBase):
         self._save_worker = None
         self.form = AftersaleForm(self)
         self.form.set_values(record)
+        # 打开时的基线快照：取消/完成关窗时据此判断是否有未保存改动
+        self._initial_snapshot = self.form.collect(remember_people=False)
         self.viewLayout.addWidget(self.form)
         # MessageBoxBase 无系统标题栏，顶部自建 TitleLabel 标明用途（编辑/新增）
         ttl = TitleLabel(title, self)
@@ -123,6 +125,8 @@ class EditRecordDialog(MessageBoxBase):
         if occurred_at:
             aftersale_db.save_last_occurred(str(occurred_at))
         self.form.clear_form()
+        # 清空后的默认态就是新的基线：点「完成」不该再提示有未保存内容
+        self._initial_snapshot = self.form.collect(remember_people=False)
         show_info_bar(f"已新增售后记录（编号 {rec_id}），可继续录入", "success",
                       title="连续录入", parent=self, duration=2500)
         if self._on_saved_cb is not None:
@@ -165,6 +169,30 @@ class EditRecordDialog(MessageBoxBase):
         self.collected = None
         self._validated_ok = False
         return super().exec()
+
+    def _is_dirty(self) -> bool:
+        """当前表单与打开时基线是否有差异（离开确认用）"""
+        try:
+            cur = self.form.collect(remember_people=False)
+        except Exception:
+            return False
+        return cur != getattr(self, "_initial_snapshot", cur)
+
+    def reject(self):
+        """取消/完成/关闭前保护：有未保存改动时二次确认，避免误关丢内容。
+
+        编辑模式的「取消」与连续录入的「完成」都走 reject；连续录入每保存
+        一条会刷新基线快照，所以只有存在未保存的新输入时才会弹确认。
+        """
+        if self._is_dirty():
+            box = MessageBox(
+                "放弃未保存的内容？",
+                "表单内容已修改且尚未保存，确定关闭并放弃吗？", self)
+            box.yesButton.setText("放弃")
+            box.cancelButton.setText("继续编辑")
+            if not box.exec():
+                return
+        super().reject()
 
 
 class QuickPhraseDialog(QDialog):

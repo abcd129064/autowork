@@ -77,6 +77,8 @@ KEY_DOMAIN = {
     # 记录自动刷新（2026-09-16 需求，面板设置-售后台账）
     "aftersale_auto_refresh": "aftersale",
     "aftersale_auto_refresh_interval": "aftersale",
+    # 录入页未提交草稿（切换页签/关窗后恢复，提交成功即清）
+    "aftersale_entry_draft": "aftersale",
     # ---- perf ----
     "perf_acrylic": "perf",
     "perf_animation": "perf",

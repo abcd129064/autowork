@@ -1097,13 +1097,8 @@ class SettingsHubPage(QWidget):
                        lambda v: win._save_settings(
                            {"startup_default_page": v}),
                        width=180)))
-        g.addRow(SettingRow(
-            FluentIcon.FIT_PAGE, "面板入口默认弹出",
-            "工具栏「跑视频 / 售后面板 / 球桌管理」点击后弹出独立面板窗口；"
-            "关闭则改为在主窗口内跳转对应页面",
-            make_switch(bool(settings.get("panel_entry_popout", True)),
-                        lambda v: win._save_settings(
-                            {"panel_entry_popout": bool(v)}))))
+        # 2026-12-21：「面板入口默认弹出」开关随双入口收敛下线——工作台入口
+        # 按钮一律切到主窗口内同一个 Hub，需要独立窗口时用 Hub 右上角「弹出面板」
         return g
 
     def _group_log_rules(self, parent):

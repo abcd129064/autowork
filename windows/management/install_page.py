@@ -28,6 +28,7 @@ from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton, ToolButton,
     FluentIcon, ComboBox, RoundMenu, CheckBox,
     TransparentDropDownPushButton)
 
+from core.flow_widgets import make_flow_toolbar
 from core.perf import apply_table_smooth_mode
 from core.utils import show_info_bar
 from workers.table_worker import TableFetchWorker, SnookerOmFetchWorker
@@ -83,7 +84,7 @@ class InstallPage(QWidget):
         # 打印 "QThread: Destroyed while thread is still running" 并可能崩进程。
         self._xqzg_sync_worker = None  # xqzg 实时行（sales_transfer 回填源）
         # 过滤口径与球桌管理对齐；差异：手动版本/退单设备默认包含
-        # （安装台账记录安装事实，人工样例含 @s 设备），公司测试默认排除
+        # （安装台账记录安装事实，人工样例含手动版本设备），内部测试球房默认排除
         self._show_test = False
         self._show_manual = True
         self._show_tuidan = True
@@ -116,10 +117,9 @@ class InstallPage(QWidget):
         root.setContentsMargins(20, 16, 20, 12)
         root.setSpacing(8)
 
-        # --- 工具栏 --- 搜索框固定 300px：不固定会跟着窗口一起变宽，把右侧的
-        # 导出/筛选/同步按钮挤到换行或截断。
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(4)
+        # --- 工具栏（统一流式范式：窄窗自动换行、折行超上限滚动） ---
+        # 搜索框固定 300px：流式布局按 sizeHint 排布，不固定会按最长候选撑宽
+        toolbar_scroll, toolbar_widget, toolbar = make_flow_toolbar(self)
         self._search_edit = SearchLineEdit(self)
         self._search_edit.setPlaceholderText(
             "搜索")
@@ -140,7 +140,6 @@ class InstallPage(QWidget):
         self._sales_combo.currentTextChanged.connect(self._on_sales_changed)
         self._sales_combo.setToolTip("按销售筛选")
         toolbar.addWidget(self._sales_combo)
-        toolbar.addStretch(1)
 
         self._btn_export = PushButton(FluentIcon.DOWNLOAD, "导出 Excel", self)
         self._btn_export.setToolTip("按当前筛选导出 xlsx")
@@ -160,7 +159,7 @@ class InstallPage(QWidget):
             "从服务器拉取全量球桌数据")
         self._refresh_btn.clicked.connect(self._sync_from_api)
         toolbar.addWidget(self._refresh_btn)
-        root.addLayout(toolbar)
+        root.addWidget(toolbar_scroll)
 
         # --- 表格 --- 平滑滚动按「管理面板」这一档生效：与球桌管理页共用同一份
         # 设置，否则两页在同一窗口里滚动手感不一致。
@@ -242,7 +241,7 @@ class InstallPage(QWidget):
         self._manual_cb.setChecked(self._show_manual)
         self._manual_cb.setFixedSize(
             max(self._manual_cb.sizeHint().width() + 30, 120), 36)
-        self._manual_cb.setToolTip("显示手动版本设备；"
+        self._manual_cb.setToolTip("显示手动版本设备（tableType=2）；"
                                    "安装台账默认包含")
         self._manual_cb.checkStateChanged.connect(self._toggle_manual_data)
         menu.addWidget(self._manual_cb, selectable=False)

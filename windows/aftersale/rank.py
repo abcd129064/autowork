@@ -24,12 +24,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame,
     QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
-    FluentIcon, FlowLayout, PrimaryPushButton, PushButton, SearchLineEdit,
+    FluentIcon, PrimaryPushButton, PushButton, SearchLineEdit,
     SegmentedWidget, TableWidget, ZhDatePicker,
     isDarkTheme)
 
 from core.design_tokens import SEMANTIC
-from core.flow_widgets import FlowToolbarScrollArea
+from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import apply_table_smooth_mode
 from core.theme_qss import current_accent_hex
@@ -342,23 +342,10 @@ class RankPage(QWidget):
         root.setContentsMargins(20, 14, 20, 12)
         root.setSpacing(8)
 
-        # --- 筛选工具栏 ---
-        # 用 FlowLayout 而不是 QHBoxLayout：筛选条件在窄窗口下必须换行，
-        # 横排只会在小屏上把后面的按钮挤到看不见；外层滚动容器锁住最大高度，
-        # 换行到第三行时改为纵向滚动，不会把下面的排行卡顶下去。
-        toolbar_scroll = FlowToolbarScrollArea(self)
-        toolbar_scroll.setWidgetResizable(True)
-        toolbar_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        toolbar_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        toolbar_scroll.setMaximumHeight(132)
-        toolbar_widget = QWidget(self)
-        toolbar_scroll.setWidget(toolbar_widget)
-        toolbar = FlowLayout(toolbar_widget)
-        toolbar.setHorizontalSpacing(4)
-        toolbar.setVerticalSpacing(4)
-        toolbar.setContentsMargins(2, 4, 2, 4)
+        # --- 筛选工具栏（统一流式范式：FlowLayout 换行 + 滚动容器锁高） ---
+        # 筛选条件在窄窗口下必须换行，横排只会在小屏上把后面的按钮挤到
+        # 看不见；换行到第三行时改为纵向滚动，不会把下面的排行卡顶下去。
+        toolbar_scroll, toolbar_widget, toolbar = make_flow_toolbar(self)
 
         # 时间范围的五个入口放在一个分段控件里：它们是互斥选项，
         # 拆成下拉加按钮会让人分不清哪个条件正在生效。
