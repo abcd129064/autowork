@@ -1799,6 +1799,24 @@ class RecordsPage(QWidget):
         """
         if self._controller.is_running("_export_worker"):
             return
+        # 查询未回落时 _total 还是上一轮筛选的数：既不能据此误拦，也不能放行空导出
+        if self._loading or self._controller.is_running("_query_worker"):
+            return
+        if self._total <= 0:
+            # 空结果在选路径前拦住：不用仅表头的空簿覆盖用户上一份好导出；
+            # 失败态与真空态分开提示，出口与表格上方错误条同因同路
+            if getattr(self, "_load_failed", False) and not self._table.rowCount():
+                show_info_bar("当前查询失败，请先重试刷新后再导出", "warning",
+                              title="无法导出", parent=self, duration=4000,
+                              action=("重试", self._on_retry_clicked))
+            elif self._has_active_filters():
+                show_info_bar("当前筛选条件下没有记录，未生成导出文件", "warning",
+                              title="无法导出", parent=self, duration=4000,
+                              action=("清除筛选", self._clear_filters))
+            else:
+                show_info_bar("暂无售后记录，没有可导出的内容", "warning",
+                              title="无法导出", parent=self, duration=4000)
+            return
         f = self._current_filters()
         default_name = "售后记录_" + datetime.now().strftime("%Y%m%d_%H%M") + ".xlsx"
         path, _sel = QFileDialog.getSaveFileName(
@@ -1809,6 +1827,8 @@ class RecordsPage(QWidget):
         if not self._controller.export_xlsx(path, f):
             self._btn_export.setEnabled(True)
             return
+        # 上次失败留下的按钮 tooltip 在新任务开始时复位
+        self._btn_export.setToolTip("按当前筛选条件导出")
         # 结果信号由工作线程排队回到主线程，先记下路径再进入运行态
         self._export_path = path
         self._export_feedback.begin("导出中…")
@@ -1831,9 +1851,21 @@ class RecordsPage(QWidget):
 
         条数取后台实际写入量，不取当前页行数；路径闭包要单独捕获，
         避免用户紧接着导出另一个文件时，旧提示条定位到新路径。
+        count=0 只会出现在查询结果与落盘之间数据被别处删除的竞态兜底：
+        文件确实已写成仅含表头，只能如实说明，不能谎称「未生成文件」。
         """
         self._btn_export.setEnabled(True)
+        if not count:
+            self._export_feedback.finish("0 条")
+            show_info_bar("当前筛选下没有记录，文件仅含表头", "warning",
+                          title="无可导出记录", parent=self, duration=4000,
+                          action=("打开所在文件夹",
+                                  lambda p=self._export_path: self._open_export_folder(p)))
+            return
         self._export_feedback.finish(f"{count} 条")
+        if self._export_path:
+            self._btn_export.setToolTip(
+                f"上次导出：{self._export_path}（{count} 条）")
         show_info_bar(f"已导出 {count} 条记录", "success",
                       title="导出成功", parent=self, duration=8000,
                       action=("打开所在文件夹",
@@ -1865,11 +1897,15 @@ class RecordsPage(QWidget):
 
         不吞异常文本：写文件失败的原因（无权限、文件正被 Excel 占用）
         只能靠原文区分，统一翻成「导出失败」等于没给信息。
+        失败提示常驻化交给按钮 tooltip 与「重试导出」动作，InfoBar 收起后
+        用户仍能知道上次失败原因并一键重试。
         """
         self._btn_export.setEnabled(True)
-        self._export_feedback.finish("导出失败")
+        self._export_feedback.finish("导出失败", kind="danger")
         self._export_path = ""
-        show_info_bar(msg, "error", title="导出失败", parent=self, duration=4000)
+        self._btn_export.setToolTip(f"上次导出失败：{msg}")
+        show_info_bar(msg, "error", title="导出失败", parent=self, duration=8000,
+                      action=("重试导出", self._on_export))
 
     def _on_import(self):
         """选好文件后先解析、弹预览，用户确认才写库。

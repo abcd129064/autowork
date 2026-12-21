@@ -284,6 +284,128 @@ def _response_tone(text: str) -> str:
     return "muted"
 
 
+def _sheet_metrics(rows):
+    """汇总单个 sheet 范围（本周期或上一周期）的指标与分布计数。"""
+    from collections import Counter
+
+    total = len(rows)
+    yes = sum(1 for rec in rows if _is_resolved_yes(rec))
+    rooms = {str(rec.get("room_name") or "").strip() for rec in rows
+             if str(rec.get("room_name") or "").strip()}
+    regions = {str(rec.get("region") or "").strip() for rec in rows
+               if str(rec.get("region") or "").strip()}
+    dates = []
+    for rec in rows:
+        d = str(rec.get("occurred_at") or rec.get("created_at") or "").strip()[:10]
+        if d:
+            dates.append(d)
+    return {
+        "total": total,
+        "yes": yes,
+        "no": total - yes,
+        "yes_rate": (yes / total) if total else 0.0,
+        "no_rate": ((total - yes) / total) if total else 0.0,
+        "type_counts": Counter(
+            str(rec.get("issue_type") or "未分类") for rec in rows),
+        "region_counts": Counter(
+            str(rec.get("region") or "").strip() for rec in rows
+            if str(rec.get("region") or "").strip()),
+        "response_counts": Counter(
+            str(rec.get("response_time") or "").strip() or "未填写"
+            for rec in rows),
+        "resolver_counts": Counter(
+            str(rec.get("resolver") or "").strip() for rec in rows
+            if str(rec.get("resolver") or "").strip()),
+        "rooms": rooms,
+        "regions": regions,
+        "span": (f"{min(dates)} ~ {max(dates)}" if dates else "未填写"),
+    }
+
+
+_COMPARE_EMPTY = "上周期无记录"
+_COMPARE_UNMATCHED = "无法匹配上一周期"
+_COMPARE_ZERO_NOTE = "上期为 0，变化率不适用"
+
+
+def _compare_metric(cur, prev, *, kind="count", polarity="neutral",
+                    matched=True, prev_scope_empty=False,
+                    empty_note=_COMPARE_EMPTY, current_missing=False):
+    """单个指标的上一周期对比结果（静态值；缺失留 None，不写占位）。
+
+    kind: count / float / rate（rate 为 0~1 比值）；
+    polarity: neutral / up_good（上升为好）/ up_bad（上升为坏）。
+    数值列缺失留 None，原因放在对比状态与缺失标注两列文本里。
+    """
+    formats = {
+        "count": ("#,##0", "+0;-0;0", "+0.0%;-0.0%;0.0%"),
+        "float": ("0.0", "+0.0;-0.0;0.0", "+0.0%;-0.0%;0.0%"),
+        "rate": ("0.0%", "+0.0%;-0.0%;0.0%", "+0.0%;-0.0%;0.0%"),
+    }
+    value_fmt, diff_fmt, rate_fmt = formats.get(kind, formats["count"])
+    result = {
+        "prev": None, "diff": None, "rate": None,
+        "status": "无法对比", "note": "", "tone": "muted",
+        "value_fmt": value_fmt, "diff_fmt": diff_fmt,
+        "rate_fmt": rate_fmt,
+    }
+    if not matched:
+        result["note"] = _COMPARE_UNMATCHED
+        return result
+    if prev_scope_empty:
+        result["note"] = empty_note
+        return result
+    if kind == "count":
+        cur_v = int(cur or 0)
+        prev_v = int(prev or 0)
+        diff = cur_v - prev_v
+    elif kind == "rate":
+        cur_v = float(cur or 0)
+        prev_v = float(prev or 0)
+        diff = round(cur_v - prev_v, 4)
+    else:
+        cur_v = float(cur or 0)
+        prev_v = float(prev or 0)
+        diff = round(cur_v - prev_v, 2)
+    result["prev"] = prev_v
+    result["diff"] = diff
+    if prev_v == 0:
+        result["status"] = "无法对比"
+        result["note"] = _COMPARE_ZERO_NOTE
+        result["tone"] = "muted"
+        return result
+    rate = round((cur_v - prev_v) / prev_v, 3)
+    if abs(rate) < 0.0005:
+        rate = 0.0
+    result["rate"] = rate
+    if diff > 0:
+        status = "上升"
+    elif diff < 0:
+        status = "下降"
+    else:
+        status = "持平"
+    result["status"] = status
+    if current_missing:
+        result["note"] = "本周期无记录"
+    if polarity == "up_good":
+        if diff > 0:
+            tone = "success"
+        elif diff < 0:
+            tone = "danger"
+        else:
+            tone = "muted"
+    elif polarity == "up_bad":
+        if diff > 0:
+            tone = "danger"
+        elif diff < 0:
+            tone = "success"
+        else:
+            tone = "muted"
+    else:
+        tone = "info" if diff > 0 else "muted"
+    result["tone"] = tone
+    return result
+
+
 def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
     """在数据表右侧 P:W 写本表统计侧栏，不触碰 A:N 数据区与第 1 行。
 
@@ -497,6 +619,319 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
                 meta[grp] = (meta[grp][0], r)
             else:
                 meta[grp] = (r, r)
+    return meta
+
+
+_SIDEBAR_WIDTHS_COMPARE = (22, 14, 10, 14, 11, 11, 13, 24)
+
+
+def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None):
+    """上一周期对比版统计侧栏（仅当导出指定周期时启用）。
+
+    P=指标，Q=本周期，R=占比/说明，S=上一周期，T=差额，U=变化率，
+    V=对比状态，W=缺失标注。数值列缺失留 None（不写 0/— 占位），原因写在
+    状态/标注文本列；只占已有数据行，不扩 max_row。
+    """
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    total = len(rows)
+    if total <= 0 or avail_rows is None:
+        return {}
+    limit = max(0, min(int(avail_rows), total))
+    if limit <= 0:
+        return {}
+
+    colors = _EXPORT_COLORS
+    cur = _sheet_metrics(rows)
+    matched = bool(compare.get("matched"))
+    prev = _sheet_metrics(compare.get("prev_rows") or []) if matched else None
+    prev_empty = bool(matched and prev is not None and prev["total"] == 0)
+    empty_note = compare.get("empty_note") or _COMPARE_EMPTY
+    cur_label = compare.get("current_label") or ""
+    prev_label = compare.get("previous_label") or "无法匹配"
+    types = cur["type_counts"]
+    regions = cur["region_counts"]
+    responses = cur["response_counts"]
+    resolvers = cur["resolver_counts"]
+    ptypes = prev["type_counts"] if prev else {}
+    pregions = prev["region_counts"] if prev else {}
+    presponses = prev["response_counts"] if prev else {}
+    presolvers = prev["resolver_counts"] if prev else {}
+    total = cur["total"]
+
+    def metric(cur_val, prev_val, *, kind="count", polarity="neutral"):
+        return _compare_metric(
+            cur_val, prev_val, kind=kind, polarity=polarity,
+            matched=matched, prev_scope_empty=prev_empty,
+            empty_note=empty_note)
+
+    plan = []
+
+    def add_row(kind, **kw):
+        plan.append({"kind": kind, **kw})
+
+    def add_kpi(label, cur_val, extra, tone, kind, polarity,
+                prev_val=None, text_value=False, ref=None):
+        if text_value:
+            cmp = {
+                "prev": prev["span"] if matched and not prev_empty else None,
+                "diff": None, "rate": None,
+                "status": "不适用" if matched else "无法对比",
+                "note": ("文本项，不参与数值对比" if matched
+                         else _COMPARE_UNMATCHED),
+                "tone": "muted",
+            }
+        else:
+            cmp = metric(cur_val, prev_val, kind=kind, polarity=polarity)
+        add_row("kpi", label=label, cur=cur_val, extra=extra, tone=tone,
+                text_value=text_value, cmp=cmp, ref=ref)
+
+    add_kpi("记录总数", total, "条", "brand", "count", "neutral",
+            prev["total"] if prev else None)
+    add_kpi("已解决", cur["yes"], _pct_text(cur["yes"], total), "success",
+            "count", "up_good", prev["yes"] if prev else None, ref="yes_row")
+    add_kpi("未解决", cur["no"], _pct_text(cur["no"], total), "warning",
+            "count", "up_bad", prev["no"] if prev else None, ref="no_row")
+    add_kpi("球房数", len(cur["rooms"]), "家", "brand", "count", "neutral",
+            len(prev["rooms"]) if prev else None)
+    add_kpi("地区数", len(cur["regions"]), "个", "brand", "count", "neutral",
+            len(prev["regions"]) if彆羝 if prev else None)
+    add_kpi("时间范围", cur["span"], "", "muted", "count", "neutral",
+            text_value=True)
+    if len(types) > 1:
+        add_row("group", label="问题类型分布")
+        top = types.most_common(5)
+        for name, cnt in top:
+            add_row("dist", label=name, cur=cnt,
+                    extra=_pct_text(cnt, total), tone="type", raw=name,
+                    cmp=metric(cnt, ptypes.get(name, 0)), group="type_rows")
+        rest = total - sum(c for _, c in top)
+        if rest > 0:
+            prev_rest = (prev["total"]
+                         - sum(ptypes.get(n, 0) for n, _ in top)
+                         if prev else 0)
+            add_row("dist", label=f"其他 {len(types) - len(top)} 类",
+                    cur=rest, extra=_pct_text(rest, total), tone="muted",
+                    cmp=metric(rest, max(0, prev_rest)), group="type_rows")
+    if regions:
+        add_row("group", label="地区分布")
+        top = regions.most_common(3)
+        for name, cnt in top:
+            add_row("dist", label=name, cur=cnt,
+                    extra=_pct_text(cnt, total), tone="body",
+                    cmp=metric(cnt, pregions.get(name, 0)), group="region_rows")
+        rest = sum(regions.values()) - sum(c for _, c in top)
+        if rest > 0:
+            prev_rest = (sum(pregions.values())
+                         - sum(pregions.get(n, 0) for n, _ in top)
+                         if prev else 0)
+            add_row("dist", label=f"其他 {len(regions) - len(top)} 地区",
+                    cur=rest, extra=_pct_text(rest, total), tone="muted",
+                    cmp=metric(rest, max(0, prev_rest)), group="region_rows")
+    if responses:
+        add_row("group", label="响应档位")
+        for name, cnt in responses.most_common(3):
+            add_row("dist", label=name, cur=cnt,
+                    extra=_pct_text(cnt, total), tone="tier", raw=name,
+                    cmp=metric(cnt, presponses.get(name, 0)))
+    if resolvers:
+        add_row("group", label="解决人 TOP")
+        for name, cnt in resolvers.most_common(3):
+            add_row("dist", label=name, cur=cnt,
+                    extra=_pct_text(cnt, total), tone="body",
+                    cmp=metric(cnt, presolvers.get(name, 0)))
+    add_row("note",
+            text="注：未解决含「否」、空值及其他写法；差额=本周期-上一周期，"
+                 "变化率=(本周期-上一周期)/上一周期，上期为0时不计算")
+
+    hair_side = Side(style="thin", color=colors["hair"])
+    title_fill = PatternFill("solid", fgColor=colors["brand_900"],
+                             bgColor=colors["brand_900"])
+    group_fill = PatternFill("solid", fgColor=colors["brand_100"],
+                             bgColor=colors["brand_100"])
+    panel_fill = PatternFill("solid", fgColor=colors["panel"],
+                             bgColor=colors["panel"])
+    fill_cache = {}
+
+    def _fill(hex_color):
+        f = fill_cache.get(hex_color)
+        if f is None:
+            f = PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
+            fill_cache[hex_color] = f
+        return f
+
+    title_font = Font(name=_EXPORT_FONT, size=11, bold=True, color="FFFFFF")
+    head_font = Font(name=_EXPORT_FONT, size=9, bold=True, color="FFFFFF")
+    group_font = Font(name=_EXPORT_FONT, size=10, bold=True,
+                      color=colors["brand_900"])
+    label_font = Font(name=_EXPORT_FONT, size=10, color=colors["muted"])
+    small_font = Font(name=_EXPORT_FONT, size=9, color=colors["muted"])
+    warn_small = Font(name=_EXPORT_FONT, size=9, color=colors["warning"])
+    value_fonts = {
+        "brand": Font(name=_EXPORT_FONT, size=10, bold=True,
+                      color=colors["brand_900"]),
+        "success": Font(name=_EXPORT_FONT, size=9, bold=True,
+                        color=colors["success"]),
+        "warning": Font(name=_EXPORT_FONT, size=9, bold=True,
+                        color=colors["warning"]),
+        "info": Font(name=_EXPORT_FONT, size=9, bold=True,
+                     color=colors["info"]),
+        "danger": Font(name=_EXPORT_FONT, size=9, bold=True,
+                       color=colors["danger"]),
+        "muted": Font(name=_EXPORT_FONT, size=10, color=colors["muted"]),
+        "body": Font(name=_EXPORT_FONT, size=10, color=colors["text"]),
+    }
+    current_fonts = {
+        "brand": Font(name=_EXPORT_FONT, size=10, bold=True,
+                      color=colors["brand_900"]),
+        "success": Font(name=_EXPORT_FONT, size=10, bold=True,
+                        color=colors["success"]),
+        "warning": Font(name=_EXPORT_FONT, size=10, bold=True,
+                        color=colors["warning"]),
+        "muted": Font(name=_EXPORT_FONT, size=10, color=colors["muted"]),
+        "body": Font(name=_EXPORT_FONT, size=10, color=colors["text"]),
+    }
+    left_align = Alignment(horizontal="left", vertical="center", indent=1)
+    right_align = Alignment(horizontal="right", vertical="center", indent=1)
+    center_align = Alignment(horizontal="center", vertical="center",
+                             wrap_text=True)
+    bottom_hair = Border(bottom=hair_side)
+
+    for col, width in zip(_SIDEBAR_COLUMNS, _SIDEBAR_WIDTHS_COMPARE):
+        ws.column_dimensions[col].width = width
+
+    meta = {"used_rows": 0}
+    first_col = _SIDEBAR_FIRST_COL
+    last_col = _SIDEBAR_LAST_COL
+    header_row = first_row
+    meta["used_rows"] = 1
+    for c in range(first_col, last_col + 1):
+        ws.cell(row=header_row, column=c).fill = title_fill
+    p = ws.cell(row=header_row, column=first_col,
+                value=f"本表概览 · {ws.title}")
+    p.font = title_font
+    p.alignment = left_align
+    heads = {
+        1: f"本周期\n{cur_label}",
+        2: "占比/说明",
+        3: f"上一周期\n{prev_label}",
+        4: "差额",
+        5: "变化率",
+        6: "对比状态",
+        7: "缺失标注",
+    }
+    for off, text in heads.items():
+        cell = ws.cell(row=header_row, column=first_col + off, value=text)
+        cell.font = head_font
+        cell.alignment = center_align
+    h = ws.row_dimensions[header_row].height
+    ws.row_dimensions[header_row].height = max(float(h or 24), 34.0)
+
+    for spec in plan:
+        if meta["used_rows"] >= limit:
+            break
+        r = first_row + meta["used_rows"]
+        meta["used_rows"] += 1
+        kind = spec["kind"]
+        if kind == "note":
+            cell = ws.cell(row=r, column=first_col, value=spec["text"])
+            cell.font = small_font
+            cell.alignment = left_align
+            continue
+        row_fill = group_fill if kind == "group" else panel_fill
+        for c in range(first_col, last_col + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.fill = row_fill
+            cell.border = bottom_hair
+        p = ws.cell(row=r, column=first_col, value=spec["label"])
+        if kind == "group":
+            p.font = group_font
+            p.alignment = left_align
+            q = ws.cell(row=r, column=first_col + 1, value="数量")
+            q.font = small_font
+            q.alignment = right_align
+            rr = ws.cell(row=r, column=first_col + 2, value="占比")
+            rr.font = small_font
+            rr.alignment = right_align
+            continue
+        cmp = spec["cmp"]
+        if kind == "kpi":
+            tone = spec.get("tone", "brand")
+            p.font = label_font
+            p.alignment = left_align
+            if spec.get("text_value"):
+                q = ws.cell(row=r, column=first_col + 1, value=spec["cur"])
+                q.font = current_fonts.get(tone, current_fonts["body"])
+                q.alignment = left_align
+            else:
+                q = ws.cell(row=r, column=first_col + 1,
+                            value=int(spec["cur"]))
+                q.font = current_fonts.get(tone, current_fonts["brand"])
+                q.alignment = right_align
+                q.number_format = "#,##0"
+                rr = ws.cell(row=r, column=first_col + 2,
+                             value=spec.get("extra", ""))
+                rr.font = current_fonts.get(tone, current_fonts["muted"])
+                rr.alignment = right_align
+            if spec.get("ref"):
+                meta[spec["ref"]] = r
+        else:
+            tone = spec.get("tone", "body")
+            if tone == "type":
+                fg, bg = _type_color(spec.get("raw"))
+                p.font = Font(name=_EXPORT_FONT, size=10, bold=True, color=fg)
+                p.fill = _fill(bg)
+                meta.setdefault("bar_colors", []).append(fg)
+            elif tone == "tier":
+                key = _response_tone(spec.get("raw"))
+                p.font = value_fonts.get(key, current_fonts["muted"])
+            else:
+                p.font = current_fonts.get(tone, current_fonts["body"])
+            p.alignment = left_align
+            q = ws.cell(row=r, column=first_col + 1, value=int(spec["cur"]))
+            q.font = current_fonts["body"]
+            q.alignment = right_align
+            q.number_format = "#,##0"
+            rr = ws.cell(row=r, column=first_col + 2,
+                         value=spec.get("extra", ""))
+            rr.font = small_font
+            rr.alignment = right_align
+            grp = spec.get("group")
+            if grp:
+                if grp in meta:
+                    meta[grp] = (meta[grp][0], r)
+                else:
+                    meta[grp] = (r, r)
+
+        # 对比列 S..W：数值缺失留空（None），状态/标注用文本说明
+        tone_key = cmp.get("tone", "muted")
+        dtone = value_fonts.get(tone_key, value_fonts["muted"])
+        s = ws.cell(row=r, column=first_col + 3, value=cmp.get("prev"))
+        if cmp.get("prev") is None:
+            s.font = small_font
+        else:
+            s.font = current_fonts["body"]
+            s.number_format = cmp["value_fmt"]
+        s.alignment = (left_align if spec.get("text_value") else right_align)
+        t = ws.cell(row=r, column=first_col + 4, value=cmp.get("diff"))
+        t.font = dtone if cmp.get("diff") is not None else small_font
+        t.alignment = right_align
+        if cmp.get("diff") is not None:
+            t.number_format = cmp["diff_fmt"]
+        u = ws.cell(row=r, column=first_col + 5, value=cmp.get("rate"))
+        u.font建设工程.font = dtone if cmp巨大的.get("rate") is not None else small_font
+        u.alignment = right_align
+        if cmp.get("rate") is not None:
+            u.number_format = cmp["rate_fmt"]
+        v = ws.cell(row=r, column=first_col + 6,
+                    value=cmp.get("status", ""))
+        v.font = (dtone if cmp.get("status") in ("上升", "下降", "持平")
+                  else warn_small)
+        v.alignment = center_align
+        w = ws.cell(row=r, column=first_col + 7,
+                    value=cmp.get("note") or None)
+        w.font = warn_small if cmp.get("note") else small_font
+        w.alignment = left_align
     return meta
 
 

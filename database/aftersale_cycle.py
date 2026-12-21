@@ -143,3 +143,27 @@ def is_valid_start(cycle_start, mode):
     except (ValueError, TypeError):
         return None
     return start_of(start, mode) == cyc
+
+
+def previous_start(cycle_start, mode):
+    """上一周期起点（yyyy/MM/dd）；空/非法/非真实起点返回 None。
+
+    - month：上一个自然月的 1 号（跨年正确）；
+    - tue/mon：起点减 7 天；
+    - custom：起点减配置 span 天（与 start_of 按 span 推进同一网格）。
+    必须用 is_valid_start 先验：传入非起点（如 tue 模式 7/01）时若仍按
+    -7 天推算会得到一个与记录归属无关的「上一周期」。
+    """
+    cyc = str(cycle_start or "").strip()
+    if not cyc:
+        return None
+    start = parse_cycle_start(cyc)
+    if start is None or not is_valid_start(cyc, mode):
+        return None
+    if mode.get("type") == "month":
+        year, month = start.year, start.month - 1
+        if month == 0:
+            year, month = year - 1, 12
+        return f"{year:04d}/{month:02d}/01"
+    prev = start - timedelta(days=span_days(mode))
+    return prev.strftime("%Y/%m/%d")

@@ -206,6 +206,11 @@ def cycle_label(cycle_start: str) -> str:
     return aftersale_cycle.label(cycle_start, load_cycle_mode())
 
 
+def previous_cycle_start(cycle_start: str):
+    """上一周期起始日（yyyy/MM/dd）；空/非法/非当前模式真实起点返回 None"""
+    return aftersale_cycle.previous_start(cycle_start, load_cycle_mode())
+
+
 # ==================== 周期归属 ====================
 
 def cycle_date_range(cycle_start: str) -> tuple:
