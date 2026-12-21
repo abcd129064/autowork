@@ -32,17 +32,21 @@ except Exception:
 # QSS 中的固定强调色锚点，加载时替换为用户当前主题色
 _ACCENT_PLACEHOLDER = "#00BCD4"
 
-# 透明底规则用属性选择器限定，只命中被设置的控件自身（见 set_transparent_bg）
-_TRANSPARENT_BG_QSS = 'QWidget[awTransparentBg="true"] { background: transparent; }'
+# 透明底规则用属性选择器限定作用域：命中容器自身与其后代控件（保留原先
+# 裸规则的透明级联），但不匹配顶层的 QTipLabel（见 set_transparent_bg）
+_TRANSPARENT_BG_QSS = ('QWidget[awTransparentBg="true"], '
+                       'QWidget[awTransparentBg="true"] QWidget '
+                       '{ background: transparent; }')
 
 
 def set_transparent_bg(widget) -> None:
-    """把单个控件设成透明底，且不把规则级联到子树。
+    """把控件及其后代设成透明底，同时不污染 QToolTip 样式。
 
     不能直接 widget.setStyleSheet("background: transparent;")：无选择器的裸规则
-    是该控件及其全部后代的默认样式，连悬停弹出的 QTipLabel 也会继承它，
-    把 QToolTip 的 background-color 压成透明（Windows 实际渲染为黑底，
-    浅色主题里深色字几乎不可读）。改用动态属性选择器只命中容器自身。
+    会被悬停弹出的 QTipLabel 当成最近层样式，压掉 QToolTip 的
+    background-color（Windows 实际渲染为黑底，浅色主题里深色字几乎不可读）。
+    改用属性选择器限定到本控件子树：显式列出后代以保留透明级联（纯 QWidget
+    子容器在样式化祖先下会回退成默认灰底），而 QTipLabel 不在子树内。
     """
     widget.setProperty("awTransparentBg", True)
     widget.setStyleSheet(_TRANSPARENT_BG_QSS)

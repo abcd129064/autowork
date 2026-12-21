@@ -149,3 +149,110 @@ def test_export_xlsx_dialog_defaults_to_xlsx_and_unpaged(tmp_path, monkeypatch):
     assert w.kwargs["online_status"] == "运行中"
     assert w.kwargs["include_test"] is True and w.kwargs["include_tuidan"] is False
     assert w.kwargs["version_kw"] == "200072"
+
+
+def test_device_export_query_writes_xlsx_text_codes(tmp_path, monkeypatch):
+    import windows.management.device_page as dp
+
+    path = str(tmp_path / "设备状态.xlsx")
+    captured = []
+    monkeypatch.setattr(dp, "_show_export_bar",
+                        lambda host, p, n: captured.append((p, n)))
+    rows = [{
+        "device_code": "00122338457", "table_id": "532-03",
+        "club_name": "明星台球", "status": "使用", "pic_total": 0,
+        "normal_count": 0, "except_count": 0, "operation_count": 0,
+        "accuracy_count": 0, "already_count": 0, "rubbish_count": 0,
+        "operation_rate": "0.0%", "error_rate": "0.0%",
+    }]
+    dp.DevicePage._on_export_query(object(), (1, rows), path, "xqzg")
+    assert captured == [(path, 1)]
+    wb = load_workbook(path)
+    ws = wb.active
+    assert ws.title == "设备状态"
+    headers = [c.value for c in ws[1]]
+    assert headers[0] == "设备编码"
+    assert "球桌号码" in headers
+    assert ws.freeze_panes == "A2"
+    id_col = headers.index("球桌号码") + 1
+    cell = ws.cell(row=2, column=id_col)
+    assert cell.value == "532-03" and cell.data_type == "s"
+    assert cell.number_format == "@"
+    code = ws.cell(row=2, column=1)
+    assert code.value == "00122338457" and code.number_format == "@"
+    rate = ws.cell(row=2, column=headers.index("操作率") + 1)
+    assert rate.value == "0.0%" and rate.number_format == "@"
+    wb.close()
+
+
+def test_device_export_xlsx_dialog_and_source_queries(tmp_path, monkeypatch):
+    import windows.management.device_page as dp
+
+    shown = []
+
+    def _fake_dialog(parent, title, default, flt):
+        shown.append((title, default, flt))
+        return (str(tmp_path / "设备状态导出"), "")  # 无后缀自动补
+
+    monkeypatch.setattr(dp.QFileDialog, "getSaveFileName", _fake_dialog)
+
+    class _Sig:
+        def connect(self, slot):
+            pass
+
+    class _FakeWorker:
+        def __init__(self, func, *args, **kwargs):
+            self.func = func
+            self.args = args
+            self.kwargs = kwargs
+            self.result_ready = _Sig()
+            self.error = _Sig()
+            self.started = False
+
+        def isRunning(self):
+            return False
+
+        def start(self):
+            self.started = True
+
+    monkeypatch.setattr(dp, "_DBQueryWorker", _FakeWorker)
+
+    class _Search:
+        def text(self):
+            return " 明 "
+
+    class _Host:
+        _export_worker = None
+        _sort_key = "error_rate"
+        _sort_desc = True
+        _search_edit = _Search()
+
+        def __init__(self, src):
+            self._src = src
+
+        def _active_source(self):
+            return self._src
+
+        def _current_date(self):
+            return "2026/12/21"
+
+        def _info_raise(self):
+            return 0
+
+    host = _Host("kd")
+    dp.DevicePage._export_xlsx(host)
+    title, default, flt = shown[-1]
+    assert "Excel" in title and "*.xlsx" in flt
+    assert default.endswith(".xlsx") and "2026-12-21" in default
+    w = host._export_worker
+    assert isinstance(w, _FakeWorker) and w.started
+    assert w.func.__name__ == "query_kd_page"
+    assert w.args[2] == "明" and w.args[3] == "2026/12/21"
+    assert w.kwargs["unpaged"] is True
+
+    host = _Host("xqzg")
+    dp.DevicePage._export_xlsx(host)
+    assert shown[-1][1].startswith("设备状态_") and shown[-1][1].endswith(".xlsx")
+    w = host._export_worker
+    assert w.func.__name__ == "query_xqzg_page"
+    assert w.args[2] == "明" and w.kwargs["unpaged"] is True
