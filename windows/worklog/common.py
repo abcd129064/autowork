@@ -315,7 +315,9 @@ class WorklogPage(QWidget):
         self.scroll.setWidget(self.body)
         # setWidget() 会重建 viewport，透明设置必须在其后补一次
         # （否则深色主题下视口是一块黑底，同 PivotPage.CardPage 的坑）
-        self.scroll.viewport().setStyleSheet("background: transparent;")
+        # 延迟导入：本模块顶层保持不依赖 qfluentwidgets，便于无 qfw 单测
+        from core.theme_qss import set_transparent_bg
+        set_transparent_bg(self.scroll.viewport())
 
         self.lay = QVBoxLayout(self.body)
         self.lay.setContentsMargins(28, 16, 28, 24)
@@ -666,7 +668,8 @@ class DateBox(QWidget):
         self.weekday.setFont(px_font(TYPE_SCALE_PX["sm"]))
         self.weekday.setTextColor(*text_color_tier(3))
         self.weekday.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.weekday.setStyleSheet("background: transparent;")
+        from core.theme_qss import set_transparent_bg
+        set_transparent_bg(self.weekday)
 
         self.btn_prev = self.btn_next = None
         if steps:

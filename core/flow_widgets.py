@@ -10,6 +10,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QScrollArea, QSizePolicy, QFrame, QWidget
 from qfluentwidgets import FlowLayout
 
+from core.theme_qss import set_transparent_bg
+
 
 class FlowToolbarScrollArea(QScrollArea):
     """工具栏专用滚动区域：根据自身宽度主动计算内容高度并锁定，
@@ -36,7 +38,8 @@ class FlowToolbarScrollArea(QScrollArea):
         # 样式表只作用于自身子树，视口是独立子窗口，必须单独再设一次透明
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        self.viewport().setStyleSheet("background: transparent;")
+        # 必须只命中视口自身：裸 transparent 会级联到 QTipLabel，浅色 tooltip 变黑底
+        set_transparent_bg(self.viewport())
 
     def setMaximumHeight(self, h):
         """重写以同步高度上限：父布局设置的 maximumHeight 也要参与钳制"""
@@ -65,6 +68,10 @@ class FlowToolbarScrollArea(QScrollArea):
         # 宽度一变，FlowLayout 的折行数就可能变，必须重算高度
         self._adjust_height()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._adjust_height()
+
     def refreshHeight(self):
         """外部改动内容宽度后主动要求重算高度
 
@@ -79,6 +86,8 @@ class FlowToolbarScrollArea(QScrollArea):
         w = self.widget()
         if w is None or self.width() <= 0:
             # 尚未 setWidget 或窗口最小化到 0 宽，跳过以免算出负高度
+            return
+        if not self.isVisible():
             return
         margins = self.contentsMargins()
         sb = self.verticalScrollBar()

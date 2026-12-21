@@ -67,7 +67,7 @@ SSH/SFTP 连接统一文件日志 + Qt 消息处理器。
 | `natural_sort_key(s)` | `(str) -> list` | 自然排序 key（数字段按数值比较） |
 | `safe_close_transport(transport, join_timeout=3)` | 安全关闭 paramiko Transport | close + join 等待线程退出 |
 | `cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log')` | `(str, int, int, str) -> int` | 日志目录闭环清理（超龄/超量），返回删除文件数，失败静默降级 |
-| `show_info_bar(message, message_type="info", title=None, duration=2500, parent=None)` | `(...) -> InfoBar` | **统一 InfoBar 提示**：位置固定 BOTTOM_RIGHT，标题按类型自动映射（success→成功/info→提示/warning→警告/error→错误），默认时长 2500ms（<=0 常驻）；parent 缺省取当前活动窗口；返回 bar 实例供追加 Action/Widget |
+| `show_info_bar(message, message_type="info", title=None, duration=2500, parent=None, bottom_offset=0, key=None, action=None)` | `(...) -> InfoBar` | **统一 InfoBar 提示**：位置固定 BOTTOM_RIGHT，标题按类型自动映射（success→成功/info→提示/warning→警告/error→错误），默认时长 2500ms（<=0 常驻）；parent 缺省取当前活动窗口；返回 bar 实例供追加 Action/Widget。`action=(文案, 回调)` 给新建提示条挂右侧按钮，点击先执行回调再关闭；`key` 复用同业务提示条时只原地更新标题与正文（沿用首次时长及动作）；`bottom_offset` 为向上抬升的像素数 |
 | `launch_sibling_app(exe_name, args=None)` | `(str, list?) -> bool` | 拉起同包分发的独立 exe（如 aftersale.exe），开发环境自动映射到 dist/，失败返回 False |
 | `PARAMIKO_AVAILABLE` | `bool` | paramiko 是否可用（环境探测） |
 | `RETRYABLE_KEYWORDS` | `tuple` | 可重试错误关键词 |
@@ -828,7 +828,7 @@ SSHExecWorker(client: paramiko.SSHClient, command: str)
 
 #### 类 `TableFetchWorker`
 
-拉取球桌列表（wechat2-billiard.newbv.cn，无认证，pageSize=1000 一次拉完写入本地库）。
+拉取球桌列表（`xqzg.newbv.cn:15082`，无认证，pageSize=1000 翻页拉全写入本地库；2026-12-21 由 wechat2-billiard.newbv.cn 迁入——旧域名证书 2026-12-20 过期，admin-billiard.newbv.cn 反代尚未配好，暂走后台管理系统同源后端的 xqzg 域名+15082 端口，明文 HTTP 同 kd 现状）。
 
 ```python
 TableFetchWorker()
@@ -1004,12 +1004,14 @@ NewLogWorker(target_name)
 通用后台 DB 操作 Worker：把任意同步 DB 函数（`aftersale_db` / `ledger_db` / `table_db` 等）移到工作线程，避免阻塞 GUI。类名带 aftersale 前缀是历史遗留，实际售后、跑视频、运维面板均在使用。
 
 ```python
-AftersaleDBWorker(func, *args, **kwargs)
+AftersaleDBWorker(func, *args, _cooperative=False, **kwargs)
 ```
 
-**信号**：`result_ready` Signal(object)——查询/保存结果（**不能命名为 finished，会遮蔽 Qt 原生 finished**）；`error` Signal(str)——异常信息 `类型名: 描述`。
+**信号**：`result_ready` Signal(object)——查询/保存结果（**不能命名为 finished，会遮蔽 Qt 原生 finished**）；`error` Signal(str)——异常信息 `类型名: 描述`；`progress` Signal(int, int)——协作任务的进度；`cancelled` Signal()——已请求中断且未产生结果。
 
-**保活与清理机制**（防频繁刷新时旧 worker 被 GC 销毁导致 `QThread: Destroyed while thread is still running` 崩溃）：
+- **默认模式**保持原样：调用 `func(*args, **kwargs)`，开跑前已中断则直接退出；运行中被中断则丢弃结果、不触发 `error`。
+- **协作模式**需显式传 `_cooperative=True`：向 `func` 注入 `progress(done, total)` 与 `is_cancelled()`；取消后不再发进度，返回 `None` 表示未提交即取消并发 `cancelled`。返回非 `None` 表示文件或事务已提交，此后才到的取消不会把成功改判为取消。
+- **保活与清理机制**（防频繁刷新时旧 worker 被 GC 销毁导致 `QThread: Destroyed while thread is still running` 崩溃）：
 - 模块级 `_running` 集合强引用，线程退出前不被 GC
 - 用 Qt **原生** `finished` 信号挂 `_release`（run() 返回后由 Qt 发射，线程已标记结束，销毁安全）
 - `run()` 内用 `isInterruptionRequested` 丢弃过期结果（新查询取代旧查询时不回调）
@@ -1122,13 +1124,13 @@ UpdateDownloadWorker(base_url, entry, app_dir, main_exe, local_version)
 
 SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 
-#### 球桌数据（wechat2-billiard）
+#### 球桌数据（billiard listext）
 
 | 函数 | 说明 |
 |------|------|
 | `parse_snk_code(remark)` | 从 remark 正则提取 snk 标识（如 `snk_001`），无则返回空串 |
 | `save_all(rows)` | 全量覆盖写入球桌表，返回条数（自动解析 snk_code；remark 无 snk 时保留旧库手动值） |
-| `query_page(page_no, page_size, keyword="", include_test=True, include_manual=True, include_tuidan=True, online_status="", version_kw="", version_mode="contains", version_invert=False)` | 分页查询，返回 `(total, rows)`；`include_test` 排除「公司测试」球房、`include_manual` 排除手动版本设备（name/roomName 含 `@s`）、`include_tuidan` 排除退单设备（status=2）、`online_status` 按在线状态等值筛选（运行中/空闲/下线，空串不筛选）、`version_kw`/`version_mode`/`version_invert` 为版本号筛选（见下） |
+| `query_page(page_no, page_size, keyword="", include_test=True, include_manual=True, include_tuidan=True, online_status="", version_kw="", version_mode="contains", version_invert=False)` | 分页查询，返回 `(total, rows)`；`include_test` 排除内部测试球房（`TEST_ROOM_NAMES`=公司测试/公司球房测试/办公室测试/外借测试）、`include_manual` 排除手动版本设备（`tableType='2'`，2026-12 起取代旧 `@s` 名称规则）、`include_tuidan` 排除退单设备（status=2）、`online_status` 按在线状态等值筛选（运行中/空闲/下线，空串不筛选）、`version_kw`/`version_mode`/`version_invert` 为版本号筛选（见下） |
 | `parse_version_filter(text, mode="contains")` | 版本号条件文本 → `(op, values)`；空输入返回 `None`，非法输入抛 `ValueError`。文本自带运算符（`<200072` / `>=200078` / `!=200072`）时覆盖 `mode`；全角 `＜＞≤≥` 与全角数字自动归一；区间写作 `200070~200078`（也认 `..` 与逗号，含两端、自动升序） |
 | `build_version_cond(text, mode="contains", invert=False)` | 版本号条件 → `(SQL 片段, 参数)`，空输入返回 `None`。`contains` 走 `deviceVersion` 子串 LIKE；其余按主版本号数值比较（`CAST(IFNULL(deviceVersion,'') AS DECIMAL)` 取首段，MySQL/SQLite 同方言），仅固件格式（含 `-` 分段）且首段 >0 的行参与——无版本号/非数字/人工 placeholder 版本（如 `123456`）不参与数值比较；`invert` 取反整个条件（这些行会被括回来） |
 | `insert_one(record)` | 手动插入一条记录（API 失效时的兜底入口） |
@@ -1137,9 +1139,9 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 
 球桌表字段（`FIELDS`）：`name`、`roomName`、`onlineStatusName`、`remark`、`cameraPassExt`、`snk_code`（SNK 标识，手动维护）、`code`（设备编码，接口同步）。旧库自动惰性迁移：首次连接时 `ALTER TABLE ADD COLUMN` 补列并重建 FTS 索引，数据无损。
 
-**关键词搜索口径（2026-11-28）**：`query_page` 三级递进，上一级命中即停。L1 为原 FTS trigram / 8 列 `LIKE`（`SEARCH_FIELDS`）；L1 为 0 时 L2 用 `normalize_search_text` 归一关键词，SQL 侧 `REPLACE` 去空白并把全角冒号转半角后重扫 8 列，修「备注写 `todesk：122 338457`、表格显示 `122338457`」这类可见不可搜；L2 仍为 0 且关键词为不少于 6 位纯数字时 L3 到 `xqzg_status` 按去空格 `todesk_id` 反查 `device_code`，覆盖号码只在状态表、备注没写的设备。常态命中零额外 SQL，补充查询只发生在 0 结果时，导出 CSV 复用同一口径。回归见 `tests/test_table_search_todesk.py`。
+**关键词搜索口径（2026-11-28）**：`query_page` 三级递进，上一级命中即停。L1 为原 FTS trigram / 8 列 `LIKE`（`SEARCH_FIELDS`）；L1 为 0 时 L2 用 `normalize_search_text` 归一关键词，SQL 侧 `REPLACE` 去空白并把全角冒号转半角后重扫 8 列，修「备注写 `todesk：122 338457`、表格显示 `122338457`」这类可见不可搜；L2 仍为 0 且关键词为不少于 6 位纯数字时 L3 到 `xqzg_status` 按去空格 `todesk_id` 反查 `device_code`，覆盖号码只在状态表、备注没写的设备。常态命中零额外 SQL，补充查询只发生在 0 结果时，导出 Excel（xlsx）复用同一口径。回归见 `tests/test_table_search_todesk.py`。
 
-**版本号筛选 UI（2026-11-14）**：`windows/management/table_page.py` 工具栏「在线状态」右侧为版本号搜索框 + 比较口径下拉（包含/低于/不高于/高于/不低于/等于/区间）+ 常驻「反选」开关。三者经 `_version_args()` 统一取值后透传 `_query_tables_page_with_stats` → `query_page`，导出 CSV 复用同一份口径；非法条件不抛错，按不筛选处理并在状态栏标注「版本号条件无效，已忽略」+ InfoBar 提示。回归见 `tests/test_table_version_filter.py`。
+**版本号筛选 UI（2026-11-14）**：`windows/management/table_page.py` 工具栏「在线状态」右侧为版本号搜索框 + 比较口径下拉（包含/低于/不高于/高于/不低于/等于/区间）+ 常驻「反选」开关。三者经 `_version_args()` 统一取值后透传 `_query_tables_page_with_stats` → `query_page`，导出 Excel（xlsx）复用同一份口径；非法条件不抛错，按不筛选处理并在状态栏标注「版本号条件无效，已忽略」+ InfoBar 提示。回归见 `tests/test_table_version_filter.py`。
 
 #### 安装清单视图（createTime 视角，2026-10-11）
 
@@ -1147,7 +1149,7 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 
 | 函数 | 说明 |
 |------|------|
-| `query_install_page(page_no, page_size, keyword="", ym="", sales="", include_test=False, include_manual=True, include_tuidan=True)` | `-> (total, rows)` 安装清单分页查询；`ym`='YYYY-MM' 按安装月份过滤，keyword 模糊匹配 name/roomName/roomAddress/sales/sales_transfer/code；rows 每行含 `room_count`（该球房当月安装数量）与 `sales_transfer`；排序=球房分组聚合、组按最晚安装时间倒序（同球房相邻，导出按此合并单元格）；手动版本/退单默认包含（安装台账语义），公司测试默认排除 |
+| `query_install_page(page_no, page_size, keyword="", ym="", sales="", include_test=False, include_manual=True, include_tuidan=True)` | `-> (total, rows)` 安装清单分页查询；`ym`='YYYY-MM' 按安装月份过滤，keyword 模糊匹配 name/roomName/roomAddress/sales/sales_transfer/code；rows 每行含 `room_count`（该球房当月安装数量）与 `sales_transfer`；排序=球房分组聚合、组按最晚安装时间倒序（同球房相邻，导出按此合并单元格）；手动版本/退单默认包含（安装台账语义），内部测试球房默认排除 |
 | `install_month_options()` | `-> list` 安装月份候选（'YYYY-MM' 倒序，createTime 非空行去重） |
 | `install_sales_options()` | `-> list` 销售候选（非空去重升序） |
 | `export_install_xlsx(path, keyword="", ym="", sales="", include_test=False, include_manual=True, include_tuidan=True)` | `-> int` 按当前筛选导出 xlsx，返回导出行数；格式复刻人工样例：前 7 列（球房名字/球房地址/本月安装数量/球桌编号/安装时间/销售-归属/销售-催款）+ 第 8 列「销售转移」增量信息；同球房（同月）连续行 A/B/C 纵向合并、列宽 30/67/14.4/18.2/32/14/14/20、D 列 '@' 文本格式、E 列 date 值 + mm-dd-yy |
@@ -1162,7 +1164,7 @@ UI 层入口：`windows/management/install_page.py` 的 `InstallPage`（主窗�
 | 函数/常量 | 说明 |
 |------|------|
 | `HEALTH_WARN = 4000.0` / `HEALTH_SEVERE = 5000.0` / `HEALTH_INVALID_MAX = 400000.0` | 阈值：4000 为接口默认值视为空值；4000~5000 异常；>5000 严重异常；>40 万脏数据 |
-| `sync_health_alerts(rows)` | 按最新球桌数据同步告警表，返回当前应展示条数（排除默认值/脏数据/公司测试；已处理且 health 变化时清除标记重新展示；消失设备清理） |
+| `sync_health_alerts(rows)` | 按最新球桌数据同步告警表，返回当前应展示条数（排除默认值/脏数据/内部测试球房/退单设备 status=2；已处理且 health 变化时清除标记重新展示；消失设备与新增退单设备清理） |
 | `query_health_alerts()` | 查询未处理告警，按需排序：空闲且严重异常 > 健康度异常 > 其余严重异常，同级按 health 降序 |
 | `mark_health_alerts_resolved(names)` | 标记告警为已处理（记录当时 health 值），返回受影响行数 |
 
@@ -1394,11 +1396,11 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | 函数 | 签名 | 说明 |
 |------|------|------|
 | `_safe_sheet_title(title)` | `(str) -> str` | Excel sheet 名约束：≤31 字符，`: \ / ? * [ ]` 转 `-`，空串回退「未分类」 |
-| `_write_export_sheet(ws, rows)` | `(Worksheet, list) -> None` | 表头加粗浅青底 + 数据行 + 列宽 + 冻结首行；周期列按发生时间动态归属 |
+| `_write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None)` | `(Worksheet, list) -> bool` | 表头加粗浅青底 + 数据行 + 列宽 + 冻结首行；周期列按发生时间动态归属；写行间回报进度并检查取消，取消返回 False |
 | `_write_stats_sheet(wb, rows)` | `(Workbook, list) -> None` | 统计图表 sheet：类型×状态数据表 + 数量柱状图 + 解决状态饼图 |
-| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="")` | `-> int` | 按筛选导出全部记录；主 sheet + 按类型分 sheet + 统计图表，返回条数 |
-| `parse_excel_rows(xlsx_path)` | `-> (headers, rows)` | 解析售后汇总 Excel（不写库）：中文表头定位、类型向下填充、空行跳过、解决默认「否」 |
-| `import_excel_rows(xlsx_path)` | `-> int` | 解析后批量写入数据库，返回导入条数；成功后失效候选缓存 |
+| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选导出全部记录；主 sheet + 按类型分 sheet + 统计图表，返回条数。`progress(done, total)` 汇报整数百分比（0→100）；同目录临时文件写完后原子替换，取消或失败保留旧目标并清理临时文件，取消返回 None |
+| `parse_excel_rows(xlsx_path, *, progress=None, is_cancelled=None, with_report=False)` | `-> (headers, rows)` 或 `ImportParseResult \| None` | 只读解析售后汇总 Excel：中文表头定位、类型向下填充、解决只认是或否并默认「否」、缺必需列抛 ValueError。全空行计入 `skipped`；有内容但缺必需字段的行计入 `errors` 并记入 `error_rows`，不写入。`progress(done, total)` 按已扫描数据行汇报；取消返回 None；`with_report=True` 返回 `ImportParseResult(headers, rows, skipped=0, errors=0, error_rows=[])`，其中 `will_write` 属性等于 `len(rows)`，默认仍返回旧二元组 |
+| `import_excel_rows(xlsx_path, *, progress=None, is_cancelled=None)` | `-> int \| None` | 解析后批量写入，返回实际导入条数、取消返回 None。进度：扫描行映射到 0 至 70，75 准备写入，85 开始落库，100 提交完成。每条生成独立 `record_uuid`，提交不可中断；提交后取消仍按成功返回。成功后失效候选缓存 |
 
 ---
 
@@ -1489,9 +1491,9 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 
 | 函数 | 签名 | 说明 |
 |------|------|------|
-| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="")` | `-> int` | 按筛选条件导出全部记录为 xlsx（不分页），返回条数。表头与售后汇总 Excel 对齐，附加填写时间/填写人/周期列；周期列取物化值 |
-| `parse_excel_rows(xlsx_path)` | `-> (headers, rows)` | 解析售后汇总 Excel（不写库），供导入预览与正式导入共用。表头按中文名定位，类型列分组首行向下填充，空行跳过，是否解决默认「否」，缺必需列抛 ValueError |
-| `import_excel_rows(xlsx_path)` | `-> int` | 一次性导入历史 Excel，返回导入条数（内部调 `parse_excel_rows` 后批量写库，cycle_start 按导入时周期口径物化，成功后失效候选缓存） |
+| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选条件导出全部记录为 xlsx（不分页），返回条数、取消返回 None。表头与售后汇总 Excel 对齐，附加填写时间/填写人/周期列；周期列取物化值。进度按百分比汇报，取消或失败不覆盖已有目标文件 |
+| `parse_excel_rows(xlsx_path, *, progress=None, is_cancelled=None, with_report=False)` | `-> (headers, rows)` 或 `ImportParseResult \| None` | 解析售后汇总 Excel（不写库），供导入预览与正式导入共用。表头按中文名定位，类型列分组首行向下填充，空行计入跳过，有内容但缺必需字段计入错误且不写入，是否解决只认是或否并默认「否」，缺必需列抛 ValueError。`with_report=True` 返回含写入、跳过、错误计数及错误行明细的 `ImportParseResult`；取消返回 None |
+| `import_excel_rows(xlsx_path, *, progress=None, is_cancelled=None)` | `-> int \| None` | 一次性导入历史 Excel，返回导入条数、取消返回 None（内部用 `with_report=True` 调 `parse_excel_rows` 后批量写库，cycle_start 按导入时周期口径物化，每条生成独立 record_uuid，成功后失效候选缓存）。进度覆盖扫描、准备、落库、提交；取消仅在提交前生效，提交后按成功返回 |
 
 ---
 
@@ -1936,7 +1938,7 @@ ManagementPanelWindow(parent=None)
 
 | 页面 | 类 | 说明 |
 |------|------|------|
-| 球桌管理 | `TablePage` | wechat2-billiard 球桌数据：表格/搜索/分页/列筛选/右键复制/手动添加记录；含 `code`（设备编码）列，默认隐藏可在「筛选」菜单勾选显示（`_hidden_cols = {在线状态, 设备编码}`） |
+| 球桌管理 | `TablePage` | billiard listext 球桌数据：表格/搜索/分页/列筛选/右键复制/手动添加记录；含 `code`（设备编码）列，默认隐藏可在「筛选」菜单勾选显示（`_hidden_cols = {在线状态, 设备编码}`） |
 | 设备状态 | `DevicePage` | kd / xqzg 数据源切换（`get_active_api_source`），按日期分区查看；集成图片迁移 |
 | 设备健康度管理 | `HealthPage` | 健康度异常告警：每 30 分钟全量拉取 health（`TableFetchWorker` → `sync_health_alerts` 落库），每 1 小时重载展示；阈值 4000/5000/40 万；支持标记已处理 |
 | 管理设置 | `AdminSettingsPage` | 数据源选择（kd/xqzg）、双接口账号密码、测试连接，合并写入 `settings.json` |
@@ -1999,7 +2001,13 @@ AftersalePanelWindow(parent=None)
 | _load() | 按当前筛选异步查询（分页 + 统计一次返回） |
 | set_keyword(kw) | 球桌管理右键跳转：按桌号预筛选，周期放宽为全部 |
 
-**弹窗**：`EditRecordDialog`（MessageBoxBase）编辑记录（复用共享表单）；`ImportPreviewDialog`（QDialog）导入预览（字段要求提示 + 前 20 行解析效果 + 确认导入）。下拉组件统一 qfluentwidgets：`ComboBox`（周期/非可编辑筛选）、`EditableComboBox`（类型等可编辑下拉）、`YesNoSegment`（是/否判定）、`ZhDatePicker`（日期）。
+**弹窗**：`EditRecordDialog`（MessageBoxBase）编辑记录（复用共享表单）；`ImportPreviewDialog`（QDialog，实现于 `windows/aftersale/dialogs.py`）导入预览：字段要求与缺列警告 + 前 20 行只读效果 + 将写入、跳过、错误计数 + 确认导入。构造函数 `ImportPreviewDialog(excel_headers, rows, parent=None, skipped=0, errors=0)`，拒绝预览不写库且不新增确认层。下拉组件统一 qfluentwidgets：`ComboBox`（周期/非可编辑筛选）、`EditableComboBox`（类型等可编辑下拉）、`YesNoSegment`（是/否判定）、`ZhDatePicker`（日期）。
+
+**异步任务反馈（记录页工具栏）**：导入、导出、统计按钮右侧各有一个 `TaskFeedback`（`windows/aftersale/records/task_feedback.py`），空闲隐藏，运行时显示任务名及确定进度，取消请求后显示「取消中…」并锁住取消入口，最终保留结果条数或「已取消」。取消只代表请求已发出，按钮等后台确认终态后恢复；不可中断的保存、提交或图表渲染返回后若已提交则成功优先，若尚未落盘则丢弃。
+
+- **导出**：后台按当前筛选写出 xlsx，进度紧邻按钮；成功时 InfoBar 保留「打开所在文件夹」动作（优先在资源管理器选中文件，文件已移走则退到父目录），动作闭包捕获本次导出路径。
+- **导入**：解析阶段显示扫描进度，预览展示将写入、跳过、错误计数；用户确认后进入独立提交阶段并汇报写入进度，解析取消不弹预览，提交前取消不写库。
+- **统计**：`StatsOpener` 数据加载阶段显示「统计中…」，数据就绪后显示「生成图表… N 条」；取消加载不会导入 pygwalker 或启动浏览器，取消生成在其返回后丢弃 HTML 且不打开浏览器。
 
 **周期设置 `CycleSettingsPage`**：统计周期模式单选（周二起默认/自然周/自定义起始日+天数），保存写 settings.json 并 `saved` 信号通知记录页刷新周期下拉与统计。
 
@@ -2193,11 +2201,14 @@ PortFakeWidget(parent=None)
 
 无 UI 宿主的打开器（QObject），记录页持有实例，信号驱动窗口生命周期。
 
+构造：`StatsOpener(builder, kind, parent=None)`。`builder` 是记录页取数回调（复用 `aftersale_db` / `ledger_db` 同口径查询），`kind` 为售后或跑视频。
+
 | 方法 | 说明 |
 |------|------|
-| `open_analysis(filters=None)` | 后台按当前筛选聚合 DataFrame → pygwalker HTML 渲染到独立窗口。构造时注入 `builder`（记录页的取数回调，复用 `aftersale_db` / `ledger_db` 同口径查询）与 `kind`（售后/跑视频） |
+| `open_analysis(filters=None)` | 返回是否成功启动（已有任务在跑则返回 False）。后台按当前筛选聚合 DataFrame → pygwalker HTML 渲染到独立窗口 |
+| `cancel()` | 仅活动任务返回 True。加载阶段立即转入取消终态，不再导入渲染库或启动浏览器；HTML 生成阶段设置取消事件并请求中断，待 `to_html` 返回后丢弃产物、清理临时文件，不调用浏览器 |
 
-**信号**：`finished` Signal(bool, str)——(是否成功, 描述/输出路径)。
+**信号**：`finished` Signal(bool, str)——(是否成功, 描述)；旧调用方仍只依赖此信号。`phase_changed` Signal(str, int)——阶段与计数，`loading` 计数 0，`generating` 计数为参与分析行数；`cancelled` Signal()——唯一取消终态，与 `finished` 互斥。缺少 pygwalker 或生成失败也通过 `finished(False, 原因)` 收尾，不悬挂调用方状态。
 
 > pygwalker 首次 import 在主线程执行（约 1-2s，已知权衡，后续打开走 import 缓存）；数据导出走 DataFrame（记录量大时取数受分页查询同口径约束）。
 

@@ -195,6 +195,67 @@ def test_install_page_uses_flow_toolbar(qapp, workdir, monkeypatch):
         table_db.close()
 
 
+def test_toolbar_not_collapsed_when_switched_from_hidden_popout(
+        qapp, workdir, monkeypatch):
+    """隐藏页宽度先拿到最终值：切页后没有 resize 事件，也不能塌成边距高。
+
+    实测：弹出运维管理面板（左侧导航）切到安装清单，工具栏曾被 isTight
+    在隐藏态算成上下边距 8px 并锁死，只剩一条缝，搜索框与筛选按钮全不见。
+    """
+    import types
+    import windows.management.install_page as ip
+    from qfluentwidgets import FluentIcon
+    from main_window.hub_popout import HubPopoutWindow
+    from windows.pivot_page import PivotPage
+
+    _isolate_db(monkeypatch, workdir)
+    monkeypatch.setattr(ip.InstallPage, "_load_local", lambda self: None)
+    monkeypatch.setattr(ip.InstallPage, "_refresh_options_async",
+                        lambda self: None)
+
+    class _Hub(PivotPage):
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setObjectName("mgmt")
+            self.first = QWidget(self)
+            self.first.setObjectName("firstPage")
+            self.install_page = ip.InstallPage(self)
+            self.install_page.setObjectName("installPage")
+            self.addPage(self.first, "甲", FluentIcon.HOME)
+            self.addPage(self.install_page, "安装清单", FluentIcon.CALENDAR)
+            self.lock_pivot_width()
+
+        def detach_workers(self):
+            pass
+
+    win = HubPopoutWindow(
+        _Hub, types.SimpleNamespace(), "运维管理面板",
+        nav_icons={"甲": FluentIcon.HOME, "安装清单": FluentIcon.CALENDAR})
+    page = win.hub.install_page
+    try:
+        win.show()
+        qapp.processEvents()
+        win.switchTo(page)
+        qapp.processEvents()
+        scroll = page.findChild(FlowToolbarScrollArea)
+        # 单行 = 控件高 33 + 上下边距 8 = 41；塌陷时只有 8
+        assert scroll.height() >= page._search_edit.height() + 8
+        assert scroll.height() == 41
+        assert page._search_edit.isVisible() is True
+        # 切走再切回仍保持单行高度（隐藏期间不得再锁死成边距高）
+        win.switchTo(win.hub.first)
+        qapp.processEvents()
+        win.switchTo(page)
+        qapp.processEvents()
+        assert scroll.height() == 41
+    finally:
+        page._search_timer.stop()
+        win.close()
+        win.deleteLater()
+        qapp.processEvents()
+        table_db.close()
+
+
 def test_device_page_uses_flow_toolbar(qapp, workdir, monkeypatch):
     import windows.management.device_page as dp
 
@@ -223,3 +284,45 @@ def test_device_page_uses_flow_toolbar(qapp, workdir, monkeypatch):
         page.deleteLater()
         qapp.processEvents()
         table_db.close()
+
+
+def test_flow_toolbar_viewport_does_not_break_tooltip_theme(qapp):
+    """工具栏视口透明化不能把 QToolTip 的底色一起透明化（浅色主题黑底回归）。
+
+    视口样式若是裸 ``background: transparent;``，会作为最近层样式级联进
+    QTipLabel，把 light.qss 的 QToolTip 背景压成透明（Windows 渲染为纯黑，
+    深色字几乎不可读）。这里锁定 QTipLabel 取到的仍是浅色底。
+    """
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QLabel, QLineEdit, QToolTip
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    light_qss = open(os.path.join(root, "styles", "light.qss"),
+                     encoding="utf-8").read()
+    host = QWidget()
+    host.setStyleSheet(light_qss)
+    lay = QVBoxLayout(host)
+    scroll, toolbar, fl = make_flow_toolbar(host)
+    edit = QLineEdit(toolbar)
+    edit.setToolTip("悬停提示")
+    fl.addWidget(edit)
+    lay.addWidget(scroll)
+    host.resize(400, 200)
+    host.show()
+    qapp.processEvents()
+    try:
+        QToolTip.showText(host.mapToGlobal(QPoint(20, 20)), "悬停提示", edit)
+        qapp.processEvents()
+        tips = [w for w in QApplication.topLevelWidgets()
+                if isinstance(w, QLabel)
+                and w.metaObject().className() == "QTipLabel"]
+        assert tips
+        tip = tips[0]
+        assert tip.palette().color(
+            QPalette.ColorRole.ToolTipBase).name() == "#ffffff"
+    finally:
+        QToolTip.hideText()
+        host.close()
+        host.deleteLater()
+        qapp.processEvents()

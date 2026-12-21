@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
                             ComboBox, PrimaryPushButton, PushButton, SpinBox)
 
+from core.theme_qss import set_transparent_bg
 from core.utils import show_info_bar
 from windows.camera.camera_page import (ROOT, _PreviewCanvas,
                                         _PreviewFullScreen)
@@ -266,7 +267,7 @@ def _make_scroll(parent) -> QScrollArea:
     sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     sc.viewport().setAutoFillBackground(False)
     sc.setStyleSheet("QScrollArea{border:none;background:transparent;}")
-    sc.viewport().setStyleSheet("background:transparent;")
+    set_transparent_bg(sc.viewport())
     return sc
 
 

@@ -32,7 +32,7 @@ from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import apply_table_smooth_mode
-from core.theme_qss import current_accent_hex
+from core.theme_qss import current_accent_hex, set_transparent_bg
 from core.utils import show_info_bar
 from database import aftersale_db
 from workers.aftersale_worker import AftersaleDBWorker
@@ -335,8 +335,7 @@ class RankPage(QWidget):
         content = QWidget(self._page_scroll)
         self._page_scroll.setWidget(content)
         # setWidget() 会重建视口，透明设置必须在其后补（否则深色主题黑块）
-        self._page_scroll.viewport().setStyleSheet(
-            "background: transparent;")
+        set_transparent_bg(self._page_scroll.viewport())
 
         root = QVBoxLayout(content)
         root.setContentsMargins(20, 14, 20, 12)
@@ -518,8 +517,7 @@ class RankPage(QWidget):
         # 之后设置（setWidget 会重建视口）
         self._chart_scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }")
-        self._chart_scroll.viewport().setStyleSheet(
-            "background: transparent;")
+        set_transparent_bg(self._chart_scroll.viewport())
         self._chart.rowClicked.connect(self._on_chart_row)
         # AlignTop（2026-10-01）：布局对受 maximum/固定高度限制的子项默认
         # 垂直居中（QLayoutPrivate::alignedRect 兜底 AlignCenter）——表格

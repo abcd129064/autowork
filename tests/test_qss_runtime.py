@@ -64,3 +64,24 @@ def test_load_qss_reads_file(tmp_path, monkeypatch):
     (styles / "light.qss").write_text("QWidget { color: red; }", encoding="utf-8")
     monkeypatch.setattr(qss_runtime, "get_resource_dir", lambda: str(tmp_path))
     assert "color: red" in qss_runtime.load_qss("light")
+
+
+def test_set_transparent_bg_scopes_rule_to_widget_itself():
+    """透明底必须用属性选择器限定，裸 background 会级联到 QTipLabel 压掉 tooltip 底色"""
+    from core.theme_qss import set_transparent_bg
+
+    class _W:
+        def __init__(self):
+            self.props = {}
+            self.qss = None
+
+        def setProperty(self, name, value):
+            self.props[name] = value
+
+        def setStyleSheet(self, qss):
+            self.qss = qss
+
+    w = _W()
+    set_transparent_bg(w)
+    assert w.props["awTransparentBg"] is True
+    assert w.qss == 'QWidget[awTransparentBg="true"] { background: transparent; }'

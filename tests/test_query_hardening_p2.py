@@ -139,11 +139,11 @@ def test_unpaged_export_bypasses_clamp(monkeypatch, tmp_path):
 
 
 def test_export_call_sites_use_unpaged():
-    """源码级契约：两处 CSV 导出必须走 unpaged，不得回退借大页大小拉全量"""
+    """源码级契约：球桌（xlsx）与设备（CSV）两处导出必须走 unpaged，不得回退借大页大小拉全量"""
     import inspect
     from windows.management.table_page import TablePage
     from windows.management.device_page import DevicePage
-    assert "unpaged=True" in inspect.getsource(TablePage._export_csv)
+    assert "unpaged=True" in inspect.getsource(TablePage._export_xlsx)
     src = inspect.getsource(DevicePage._export_csv)
     # 按调用语法计数（注释里也提到 unpaged=True，不能裸数子串）
     assert src.count("unpaged=True)") == 2, "xqzg/kd 两个导出分支都要 unpaged"

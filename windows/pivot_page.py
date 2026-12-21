@@ -26,6 +26,8 @@ from qfluentwidgets import (Pivot, TitleLabel, CaptionLabel, BodyLabel,
                             CardWidget, PushButton, setCustomStyleSheet,
                             ToolButton, FluentIcon)
 
+from core.theme_qss import set_transparent_bg
+
 
 class PivotPage(QWidget):
     """Pivot + QStackedWidget 二级导航容器
@@ -239,7 +241,7 @@ class CardPage(QWidget):
         body = QWidget(scroll)
         scroll.setWidget(body)
         # setWidget() 会重建视口，透明设置必须在其后补（否则深色主题下视口呈黑块）
-        scroll.viewport().setStyleSheet("background: transparent;")
+        set_transparent_bg(scroll.viewport())
 
         lay = QVBoxLayout(body)
         lay.setContentsMargins(24, 20, 24, 20)

@@ -7,7 +7,6 @@
 从 windows/management_panel.py 拆出，原有业务逻辑保持不变。
 """
 
-import csv
 import difflib
 import json
 import logging
@@ -116,6 +115,50 @@ def _todesk_state_text(status) -> str:
     if s == _TODESK_ON:
         return "开启"
     return "关闭" if s == _TODESK_OFF else "未上报"
+
+
+def _write_table_xlsx(path, header, keys, rows):
+    """把球桌查询结果写成 xlsx，返回写入行数。
+
+    所有数据单元格都按文本写并显式标 '@' 格式：球桌号「9-8」「290-00」
+    这类单横杠编号在 Excel 里会被当成日期或数值（原 CSV 导出后 9-8 变
+    日期、290-00 被截断），设备编码/ToDesk 号也可能丢前导零。表头沿用
+    导出表加粗浅青底、冻结首行，列宽按 TABLE_COLUMNS 的显示宽折算。
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "球桌数据"
+    header_font = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor="D9F2F4")
+    for c, text in enumerate(header, 1):
+        cell = ws.cell(row=1, column=c, value=str(text))
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for r, item in enumerate(rows, 2):
+        for c, k in enumerate(keys, 1):
+            val = str(item.get(k) or "")
+            cell = ws.cell(row=r, column=c, value=val)
+            # value 传 str 已是字符串单元格；再标 '@' 让 Excel 里二次编辑也按文本存。
+            # openpyxl 会把 '=' 开头的字符串识别为公式，强制改回文本避免被执行
+            if cell.data_type == "f":
+                cell.data_type = "s"
+            cell.number_format = "@"
+    # 列宽与导出列同序：派生列 frps_online 不在 keys 里，自然被跳过
+    col = 1
+    for k, _text, px in TABLE_COLUMNS:
+        if k not in keys:
+            continue
+        ws.column_dimensions[get_column_letter(col)].width = max(
+            10, min(48, int(px / 8) + 4))
+        col += 1
+    ws.freeze_panes = "A2"
+    wb.save(path)
+    return len(rows)
 
 
 class TablePage(QWidget):
@@ -240,10 +283,11 @@ class TablePage(QWidget):
 
         # 导出的是「当前搜索结果」而非全库：关键词与三个显隐开关都要带上，
         # 与表格里看到的一致才有意义。
-        self._btn_export_csv = PushButton(FluentIcon.DOWNLOAD, "导出 CSV", self)
-        self._btn_export_csv.setToolTip("导出当前搜索结果（含搜索/筛选条件）为 CSV")
-        self._btn_export_csv.clicked.connect(self._export_csv)
-        toolbar.addWidget(self._btn_export_csv)
+        self._btn_export_xlsx = PushButton(FluentIcon.DOWNLOAD, "导出 Excel", self)
+        self._btn_export_xlsx.setToolTip(
+            "导出当前搜索结果为 Excel")
+        self._btn_export_xlsx.clicked.connect(self._export_xlsx)
+        toolbar.addWidget(self._btn_export_xlsx)
 
         # 按钮本身不存状态：列显隐只存在 _hidden_cols 与三个 _show_* 标志里，
         # 每次构建菜单时重新读取，保证勾选态与表格实际情况一致。
@@ -315,7 +359,7 @@ class TablePage(QWidget):
         # 刷新，翻页逻辑不散落在各个回调里。
         pager = QHBoxLayout()
         pager.setSpacing(4)
-        self._lbl_info = QLabel("正在加载...", self)
+        self._lbl_info = QLabel("正在加载中……", self)
         pager.addWidget(self._lbl_info)
         pager.addStretch(1)
         pager.addWidget(QLabel("每页:", self))
@@ -1033,18 +1077,18 @@ class TablePage(QWidget):
             return
         bridge.open_session(kind, snk, table_id, notifier=self, source="球桌管理")
 
-    def _export_csv(self):
-        """B6 导出当前搜索结果（含搜索条件）为 CSV（utf-8-sig，Excel 中文兼容）
-
-        导出走查询层 unpaged 全量通道（不带 LIMIT，与分页大小无关）；
-        utf-8-sig 带 BOM，否则 Excel 直接打开中文是乱码。
+    def _export_xlsx(self):
+        """B6 导出当前搜索结果（含搜索条件）为 Excel
+        导出走查询层 unpaged 全量通道（不带 LIMIT，与分页大小无关）。被 Excel 自动识别成日期。
         """
         keyword = self._search_edit.text().strip()
-        default = f"球桌数据_{datetime.now().strftime('%Y-%m-%d')}.csv"
+        default = f"球桌数据_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         path, _sel = QFileDialog.getSaveFileName(
-            self, "导出 CSV", default, "CSV 文件 (*.csv)")
+            self, "导出 Excel", default, "Excel 工作簿 (*.xlsx)")
         if not path:
             return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
         if self._export_worker and self._export_worker.isRunning():
             show_info_bar("已有导出进行中，请稍候", "warning",
                           title="提示", parent=self, duration=2000)
@@ -1071,7 +1115,7 @@ class TablePage(QWidget):
         self._export_worker.start()
 
     def _on_export_query(self, result, path):
-        """导出查询完成：全量记录写 CSV（utf-8-sig），成功后提示并可定位文件
+        """导出查询完成：全量记录写 xlsx，成功后提示并可定位文件
 
         派生列（frps 实时感知）没有对应 DB 字段，收集表头时直接跳过。
         """
@@ -1084,11 +1128,7 @@ class TablePage(QWidget):
             header.append(t)
             keys.append(k)
         try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.writer(f)
-                writer.writerow(header)
-                for item in rows:
-                    writer.writerow([str(item.get(k) or "") for k in keys])
+            _write_table_xlsx(path, header, keys, rows)
         except OSError as e:
             show_info_bar(str(e), "error",
                           title="导出失败", parent=self, duration=4000)

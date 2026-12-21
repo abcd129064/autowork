@@ -58,6 +58,7 @@ from core.frps_admin import get_frps_client
 from core.visitor_probe import get_prober
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.spin_fit_patch import FittedSpinBox
+from core.theme_qss import set_transparent_bg
 from database import table_db
 from workers.aftersale_worker import AftersaleDBWorker
 from windows.aftersale.common import _style_cand_list
@@ -285,7 +286,7 @@ class SessionWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -987,7 +988,7 @@ class VisitorWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -1533,7 +1534,7 @@ class VisitorWork(QWidget):
             it.setToolTip("点击行填入上方表单")
             self.tcp_table.setItem(r, 0, it)
             wrap = QWidget(self.tcp_table)
-            wrap.setStyleSheet("background: transparent;")
+            set_transparent_bg(wrap)
             h = QHBoxLayout(wrap)
             h.setContentsMargins(0, 0, 0, 0)
             btn = ToolButton(FluentIcon.DELETE, wrap)
@@ -1859,7 +1860,7 @@ class QualityWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -2127,7 +2128,7 @@ class FrpsProxiesWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -2425,7 +2426,7 @@ class TunnelConfWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -2876,7 +2877,7 @@ class RdpWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)

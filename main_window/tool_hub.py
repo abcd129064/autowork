@@ -43,6 +43,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, CardWidget,
                             ToolButton, MessageBox)
 
 from core.spin_fit_patch import FittedSpinBox
+from core.theme_qss import set_transparent_bg
 from windows.pivot_page import PivotPage
 from windows.single_video_dialog import (
     _DEFAULT_SESSION_CODE, _DEFAULT_FORMAT, _DEFAULT_AVATAR_0,
@@ -119,7 +120,7 @@ class SingleVideoWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -679,7 +680,7 @@ class PortFakeWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -960,7 +961,7 @@ class UploadListWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -1503,7 +1504,7 @@ class NewLogWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -1833,7 +1834,7 @@ class VideoRepairWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)
@@ -1841,7 +1842,7 @@ class VideoRepairWork(QWidget):
         # 三张卡叠起来比窗口高，套滚动；小窗口下终端区仍由 splitter 兜住高度
         top = QWidget(body)
         top.setAutoFillBackground(False)
-        top.setStyleSheet("background: transparent;")
+        set_transparent_bg(top)
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(8)
@@ -1857,7 +1858,7 @@ class VideoRepairWork(QWidget):
         # 默认窗口高度下会落到折叠线以下，得先往下滚才点得到
         topwrap = QWidget(body)
         topwrap.setAutoFillBackground(False)
-        topwrap.setStyleSheet("background: transparent;")
+        set_transparent_bg(topwrap)
         twl = QVBoxLayout(topwrap)
         twl.setContentsMargins(0, 0, 0, 0)
         twl.setSpacing(8)
@@ -2072,7 +2073,7 @@ class VideoRepairWork(QWidget):
         """固定动作条：挂在滚动区外，窗口再矮也不用滚动就点得到开始修复"""
         bar = QWidget(parent)
         bar.setAutoFillBackground(False)
-        bar.setStyleSheet("background: transparent;")
+        set_transparent_bg(bar)
         h = QHBoxLayout(bar)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
@@ -2536,7 +2537,7 @@ class FrameExtractWork(QWidget):
 
         body = QWidget(self)
         body.setAutoFillBackground(False)
-        body.setStyleSheet("background: transparent;")
+        set_transparent_bg(body)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(20, 8, 20, 12)
         lay.setSpacing(12)

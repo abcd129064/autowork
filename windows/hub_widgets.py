@@ -10,6 +10,8 @@ from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QSplitter
 from qfluentwidgets import TextEdit
 
+from core.theme_qss import set_transparent_bg
+
 # 语义色（对齐 core/design_tokens.py：success/warning/danger/info）
 _C_SUCCESS = QColor(0x1a, 0x9e, 0x6c)
 _C_DANGER = QColor(0xcf, 0x44, 0x52)
@@ -87,7 +89,7 @@ def _make_scroll(body_widget, parent):
     scroll.setStyleSheet("QScrollArea { background: transparent; }")
     scroll.setWidget(body_widget)
     # setWidget() 会重建视口，透明设置必须在其后补（否则深色主题下视口呈黑块）
-    scroll.viewport().setStyleSheet("background: transparent;")
+    set_transparent_bg(scroll.viewport())
     return scroll
 
 
@@ -99,4 +101,4 @@ def _transparent(page_widget):
     # setStyleSheet 的 transparent 才真正透出父级卡片底色
     page_widget.setAttribute(Qt.WA_StyledBackground, False)
     page_widget.setAutoFillBackground(False)
-    page_widget.setStyleSheet("background: transparent;")
+    set_transparent_bg(page_widget)
