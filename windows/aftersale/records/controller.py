@@ -16,7 +16,8 @@
     recalc_finished()
     fingerprint_ready(object)
     mutation_done(tag, payload) / mutation_failed(tag, msg)
-    export_done(count) / export_failed(msg)
+    export_done(count) / export_failed(msg) / export_progress(done, total)
+    export_cancelled() / import_progress(done, total) / import_cancelled()
     import_preview_ready(result) / import_done(count) / import_failed(msg)
     candidates_ready(dict)
 """
@@ -44,9 +45,13 @@ class RecordsController(QObject):
     mutation_failed = Signal(str, str)
     export_done = Signal(object)
     export_failed = Signal(str)
+    export_progress = Signal(int, int)
+    export_cancelled = Signal()
     import_preview_ready = Signal(object)
     import_done = Signal(object)
     import_failed = Signal(str)
+    import_progress = Signal(int, int)
+    import_cancelled = Signal()
     candidates_ready = Signal(object)
 
     def __init__(self, parent=None):
@@ -208,6 +213,17 @@ class RecordsController(QObject):
 
     # ---------- 导入 / 导出 ----------
 
+    @staticmethod
+    def _request_cancel(worker) -> bool:
+        """只给仍在运行的 worker 发中断，返回是否真的发出了请求。"""
+        if not RecordsController._running(worker):
+            return False
+        try:
+            worker.requestInterruption()
+            return True
+        except RuntimeError:
+            return False
+
     def export_xlsx(self, path: str, filters: dict) -> bool:
         if self._running(self._export_worker):
             return False
@@ -217,13 +233,20 @@ class RecordsController(QObject):
             keyword=f["keyword"], cycle_start=f["cycle_start"],
             issue_type=f["issue_type"], resolved=f["resolved"],
             is_initiative=f["is_initiative"],
-            is_our_problem=f["is_our_problem"])
+            is_our_problem=f["is_our_problem"], _cooperative=True)
         worker.result_ready.connect(
             lambda count: self.export_done.emit(count))
         worker.error.connect(lambda msg: self.export_failed.emit(msg))
+        worker.progress.connect(
+            lambda done, total: self.export_progress.emit(done, total))
+        worker.cancelled.connect(self.export_cancelled.emit)
         self._export_worker = worker
         worker.start()
         return True
+
+    def cancel_export(self) -> bool:
+        """请求取消导出；任务已结束或线程对象失效时返回 False。"""
+        return self._request_cancel(self._export_worker)
 
     def parse_excel(self, path: str) -> bool:
         """导入第一步：后台解析文件但不写库，成功后由页面弹预览确认。
@@ -233,10 +256,14 @@ class RecordsController(QObject):
         """
         if self._running(self._import_worker):
             return False
-        worker = AftersaleDBWorker(aftersale_db.parse_excel_rows, path)
+        worker = AftersaleDBWorker(aftersale_db.parse_excel_rows, path,
+                                   with_report=True, _cooperative=True)
         worker.result_ready.connect(
             lambda result: self.import_preview_ready.emit(result))
         worker.error.connect(lambda msg: self.import_failed.emit(msg))
+        worker.progress.connect(
+            lambda done, total: self.import_progress.emit(done, total))
+        worker.cancelled.connect(self.import_cancelled.emit)
         self._import_worker = worker
         worker.start()
         return True
@@ -245,12 +272,20 @@ class RecordsController(QObject):
         """导入第二步：确认后真正写库"""
         if self._running(self._import_worker):
             return False
-        worker = AftersaleDBWorker(aftersale_db.import_excel_rows, path)
+        worker = AftersaleDBWorker(aftersale_db.import_excel_rows, path,
+                                   _cooperative=True)
         worker.result_ready.connect(lambda count: self.import_done.emit(count))
         worker.error.connect(lambda msg: self.import_failed.emit(msg))
+        worker.progress.connect(
+            lambda done, total: self.import_progress.emit(done, total))
+        worker.cancelled.connect(self.import_cancelled.emit)
         self._import_worker = worker
         worker.start()
         return True
+
+    def cancel_import(self) -> bool:
+        """请求取消导入（解析或落库前的准备阶段）；已提交阶段返回成功收尾。"""
+        return self._request_cancel(self._import_worker)
 
     # ---------- 表单动态候选 ----------
 

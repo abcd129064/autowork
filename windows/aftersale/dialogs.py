@@ -313,8 +313,12 @@ class ImportPreviewDialog(QDialog):
     避免用户误以为能在这里直接改数据。
     """
 
-    def __init__(self, excel_headers, rows, parent=None):
+    def __init__(self, excel_headers, rows, parent=None, skipped=0,
+                 errors=0):
         super().__init__(parent)
+        # 新参数有默认值：只传表头与合法行的旧调用方仍可构造对话框
+        skipped = max(0, int(skipped or 0))
+        errors = max(0, int(errors or 0))
         self.setWindowTitle("导入预览")
         self.resize(1180, 660)
         self.setMinimumSize(900, 480)
@@ -373,9 +377,12 @@ class ImportPreviewDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.setSpacing(UI["space"]["xs"])
         more = "" if len(rows) <= 20 else f"（预览前 20 行）"
-        # 明确写出「预览前 20 行」，否则用户会以为只解析出 20 条记录
+        # 合法、跳过、错误三类分开计数：预览表只展示合法行，用户需知道
+        # 有多少行不会写入以及为什么总数看起来变少；preview 截断单独标注
+        summary = (f"将写入 {len(rows)} 条，跳过 {skipped} 条，"
+                   f"错误 {errors} 条{more}")
         self._lbl_count = CaptionLabel(
-            f"共解析 {len(rows)} 条可导入记录{more}", self)
+            summary, self)
         bottom.addWidget(self._lbl_count)
         bottom.addStretch(1)
         btn_cancel = PushButton("取消", self)

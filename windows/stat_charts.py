@@ -27,12 +27,16 @@ from qfluentwidgets import isDarkTheme
 class StatsOpener(QObject):
     """pygwalker 独立窗口打开器（无 UI 宿主，由记录页按钮触发）。
 
-    builder: 无参函数，返回 pandas.DataFrame（原始记录，pygwalker 自助分析）。
+    builder: 无参或接收 filters 字典的函数，返回 pandas.DataFrame。
     kind: 'aftersale' / 'run_video'（临时文件前缀）。
     finished(bool, str): 打开成功/失败信号（后台线程 emit，Qt 自动回主线程）。
+    phase_changed(str, int): 加载阶段为 ('loading', 0)，生成阶段为 ('generating', 行数)。
+    cancelled(): 在浏览器打开前取消成功；取消后 finished 与 cancelled 只会发一个。
     """
 
     finished = Signal(bool, str)
+    phase_changed = Signal(str, int)
+    cancelled = Signal()
 
     def __init__(self, builder, kind, parent=None):
         super().__init__(parent)
@@ -41,42 +45,126 @@ class StatsOpener(QObject):
         self._worker = None
         self._data = None
         self._pyg = None   # 主线程延迟导入（后台线程 import 会与 Qt GUI 冲突卡死）
+        self._cancel_event = threading.Event()
+        self._gen_thread = None
+        self._active = False
+        # 终态收尾只在主线程改状态；后台生成线程只发信号，不直接碰 QObject 字段
+        self.finished.connect(self._on_terminal)
+        self.cancelled.connect(self._on_cancelled_terminal)
 
-    def open_analysis(self, filters=None):
+    def _on_terminal(self, *_args):
+        self._active = False
+
+    def _on_cancelled_terminal(self):
+        self._active = False
+        self._data = None
+
+    def _emit_cancelled(self):
+        self._data = None
+        self.cancelled.emit()
+
+    def open_analysis(self, filters=None) -> bool:
         """后台按当前筛选聚合 DataFrame → pygwalker HTML → 浏览器打开。
 
         filters: 记录页 _current_filters() 字典（含 cycle_start/keyword/...
-        /date_from/date_to...），透传给 builder 按筛选查 DB。
+        /date_from/date_to...），透传给 builder 按筛选查 DB。已有任务时返回 False。
         """
-        if self._worker is not None and self._worker.isRunning():
-            return
+        try:
+            worker_busy = bool(self._worker is not None and self._worker.isRunning())
+        except RuntimeError:
+            worker_busy = False
+        thread_busy = bool(self._gen_thread is not None
+                           and self._gen_thread.is_alive())
+        if self._active or worker_busy or thread_busy:
+            return False
         from workers.aftersale_worker import AftersaleDBWorker
         # 透传 filters：AftersaleDBWorker 协议是 fn(*args, **kwargs)，
         # builder(filters) 接收 dict；filters 为空时不传参兼容旧无参 builder
         args = (filters,) if filters else ()
-        self._worker = AftersaleDBWorker(self._builder, *args)
-        self._worker.result_ready.connect(self._on_loaded)
-        self._worker.error.connect(self._on_error)
-        self._worker.start()
+        self._cancel_event = threading.Event()
+        self._data = None
+        self._gen_thread = None
+        self._active = True
+        worker = AftersaleDBWorker(self._builder, *args)
+        self._worker = worker
+        worker.result_ready.connect(self._on_loaded)
+        worker.error.connect(self._on_error)
+        worker.cancelled.connect(self._on_worker_cancelled)
+        self.phase_changed.emit("loading", 0)
+        worker.start()
+        return True
+
+    def cancel(self) -> bool:
+        """请求取消当前统计任务；没有活动任务时返回 False。
+
+        HTML 生成完成后、调用 webbrowser.open 前都还有检查点；浏览器已打开则
+        属于已提交，随后到达的取消不会把这次成功改判为取消。
+        """
+        if not self._active:
+            return False
+        self._cancel_event.set()
+        worker = self._worker
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.requestInterruption()
+            except RuntimeError:
+                pass
+        return True
+
+    def _on_worker_cancelled(self):
+        if self._active:
+            self._emit_cancelled()
 
     def _on_loaded(self, df):
+        if not self._active:
+            return
+        if self._cancel_event.is_set():
+            self._emit_cancelled()
+            return
         self._data = df
+        if df is None or (hasattr(df, "empty") and df.empty):
+            # 空数据不必加载 pygwalker；错误文案保持与原生成分支一致
+            self.finished.emit(False, "生成统计页面失败：没有可分析的记录数据")
+            return
         # isDarkTheme 只能主线程读取（后台线程访问 Qt 全局会阻塞）
         dark = isDarkTheme()
         if self._pyg is None:
-            import pygwalker as pyg  # 主线程导入（后台线程 import 会卡 Qt GUI）
+            try:
+                import pygwalker as pyg  # 主线程导入（后台线程 import 会卡 Qt GUI）
+            except Exception as e:
+                # 依赖缺失或加载失败也要发终态，否则页面按钮会永久停在统计中
+                self.finished.emit(False, f"生成统计页面失败：{e}")
+                return
             self._pyg = pyg
+        if self._cancel_event.is_set():
+            self._emit_cancelled()
+            return
         # pyg.to_html 生成 2~3MB HTML 需数秒，放后台线程避免卡 UI
-        threading.Thread(target=self._gen_and_open, args=(df, dark),
-                         daemon=True).start()
+        self.phase_changed.emit("generating", len(df))
+        try:
+            thread = threading.Thread(
+                target=self._gen_and_open, args=(df, dark, self._cancel_event),
+                daemon=True)
+            self._gen_thread = thread
+            thread.start()
+        except Exception as e:
+            self.finished.emit(False, f"生成统计页面失败：{e}")
 
-    def _gen_and_open(self, df, dark):
+    def _gen_and_open(self, df, dark=None, cancel_event=None):
         """pygwalker 生成单文件 HTML → 系统浏览器打开（独立窗口）。
 
         后台线程运行：只做纯计算（to_html/写文件/webbrowser），
-        不访问任何 Qt GUI 对象；UI 状态经 finished 信号回主线程。
+        不访问任何 Qt GUI 对象；UI 状态经 finished/cancelled 信号回主线程。
+        to_html 与 webbrowser.open 本身不可中断，取消检查放在它们的前后；
+        浏览器打开是提交点，之后只发 finished，临时 HTML 留给已打开的页面使用。
         """
+        event = cancel_event if cancel_event is not None else self._cancel_event
+        tmp_path = None
         try:
+            if event.is_set():
+                self.cancelled.emit()
+                return
             if df is None or (hasattr(df, "empty") and df.empty):
                 raise ValueError("没有可分析的记录数据")
             # 预写默认 spec 到用户数据目录，走 json_file 模式加载（比 JSON 字符串
@@ -86,23 +174,53 @@ class StatsOpener(QObject):
                 get_app_dir(), f"stats_spec_{self._kind}.json")
             with open(spec_path, "w", encoding="utf-8") as f:
                 f.write(_build_default_spec(self._kind))
+            if event.is_set():
+                self.cancelled.emit()
+                return
             html = self._pyg.to_html(df, appearance="dark" if dark else "light",
                                      spec=spec_path)
-            fd, path = tempfile.mkstemp(
+            if event.is_set():
+                # 生成期间无法打断，返回后直接丢弃 HTML，不创建临时文件
+                self.cancelled.emit()
+                return
+            fd, tmp_path = tempfile.mkstemp(
                 suffix=".html", prefix=f"autowork_{self._kind}_")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(html)
-            url = "file:///" + path.replace("\\", "/")
+            if event.is_set():
+                self.cancelled.emit()
+                return
+            url = "file:///" + tmp_path.replace("\\", "/")
             import webbrowser
+            if event.is_set():
+                self.cancelled.emit()
+                return
             webbrowser.open(url)
+            # 提交点：窗口可能已经显示，不再响应取消，也不删除正在使用的 HTML
+            tmp_path = None
             self.finished.emit(
                 True, "已打开统计图表窗口。拖拽字段即可分析，"
                       "关闭浏览器标签页即结束。")
         except Exception as e:
-            self.finished.emit(False, f"生成统计页面失败：{e}")
+            if event.is_set():
+                self.cancelled.emit()
+            else:
+                self.finished.emit(False, f"生成统计页面失败：{e}")
+        finally:
+            # 只清理尚未提交的临时文件；已打开页面的文件由浏览器生命周期接管
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
 
     def _on_error(self, msg):
-        self.finished.emit(False, f"数据加载失败：{msg}")
+        if not self._active:
+            return
+        if self._cancel_event.is_set():
+            self._emit_cancelled()
+        else:
+            self.finished.emit(False, f"数据加载失败：{msg}")
 
 
 # ==================== 字段中文映射 + 预置图表 spec ====================

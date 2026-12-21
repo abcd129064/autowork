@@ -1,0 +1,149 @@
+# -*- coding: utf-8 -*-
+"""售后记录页工具栏的异步任务反馈：状态文字、确定进度与取消入口。
+
+按钮置灰只说明不能重复点击，用户仍不知道任务在做什么、进行到哪一步。
+本控件紧贴在触发按钮旁，空闲时不占流式布局位置；任务结束后保留结果条数，
+直到下一次任务或页面复位，方便用户回头确认刚才那批数据的规模。
+"""
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QWidget, QHBoxLayout
+from qfluentwidgets import CaptionLabel, ProgressBar, PushButton
+
+from core.design_tokens import UI_V2
+
+
+class TaskFeedback(QWidget):
+    """可嵌入工具栏的任务状态条（idle / running / cancelling / terminal）。"""
+
+    cancel_requested = Signal()
+    layout_changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.state = "idle"
+        self._busy_text = ""
+        self._pct = None
+        self._progress_visible = False
+        self.setFixedHeight(UI_V2["size"]["control"])
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(UI_V2["space"]["xs"])
+        self.label = CaptionLabel("", self)
+        lay.addWidget(self.label)
+        # 确定进度用静态 ProgressBar；IndeterminateProgressBar 的循环动画违反动效约束
+        self.progress = ProgressBar(self, useAni=False)
+        self.progress.setFixedWidth(UI_V2["size"]["progress"])
+        self.progress.setRange(0, 100)
+        self.progress.setTextVisible(False)
+        self.progress.setValue(0)
+        self.progress.hide()
+        lay.addWidget(self.progress)
+        self.cancel_button = PushButton("取消", self)
+        self.cancel_button.clicked.connect(self._on_cancel_clicked)
+        lay.addWidget(self.cancel_button)
+        self._set_cancel_visible(False)
+        self.hide()
+
+    @property
+    def busy(self) -> bool:
+        return self.state in ("running", "cancelling")
+
+    def _set_cancel_visible(self, visible: bool):
+        self.cancel_button.setVisible(bool(visible))
+        self.cancel_button.setEnabled(bool(visible))
+
+    def _set_progress_visible(self, visible: bool, value=None):
+        self._progress_visible = bool(visible)
+        self.progress.setVisible(bool(visible))
+        if value is not None:
+            self.progress.setValue(int(value))
+
+    def begin(self, text: str):
+        """启动新任务：显示任务名和可用的取消按钮，清掉上一条任务的进度。"""
+        self.state = "running"
+        self._busy_text = str(text)
+        self._pct = None
+        self.label.setText(self._busy_text)
+        self._set_progress_visible(False, 0)
+        self.cancel_button.setText("取消")
+        self._set_cancel_visible(True)
+        self.show()
+        self.layout_changed.emit()
+
+    def update_progress(self, done: int, total: int):
+        """更新确定进度；总数未知或为零时只保留任务名，不显示无意义的 0%。"""
+        if self.state != "running":
+            return
+        try:
+            done_i, total_i = int(done), int(total)
+        except (TypeError, ValueError):
+            return
+        if total_i <= 0:
+            changed = self._progress_visible or self._pct is not None
+            self._pct = None
+            if self._progress_visible:
+                self._set_progress_visible(False)
+            if self.label.text() != self._busy_text:
+                self.label.setText(self._busy_text)
+                changed = True
+            if changed:
+                self.layout_changed.emit()
+            return
+        pct = max(0, min(100, int(done_i * 100 / total_i)))
+        if pct == self._pct:
+            return
+        self._pct = pct
+        self._set_progress_visible(True, pct)
+        self.label.setText(f"{self._busy_text} {pct}%")
+        self.layout_changed.emit()
+
+    def set_phase(self, text: str):
+        """切换到没有确定百分比的阶段，例如从“统计中…”进入图表生成。"""
+        if self.state != "running":
+            return
+        new_text = str(text)
+        self._busy_text = new_text
+        self._pct = None
+        self.label.setText(new_text)
+        if self._progress_visible:
+            self._set_progress_visible(False)
+        self.layout_changed.emit()
+
+    def mark_cancelling(self):
+        """取消请求已被接受：锁住取消按钮，等后台在检查点确认终态。"""
+        if self.state != "running":
+            return
+        self.state = "cancelling"
+        self.label.setText("取消中…")
+        self.cancel_button.setEnabled(False)
+        self.layout_changed.emit()
+
+    def finish(self, text: str):
+        """任务进入终态：保留结果或取消文案，收起进度条与取消按钮。"""
+        self.state = "terminal"
+        self._pct = None
+        self.label.setText(str(text))
+        if self._progress_visible:
+            self._set_progress_visible(False)
+        self.cancel_button.hide()
+        self.cancel_button.setEnabled(False)
+        self.show()
+        self.layout_changed.emit()
+
+    def reset(self):
+        """复位到空闲：用于启动失败或页面收起任务反馈。"""
+        self.state = "idle"
+        self._busy_text = ""
+        self._pct = None
+        self.label.clear()
+        if self._progress_visible:
+            self._set_progress_visible(False)
+        self.cancel_button.hide()
+        self.cancel_button.setEnabled(False)
+        self.hide()
+        self.layout_changed.emit()
+
+    def _on_cancel_clicked(self, _checked=False):
+        if self.state == "running":
+            self.cancel_requested.emit()
