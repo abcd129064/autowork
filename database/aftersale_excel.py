@@ -695,7 +695,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
     add_kpi("球房数", len(cur["rooms"]), "家", "brand", "count", "neutral",
             len(prev["rooms"]) if prev else None)
     add_kpi("地区数", len(cur["regions"]), "个", "brand", "count", "neutral",
-            len(prev["regions"]) if彆羝 if prev else None)
+            len(prev["regions"]) if prev else None)
     add_kpi("时间范围", cur["span"], "", "muted", "count", "neutral",
             text_value=True)
     if len(types) > 1:

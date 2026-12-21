@@ -78,7 +78,12 @@ _COLOR_FIELDS = (("brightness", "亮度"), ("contrast", "对比度"),
                  ("saturation", "饱和度"), ("gamma", "Gamma"))
 _TIP_STABLE = ("9601 的 nStable 是防抖能力掩码（1 电子 / 2 光学 / 4 控件，按位或），"
                "读取后按设备实际回报决定置灰")
-_TIP_SHARP = "VideoInOptions 的锐度 / 3D / 2D 降噪字段尚未导出，置灰占位"
+# 锐度与降噪分开写口径：VideoInSharpness 两台都读得到，不能再说「字段尚未导出」；
+# 但写入本地直接拒收、远程会联动把 Sharpness/Level 清零，所以只做只读展示。
+_TIP_SHARP_RO = ("VideoInSharpness 的 Sharpness / Level / Mode 可读，只读展示设备现值；"
+                 "该表写入本地被拒（err 21）、远程不落库且联动清零，不提供写入")
+_TIP_DENOISE = ("3D / 2D 降噪来自 VideoInDenoise（2DEnable / 2DLevel / 3DType / "
+                "3DAutoType.AutoLevel），两台均可读，只做设备现值展示；该表写入未验证")
 
 # ---- P2 组：曝光 1306 / 背光 1309 / 白平衡 / 日夜 / 补光 / 除雾 1312 ----
 # 曝光模式按 SDK 枚举 NET_EM_EXPOSURE_MODE 的真实档位列出：设计稿写的「手动」
@@ -89,27 +94,50 @@ _EXPOSURE_MODES = [("自动", 0), ("手动区间", 4), ("手动固定", 6),
 # nAntiFlicker：SDK 注释为 0-Outdoor / 1-50Hz / 2-60Hz，设计稿把 0 写作「关闭」
 _ANTIFLICKERS = [("50Hz", 1), ("60Hz", 2), ("关闭", 0)]
 _TIP_ANTIFLICKER = "SDK nAntiFlicker：0=Outdoor（户外，即不做防闪烁）/ 1=50Hz / 2=60Hz"
-_TIP_SHUTTER = ("快门时间在 1306 结构体里是 dbExposureValue1/2（毫秒，0.1~80），"
-                "与设计稿的 1/N 秒档没有可靠换算，未经真机确认前不下发")
+_TIP_SHUTTER = ("快门只读展示：1306 的 dbExposureValue1/2 是毫秒（0.1~80ms），"
+                "按 1000/N 换算成设计稿的 1/N 秒（install.sh 验收口径 0.5ms=1/2000）。"
+                "设备回 0 表示自动曝光区间而非固定快门档，不做写入")
+_TIP_SHUTTER_RO = _TIP_SHUTTER
 _BACK_MODES = [("关闭", 1), ("背光补偿", 2), ("宽动态", 3), ("强光抑制", 4)]
-_TIP_BLC_REGION = "1309 的 stuBacklightRegion（NET_RECT）未在 core 开放"
+_TIP_BLC_REGION = ("BLC 区域只读展示 VideoInOptions.BacklightRegion 的 4 元数组"
+                   "（NET_RECT 归一化坐标，0~8191），1309 的 stuBacklightRegion 未开放写入")
 _WB_MODES = [("自动", "Auto"), ("手动", "Manual"),
              ("室内", "Indoor"), ("室外", "Outdoor")]
 # 真机 VideoInOptions 回包里就有 GainRed / GainBlue（红 / 蓝增益），键名按回包写，
 # 不再按设计稿猜 WhiteBalanceGain；该固件整张表的写入不落库，靠写后读回兜底
 _TIP_WB_GAIN = "红 / 蓝增益对应 VideoInOptions 的 GainRed / GainBlue（白平衡手动模式下才有意义）"
-_DAYNIGHT_MODES = [("自动", 0), ("彩色", 1), ("黑白", 2)]
-_TIP_DAYNIGHT_TYPE = "DAYNIGHT_INFO 的电子 / 机械类型未在 core 开放"
+# ⚠ 值必须按 SDK byDayNightColor 枚举：0=总是彩色，1=按亮度自动切换，2=总是黑白
+# （SDK_Struct.py:5803 注释 + install.sh 验收口径「彩色=0」）。早先按设计稿
+# 选项顺序硬配 0/1/2，导致本地 0 显示「自动」、远程 1 显示「彩色」，
+# 用户一应用就把「自动」下发成 0（总是彩色）——文案与写入口径同时错。
+_DAYNIGHT_MODES = [("彩色", 0), ("自动", 1), ("黑白", 2)]
+_TIP_DAYNIGHT_MODE = ("切换模式对应 VideoInOptions.DayNightColor："
+                      "0=总是彩色 / 1=按亮度自动 / 2=总是黑白")
+_TIP_DAYNIGHT_TYPE = ("日夜类型只读展示 VideoInDayNight.Type（Electronic / Mechanism）、"
+                     "Mode（Color / Brightness）、Sensitivity 与 Delay；"
+                     "DAYNIGHT_INFO 未在 core 开放写入")
 # Lighting.Mode 现有实现按 Auto/Off/Manual 下发；设计稿的白光/红外/智能属灯光
 # 类型，枚举串未经真机探针确认，不凭猜测写进可选项（设备回其它值时按原值插入显示）
 _LIGHT_MODES = [("自动", "Auto"), ("关闭", "Off"), ("手动", "Manual")]
 _TIP_LIGHT_MODE = "Lighting.Mode 现按 Auto / Off / Manual 下发；白光 / 红外 / 智能待真机探针"
-_TIP_LIGHT_SENS = "Lighting.Sensitivity 未在 core 开放"
-_TIP_DEFOG = ("1312 NET_VIDEOIN_DEFOG_INFO：真机 GetConfig 直接回"
-              "「设备不支持当前操作」，本机没有透雾能力，整卡只读展示")
+_TIP_LIGHT_SENS = ("灵敏度只读展示 Lighting_V2 生效档的 Sensitive；"
+                   "灯光类型见同卡「灯光模式」tooltip，两者均未提供写入")
+_TIP_DEFOG = ("除雾只读展示：远程 4238 的 1312 回「设备不支持当前操作」"
+              "且无 VideoInDefog 配置名；本地 192.168.1.108 两项都可读，"
+              "但写入被固件拒收（err 21），按能力分别标注，不提供写入")
+_TIP_DEFOG_NA = "该固件不支持 1312 / VideoInDefog，本机没有透雾配置"
 _TIP_AUDIO_ENC = ("音频使能 / 编码 / 采样率在固件的 Encode JSON 里可读"
-                  "（MainFormat / ExtraFormat），但整张表的写入被固件拒绝，"
-                  "只能看不能改；降噪字段回包里根本没有")
+                  "（MainFormat[0]），但整张表的写入两台均被固件拒收"
+                  "（SDK err 21）；按设计稿 v3「先只读展示设备现值」接线，"
+                  "控件保持禁用，不提供写入；降噪字段回包里根本没有")
+
+# 2026-12-22 两台真机逐字段实测：VideoInOptions 对写入一律「接受但不落库」，
+# 且每次写入都会在设备配置里再堆一层 table.table 扩展键（本地 Web CGI 已见
+# 1860 条）。这类组写入既无效果又有副作用，按机型事实事前判只读，不等用户
+# 点一次「应用」才发现，也不再发写请求（实测文档 §五.2 的待办）。
+_STATIC_RO_GROUPS = ("白平衡", "日夜模式")
+_TIP_STATIC_RO = ("该固件对 VideoInOptions 接受写入但不落库（两台真机实测）；"
+                  "写入还会在设备侧堆积 table.table 扩展键，本组按设备事实只读")
 
 _COLS_2_MIN = 1300   # ≥1300：右侧卡片两列
 _COLS_3_MIN = 1850   # ≥1850：右侧卡片三列
@@ -244,7 +272,9 @@ def _ph_checks(parent, texts, tip: str = _TIP_NA) -> QWidget:
 
 
 def _ph_slider(parent, lo, hi, val, tip: str = _TIP_NA) -> QWidget:
-    row, _s, _l = _slider_cell(parent, lo, hi, val)
+    row, s, lb = _slider_cell(parent, lo, hi, val)
+    # 只读展示也要能回填数值：整行被禁用后没有别的地方拿到滑块与标签
+    row._ro_slider, row._ro_label = s, lb
     return _ph(parent, row, tip)
 
 
@@ -455,8 +485,16 @@ class EncodePage(QWidget):
                              self._build_focus_card()]
         # 已接线控件的悬停提示补上枚举语义；整卡不可用的除雾把缺口写在卡上
         self._grp_exposure["widgets"]["antiflicker"].setToolTip(_TIP_ANTIFLICKER)
+        self._grp_daynight["widgets"]["day_night"].setToolTip(_TIP_DAYNIGHT_MODE)
         self._grp_light["widgets"]["mode"].setToolTip(_TIP_LIGHT_MODE)
         self._grp_defog["card"].setToolTip(_TIP_DEFOG)
+        # 只读展示登记表：音频三项在音频卡与主码流卡各有一份，读取时统一回填。
+        # 这些控件恒禁用（写入被固件拒收），只承担「展示设备现值」。
+        self._ro_audio = {k: [w] for k, w in
+                          self._grp_audio["placeholders"].items()
+                          if k in ("音频使能", "音频编码", "采样率")}
+        for k, w in self._cards[1]["ph_audio"].items():
+            self._ro_audio.setdefault(k, []).append(w)
         # 图像属性是一个按钮管两段（9601 + VideoColor），放行与置灰都按整体判：
         # 只要有一段还能落库，按钮就留着
         self._sections["image"] = {
@@ -487,6 +525,9 @@ class EncodePage(QWidget):
                          lambda c, ch, v: c.set_audio_volume(
                              channel=ch, vol_in=v.get("in"),
                              vol_out=v.get("out")))
+        # 音频卡「读取」还要刷只读展示的三项：设计稿 v3 要求音频区展示设备现值
+        self._grp_audio["read"].clicked.connect(
+            lambda _=False: self._read_readonly())
         self._reflow_right(self.width())
 
     # ---------- 预览卡 ----------
@@ -601,7 +642,9 @@ class EncodePage(QWidget):
         cmb_res = _combo(card, [(n, (w, h)) for n, w, h in
                                 (_RES_MAIN if main else _RES_EXTRA)], 118)
         cmb_res.setToolTip("分辨率预设：1080P=1920×1080 / 720P=1280×720 / "
-                           "D1=704×576 / 360P=640×360")
+                           "D1=704×576 / 360P=640×360。候选是跨机型预设，"
+                           "是否被本机型接受以写后读回为准——4238 实测拒收"
+                           "辅码流 720P/D1，能力集掩码本身不可信，故不按掩码裁剪")
         cust = sp_w = sp_h = None
         res_cell = cmb_res
         # 本机当前/最近一次读到的分辨率。自定义输入框拿它做初值：
@@ -640,18 +683,24 @@ class EncodePage(QWidget):
         # 字段顺序严格按设计稿 .grid2 的 auto-flow（每行两个）：
         # 码流类型|编码模式 / 编码策略|音频使能 / 码流控制|音频编码 /
         # 帧率|采样率 / 分辨率|I 帧间隔 / 图像质量|码率上限
+        ph_audio = {}
         if main:
+            # 音频三项与主码流卡共用 Encode JSON 的 MainFormat[0]，读取时一起回填
+            ph_audio = {
+                "音频使能": _ph_check(card, "启用", _TIP_AUDIO_ENC),
+                "音频编码": _ph_combo(card, ("AAC", "G.711A"), _TIP_AUDIO_ENC),
+                "采样率": _ph_combo(card, ("8000", "16000"), _TIP_AUDIO_ENC)}
             cells = [
                 ("码流类型", _ph_combo(card, ("普通",),
                                        "ENCODE_VIDEO 的 emStreamType 未在 core 开放，固定为普通")),
                 ("编码模式", cmb_comp),
                 ("编码策略", _ph_combo(card, ("普通",),
                                        "ENCODE_VIDEO 的编码策略字段未在 core 开放，固定为普通")),
-                ("音频使能", _ph_check(card, "启用", _TIP_AUDIO_ENC)),
+                ("音频使能", ph_audio["音频使能"]),
                 ("码流控制", cmb_brc),
-                ("音频编码", _ph_combo(card, ("AAC", "G.711A"), _TIP_AUDIO_ENC)),
+                ("音频编码", ph_audio["音频编码"]),
                 ("帧率", fps_cell),
-                ("采样率", _ph_combo(card, ("8000", "16000"), _TIP_AUDIO_ENC)),
+                ("采样率", ph_audio["采样率"]),
                 ("分辨率", res_cell),
                 ("I 帧间隔", cmb_iframe),
                 ("图像质量", q_cell),
@@ -685,7 +734,7 @@ class EncodePage(QWidget):
                 "sld_fps": sld_fps, "cmb_res": cmb_res, "sp_w": sp_w,
                 "sp_h": sp_h, "custom": cust, "sld_q": sld_q,
                 "cmb_bitrate": cmb_bitrate, "cmb_iframe": cmb_iframe,
-                "res_ref": res_ref, "apply": btn_apply}
+                "res_ref": res_ref, "ph_audio": ph_audio, "apply": btn_apply}
 
     # ---------- 图像属性卡 ----------
 
@@ -742,13 +791,21 @@ class EncodePage(QWidget):
         g3 = QGridLayout()
         g3.setHorizontalSpacing(8)
         g3.setVerticalSpacing(4)
+        self._ph_sharp_mode = _ph_combo(card, ("自动", "手动"), _TIP_SHARP_RO)
+        self._ph_sharp_value = _ph_slider(card, 0, 100, 55, _TIP_SHARP_RO)
+        # 降噪占位留引用：VideoInDenoise 两台都读得到，按设备现值只读展示
+        self._denoise_ph = {
+            "3D 降噪": _ph_check(card, "开启", _TIP_DENOISE),
+            "3D 等级": _ph_combo(card, ("低", "中", "高"), _TIP_DENOISE),
+            "2D 降噪": _ph_check(card, "开启", _TIP_DENOISE),
+            "2D 等级": _ph_combo(card, ("低", "中", "高"), _TIP_DENOISE)}
         _fill_grid(g3, card, [
-            ("锐度模式", _ph_combo(card, ("自动", "手动"), _TIP_SHARP)),
-            ("锐度值", _ph_slider(card, 0, 100, 55, _TIP_SHARP)),
-            ("3D 降噪", _ph_check(card, "开启", _TIP_SHARP)),
-            ("3D 等级", _ph_combo(card, ("低", "中", "高"), _TIP_SHARP)),
-            ("2D 降噪", _ph_check(card, "开启", _TIP_SHARP)),
-            ("2D 等级", _ph_combo(card, ("低", "中", "高"), _TIP_SHARP))])
+            ("锐度模式", self._ph_sharp_mode),
+            ("锐度值", self._ph_sharp_value),
+            ("3D 降噪", self._denoise_ph["3D 降噪"]),
+            ("3D 等级", self._denoise_ph["3D 等级"]),
+            ("2D 降噪", self._denoise_ph["2D 降噪"]),
+            ("2D 等级", self._denoise_ph["2D 等级"])])
         v.addLayout(g3)
 
         btns = QHBoxLayout()
@@ -794,11 +851,16 @@ class EncodePage(QWidget):
         widgets: dict = {}
         names: dict[str, dict] = {}
         labels: dict[str, str] = {}
+        # 占位控件按卡内字段名留引用：只读展示组要把设备真值回填进去，
+        # 设计稿要求「先只读展示设备现值」，空白占位不算实现完
+        placeholders: dict[str, QWidget] = {}
         cells = []
         for spec in specs:
             kind, label = spec[0], spec[1]
             if kind == "checks":    # 一格内并排多个勾选框，后端未开放 → 恒占位
-                cells.append((label, _ph_checks(card, spec[2], spec[3])))
+                row = _ph_checks(card, spec[2], spec[3])
+                placeholders[label] = row   # 只读展示要按设备回报的类型勾选
+                cells.append((label, row))
                 continue
             store = None            # 入布局的是控件本体，入 widgets 的可能是包装
             if kind == "combo":
@@ -820,6 +882,7 @@ class EncodePage(QWidget):
                 w = _check(card, text)
             if key is None:
                 _ph(card, w, tip)
+                placeholders[label] = w
             else:
                 widgets[key] = w if store is None else store
                 labels[key] = label
@@ -842,7 +905,7 @@ class EncodePage(QWidget):
             v.addLayout(btns)
         # key 直接用卡名：卡名在本页唯一，省掉一份还得同步维护的别名表
         return {"card": card, "widgets": widgets, "names": names,
-                "labels": labels, "key": title,
+                "labels": labels, "placeholders": placeholders, "key": title,
                 "read": btn_read, "apply": btn_apply}
 
     def _wire_group(self, grp: dict, getter, setter):
@@ -857,6 +920,8 @@ class EncodePage(QWidget):
         self._sections[key] = {"apply": grp["apply"],
                                "widgets": list(grp["widgets"].values())}
         self._refresh_gate(key)
+        if key in _STATIC_RO_GROUPS:
+            self._mark_no_land(key, _TIP_STATIC_RO)
 
     def _fill_group(self, grp: dict, info: dict):
         names = grp.get("names", {})
@@ -939,6 +1004,12 @@ class EncodePage(QWidget):
             _toast(self, "请先「读取」拿到设备现值再应用", duration=3000)
             return
         key = grp["key"]
+        if key in self._no_land:
+            # 已判定空转（含事前判只读的机型事实）：别再发写请求，
+            # 顺手回读把控件拉回设备真值，避免停在用户改过的档位上
+            _toast(self, f"{key}为只读：{_TIP_STATIC_RO}", True, 3500)
+            self._read_group(grp, grp["getter"], quiet=True)
+            return
         ch = self._channel()
         vals = self._group_values(grp)
         labels = grp.get("labels", {})
@@ -963,8 +1034,188 @@ class EncodePage(QWidget):
             else:
                 _toast(self, "该固件未生效：" + names, True, 4000)
 
-        self._submit(lambda: setter(c, ch, vals), done,
-                     lambda m: _toast(self, m, True, 3500))
+        def fail(msg):
+            """写入被拒也要回读纠偏：本地固件直接拒收（SDK err 21），
+            只弹错误会让控件停在用户刚选的设备根本不认的档位上。"""
+            self._read_group(grp, grp["getter"], quiet=True)
+            _toast(self, msg, True, 3500)
+
+        self._submit(lambda: setter(c, ch, vals), done, fail)
+
+    # ---------- 只读展示组（Encode 音频 / 锐度 / 除雾 / 快门） ----------
+
+    _RO_CONFIGS = ("Encode", "VideoInSharpness", "VideoInDefog",
+                   "VideoInOptions", "VideoInDenoise", "VideoInDayNight",
+                   "Lighting_V2")
+
+    def _read_readonly(self, quiet: bool = False, on_done=None):
+        """读设计稿里「先只读展示设备现值」、但两台固件都不让写的字段。
+
+        不进 _read_ok、不生成「应用」：这些项没有可靠写通道，接成可写会让
+        用户点一次就被拒（本地），或触发设备联动改坏别的值（远程锐度）。
+        单个配置名不支持不算整批失败，tooltip 各自写明缺口。
+        """
+        c = self._client()
+        if not c:
+            if not quiet:
+                _toast(self, "请先在「相机工具」页连接设备", duration=3000)
+            if on_done:
+                on_done(False)
+            return
+        ch = self._channel()
+
+        def work():
+            out = {}
+            for name in self._RO_CONFIGS:
+                try:
+                    out[name] = c.json_config(name, ch)
+                except Exception as e:  # noqa: BLE001 单项不支持不影响其它项
+                    out[name] = {"__error__": str(e)}
+            return out
+
+        def done(res):
+            self._fill_readonly(res)
+            if not quiet:
+                _toast(self, "只读项已刷新", duration=1500)
+            if on_done:
+                on_done(True)
+
+        def fail(msg):
+            self._toast_err(msg)
+            if on_done:
+                on_done(False)
+
+        self._submit(work, done, fail)
+
+    @staticmethod
+    def _show_ro(w, value, tip_ok: str, tip_fail: str):
+        """只读控件回填设备真值；控件始终禁用，只换文本与 tooltip。"""
+        if w is None:
+            return
+        if value is None:
+            w.setToolTip(tip_fail)
+            return
+        w.setToolTip(tip_ok)
+        text = str(value)
+        if isinstance(w, ComboBox):
+            for i in range(w.count()):
+                if w.itemText(i) == text or w.itemData(i) == value:
+                    w.setCurrentIndex(i)
+                    return
+            w.addItem(text, userData=value)
+            w.setCurrentIndex(w.count() - 1)
+        elif isinstance(w, CheckBox):
+            w.setChecked(bool(value))
+        elif hasattr(w, "_ro_slider"):
+            try:
+                w._ro_slider.setValue(int(value))
+                w._ro_label.setText(str(int(value)))
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(w, QWidget):
+            # _ph_checks 的一格多个勾选框：按文本命中设备回报的类型
+            for cb in w.findChildren(CheckBox):
+                cb.setChecked(cb.text().strip() == text)
+
+    def _fill_readonly(self, res: dict):
+        """把只读 JSON 回值摊到各卡占位控件；取不到就写明设备侧缺口。"""
+        def params(name):
+            p = res.get(name) or {}
+            return None if "__error__" in p else p.get("table")
+
+        # 音频：Encode.MainFormat[0]，音频卡与主码流卡同源
+        table = params("Encode")
+        main = ((table.get("MainFormat") or [{}])[0]
+                if isinstance(table, dict) else {})
+        audio = main.get("Audio") or {}
+        values = {
+            "音频使能": main.get("AudioEnable"),
+            "音频编码": audio.get("Compression"),
+            "采样率": (str(audio["Frequency"])
+                       if audio.get("Frequency") is not None else None)}
+        for label, widgets in self._ro_audio.items():
+            for w in widgets:
+                self._show_ro(w, values.get(label), _TIP_AUDIO_ENC,
+                              "Encode JSON 读取失败，无法展示设备现值")
+
+        # 锐度：两台 VideoInSharpness 的 table[0] 都是生效行；Mode 的中文
+        # 语义没有头文件依据，按设备原值展示并在 tooltip 里说明，不猜枚举
+        table = params("VideoInSharpness")
+        row = table[0] if isinstance(table, list) and table else {}
+        tip_mode = (_TIP_SHARP_RO
+                    + f"（设备回报 Mode={row.get('Mode')}，枚举语义未经头文件确认）")
+        self._show_ro(self._ph_sharp_mode, row.get("Mode"), tip_mode,
+                      "VideoInSharpness 读取失败，锐度模式未展示")
+        self._show_ro(self._ph_sharp_value, row.get("Sharpness"),
+                      _TIP_SHARP_RO, "VideoInSharpness 读取失败，锐度值未展示")
+
+        # 除雾：远程 1312/VideoInDefog 整组不存在，本地可读但写入被拒
+        table = params("VideoInDefog")
+        row = table[0] if isinstance(table, list) and table else {}
+        mode = row.get("Mode")
+        names = {"Off": "关闭", "Auto": "自动", "Manual": "手动"}
+        self._show_ro(self._grp_defog["placeholders"].get("除雾模式"),
+                      names.get(mode, mode), _TIP_DEFOG, _TIP_DEFOG_NA)
+        self._show_ro(self._grp_defog["placeholders"].get("强度"),
+                      row.get("Intensity"), _TIP_DEFOG, _TIP_DEFOG_NA)
+
+        # 快门：dbExposureValue1 毫秒，按 1000/N 换算成设计稿 1/N 秒档；
+        # 设备回 0 是自动曝光区间下限，不是固定快门，不展示成 1/N
+        table = params("VideoInOptions")
+        ms = table.get("ExposureValue1") if isinstance(table, dict) else None
+        shutter = (f"1/{int(round(1000.0 / ms))}" if ms and ms > 0
+                   else "自动曝光区间")
+        self._show_ro(self._grp_exposure["placeholders"].get("快门"),
+                      shutter, _TIP_SHUTTER_RO,
+                      "VideoInOptions 读取失败，快门未展示")
+
+        # 5) 降噪：VideoInDenoise 生效行，两台都可读；等级按设备原值展示，
+        #    不把 3 / 50 硬翻译成「低/中/高」（枚举语义没有头文件依据）
+        table = params("VideoInDenoise")
+        row = table[0] if isinstance(table, list) and table else {}
+        auto = row.get("3DAutoType") or {}
+        self._show_ro(self._denoise_ph["3D 降噪"],
+                      row.get("3DType") not in (None, "Off", "Unknown"),
+                      _TIP_DENOISE + f"（3DType={row.get('3DType')}）",
+                      "VideoInDenoise 读取失败，3D 降噪未展示")
+        self._show_ro(self._denoise_ph["3D 等级"], auto.get("AutoLevel"),
+                      _TIP_DENOISE, "VideoInDenoise 读取失败，3D 等级未展示")
+        self._show_ro(self._denoise_ph["2D 降噪"], row.get("2DEnable"),
+                      _TIP_DENOISE, "VideoInDenoise 读取失败，2D 降噪未展示")
+        self._show_ro(self._denoise_ph["2D 等级"], row.get("2DLevel"),
+                      _TIP_DENOISE, "VideoInDenoise 读取失败，2D 等级未展示")
+
+        # 6) 日夜类型：VideoInDayNight.Type 的 Electronic / Mechanism 对应
+        #    设计稿「电子 / 机械」两个勾选框，一格内并排
+        table = params("VideoInDayNight")
+        row = table[0] if isinstance(table, list) and table else {}
+        kind = {"Electronic": "电子", "Mechanism": "机械"}.get(row.get("Type"), "")
+        self._show_ro(self._grp_daynight["placeholders"].get("类型"), kind,
+                      _TIP_DAYNIGHT_TYPE
+                      + f"（Type={row.get('Type')}，Mode={row.get('Mode')}，"
+                      f"Sensitivity={row.get('Sensitivity')}，Delay={row.get('Delay')}）",
+                      "VideoInDayNight 读取失败，日夜类型未展示")
+
+        # 7) BLC 区域是 4 元归一化坐标数组，不做中文方位猜测
+        vopts = params("VideoInOptions")
+        coords = vopts.get("BacklightRegion") if isinstance(vopts, dict) else None
+        self._show_ro(self._grp_backlight["placeholders"].get("BLC 区域"),
+                      ",".join(str(x) for x in coords) if coords else None,
+                      _TIP_BLC_REGION, "VideoInOptions 读取失败，BLC 区域未展示")
+
+        # 8) 补光灵敏度 + 生效档灯光类型（远程有红外/白光/智能混合三类灯）
+        v2 = params("Lighting_V2")
+        lamps = (v2[0] if isinstance(v2, list) and v2
+                 and isinstance(v2[0], list) else [])
+        first = lamps[0] if lamps and isinstance(lamps[0], dict) else {}
+        self._show_ro(self._grp_light["placeholders"].get("灵敏度"),
+                      first.get("Sensitive"), _TIP_LIGHT_SENS,
+                      "Lighting_V2 读取失败，灵敏度未展示")
+        types = [l.get("LightType") for l in lamps
+                 if isinstance(l, dict) and l.get("LightType")]
+        if types:
+            self._grp_light["widgets"]["mode"].setToolTip(
+                _TIP_LIGHT_MODE + f"；生效档灯光类型：{'/'.join(types)}")
 
     # ---------- 聚焦信息（P3 只读） ----------
 
@@ -1087,6 +1338,8 @@ class EncodePage(QWidget):
         self._set_land_state(key, False, reason)
 
     def _clear_no_land(self, key: str):
+        if key in _STATIC_RO_GROUPS:
+            return                  # 机型事实不因「重新读取」而放行
         if key in self._no_land:
             self._set_land_state(key, True)
             self._no_land.discard(key)
@@ -1270,8 +1523,9 @@ class EncodePage(QWidget):
     def _read_all(self, c):
         """整页读取：两路码流一批，图像属性/色彩一批，其余分组各一批"""
         ch = self._channel()
-        # 一批 = 一次排队：两路码流一批、图像属性+色彩一批、其余分组各一批
-        pending = {"n": 2 + len(self._group_list()), "bad": 0}
+        # 一批 = 一次排队：两路码流一批、图像属性+色彩一批、只读展示一批、
+        # 其余分组各一批。只读展示也计入，否则「读取全部」会少刷几张卡
+        pending = {"n": 3 + len(self._group_list()), "bad": 0}
 
         def tally(ok):
             pending["n"] -= 1
@@ -1293,6 +1547,7 @@ class EncodePage(QWidget):
                      lambda pair: (self._fill_all(pair), tally(True)),
                      lambda m: (self._toast_err(m), tally(False)))
         self._read_image(quiet=True, on_done=tally)
+        self._read_readonly(quiet=True, on_done=tally)
         for grp, getter in self._group_list():
             self._read_group(grp, getter, quiet=True, on_done=tally)
 
@@ -1543,11 +1798,21 @@ class EncodePage(QWidget):
                 out["ctrl"] = c.set_image_ctrl(channel=ch, **req)
             except Exception as e:  # noqa: BLE001 旋转被拒时也要看色彩的结果
                 out["ctrl"], out["ctrl_err"] = None, str(e)
+                # 本地固件对 9601/VideoColor 直接拒收（err 21），不回读就会
+                # 把用户改过的滑块留在界面上，看着像已经改上了
+                try:
+                    out["ctrl"] = c.image_ctrl(ch)
+                except Exception:  # noqa: BLE001 回读也失败就交给错误提示
+                    pass
             if color is not None:
                 try:
                     out["color"] = c.set_video_color(channel=ch, **color)
                 except Exception as e:  # noqa: BLE001
                     out["color"], out["color_err"] = None, str(e)
+                    try:
+                        out["color"] = c.video_color(ch)
+                    except Exception:  # noqa: BLE001
+                        pass
             return out
 
         def done(res):
@@ -1556,6 +1821,8 @@ class EncodePage(QWidget):
             if res.get("ctrl_err"):
                 bad.append("图像属性写入被设备拒绝")
                 ctrl_ok = False
+                if res.get("ctrl") is not None:
+                    self._fill_image(res["ctrl"], quiet=True)
             elif res.get("ctrl") is not None:
                 got = res["ctrl"]
                 self._fill_image(got, quiet=True)
@@ -1567,6 +1834,8 @@ class EncodePage(QWidget):
             if res.get("color_err"):
                 bad.append("色彩写入被设备拒绝")
                 color_ok = False
+                if res.get("color") is not None:
+                    self._fill_color(res["color"], quiet=True)
             elif color is not None and res.get("color") is not None:
                 got = res["color"]
                 self._fill_color(got, quiet=True)

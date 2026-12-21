@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from PySide6.QtWidgets import QApplication, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QWidget
 
 from windows.camera import camera_page as cam_mod
 from windows.camera.camera_page import DahuaCameraWork, _SerialCaller
@@ -177,6 +177,31 @@ class _FakeClient:
                 if v is not None:
                     setattr(self, f"clr_{k.capitalize()}", int(v))
         return self.video_color(channel)
+
+    # ---- 只读展示组（面板按设计稿 v3 要求展示设备现值，不写回）----
+    # 形态照 4238 真机回包：Encode.MainFormat[0].Audio、VideoInSharpness.table[0]
+    def json_config(self, name, channel=0):
+        self.calls.append(("json_config", name, channel))
+        if name == "Encode":
+            return {"table": {"MainFormat": [{"AudioEnable": True,
+                     "Audio": {"Compression": "G.711A", "Frequency": 8000}}]}}
+        if name == "VideoInSharpness":
+            return {"table": [{"Mode": 1, "Sharpness": 55, "Level": 50}]}
+        if name == "VideoInDefog":
+            return {"table": [{"Mode": "Auto", "Intensity": 30}]}
+        if name == "VideoInOptions":
+            return {"table": {"ExposureValue1": 0.5,
+                              "BacklightRegion": [3096, 3096, 5096, 5096]}}
+        if name == "VideoInDenoise":
+            return {"table": [{"2DEnable": True, "2DLevel": 3,
+                               "3DType": "Auto", "3DAutoType": {"AutoLevel": 50}}]}
+        if name == "VideoInDayNight":
+            return {"table": [{"Type": "Mechanism", "Mode": "Brightness",
+                               "Sensitivity": 2, "Delay": 6}]}
+        if name == "Lighting_V2":
+            return {"table": [[{"Sensitive": 3, "LightType": "InfraredLight",
+                                "Mode": "Auto"}]]}
+        raise AssertionError(f"意外的配置名 {name}")
 
     def close(self):
         self.closed = True
@@ -888,3 +913,150 @@ def test_encode_group_exposure_read_apply(qapp, monkeypatch):
     grp["widgets"]["compensation"]["slider"].setValue(60)
     grp["apply"].click()
     assert _wait(qapp, lambda: getattr(fake, "exp_comp", None) == 60)
+
+
+# ---- 2026-12-22 真机复核：枚举口径 / 只读展示 / 写入被拒回读纠偏 -------------
+
+def test_encode_daynight_labels_follow_sdk_enum(qapp, monkeypatch):
+    """DayNightColor 0=总是彩色 / 1=按亮度自动 / 2=总是黑白。
+
+    早先把设计稿选项顺序当成枚举值，本地 0 显示「自动」、远程 1 显示「彩色」，
+    点「应用」还会把「自动」下发成 0（总是彩色）。文案与写入口径必须一起对齐。
+    """
+    from windows.camera.encode_page import _DAYNIGHT_MODES
+    assert dict(_DAYNIGHT_MODES) == {"彩色": 0, "自动": 1, "黑白": 2}
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    # 模拟远程 4238 的 DayNightColor=1
+    fake.video_options = lambda channel=0: {
+        **_FakeClient.video_options(fake, channel), "day_night": 1}
+    grp = ep._grp_daynight
+    grp["read"].click()
+    assert _wait(qapp, lambda: "日夜模式" in ep._read_ok)
+    assert grp["widgets"]["day_night"].currentText() == "自动"
+    assert grp["widgets"]["day_night"].currentData() == 1
+
+
+def test_encode_readonly_audio_shows_device_values(qapp, monkeypatch):
+    """设计稿 v3「音频区先只读展示设备现值」：Encode JSON 回填且恒禁用。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    ep._on_read()
+    # 等回填完成而不是等 calls 里出现 Encode：串行线程 append 在读取之前；
+    # tooltip 初始文案也含「只读」，不能拿它当完成标志（会立刻为真）
+    assert _wait(qapp, lambda:
+                 ep._ro_audio["音频编码"][0].currentText() == "G.711A", 15000)
+    widgets = ep._ro_audio
+    assert widgets["音频使能"][0].isChecked() is True
+    assert widgets["音频编码"][0].currentText() == "G.711A"
+    assert widgets["采样率"][0].currentText() == "8000"
+    assert all(not w.isEnabled() for ws in widgets.values() for w in ws)
+    # 主码流卡里的同名字段共用一份数据，不能只刷音频卡
+    assert ep._cards[1]["ph_audio"]["音频编码"].currentText() == "G.711A"
+    assert "只读" in widgets["音频编码"][0].toolTip()
+
+
+def test_encode_readonly_sharpness_and_shutter(qapp, monkeypatch):
+    """锐度/快门不再空白占位：VideoInSharpness 与 ExposureValue1 只读展示。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    ep._on_read()
+    assert _wait(qapp, lambda: ep._grp_exposure["placeholders"]["快门"].count() > 3,
+                 15000)
+    assert ep._ph_sharp_value._ro_slider.value() == 55
+    assert ep._ph_sharp_mode.currentText() == "1"   # 枚举语义未证实，展示设备原值
+    assert "未经头文件确认" in ep._ph_sharp_mode.toolTip()
+    shutter = ep._grp_exposure["placeholders"]["快门"]
+    assert shutter.currentText() == "1/2000"        # 0.5ms → 1/2000 秒
+    assert not shutter.isEnabled()
+
+
+def test_encode_readonly_defog_marks_unsupported(qapp, monkeypatch):
+    """远程固件没有 VideoInDefog：占位控件禁用并写明原因，不假装能改。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    orig = fake.json_config
+
+    def patched(name, channel=0):
+        if name == "VideoInDefog":
+            raise RuntimeError("does not support current operation")
+        return orig(name, channel)
+
+    monkeypatch.setattr(fake, "json_config", patched)
+    ep._on_read()
+    assert _wait(qapp, lambda: "不支持" in
+                 ep._grp_defog["placeholders"]["除雾模式"].toolTip(), 15000)
+    w = ep._grp_defog["placeholders"]["除雾模式"]
+    assert not w.isEnabled()
+    assert "不支持" in w.toolTip()
+    assert "除雾" not in ep._read_ok          # 只读展示不得放行「应用」
+
+
+def test_encode_group_rejected_write_resyncs_widgets(qapp, monkeypatch):
+    """本地固件直接拒收（err 21）时分组控件也要回到设备真值。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    grp = ep._grp_backlight
+    grp["read"].click()
+    assert _wait(qapp, lambda: "背光" in ep._read_ok)
+
+    def reject(**kw):
+        raise RuntimeError("verify returned data")
+
+    monkeypatch.setattr(fake, "set_backlight", reject)
+    grp["widgets"]["wide_dynamic"]["slider"].setValue(77)
+    grp["apply"].click()
+    assert _wait(qapp, lambda:
+                 grp["widgets"]["wide_dynamic"]["slider"].value() == 50)
+    assert fake.backlight()["wide_dynamic"] == 50
+
+
+def test_encode_image_rejected_color_resyncs_slider(qapp, monkeypatch):
+    """本地 VideoColor 写入被拒后色彩滑块必须回读纠偏（真机复核 FAIL 项）。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    ep._on_read_image()
+    assert _wait(qapp, lambda: "image" in ep._read_ok)
+
+    def reject(**kw):
+        raise RuntimeError("verify returned data")
+
+    monkeypatch.setattr(fake, "set_video_color", reject)
+    ep._clr["brightness"]["slider"].setValue(77)
+    ep._on_apply_image()
+    assert _wait(qapp, lambda: ep._clr["brightness"]["slider"].value() == 62)
+    assert fake.video_color()["Brightness"] == 62
+
+
+def test_encode_video_options_groups_are_static_readonly(qapp, monkeypatch):
+    """VideoInOptions 两台实测不落库且写入堆 table.table：事前判只读不发写。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    assert {"白平衡", "日夜模式"} <= ep._no_land
+    grp = ep._grp_white
+    assert not grp["apply"].isEnabled()
+    assert "table.table" in grp["apply"].toolTip()
+    ep._on_read()
+    assert _wait(qapp, lambda: "白平衡" in ep._read_ok, 15000)
+    assert "白平衡" in ep._no_land          # 重新读取也不放行机型事实
+    before = fake.video_options()["white_balance"]
+    _set_combo(grp["widgets"]["white_balance"], "Manual")
+    ep._apply_group(grp, grp["setter"])
+    assert _wait(qapp, lambda:
+                 grp["widgets"]["white_balance"].currentData() == before)
+    assert fake.video_options()["white_balance"] == before
+
+
+def test_encode_readonly_denoise_daynight_blc_light(qapp, monkeypatch):
+    """2026-12-22 追加补齐：VideoInDenoise / VideoInDayNight / Lighting_V2 只读展示。"""
+    page, ep, fake = _make_encode_page(qapp, monkeypatch)
+    ep._on_read()
+    assert _wait(qapp, lambda: ep._denoise_ph["3D 等级"].count() > 3, 20000)
+    assert ep._denoise_ph["3D 降噪"].isChecked() is True
+    assert ep._denoise_ph["2D 降噪"].isChecked() is True
+    assert ep._denoise_ph["3D 等级"].currentText() == "50"   # AutoLevel 原值
+    assert ep._denoise_ph["2D 等级"].currentText() == "3"    # 2DLevel 原值
+    assert all(not w.isEnabled() for w in ep._denoise_ph.values())
+    # VideoInDayNight.Type=Mechanism → 一格内「机械」勾上
+    boxes = ep._grp_daynight["placeholders"]["类型"].findChildren(QCheckBox)
+    assert any(b.isChecked() and "机械" in b.text() for b in boxes)
+    assert "Mode=Brightness" in ep._grp_daynight["placeholders"]["类型"].toolTip()
+    # BLC 区域与补光灵敏度
+    blc = ep._grp_backlight["placeholders"]["BLC 区域"]
+    assert blc.currentText() == "3096,3096,5096,5096" and not blc.isEnabled()
+    sens = ep._grp_light["placeholders"]["灵敏度"]
+    assert sens.currentText() == "3" and not sens.isEnabled()
+    assert "InfraredLight" in ep._grp_light["widgets"]["mode"].toolTip()
