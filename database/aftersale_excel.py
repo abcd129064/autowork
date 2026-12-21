@@ -60,6 +60,175 @@ class _Progress:
 
 # ==================== 导出 / 导入 ====================
 
+# 导出文件独立于应用主题，固定浅色方案；强调色取应用主色的深青系
+# （brand-900 #0B4B52 / brand-600 #0E7C86），语义色与 core.design_tokens.SEMANTIC 对齐：
+# success #1a9e6c / warning #c98a2d / danger #cf4452 / neutral #5c6675。
+# 全部使用显式 6 位 RGB（不用主题色索引），微软雅黑为 Windows 自带字体，
+# 在 Excel 2016+ 与 WPS 桌面端都能直接回退到系统中文字体，不依赖 Office 字体。
+_EXPORT_FONT = "Microsoft YaHei"
+_EXPORT_COLORS = {
+    "brand_900": "0B4B52",
+    "brand_700": "0E5F66",
+    "brand_600": "0E7C86",
+    "brand_400": "5AAFB8",
+    "brand_100": "D9F2F4",
+    "brand_050": "EDF4F5",
+    "zebra": "F5FAFB",
+    "panel": "F8FCFC",
+    "text": "1F2937",
+    "muted": "5C6675",
+    "success": "1A9E6C",
+    "success_bg": "E8F5EF",
+    "warning": "C98A2D",
+    "warning_bg": "FDF3E7",
+    "info": "0078D4",
+    "info_bg": "E8F2FC",
+    "danger": "CF4452",
+    "danger_bg": "FCEBED",
+    "border": "D8E0E5",
+    "hair": "E6EBEF",
+    "rule": "5AAFB8",
+    "axis": "C9D4DA",
+    "grid": "E5EBEF",
+}
+
+# 问题类型标签配色（前景深色 + 浅底色）：按 ISSUE_TYPES 枚举顺序取色，
+# 枚举外的新类型按名称稳定哈希取色，保证同一类型在不同导出里颜色一致。
+_TYPE_PALETTE = (
+    ("1F5FA8", "E8F1FA"),
+    ("0E7C86", "E3F3F5"),
+    ("6748B8", "EFEBFA"),
+    ("B26A00", "FDF3E7"),
+    ("B23A5B", "FCECEF"),
+    ("1A7F52", "E6F5EE"),
+    ("7A5C1E", "F7F0DF"),
+    ("3B6E8F", "E8F2F8"),
+    ("8E3A7A", "F6ECF5"),
+    ("4D6B2F", "EEF5E6"),
+    ("A15C1F", "FBEFE3"),
+    ("5C6675", "EDF1F5"),
+)
+
+# 主表列布局：(列宽, 水平对齐, 自动换行, 字体角色)。键与 _EXPORT_HEADERS 一一对应；
+# 列序由 _EXPORT_HEADERS 决定，本表只描述呈现，不改字段顺序或含义。
+# 角色：type=类型彩色标签，key=分组维度深青强调，body=正文，
+# muted=时间/人员元信息降权，status=是否解决语义色，tier=响应档位按快慢分色。
+_EXPORT_COLUMN_LAYOUT = {
+    "issue_type": (12, "left", False, "type"),
+    "room_name": (20, "left", True, "body"),
+    "table_no": (10, "center", False, "body"),
+    "region": (10, "center", False, "body"),
+    "problem": (28, "left", True, "body"),
+    "cause": (28, "left", True, "body"),
+    "resolved": (11, "center", False, "status"),
+    "solution": (32, "left", True, "body"),
+    "resolver": (11, "center", False, "body"),
+    "response_time": (12, "center", False, "tier"),
+    # 时间值是 19 位定长 ASCII（YYYY-MM-DD HH:MM:SS），列宽小于 20 会裁末位
+    "created_at": (20, "center", False, "muted"),
+    "occurred_at": (20, "center", False, "muted"),
+    "creator": (10, "center", False, "muted"),
+    "cycle_start": (16, "center", False, "key"),
+}
+
+# 表头批注（hover 显示的口径标注，不占单元格值、不影响回导）
+_EXPORT_HEADER_NOTES = {
+    "issue_type": "问题类型；按类型拆分 sheet 也以本列为准。",
+    "room_name": "球房名称（自由文本）。",
+    "table_no": "桌号按文本保存，保留 9-8、290-00、007 等原始写法。",
+    "region": "所属地区。",
+    "problem": "问题现象；长文本自动换行，完整值可在编辑栏查看。",
+    "cause": "发生原因；长文本自动换行，完整值可在编辑栏查看。",
+    "resolved": "仅精确值为「是」统计为已解决；否、空值及其它写法均计入未解决。",
+    "solution": "解决方案；长文本自动换行，完整值可在编辑栏查看。",
+    "resolver": "解决人。",
+    "response_time": "响应时间档位（自由输入）；按快慢分色：绿=快、蓝=中、琥珀=慢。",
+    "created_at": "填写时间，按文本保存，避免被 Excel/WPS 识别为日期序列。",
+    "occurred_at": "发生时间，按文本保存，避免被 Excel/WPS 识别为日期序列。",
+    "creator": "填写人。",
+    "cycle_start": "按发生时间与周期设置动态归属，不落库；与列表筛选口径一致。",
+}
+
+# 右侧统计侧栏（P:W）：只占用已有数据行的行号，不新增行、不碰 A:N 与第 1 行，
+# 因此不影响 parse_excel_rows 的表头识别、数据行数、跳过数与 error_rows。
+_SIDEBAR_FIRST_COL = 16
+_SIDEBAR_LAST_COL = 23
+_SIDEBAR_COLUMNS = ("P", "Q", "R", "S", "T", "U", "V", "W")
+_SIDEBAR_WIDTHS = (22, 12, 10, 10, 10, 10, 10, 10)
+
+# 自动换行行高上限：24 + (_ROW_MAX_LINES - 1) * 14 = 94pt（约 6 行）。
+# 实测库内 99% 的记录折行 ≤ 4 行，超过 6 行的极端长文只截断显示、
+# 单元格值仍完整保留；上限过高会让单条记录独占大半页并拖长打印页数。
+_ROW_MAX_LINES = 6
+
+
+def _visual_units(text: str) -> int:
+    """估算文本显示宽度：中文/全角按 2 个字符位，ASCII 按 1 个。
+
+    只用于估算自动换行后的行高，不参与任何数据口径或校验。
+    """
+    return sum(2 if ord(ch) > 127 else 1 for ch in text)
+
+
+def _estimate_row_height(rec: dict, headers) -> float:
+    """按各列列宽与换行文本估算行高，保证长描述在 Excel/WPS 都不被裁切。
+
+    wrap_text 不写显式行高时两端默认按单行 15 磅裁切显示，换行等于白做；
+    这里按可换行列的最大折行数估高（10pt 约 14 磅/行），上限由
+    _ROW_MAX_LINES 单点控制。只影响显示，不参与任何数据校验。
+    """
+    lines = 1
+    for key, _header in headers:
+        width, _align, wrap, _role = _EXPORT_COLUMN_LAYOUT.get(
+            key, (16, "left", True, "body"))
+        if not wrap:
+            continue
+        text = str(rec.get(key) or "")
+        if not text:
+            continue
+        # 留 2 字符余量给单元格内边距与缩进，避免估少一行被裁切
+        capacity = max(4, width - 2)
+        count = sum(max(1, -(-_visual_units(part) // capacity))
+                    for part in text.splitlines() or [""])
+        lines = max(lines, count)
+    if lines <= 1:
+        return 24
+    return min(24 + (lines - 1) * 14, 24 + (_ROW_MAX_LINES - 1) * 14)
+
+
+def _apply_print_setup(ws, *, title_rows=None, print_area=None):
+    """统一打印设置：横向 A4、按宽度缩放、重复表头、页边距与页脚页码。
+
+    fitToHeight=0 必须显式写：openpyxl 默认 1，会把几千行压成一页高；
+    fitToPage=True 不开时 fitToWidth 不生效。
+    """
+    from openpyxl.worksheet.properties import PageSetupProperties
+
+    ws.sheet_view.showGridLines = False
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    if title_rows:
+        ws.print_title_rows = title_rows
+    if print_area:
+        ws.print_area = print_area
+    # 页边距单位是英寸；0.3 英寸比默认 0.7 多出约 2cm 可用宽度，14 列不用再压字号
+    ws.page_margins.left = 0.3
+    ws.page_margins.right = 0.3
+    ws.page_margins.top = 0.5
+    ws.page_margins.bottom = 0.5
+    ws.page_margins.header = 0.2
+    ws.page_margins.footer = 0.2
+    ws.print_options.horizontalCentered = True
+    ws.print_options.verticalCentered = False
+    ws.print_options.gridLines = False
+    ws.oddFooter.center.text = "第 &P 页 / 共 &N 页"
+    ws.oddFooter.center.size = 9
+    ws.oddFooter.center.color = _EXPORT_COLORS["muted"]
+
+
 def _safe_sheet_title(title: str) -> str:
     """把问题类型名净化成合法 sheet 名，非法字符转 - 并截断到 31 字符。
 
@@ -72,125 +241,931 @@ def _safe_sheet_title(title: str) -> str:
     return title[:31] or "未分类"
 
 
-def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None):
-    """写导出 sheet 公共逻辑：表头（加粗浅青底）+ 数据行 + 列宽 + 冻结首行
+def _is_resolved_yes(rec: dict) -> bool:
+    """是否解决口径的唯一判定：只有精确的「是」算已解决。
 
-    周期列按发生时间动态归属，与列表筛选口径一致。on_row 每写完一条调用，
-    供导出任务上报进度；is_cancelled 返回真时立即停写并返回 False。
+    导出主表着色与统计表计数必须共用这一处判定（不做 strip），否则带空格的
+    历史脏值会在主表被染成绿色、统计表却计入未解决，同一份文件两套口径。
     """
-    from openpyxl.styles import Font, PatternFill, Alignment
+    return rec.get("resolved") == "是"
 
-    header_font = Font(bold=True)
-    header_fill = PatternFill("solid", fgColor="D9F2F4")
+
+def _pct_text(part: int, total: int) -> str:
+    """把计数换算成一位小数的百分比文本（仅展示用，不做口径判定）。"""
+    if total <= 0:
+        return "0.0%"
+    return f"{part * 100.0 / total:.1f}%"
+
+
+def _type_color(issue_type) -> tuple:
+    """返回问题类型的 (前景深色, 浅底色)，按枚举顺序或名称哈希稳定取色。"""
+    name = str(issue_type or "未分类")
+    types = list(_adb().ISSUE_TYPES)
+    if name in types:
+        idx = types.index(name)
+    else:
+        idx = sum(ord(ch) for ch in name) % len(_TYPE_PALETTE)
+    return _TYPE_PALETTE[idx % len(_TYPE_PALETTE)]
+
+
+def _response_tone(text: str) -> str:
+    """响应档位文本映射到语义色键（快=success 中=info 慢=warning），不改值。"""
+    s = str(text or "").strip()
+    if not s:
+        return "muted"
+    # 先匹配长的/包含关系的档位：「24小时」内含「4小时」、「12小时」内含「2小时」，
+    # 若先判 2/4 小时会把慢档误染成蓝色
+    if any(k in s for k in ("即时", "10分钟", "15分钟", "30分钟", "1小时")):
+        return "success"
+    if any(k in s for k in ("8小时", "12小时", "24小时", "天", "周")):
+        return "warning"
+    if any(k in s for k in ("2小时", "4小时")):
+        return "info"
+    return "muted"
+
+
+def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
+    """在数据表右侧 P:W 写本表统计侧栏，不触碰 A:N 数据区与第 1 行。
+
+    回导解析只认第 1 行表头登记列并按 max_row 逐行扫描；侧栏最多占用
+    avail_rows 行（即数据行数），不新增行，因此不改变回导条数、跳过数与
+    错误行。返回图表引用所需的行号元数据。
+    """
+    from collections import Counter
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    total = len(rows)
+    if total <= 0 or avail_rows is None:
+        return {}
+    limit = max(0, min(int(avail_rows), total))
+    if limit <= 0:
+        return {}
+
+    colors = _EXPORT_COLORS
+    yes = sum(1 for rec in rows if _is_resolved_yes(rec))
+    no = total - yes
+    type_counts = Counter(str(rec.get("issue_type") or "未分类") for rec in rows)
+    region_counts = Counter(
+        str(rec.get("region") or "").strip() for rec in rows
+        if str(rec.get("region") or "").strip())
+    response_counts = Counter(
+        str(rec.get("response_time") or "").strip() or "未填写" for rec in rows)
+    resolver_counts = Counter(
+        str(rec.get("resolver") or "").strip() for rec in rows
+        if str(rec.get("resolver") or "").strip())
+    rooms = {str(rec.get("room_name") or "").strip() for rec in rows
+             if str(rec.get("room_name") or "").strip()}
+    regions = {str(rec.get("region") or "").strip() for rec in rows
+               if str(rec.get("region") or "").strip()}
+    dates = []
+    for rec in rows:
+        d = str(rec.get("occurred_at") or rec.get("created_at") or "").strip()[:10]
+        if d:
+            dates.append(d)
+    span = f"{min(dates)} ~ {max(dates)}" if dates else "未填写"
+
+    records = []
+
+    def _add(kind, **kw):
+        records.append({"kind": kind, **kw})
+
+    _add("title", text=f"本表概览 · {ws.title}")
+    _add("kpi", label="记录总数", value=total, extra="条", tone="brand")
+    _add("kpi", label="已解决", value=yes, extra=_pct_text(yes, total),
+         tone="success", ref="yes_row")
+    _add("kpi", label="未解决", value=no, extra=_pct_text(no, total),
+         tone="warning", ref="no_row")
+    _add("kpi", label="球房 / 地区",
+         value=f"{len(rooms)} 家 · {len(regions)} 个地区",
+         text_value=True, tone="brand")
+    _add("kpi", label="时间范围", value=span, text_value=True, tone="muted")
+    if len(type_counts) > 1:
+        _add("group", label="问题类型分布", col_q="数量", col_r="占比")
+        top = type_counts.most_common(5)
+        for name, cnt in top:
+            _add("dist", label=name, value=cnt, extra=_pct_text(cnt, total),
+                 tone="type", raw=name, group="type_rows")
+        rest = total - sum(c for _, c in top)
+        if rest > 0:
+            _add("dist", label=f"其他 {len(type_counts) - len(top)} 类",
+                 value=rest, extra=_pct_text(rest, total), tone="muted",
+                 group="type_rows")
+    if region_counts:
+        _add("group", label="地区分布", col_q="数量", col_r="占比")
+        top = region_counts.most_common(3)
+        for name, cnt in top:
+            _add("dist", label=name, value=cnt,
+                 extra=_pct_text(cnt, total), tone="body",
+                 group="region_rows")
+        rest = sum(region_counts.values()) - sum(c for _, c in top)
+        if rest > 0:
+            _add("dist", label=f"其他 {len(region_counts) - len(top)} 地区",
+                 value=rest, extra=_pct_text(rest, total), tone="muted",
+                 group="region_rows")
+    if response_counts:
+        _add("group", label="响应档位", col_q="数量", col_r="占比")
+        for name, cnt in response_counts.most_common(3):
+            _add("dist", label=name, value=cnt, extra=_pct_text(cnt, total),
+                 tone="tier", raw=name)
+    if resolver_counts:
+        _add("group", label="解决人 TOP", col_q="数量", col_r="占比")
+        for name, cnt in resolver_counts.most_common(3):
+            _add("dist", label=name, value=cnt, extra=_pct_text(cnt, total),
+                 tone="body")
+    _add("note", text="注：未解决含「否」、空值及其他写法")
+
+    hair_side = Side(style="thin", color=colors["hair"])
+    title_fill = PatternFill("solid", fgColor=colors["brand_900"],
+                             bgColor=colors["brand_900"])
+    group_fill = PatternFill("solid", fgColor=colors["brand_100"],
+                             bgColor=colors["brand_100"])
+    panel_fill = PatternFill("solid", fgColor=colors["panel"],
+                             bgColor=colors["panel"])
+    fill_cache = {}
+
+    def _fill(hex_color):
+        f = fill_cache.get(hex_color)
+        if f is None:
+            f = PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
+            fill_cache[hex_color] = f
+        return f
+
+    title_font = Font(name=_EXPORT_FONT, size=11, bold=True, color="FFFFFF")
+    group_font = Font(name=_EXPORT_FONT, size=10, bold=True,
+                      color=colors["brand_900"])
+    label_font = Font(name=_EXPORT_FONT, size=10, color=colors["muted"])
+    small_font = Font(name=_EXPORT_FONT, size=9, color=colors["muted"])
+    value_fonts = {
+        "brand": Font(name=_EXPORT_FONT, size=10, bold=True,
+                      color=colors["brand_900"]),
+        "success": Font(name=_EXPORT_FONT, size=10, bold=True,
+                        color=colors["success"]),
+        "warning": Font(name=_EXPORT_FONT, size=10, bold=True,
+                        color=colors["warning"]),
+        "info": Font(name=_EXPORT_FONT, size=10, bold=True,
+                     color=colors["info"]),
+        "muted": Font(name=_EXPORT_FONT, size=10, color=colors["muted"]),
+        "body": Font(name=_EXPORT_FONT, size=10, color=colors["text"]),
+    }
+    left_align = Alignment(horizontal="left", vertical="center", indent=1)
+    right_align = Alignment(horizontal="right", vertical="center", indent=1)
+    bottom_hair = Border(bottom=hair_side)
+
+    meta = {"used_rows": 0}
+    first_col = _SIDEBAR_FIRST_COL
+    last_col = _SIDEBAR_LAST_COL
+    for offset, spec in enumerate(records):
+        if offset >= limit:
+            break
+        r = first_row + offset
+        meta["used_rows"] = offset + 1
+        kind = spec["kind"]
+        if kind == "note":
+            cell = ws.cell(row=r, column=first_col, value=spec["text"])
+            cell.font = small_font
+            cell.alignment = Alignment(horizontal="left", vertical="center",
+                                       indent=1)
+            continue
+        if kind == "title":
+            for c in range(first_col, last_col + 1):
+                ws.cell(row=r, column=c).fill = title_fill
+            cell = ws.cell(row=r, column=first_col, value=spec["text"])
+            cell.font = title_font
+            cell.alignment = left_align
+            continue
+        row_fill = group_fill if kind == "group" else panel_fill
+        for c in range(first_col, last_col + 1):
+            cell = ws.cell(row=r, column=c)
+            cell.fill = row_fill
+            cell.border = bottom_hair
+        p = ws.cell(row=r, column=first_col, value=spec["label"])
+        if kind == "group":
+            p.font = group_font
+            p.alignment = left_align
+            q = ws.cell(row=r, column=first_col + 1,
+                        value=spec.get("col_q", ""))
+            q.font = small_font
+            q.alignment = right_align
+            rr = ws.cell(row=r, column=first_col + 2,
+                         value=spec.get("col_r", ""))
+            rr.font = small_font
+            rr.alignment = right_align
+            continue
+        if kind == "kpi":
+            tone = spec.get("tone", "brand")
+            p.font = label_font
+            p.alignment = left_align
+            if spec.get("text_value"):
+                q = ws.cell(row=r, column=first_col + 1, value=spec["value"])
+                q.font = value_fonts.get(tone, value_fonts["body"])
+                q.alignment = left_align
+            else:
+                q = ws.cell(row=r, column=first_col + 1,
+                            value=int(spec["value"]))
+                q.font = value_fonts.get(tone, value_fonts["brand"])
+                q.alignment = right_align
+                q.number_format = "#,##0"
+                rr = ws.cell(row=r, column=first_col + 2,
+                             value=spec.get("extra", ""))
+                rr.font = value_fonts.get(tone, value_fonts["muted"])
+                rr.alignment = right_align
+            if spec.get("ref"):
+                meta[spec["ref"]] = r
+            continue
+        tone = spec.get("tone", "body")
+        if tone == "type":
+            fg, bg = _type_color(spec.get("raw"))
+            p.font = Font(name=_EXPORT_FONT, size=10, bold=True, color=fg)
+            p.fill = _fill(bg)
+            meta.setdefault("bar_colors", []).append(fg)
+        elif tone == "tier":
+            tier_key = _response_tone(spec.get("raw"))
+            p.font = value_fonts.get(tier_key, value_fonts["muted"])
+        else:
+            p.font = value_fonts.get(tone, value_fonts["body"])
+        p.alignment = left_align
+        q = ws.cell(row=r, column=first_col + 1, value=int(spec["value"]))
+        q.font = value_fonts["body"]
+        q.alignment = right_align
+        q.number_format = "#,##0"
+        rr = ws.cell(row=r, column=first_col + 2, value=spec.get("extra", ""))
+        rr.font = small_font
+        rr.alignment = right_align
+        grp = spec.get("group")
+        if grp:
+            if grp in meta:
+                meta[grp] = (meta[grp][0], r)
+            else:
+                meta[grp] = (r, r)
+    return meta
+
+
+def _add_export_side_charts(ws, meta, *, first_row=2):
+    """按侧栏统计在下方补解决状态饼图与类型/地区柱图。
+
+    图表是浮动对象，不占单元格、不改变 max_row，也不影响回导扫描。
+    """
+    if not meta:
+        return
+    yes_row = meta.get("yes_row")
+    no_row = meta.get("no_row")
+    if not (yes_row and no_row and no_row > yes_row):
+        return
+    from openpyxl.chart import BarChart, PieChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.chart.marker import DataPoint
+    from openpyxl.chart.shapes import GraphicalProperties
+    from openpyxl.drawing.line import LineProperties
+
+    colors = _EXPORT_COLORS
+    anchor = first_row + int(meta.get("used_rows", 0)) + 1
+    val_col = _SIDEBAR_FIRST_COL + 1
+    cat_col = _SIDEBAR_FIRST_COL
+
+    def _point(idx, color):
+        dp = DataPoint(idx=idx)
+        dp.graphicalProperties = GraphicalProperties(
+            solidFill=color,
+            ln=LineProperties(solidFill="FFFFFF", w=15875))
+        return dp
+
+    pie = PieChart()
+    pie.title = _chart_title("解决状态", size=10)
+    pie.add_data(Reference(ws, min_col=val_col, min_row=yes_row,
+                           max_row=no_row), titles_from_data=False)
+    pie.set_categories(Reference(ws, min_col=cat_col, min_row=yes_row,
+                                 max_row=no_row))
+    pie.series[0].data_points = [
+        _point(0, colors["success"]), _point(1, colors["warning"])]
+    pie.dLbls = DataLabelList()
+    pie.dLbls.showPercent = True
+    pie.dLbls.showVal = False
+    pie.dLbls.showCatName = False
+    pie.dLbls.showSerName = False
+    pie.dLbls.showLegendKey = False
+    pie.dLbls.position = "bestFit"
+    pie.dLbls.txPr = _chart_rich_text(8, colors["text"])
+    pie.legend.position = "r"
+    pie.legend.txPr = _chart_rich_text(8, colors["muted"])
+    pie.width = 7.5
+    pie.height = 5.5
+    ws.add_chart(pie, f"P{anchor}")
+
+    bar_span = meta.get("type_rows") or meta.get("region_rows")
+    if not bar_span or bar_span[1] <= bar_span[0]:
+        return
+    start, end = bar_span
+    bar = BarChart()
+    bar.type = "col"
+    bar.style = None
+    bar.gapWidth = 60
+    bar.overlap = 0
+    bar.title = _chart_title(
+        "问题类型分布" if meta.get("type_rows") else "地区分布", size=10)
+    bar.add_data(Reference(ws, min_col=val_col, min_row=start,
+                           max_row=end), titles_from_data=False)
+    bar.set_categories(Reference(ws, min_col=cat_col, min_row=start,
+                                 max_row=end))
+    bar.legend = None
+    bar.x_axis.delete = False
+    bar.y_axis.delete = False
+    bar.x_axis.majorTickMark = "none"
+    bar.y_axis.majorTickMark = "none"
+    bar.x_axis.txPr = _chart_rich_text(8, colors["muted"])
+    bar.y_axis.txPr = _chart_rich_text(8, colors["muted"])
+    bar.y_axis.majorGridlines.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=colors["grid"]))
+    bar.y_axis.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=colors["axis"]))
+    bar.x_axis.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=colors["axis"]))
+    series = bar.series[0]
+    series.graphicalProperties = GraphicalProperties(
+        solidFill=colors["brand_600"])
+    series.graphicalProperties.line = LineProperties(
+        solidFill=colors["brand_600"])
+    point_colors = meta.get("bar_colors") if meta.get("type_rows") else None
+    if point_colors:
+        series.data_points = [_point(i, c) for i, c in enumerate(point_colors)]
+    if end - start + 1 <= 8:
+        bar.dLbls = DataLabelList()
+        bar.dLbls.showVal = True
+        bar.dLbls.position = "outEnd"
+        bar.dLbls.numFmt = "0"
+        bar.dLbls.txPr = _chart_rich_text(8, colors["muted"])
+    bar.width = 7.5
+    bar.height = 5.5
+    ws.add_chart(bar, f"P{anchor + 12}")
+
+
+def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
+                        tab_color=None):
+    """写导出 sheet：可读性样式 + 数据行 + 列宽 + 冻结/筛选/打印设置
+
+    视觉规范：深青表头白字 + medium 强调分隔线、隔行浅底（第 3/5/7…行）、
+    仅横线与外框（去网格线后靠留白分列）、长文本换行并按列宽估算行高。
+    彩色编码：问题类型按枚举调色板着浅底标签色；是否解决按语义色
+    （是=绿粗体浅底，否=琥珀粗体浅底，空值/脏值中性灰常规）；响应档位
+    按快慢分色（快=绿、中=蓝、慢=琥珀）；时间与人员元信息降权灰色。
+    右侧 P:W 写本表统计侧栏（指标卡 + 类型/地区/响应/解决人分布 + 口径标注）
+    并悬挂解决状态饼图与分布柱图，不占 A:N 数据区、不新增行，回导不受影响。
+    所有数据保持字符串 + '@' 文本格式，桌号 9-8/290-00、周期、时间不会被
+    Excel/WPS 改格式；表头文本/顺序、第 1 行表头第 2 行起数据与回导口径一致。
+    周期列按发生时间动态归属，与列表筛选口径一致；on_row 每写完一条调用
+    供进度上报，is_cancelled 返回真时立即停写并返回 False。
+    """
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    colors = _EXPORT_COLORS
     headers = _adb()._EXPORT_HEADERS
-    # 列序完全由 _EXPORT_HEADERS 决定，各 sheet 只按位置写值，不再硬编码字段
+    last_col = len(headers)
+
+    # 边框只画横线与外框：去网格线后视觉更轻，打印省墨；Side 与 Border 复用
+    no_side = Side()
+    edge_side = Side(style="thin", color=colors["border"])
+    hair_side = Side(style="thin", color=colors["hair"])
+    rule_side = Side(style="medium", color=colors["rule"])
+    border_cache = {}
+
+    def _border(tag, first=False, last=False):
+        key = (tag, bool(first), bool(last))
+        cached = border_cache.get(key)
+        if cached is not None:
+            return cached
+        if tag == "head":
+            sides = dict(top=edge_side, bottom=rule_side)
+        elif tag == "hair":
+            sides = dict(bottom=hair_side)
+        elif tag == "last":
+            sides = dict(bottom=edge_side)
+        else:
+            sides = {}
+        result = Border(
+            left=edge_side if first else no_side,
+            right=edge_side if last else no_side,
+            top=sides.get("top", no_side),
+            bottom=sides.get("bottom", no_side))
+        border_cache[key] = result
+        return result
+
+    # 样式对象在循环外一次性创建：5000+ 行时避免逐格新建 Font/Fill
+    head_fill = PatternFill("solid", fgColor=colors["brand_700"],
+                            bgColor=colors["brand_700"])
+    zebra_fill = PatternFill("solid", fgColor=colors["zebra"],
+                             bgColor=colors["zebra"])
+    yes_fill = PatternFill("solid", fgColor=colors["success_bg"],
+                           bgColor=colors["success_bg"])
+    no_fill = PatternFill("solid", fgColor=colors["warning_bg"],
+                          bgColor=colors["warning_bg"])
+    head_font = Font(name=_EXPORT_FONT, size=10, bold=True, color="FFFFFF")
+    role_fonts = {
+        "key": Font(name=_EXPORT_FONT, size=10, color=colors["brand_900"]),
+        "body": Font(name=_EXPORT_FONT, size=10, color=colors["text"]),
+        "muted": Font(name=_EXPORT_FONT, size=10, color=colors["muted"]),
+    }
+    status_font = role_fonts["muted"]
+    yes_font = Font(name=_EXPORT_FONT, size=10, bold=True,
+                    color=colors["success"])
+    # 「否」属待处理状态：琥珀色加粗 + 浅底，与已解决形成红绿灯式对比
+    no_font = Font(name=_EXPORT_FONT, size=10, bold=True,
+                   color=colors["warning"])
+    tier_fonts = {
+        "success": Font(name=_EXPORT_FONT, size=10, color=colors["success"]),
+        "info": Font(name=_EXPORT_FONT, size=10, color=colors["info"]),
+        "warning": Font(name=_EXPORT_FONT, size=10, color=colors["warning"]),
+        "muted": role_fonts["muted"],
+    }
+    type_fill_cache = {}
+    type_font_cache = {}
+
+    def _type_fill(hex_color):
+        f = type_fill_cache.get(hex_color)
+        if f is None:
+            f = PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
+            type_fill_cache[hex_color] = f
+        return f
+
+    def _type_font(hex_color):
+        f = type_font_cache.get(hex_color)
+        if f is None:
+            f = Font(name=_EXPORT_FONT, size=10, bold=True, color=hex_color)
+            type_font_cache[hex_color] = f
+        return f
+
+    # 对齐对象也按列复用；左对齐文字加 1 字符缩进，与边框留出呼吸间距
+    aligns = {}
+    widths = {}
+    roles = {}
+    for col_key, _header in headers:
+        width, align, wrap, role = _EXPORT_COLUMN_LAYOUT.get(
+            col_key, (16, "left", True, "body"))
+        widths[col_key] = width
+        roles[col_key] = role
+        if align == "left":
+            aligns[col_key] = Alignment(
+                horizontal="left",
+                vertical="top" if wrap else "center",
+                wrap_text=wrap, indent=1)
+        else:
+            aligns[col_key] = Alignment(
+                horizontal="center", vertical="center", wrap_text=wrap)
+    header_align = Alignment(horizontal="center", vertical="center",
+                             wrap_text=True)
+
     for c, (_key, header) in enumerate(headers, 1):
         cell = ws.cell(row=1, column=c, value=header)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center")
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = header_align
+        cell.number_format = "@"
+        cell.border = _border("head", first=(c == 1), last=(c == last_col))
+        note = _EXPORT_HEADER_NOTES.get(_key)
+        if note:
+            cell.comment = Comment(note, "AutoWork", width=260, height=90)
+    ws.row_dimensions[1].height = 28
+
+    total_rows = len(rows)
     for r, rec in enumerate(rows, 2):
         if is_cancelled is not None and is_cancelled():
             return False
+        # 奇数列行（第 3、5…行）铺浅底，偶数行白底；状态色填充在之后覆盖
+        row_fill = zebra_fill if r % 2 == 1 else None
+        row_tag = "last" if r == total_rows + 1 else "hair"
         for c, (key, _h) in enumerate(headers, 1):
-            # 统一转成字符串再写入，否则纯数字桌号会被 Excel 当数值，前导零丢失
             val = rec.get(key) or ""
             # 周期不落库，按发生时间实时归属，保证导出与列表筛选是同一个口径
             if key == "cycle_start":
                 cs = _adb()._record_cycle(rec.get("occurred_at"),
                                    rec.get("created_at"))
                 val = _adb().cycle_label(cs) if cs else ""
-            ws.cell(row=r, column=c, value=str(val))
+            text = str(val)
+            cell = ws.cell(row=r, column=c, value=text)
+            if cell.data_type == "f":
+                # '=' 开头的备注文本不能被 openpyxl 写成公式（两端都会显示错误）
+                cell.data_type = "s"
+            cell.number_format = "@"
+            cell.alignment = aligns[key]
+            cell.border = _border(row_tag, first=(c == 1),
+                                  last=(c == last_col))
+            font, fill = role_fonts.get(roles[key], role_fonts["body"]), row_fill
+            role = roles[key]
+            if role == "type":
+                if text.strip():
+                    fg, bg = _type_color(text)
+                    font = _type_font(fg)
+                    fill = _type_fill(bg)
+                else:
+                    font = status_font
+            elif role == "status":
+                # 与统计表共用「精确等于 是」的口径，不做 strip；脏值不冒充「否」
+                if _is_resolved_yes(rec):
+                    font, fill = yes_font, yes_fill
+                elif text == "否":
+                    font, fill = no_font, no_fill
+                else:
+                    font = status_font
+            elif role == "tier":
+                font = tier_fonts.get(_response_tone(text), status_font)
+            cell.font = font
+            if fill is not None:
+                cell.fill = fill
+        ws.row_dimensions[r].height = _estimate_row_height(rec, headers)
         if on_row is not None:
-            on_row(r - 1, len(rows))
-    # 列宽与 _EXPORT_HEADERS 的列序一一对应，增删列时必须同步调整这一行
-    widths = (12, 24, 10, 8, 28, 30, 10, 30, 10, 12, 18, 12, 10, 16)
-    for c, w in enumerate(widths, 1):
-        ws.column_dimensions[ws.cell(row=1, column=c).column_letter].width = w
-    # 冻结首行，几千条记录滚动时表头始终可见
+            on_row(r - 1, total_rows)
+
+    # 列宽与呈现规格同源：增删列时只改 _EXPORT_HEADERS 与布局表
+    for c, (key, _h) in enumerate(headers, 1):
+        ws.column_dimensions[get_column_letter(c)].width = widths[key]
     ws.freeze_panes = "A2"
+    # 只有存在数据行时才加自动筛选：空表（含 0 条时仅表头）加筛选没有意义
+    if rows:
+        ws.auto_filter.ref = (
+            f"A1:{get_column_letter(last_col)}{total_rows + 1}")
+        # 右侧统计侧栏 + 悬浮图表：只占已有数据行，不扩 max_row，回导零影响
+        for col, width in zip(_SIDEBAR_COLUMNS, _SIDEBAR_WIDTHS):
+            ws.column_dimensions[col].width = width
+        meta = _write_export_side_panel(ws, rows, first_row=2,
+                                        avail_rows=total_rows)
+        _add_export_side_charts(ws, meta, first_row=2)
+    ws.sheet_properties.tabColor = tab_color or colors["brand_600"]
+    ws.sheet_view.zoomScale = 90
+    _apply_print_setup(
+        ws, title_rows="1:1",
+        print_area=f"A1:{get_column_letter(last_col)}{total_rows + 1}")
     return True
+
+
+def _chart_rich_text(size, color, bold=False):
+    """图表文本属性（字体/字号/颜色）：图表不认 styles.Font，只认 DrawingML。"""
+    from openpyxl.chart.text import RichText
+    from openpyxl.drawing.text import (
+        CharacterProperties, Font as DrawingFont, Paragraph,
+        ParagraphProperties)
+
+    def _props():
+        rpr = CharacterProperties(sz=int(size * 100), b=bool(bold))
+        rpr.solidFill = color
+        # 西文与东亚文字都指定微软雅黑，中文标题不落到主题默认宋体
+        font = DrawingFont(typeface=_EXPORT_FONT)
+        rpr.latin = font
+        rpr.ea = font
+        return rpr
+
+    return RichText(p=[Paragraph(pPr=ParagraphProperties(defRPr=_props()),
+                                 endParaRPr=_props())])
+
+
+def _chart_title(text, *, size=12, color=None, bold=True):
+    from openpyxl.chart.text import Text
+    from openpyxl.chart.title import Title
+    color = color or _EXPORT_COLORS["text"]
+    return Title(tx=Text(rich=_chart_rich_text(size, color, bold)))
 
 
 def _write_stats_sheet(wb, rows):
     """统计图表 sheet：类型×状态数据表 + 类型数量柱状图 + 解决状态饼图
 
-    布局：A1:D{last} 数据表（含合计行），F2 起柱状图；
-    数据表下方 A 列放 已解决/未解决 两行供饼图引用，饼图锚定 D 列。
+    布局：A1:D{last} 数据表（含合计行），F2 起柱状图；合计行下空一行后
+    在 A 列放 已解决/未解决 两行供饼图引用，饼图锚定 D 列，A 列底部写三行
+    口径注释（不合并单元格、不参与任何图表 Reference）。数据行位与图表引用
+    全部由 last/pr 推导，不允许插入标题横幅行——否则柱图会把合计当类型。
+    样式与主表统一：深青表头白字、斑马纹、仅横线+外框、数字右对齐，
+    图表全部显式指定配色/字体，不依赖内置 style。注释下方 A:C 列追加
+    「关键指标」与「地区分布」两块彩色统计（静态值，不参与图表引用）。
     """
     # 没有数据就不建统计 sheet：空图表的坐标轴没有意义，还会让人误判统计失败
     if not rows:
         return
-    from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.chart import BarChart, PieChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.chart.marker import DataPoint
+    from openpyxl.chart.shapes import GraphicalProperties
+    from openpyxl.drawing.line import LineProperties
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+    colors = _EXPORT_COLORS
     ws = wb.create_sheet("统计图表")
-    # 统计各类型 总数/已解决/未解决
+    # 统计各类型 总数/已解决/未解决；判定与主表着色共用 _is_resolved_yes
     counts = {}
     for rec in rows:
         t = str(rec.get("issue_type") or "未分类")
         item = counts.setdefault(t, [0, 0, 0])
         item[0] += 1
-        # 只有「是」算已解决，空值和历史脏值一律计未解决，与列表页展示保持一致
-        if rec.get("resolved") == "是":
+        if _is_resolved_yes(rec):
             item[1] += 1
         else:
             item[2] += 1
-    # 按总数降序，让问题最集中的类型排在最前，图表读起来才有优先级
-    ordered = sorted(counts.items(), key=lambda kv: kv[1][0], reverse=True)
+    # 按总数降序；并列时按类型名排序，同一批数据两次导出的并列顺序保持稳定
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    # 关键指标与地区分布口径：球房/地区按去空白去重，地区空值不计入分布
+    rooms = {str(rec.get("room_name") or "").strip() for rec in rows
+             if str(rec.get("room_name") or "").strip()}
+    from collections import Counter
+    region_counts = Counter(
+        str(rec.get("region") or "").strip() for rec in rows
+        if str(rec.get("region") or "").strip())
 
-    header_font = Font(bold=True)
-    header_fill = PatternFill("solid", fgColor="D9F2F4")
+    no_side = Side()
+    edge_side = Side(style="thin", color=colors["border"])
+    hair_side = Side(style="thin", color=colors["hair"])
+    rule_side = Side(style="medium", color=colors["rule"])
+    border_cache = {}
+
+    def _border(tag, first=False, last=False):
+        key = (tag, bool(first), bool(last))
+        cached = border_cache.get(key)
+        if cached is not None:
+            return cached
+        top = bottom = no_side
+        if tag == "head":
+            top, bottom = edge_side, rule_side
+        elif tag == "subhead":
+            top, bottom = edge_side, edge_side
+        elif tag == "hair":
+            bottom = hair_side
+        elif tag == "last":
+            bottom = edge_side
+        elif tag == "total":
+            top, bottom = rule_side, edge_side
+        result = Border(left=edge_side if first else no_side,
+                        right=edge_side if last else no_side,
+                        top=top, bottom=bottom)
+        border_cache[key] = result
+        return result
+
+    head_fill = PatternFill("solid", fgColor=colors["brand_700"],
+                            bgColor=colors["brand_700"])
+    zebra_fill = PatternFill("solid", fgColor=colors["zebra"],
+                             bgColor=colors["zebra"])
+    total_fill = PatternFill("solid", fgColor=colors["brand_050"],
+                             bgColor=colors["brand_050"])
+    head_font = Font(name=_EXPORT_FONT, size=10, bold=True, color="FFFFFF")
+    type_font = Font(name=_EXPORT_FONT, size=10, color=colors["text"])
+    count_font = Font(name=_EXPORT_FONT, size=10, color=colors["text"])
+    yes_font = Font(name=_EXPORT_FONT, size=10, color=colors["success"])
+    # 未解决用琥珀色区分（与数据表「否」一致），让待办规模一眼可见
+    no_font = Font(name=_EXPORT_FONT, size=10, color=colors["warning"])
+    total_font = Font(name=_EXPORT_FONT, size=10, bold=True,
+                      color=colors["brand_900"])
+    type_head_align = Alignment(horizontal="left", vertical="center",
+                                wrap_text=True, indent=1)
+    type_align = Alignment(horizontal="left", vertical="center",
+                           wrap_text=True, indent=1)
+    # 数字列右对齐：表头与数字同向，避免居中表头配右齐数字的错位感
+    num_align = Alignment(horizontal="right", vertical="center", indent=1)
+
     for c, h in enumerate(("类型", "数量", "已解决", "未解决"), 1):
         cell = ws.cell(row=1, column=c, value=h)
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center")
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = type_head_align if c == 1 else num_align
+        cell.border = _border("head", first=(c == 1), last=(c == 4))
+    ws.row_dimensions[1].height = 26
+
     total = total_yes = total_no = 0
     for r, (t, (n, yes, no)) in enumerate(ordered, 2):
-        ws.cell(row=r, column=1, value=t)
-        ws.cell(row=r, column=2, value=n)
-        ws.cell(row=r, column=3, value=yes)
-        ws.cell(row=r, column=4, value=no)
+        for c, val in enumerate((t, n, yes, no), 1):
+            cell = ws.cell(row=r, column=c, value=val)
+            if c == 1:
+                cell.font = type_font
+                cell.alignment = type_align
+            else:
+                cell.font = yes_font if c == 3 else no_font if c == 4 else count_font
+                cell.alignment = num_align
+                cell.number_format = "#,##0"
+            cell.border = _border("hair", first=(c == 1), last=(c == 4))
+            if r % 2 == 1:
+                cell.fill = zebra_fill
+        ws.row_dimensions[r].height = 22
         total += n
         total_yes += yes
         total_no += no
-    last = len(ordered) + 1  # 合计行号
-    ws.cell(row=last, column=1, value="合计").font = header_font
-    ws.cell(row=last, column=2, value=total)
-    ws.cell(row=last, column=3, value=total_yes)
-    ws.cell(row=last, column=4, value=total_no)
+
+    # 合计行号：第 1 行表头 + len(ordered) 条类型数据行之后。
+    # 原实现写 len(ordered)+1 会把最后一条类型行覆盖成「合计」，柱图也漏掉该类型。
+    last = len(ordered) + 2
+    for c, val in enumerate(("合计", total, total_yes, total_no), 1):
+        cell = ws.cell(row=last, column=c, value=val)
+        cell.font = total_font
+        cell.fill = total_fill
+        cell.alignment = type_align if c == 1 else num_align
+        cell.border = _border("total", first=(c == 1), last=(c == 4))
+        if c > 1:
+            cell.number_format = "#,##0"
+    ws.row_dimensions[last].height = 24
+
+    # 饼图数据源：与合计行空一行，避免「状态/数量」紧贴合计被当成第 5 列数据
+    pr = last + 3
+    for c, h in enumerate(("状态", "数量"), 1):
+        cell = ws.cell(row=pr - 1, column=c, value=h)
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = type_head_align if c == 1 else num_align
+        cell.border = _border("subhead", first=(c == 1), last=(c == 2))
+    ws.row_dimensions[pr - 1].height = 22
+    for offset, (label, value, label_font) in enumerate((
+            ("已解决", total_yes, yes_font),
+            ("未解决", total_no, no_font))):
+        r = pr + offset
+        tag = "last" if offset == 1 else "hair"
+        a = ws.cell(row=r, column=1, value=label)
+        a.font = label_font
+        a.alignment = type_align
+        a.border = _border(tag, first=True, last=False)
+        b = ws.cell(row=r, column=2, value=value)
+        b.font = count_font
+        b.alignment = num_align
+        b.number_format = "#,##0"
+        b.border = _border(tag, first=False, last=True)
+        ws.row_dimensions[r].height = 22
+
+    # 口径注释放在图表引用之外的单格里，不合并、不进表头，避免干扰图表取值；
+    # 每行带「注：」前缀，防止未来文案以 = 开头被下游当成公式
+    note_font = Font(name=_EXPORT_FONT, size=9, color=colors["muted"])
+    note_align = Alignment(horizontal="left", vertical="center")
+    for i, text in enumerate((
+            "注：已解决仅统计值为「是」的记录",
+            "注：否、空值及其他写法均计入未解决",
+            "注：未填问题类型归入「未分类」",
+            "注：合计行不参与柱状图与饼图"), 1):
+        cell = ws.cell(row=pr + 2 + i, column=1, value=text)
+        cell.font = note_font
+        cell.alignment = note_align
+
+    # ---- 关键指标 + 地区分布（A:C 列，避开 D 列起的饼图覆盖区）----
+    kpi_row = pr + 8
+    kpi_head_fill = PatternFill("solid", fgColor=colors["brand_900"],
+                                bgColor=colors["brand_900"])
+    kpi_panel_fill = PatternFill("solid", fgColor=colors["panel"],
+                                 bgColor=colors["panel"])
+    kpi_head_font = Font(name=_EXPORT_FONT, size=10, bold=True, color="FFFFFF")
+    kpi_label_font = Font(name=_EXPORT_FONT, size=10, color=colors["muted"])
+    kpi_note_font = Font(name=_EXPORT_FONT, size=9, color=colors["muted"])
+    for c, h in enumerate(("关键指标", "数值", "说明"), 1):
+        cell = ws.cell(row=kpi_row, column=c, value=h)
+        cell.font = kpi_head_font
+        cell.fill = kpi_head_fill
+        cell.alignment = type_head_align if c == 1 else num_align
+        cell.border = _border("subhead", first=(c == 1), last=(c == 3))
+    ws.row_dimensions[kpi_row].height = 24
+    rate_yes = total_yes / total if total else 0.0
+    rate_no = total_no / total if total else 0.0
+    top_name, top_stats = (ordered[0] if ordered else ("无", [0, 0, 0]))
+    metrics = [
+        ("已解决率", rate_yes, "0.0%", "精确=是", yes_font),
+        ("未解决率", rate_no, "0.0%", "含否/空值/其它", no_font),
+        ("平均每类数量", total / len(ordered) if ordered else 0.0, "0.0",
+         f"{len(ordered)} 个类型", count_font),
+        ("覆盖球房", len(rooms), "#,##0", "按名称去重", count_font),
+        ("覆盖地区", len(region_counts), "#,##0", "按名称去重", count_font),
+        ("最多问题类型", top_name, "@",
+         f"{top_stats[0]} 条 · {_pct_text(top_stats[0], total)}" if ordered else "—",
+         Font(name=_EXPORT_FONT, size=10, bold=True,
+              color=_type_color(top_name)[0]) if ordered else count_font),
+    ]
+    for i, (label, value, fmt, note_text, font) in enumerate(metrics):
+        r = kpi_row + 1 + i
+        for c in range(1, 4):
+            cell = ws.cell(row=r, column=c)
+            cell.fill = kpi_panel_fill
+            cell.border = _border("hair", first=(c == 1), last=(c == 3))
+        a = ws.cell(row=r, column=1, value=label)
+        a.font = kpi_label_font
+        a.alignment = type_align
+        b = ws.cell(row=r, column=2, value=value)
+        b.font = font
+        b.number_format = fmt
+        b.alignment = type_align if fmt == "@" else num_align
+        cnote = ws.cell(row=r, column=3, value=note_text)
+        cnote.font = kpi_note_font
+        cnote.alignment = Alignment(horizontal="left", vertical="center")
+        ws.row_dimensions[r].height = 22
+
+    reg_row = kpi_row + 8
+    region_top = region_counts.most_common(5)
+    if region_top:
+        reg_head_fill = PatternFill("solid", fgColor=colors["brand_100"],
+                                    bgColor=colors["brand_100"])
+        reg_head_font = Font(name=_EXPORT_FONT, size=10, bold=True,
+                             color=colors["brand_900"])
+        for c, h in enumerate(("地区分布", "数量", "占比"), 1):
+            cell = ws.cell(row=reg_row, column=c, value=h)
+            cell.font = reg_head_font
+            cell.fill = reg_head_fill
+            cell.alignment = type_head_align if c == 1 else num_align
+            cell.border = _border("subhead", first=(c == 1), last=(c == 3))
+        ws.row_dimensions[reg_row].height = 24
+        rest = sum(region_counts.values()) - sum(c for _, c in region_top)
+        reg_lines = list(region_top)
+        if rest > 0:
+            reg_lines.append((f"其他 {len(region_counts) - len(region_top)} 个地区",
+                              rest))
+        for i, (name, cnt) in enumerate(reg_lines):
+            r = reg_row + 1 + i
+            for c in range(1, 4):
+                cell = ws.cell(row=r, column=c)
+                cell.fill = kpi_panel_fill
+                cell.border = _border("hair", first=(c == 1), last=(c == 3))
+            p = ws.cell(row=r, column=1, value=name)
+            fg, bg = _type_color(name)
+            p.font = Font(name=_EXPORT_FONT, size=10, bold=True, color=fg)
+            p.fill = PatternFill("solid", fgColor=bg, bgColor=bg)
+            p.alignment = type_align
+            q = ws.cell(row=r, column=2, value=int(cnt))
+            q.font = count_font
+            q.alignment = num_align
+            q.number_format = "#,##0"
+            pct = ws.cell(row=r, column=3, value=_pct_text(cnt, total))
+            pct.font = kpi_note_font
+            pct.alignment = num_align
+            ws.row_dimensions[r].height = 22
+
+    for col, width in (("A", 22), ("B", 10), ("C", 12), ("D", 10)):
+        ws.column_dimensions[col].width = width
+    ws.sheet_properties.tabColor = colors["brand_600"]
+    ws.sheet_view.zoomScale = 90
+    _apply_print_setup(ws)
 
     # 柱状图：各问题类型数量。min_row/max_row 刻意停在合计行之前，
     # 把「合计」排除在外，否则总数会被当成一个类型重复累加
     bar = BarChart()
     bar.type = "col"
-    bar.style = 10
-    bar.title = "各问题类型数量"
-    bar.y_axis.title = "数量"
+    bar.style = None       # 内置 style 会注入主题色覆盖下方显式配色
+    bar.gapWidth = 60
+    bar.overlap = 0
+    bar.title = _chart_title("各问题类型数量", size=12)
+    bar.y_axis.title = _chart_title("数量", size=9,
+                                    color=colors["muted"], bold=False)
     bar.add_data(Reference(ws, min_col=2, max_col=2,
                            min_row=1, max_row=last - 1),
                  titles_from_data=True)
     bar.set_categories(Reference(ws, min_col=1, min_row=2,
                                  max_row=last - 1))
+    bar.legend = None      # 单序列图例没有信息量
+    bar.x_axis.delete = False
+    bar.y_axis.delete = False
+    bar.x_axis.majorTickMark = "none"
+    bar.y_axis.majorTickMark = "none"
+    bar.x_axis.txPr = _chart_rich_text(9, colors["muted"])
+    bar.y_axis.txPr = _chart_rich_text(9, colors["muted"])
+    if len(ordered) > 6:
+        # 类型名较多时倾斜类目标签，避免长名称横排叠字
+        body_pr = getattr(bar.x_axis.txPr, "bodyPr", None)
+        if body_pr is not None:
+            body_pr.rot = -2700000
+    bar.x_axis.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=colors["axis"]))
+    bar.y_axis.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=colors["axis"]))
+    bar.y_axis.majorGridlines.spPr = GraphicalProperties(
+        ln=LineProperties(solidFill=colors["grid"]))
+    series = bar.series[0]
+    series.graphicalProperties = GraphicalProperties(
+        solidFill=colors["brand_600"])
+    series.graphicalProperties.line = LineProperties(
+        solidFill=colors["brand_600"])
+    # 类别超过 8 个时值标签会互相叠字，关闭标签只保留 Y 轴刻度与主网格
+    if len(ordered) <= 8:
+        bar.dLbls = DataLabelList()
+        bar.dLbls.showVal = True
+        bar.dLbls.position = "outEnd"
+        bar.dLbls.numFmt = "0"
+        bar.dLbls.txPr = _chart_rich_text(9, colors["muted"])
     bar.width = 16
     bar.height = 9
     ws.add_chart(bar, "F2")
 
     # 饼图：已解决/未解决占比。数据必须另起两行放在类型表之外，
     # 否则饼图会把每个问题类型都当成一个扇区
-    pr = last + 2  # 饼图数据起始行
-    ws.cell(row=pr - 1, column=1, value="状态").font = header_font
-    ws.cell(row=pr - 1, column=2, value="数量").font = header_font
-    ws.cell(row=pr, column=1, value="已解决")
-    ws.cell(row=pr, column=2, value=total_yes)
-    ws.cell(row=pr + 1, column=1, value="未解决")
-    ws.cell(row=pr + 1, column=2, value=total_no)
     pie = PieChart()
-    pie.title = "解决状态占比"
+    pie.title = _chart_title("解决状态占比", size=12)
     pie.add_data(Reference(ws, min_col=2, min_row=pr - 1, max_row=pr + 1),
                  titles_from_data=True)
     pie.set_categories(Reference(ws, min_col=1, min_row=pr, max_row=pr + 1))
+
+    def _slice(idx, color):
+        point = DataPoint(idx=idx)
+        point.graphicalProperties = GraphicalProperties(
+            solidFill=color,
+            ln=LineProperties(solidFill="FFFFFF", w=19050))
+        return point
+
+    pie.series[0].data_points = [
+        _slice(0, colors["success"]),
+        _slice(1, colors["warning"]),
+    ]
+    pie.dLbls = DataLabelList()
+    pie.dLbls.showPercent = True
+    pie.dLbls.showVal = False
+    pie.dLbls.showCatName = False
+    pie.dLbls.showSerName = False
+    pie.dLbls.showLegendKey = False
+    pie.dLbls.position = "bestFit"
+    pie.dLbls.txPr = _chart_rich_text(9, colors["text"])
+    pie.legend.position = "r"
+    pie.legend.txPr = _chart_rich_text(9, colors["muted"])
     pie.width = 12
     pie.height = 9
     # 锚定 D 列而不是 A 列：A:D 是数据表，放左侧会直接把表格盖住
@@ -273,7 +1248,8 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
         # 用 pop 而非 get：建过 sheet 的类型要摘出去，剩下的才是枚举未登记的新类型
         group = by_type.pop(t)
         if not _write_export_sheet(ws_t, group, on_row=_group_written,
-                                   is_cancelled=cancelled) or cancelled():
+                                   is_cancelled=cancelled,
+                                   tab_color=_type_color(t)[0]) or cancelled():
             return None
         written[0] += len(group)
     for t, group in by_type.items():
@@ -281,7 +1257,8 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
             return None
         ws_t = wb.create_sheet(_safe_sheet_title(t))
         if not _write_export_sheet(ws_t, group, on_row=_group_written,
-                                   is_cancelled=cancelled) or cancelled():
+                                   is_cancelled=cancelled,
+                                   tab_color=_type_color(t)[0]) or cancelled():
             return None
         written[0] += len(group)
     report(90, 100)

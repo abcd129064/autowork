@@ -90,7 +90,7 @@ _VER_OP_LABELS["ne"] = "不等于"
 
 # 占位文案随比较口径变：选「区间」时直接示范分隔符，省得用户去猜写法
 _VER_PLACEHOLDERS = {
-    "contains": "版本号 如 200072",
+    "contains": "输入版本号搜索",
     "between": "200070~200078",
 }
 _VER_NUM_PLACEHOLDER = "主版本号 200072"
@@ -120,45 +120,11 @@ def _todesk_state_text(status) -> str:
 def _write_table_xlsx(path, header, keys, rows):
     """把球桌查询结果写成 xlsx，返回写入行数。
 
-    所有数据单元格都按文本写并显式标 '@' 格式：球桌号「9-8」「290-00」
-    这类单横杠编号在 Excel 里会被当成日期或数值（原 CSV 导出后 9-8 变
-    日期、290-00 被截断），设备编码/ToDesk 号也可能丢前导零。表头沿用
-    导出表加粗浅青底、冻结首行，列宽按 TABLE_COLUMNS 的显示宽折算。
+    文本格式与列宽细节见 windows/management/common.write_rows_xlsx：
+    球桌号「9-8」「290-00」写字符串 + '@'，不会在 Excel 打开时变日期。
     """
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
-    from openpyxl.utils import get_column_letter
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "球桌数据"
-    header_font = Font(bold=True)
-    header_fill = PatternFill("solid", fgColor="D9F2F4")
-    for c, text in enumerate(header, 1):
-        cell = ws.cell(row=1, column=c, value=str(text))
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-    for r, item in enumerate(rows, 2):
-        for c, k in enumerate(keys, 1):
-            val = str(item.get(k) or "")
-            cell = ws.cell(row=r, column=c, value=val)
-            # value 传 str 已是字符串单元格；再标 '@' 让 Excel 里二次编辑也按文本存。
-            # openpyxl 会把 '=' 开头的字符串识别为公式，强制改回文本避免被执行
-            if cell.data_type == "f":
-                cell.data_type = "s"
-            cell.number_format = "@"
-    # 列宽与导出列同序：派生列 frps_online 不在 keys 里，自然被跳过
-    col = 1
-    for k, _text, px in TABLE_COLUMNS:
-        if k not in keys:
-            continue
-        ws.column_dimensions[get_column_letter(col)].width = max(
-            10, min(48, int(px / 8) + 4))
-        col += 1
-    ws.freeze_panes = "A2"
-    wb.save(path)
-    return len(rows)
+    return write_rows_xlsx(path, header, keys, rows,
+                           sheet_title="球桌数据", columns=TABLE_COLUMNS)
 
 
 class TablePage(QWidget):
@@ -253,10 +219,10 @@ class TablePage(QWidget):
         self._ver_edit = SearchLineEdit(self)
         self._ver_edit.setFixedWidth(170)
         self._ver_edit.setToolTip(
-            "只搜「版本号」列，与左侧搜索框同时生效。\n"
+            "只搜版本号列，与左侧搜索框同时生效。\n"
             "可直接写运算符覆盖右侧下拉：<200072、>=200078、!=200072。\n"
-            "数值比较按主版本号（200072-20063-100836 的首段 200072），\n"
-            "仅固件格式（含 - 分段）的版本参与，123456 这类人工版本不算。")
+            "数值比较按主版本号（如200072-20063-100836 的首段 200072），\n"
+            "仅固件格式如 200072-20063-100836 的版本参与，手动版123456这种不做搜索。")
         self._ver_edit.textChanged.connect(self._on_search_input)
         toolbar.addWidget(self._ver_edit)
         self._ver_mode = ComboBox(self)
@@ -266,8 +232,8 @@ class TablePage(QWidget):
         self._ver_mode.setToolTip(
             "包含 = 版本号子串匹配；其余按主版本号数值比较。\n"
             "区间含两端，写作 200070~200078。\n"
-            "没上报版本或人工版本（如 123456）的设备不参与数值比较\n"
-            "（可用「反选」把它们括回来）。")
+            "没上报版本或手动版（如 123456）的设备不参与比较\n"
+            "可用反选把它们括回来")
         self._ver_mode.currentTextChanged.connect(self._on_version_mode_changed)
         toolbar.addWidget(self._ver_mode)
         # 反选：取反整个版本条件。做成常驻 toggle 而不是菜单项，
@@ -275,8 +241,7 @@ class TablePage(QWidget):
         self._ver_invert = TransparentTogglePushButton(
             FluentIcon.CANCEL, "反选", self)
         self._ver_invert.setToolTip(
-            "反选：显示不满足版本条件的球桌（无版本号/人工版本的设备也计入）。\n"
-            "例：「低于 200072」+ 反选 = 200072 及以上的设备。")
+            "反选：显示不满足版本条件的球桌")
         self._ver_invert.toggled.connect(self._on_version_inverted)
         toolbar.addWidget(self._ver_invert)
         self._sync_version_placeholder()
@@ -406,21 +371,21 @@ class TablePage(QWidget):
         self._test_cb = CheckBox("公司测试", self)
         self._test_cb.setChecked(self._show_test)
         self._test_cb.setFixedSize(max(self._test_cb.sizeHint().width() + 30, 120), 36)
-        self._test_cb.setToolTip("显示内部测试球房（公司测试/公司球房测试/办公室测试/外借测试）")
+        self._test_cb.setToolTip("显示内部测试球房")
         self._test_cb.checkStateChanged.connect(self._toggle_test_data)
         menu.addWidget(self._test_cb, selectable=False)
         # 「手动版本」设备开关：默认不勾选（不显示 tableType=2 的设备），勾选后才展示
         self._manual_cb = CheckBox("手动版本", self)
         self._manual_cb.setChecked(self._show_manual)
         self._manual_cb.setFixedSize(max(self._manual_cb.sizeHint().width() + 30, 120), 36)
-        self._manual_cb.setToolTip("显示手动版本设备（接口 tableType=2）")
+        self._manual_cb.setToolTip("显示手动版本设备（主管后台接口 tableType=2）")
         self._manual_cb.checkStateChanged.connect(self._toggle_manual_data)
         menu.addWidget(self._manual_cb, selectable=False)
         # 「退单设备」开关：默认不勾选（不显示接口 status=2 的设备），勾选后才展示
         self._tuidan_cb = CheckBox("退单设备", self)
         self._tuidan_cb.setChecked(self._show_tuidan)
         self._tuidan_cb.setFixedSize(max(self._tuidan_cb.sizeHint().width() + 30, 120), 36)
-        self._tuidan_cb.setToolTip("显示退单设备（接口 status=2）")
+        self._tuidan_cb.setToolTip("显示退单设备（主管后台接口接口 status=2）")
         self._tuidan_cb.checkStateChanged.connect(self._toggle_tuidan_data)
         menu.addWidget(self._tuidan_cb, selectable=False)
         # 菜单由 ToolButton 代为弹出（库内固定 DROP_DOWN），打实例补丁以跟随动画开关
@@ -555,7 +520,7 @@ class TablePage(QWidget):
         self._xqzg_sync_worker = SnookerOmFetchWorker(file_path="")
         self._xqzg_sync_worker.result_ready.connect(self._on_xqzg_live_done)
         self._xqzg_sync_worker.error.connect(
-            lambda msg: logger.warning("xqzg 实时行同步失败（不影响球桌数据）: %s", msg))
+            lambda msg: logger.warning("xqzg 实时行同步失败: %s", msg))
         self._xqzg_sync_worker.start()
 
     def _on_xqzg_live_done(self, rows):
@@ -1375,7 +1340,7 @@ class TablePage(QWidget):
         # worker 自带模块级保活集合，无需额外强引用；两个信号都要有落点
         w.result_ready.connect(lambda _n: None)
         w.error.connect(
-            lambda m: logger.warning("回写 todesk_status 失败（不影响界面刷新）: %s", m))
+            lambda m: logger.warning("回写 todesk_status 失败: %s", m))
         w.start()
         self._set_todesk_cell(ctx['device_code'], status=str(status or ""))
         verb = "开启" if _is_todesk_on(status) else "关闭"

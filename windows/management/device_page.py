@@ -9,7 +9,6 @@ kd 与 xqzg 两个数据源字段同构，但落库表、查询函数、拉取 W
 所有分叉集中在 _active_source() 的返回值上；新增数据源按这些分叉逐点对齐。
 """
 
-import csv
 import difflib
 import json
 import logging
@@ -739,7 +738,7 @@ class DevicePage(QWidget):
         # 静默刷新在途标记 + 「补一次」排队标记（在途期间又有迁移时置位，
         # 避免整分区重拉把刚迁移的条目落回原分类）
         self._refresh_pending = False
-        self._export_worker = None   # CSV 导出异步查询 Worker（B6）
+        self._export_worker = None   # Excel 导出异步查询 Worker（B6）
         self._last_submission_id = None  # 最近一条提交台账 id，供收集完成后回填（C1）
         # C2 历史日期自动补漏状态
         self._backfill_queue = []
@@ -832,10 +831,11 @@ class DevicePage(QWidget):
 
         # 右侧三个与文件相关的动作：导出只读、上传清单只预览、打包上传会同时
         # 改动服务器与本地目录，所以放在最右并按风险逐级加重提示。
-        self._btn_export_csv = PushButton(FluentIcon.DOWNLOAD, "导出 CSV", self)
-        self._btn_export_csv.setToolTip("导出当前查询结果（含日期/搜索/排序条件）为 CSV")
-        self._btn_export_csv.clicked.connect(self._export_csv)
-        toolbar.addWidget(self._btn_export_csv)
+        self._btn_export_xlsx = PushButton(FluentIcon.DOWNLOAD, "导出 Excel", self)
+        self._btn_export_xlsx.setToolTip(
+            "导出当前查询结果（含日期/搜索/排序条件）为 Excel（xlsx）")
+        self._btn_export_xlsx.clicked.connect(self._export_xlsx)
+        toolbar.addWidget(self._btn_export_xlsx)
 
         self._btn_upload_list = PushButton(FluentIcon.LIBRARY, "上传清单", self)
         self._btn_upload_list.setToolTip("查看已收集待上传的文件（videos_dir/upload）")
@@ -2340,14 +2340,16 @@ class DevicePage(QWidget):
         """
         self._lbl_time.setText(f"自动更新失败: {msg.split(chr(10))[0]}")
 
-    # ---------- CSV 导出（B6） ----------
+    # ---------- Excel 导出（B6） ----------
     # 导出复用列表的查询函数，日期/搜索/排序条件必须与界面一致，
     # 否则用户会拿到一份和屏幕上不一样的数据。
 
-    def _export_csv(self):
-        """导出当前查询结果（含日期/搜索/排序条件）为 CSV（utf-8-sig）
+    def _export_xlsx(self):
+        """导出当前查询结果（含日期/搜索/排序条件）为 Excel（xlsx）
 
         默认文件名带日期：导出物常被并排比对，重名会让用户分不清是哪天。
+        数据按文本写（见 write_rows_xlsx），球桌号 532-03 等不会被 Excel
+        识别成日期。
         """
         src = self._active_source()
         date = self._current_date()
@@ -2355,11 +2357,13 @@ class DevicePage(QWidget):
         # 日期，避免用户以为导出的只是那一天的设备
         default_name = (f"设备状态_{date.replace('/', '-')}" if src == "kd"
                         else "设备状态")
-        default = f"{default_name}_{datetime.now().strftime('%Y-%m-%d')}.csv"
+        default = f"{default_name}_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
         path, _sel = QFileDialog.getSaveFileName(
-            self, "导出 CSV", default, "CSV 文件 (*.csv)")
+            self, "导出 Excel", default, "Excel 工作簿 (*.xlsx)")
         if not path:
             return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
         # 导出同样单飞：两个导出同时跑会互相覆盖 Worker 引用，
         # 前一个的错误回调也没有对象可归
         if self._export_worker and self._export_worker.isRunning():
@@ -2386,7 +2390,7 @@ class DevicePage(QWidget):
         self._export_worker.start()
 
     def _on_export_query(self, result, path, src):
-        """导出查询完成：按数据源拼表头写 CSV（utf-8-sig）
+        """导出查询完成：按数据源拼表头写 xlsx
 
         设备编码单独加在最前：DEVICE_COLUMNS 是给界面看的列，
         导出物要能按编码回到系统里查。
@@ -2396,18 +2400,12 @@ class DevicePage(QWidget):
         header = ["设备编码"] + [c[1] for c in DEVICE_COLUMNS]
         # 键序必须与表头严格对应，否则导出的列会整体错位
         keys = ["device_code"] + [c[0] for c in DEVICE_COLUMNS]
+        cols = [("device_code", "设备编码", 160)] + list(DEVICE_COLUMNS)
         try:
-            # utf-8-sig 带 BOM：Excel 双击打开时才认得出中文，去掉 BOM 会变
-            # 乱码，用户第一反应会当成导出坏了。
             # 写失败（目标被 Excel 占用等）只提示不抛：导出是只读动作，
             # 异常冒到事件循环里用户看不到原因
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
-                writer = csv.writer(f)
-                writer.writerow(header)
-                for item in rows:
-                    writer.writerow([
-                        str(item.get(k) if item.get(k) is not None else "")
-                        for k in keys])
+            write_rows_xlsx(path, header, keys, rows,
+                            sheet_title="设备状态", columns=cols)
         except OSError as e:
             show_info_bar(str(e), "error",
                           title="导出失败", parent=self, duration=4000, bottom_offset=self._info_raise())

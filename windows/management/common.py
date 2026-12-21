@@ -71,6 +71,7 @@ __all__ = [
     "_DBQueryWorker", "_SortableTableWidget", "_ReadOnlySelectDelegate",
     "TextDragSelectTableMixin",
     "_copy_table_selection", "_FIXED_ROW_HEIGHT", "_fit_table_rows",
+    "write_rows_xlsx",
 ]
 
 
@@ -412,6 +413,53 @@ def _show_export_bar(parent, path: str, count: int):
     btn = PushButton(FluentIcon.FOLDER, "打开文件夹")
     btn.clicked.connect(lambda _=False, p=path: _open_in_explorer(p))
     bar.addWidget(btn)
+
+
+def write_rows_xlsx(path, header, keys, rows, *, sheet_title="数据",
+                    columns=None):
+    """把行字典列表写成 xlsx（球桌管理/设备状态共用），返回写入行数。
+
+    所有数据单元格都按字符串写入并显式标 '@' 文本格式：球桌号「9-8」
+    「532-03」「290-00」这类编号若落成数值/常规格式，Excel 打开时会自动
+    识别成日期或丢前导零；设备编码/ToDesk 号同理。表头沿用导出表样式
+    （加粗浅青底居中、冻结首行），列宽按 columns 的像素宽折算。
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = str(sheet_title or "数据")[:31]
+    header_font = Font(bold=True)
+    header_fill = PatternFill("solid", fgColor="D9F2F4")
+    for c, text in enumerate(header, 1):
+        cell = ws.cell(row=1, column=c, value=str(text))
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for r, item in enumerate(rows, 2):
+        for c, k in enumerate(keys, 1):
+            val = str(item.get(k) if item.get(k) is not None else "")
+            cell = ws.cell(row=r, column=c, value=val)
+            # value 传 str 已是字符串单元格；再标 '@' 让 Excel 内二次编辑也按
+            # 文本存；'=' 开头会被 openpyxl 当公式，强制改回文本不当公式执行
+            if cell.data_type == "f":
+                cell.data_type = "s"
+            cell.number_format = "@"
+    if columns:
+        col = 1
+        key_set = set(keys)
+        for col_def in columns:
+            k, _text, px = col_def[0], col_def[1], col_def[2]
+            if k not in key_set:
+                continue  # 派生列不导出时自然跳过
+            ws.column_dimensions[get_column_letter(col)].width = max(
+                10, min(48, int(px / 8) + 4))
+            col += 1
+    ws.freeze_panes = "A2"
+    wb.save(path)
+    return len(rows)
 
 
 # ==================== 后台数据库查询/保存 Worker ====================

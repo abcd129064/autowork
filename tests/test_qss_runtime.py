@@ -66,8 +66,8 @@ def test_load_qss_reads_file(tmp_path, monkeypatch):
     assert "color: red" in qss_runtime.load_qss("light")
 
 
-def test_set_transparent_bg_scopes_rule_to_widget_itself():
-    """透明底必须用属性选择器限定，裸 background 会级联到 QTipLabel 压掉 tooltip 底色"""
+def test_set_transparent_bg_scopes_rule_without_covering_tooltip():
+    """透明底要用属性选择器限定子树：保留后代透明级联，但规则不能命中 QTipLabel"""
     from core.theme_qss import set_transparent_bg
 
     class _W:
@@ -84,4 +84,8 @@ def test_set_transparent_bg_scopes_rule_to_widget_itself():
     w = _W()
     set_transparent_bg(w)
     assert w.props["awTransparentBg"] is True
-    assert w.qss == 'QWidget[awTransparentBg="true"] { background: transparent; }'
+    assert w.qss == ('QWidget[awTransparentBg="true"], '
+                     'QWidget[awTransparentBg="true"] QWidget '
+                     '{ background: transparent; }')
+    # 规则必须是带选择器的（无选择器裸规则会级联进顶层 QTipLabel）
+    assert not w.qss.lstrip().startswith("background")
