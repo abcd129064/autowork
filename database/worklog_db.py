@@ -182,6 +182,7 @@ def ensure_member(name: str, alias: str = "") -> int:
 def insert_member(name: str, alias: str = "", sort: int = 0,
                   active: int = 1) -> int:
     """新增成员，返回 id；重名不拦（由调用方在界面层提示）"""
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
         "INSERT INTO worklog_members (name, alias, active, sort) "
@@ -207,6 +208,7 @@ def update_member(member_id: int, fields: dict) -> bool:
     if not sets:
         return False
     vals.append(int(member_id))
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
         f"UPDATE worklog_members SET {', '.join(sets)} WHERE id = ?", vals)
@@ -301,6 +303,7 @@ def rename_category(old: str, new: str) -> bool:
     cfg = _load_category_cfg()
     if old not in cfg or new in cfg:
         return False
+    table_db.require_online_for_unsynced_writes()
     _save_category_cfg({new if k == old else k: v for k, v in cfg.items()})
     conn = table_db.get_conn()
     conn.execute("UPDATE worklog_records SET category = ? WHERE category = ?",
@@ -384,6 +387,7 @@ def insert_record(record: dict) -> int:
     for c in ("work_date", "title", "project", "category", "status", "note"):
         vals[cols.index(c)] = _clean(data.get(c))
     vals += [now, now, 0]
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
         f"INSERT INTO worklog_records ({', '.join(cols)}) "
@@ -410,6 +414,7 @@ def update_record(record_id: int, record: dict) -> bool:
         return False
     sets.append("updated_at = ?")
     vals += [now_str(), int(record_id)]
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
         f"UPDATE worklog_records SET {', '.join(sets)} "
@@ -431,6 +436,7 @@ def get_record(record_id: int) -> dict | None:
 
 def delete_record(record_id: int) -> bool:
     """软删除：置 deleted=1，统计与列表自动看不见，库里仍可捞回"""
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
         "UPDATE worklog_records SET deleted = 1, updated_at = ? "

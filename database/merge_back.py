@@ -35,7 +35,7 @@ from database.table_db import DB_PATH
 # 售后业务键与 aftersale_db.RECORD_KEY_COLS 共用同一来源，避免两边各维护
 # 一份键定义后错配。字段列表必须含 updated_at，其余列与 MySQL 表同名同序
 _AFTERSALE_COLS = (
-    "created_at", "occurred_at", "creator", "issue_type", "table_no",
+    "record_uuid", "created_at", "occurred_at", "creator", "issue_type", "table_no",
     "room_name", "region", "problem", "cause", "resolved",
     "is_initiative", "is_our_problem", "solution", "resolver",
     "response_time", "snk_code", "device_code", "cycle_start", "updated_at",
@@ -144,9 +144,9 @@ def merge_ledger(mysql_conn, progress_cb=None) -> int:
     """跑视频 LWW 合并：按业务键匹配，updated_at 较新者覆盖较旧者。
 
     与 merge_aftersale 同套路，业务键取 ledger_db.RECORD_KEY_COLS。
-    字段列表在 RECORD_FIELDS 之后补 updated_at，因为那个元组只描述业务列。
+    RECORD_FIELDS 已按 DDL 顺序包含 created_at/updated_at，直接复用可避免重复列。
     """
-    cols = tuple(ledger_db.RECORD_FIELDS) + ("updated_at",)
+    cols = ("record_uuid",) + tuple(ledger_db.RECORD_FIELDS)
     rows = _read_rows_as_tuples("ledger_records", cols)
     if not rows:
         return 0

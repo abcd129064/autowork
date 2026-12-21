@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 
+from database import record_identity
 from database import sync_service as svc
 from database import sync_transport as st
 
@@ -11,7 +12,7 @@ from database import sync_transport as st
 def _conn():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE aftersale_records ("
-              "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+              "id INTEGER PRIMARY KEY AUTOINCREMENT, record_uuid TEXT, "
               "created_at TEXT, creator TEXT, table_no TEXT, problem TEXT, "
               "updated_at TEXT, solution TEXT, deleted INTEGER DEFAULT 0)")
     c.execute("CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)")
@@ -36,9 +37,11 @@ class FakeTransport:
 
 
 def _row(problem, ts, solution=""):
-    return {"id": 1, "created_at": "2026-11-18 09:00:00", "creator": "u",
-            "table_no": "1", "problem": problem, "updated_at": ts,
-            "solution": solution, "deleted": 0,
+    base = {"created_at": "2026-11-18 09:00:00", "creator": "u",
+            "table_no": "1", "problem": problem}
+    return {"id": 1, **base,
+            "record_uuid": record_identity.legacy_record_uuid("aftersale_records", base),
+            "updated_at": ts, "solution": solution, "deleted": 0,
             "mysql_only_column": "ignored"}
 
 
@@ -60,10 +63,12 @@ def test_second_pull_starts_from_watermark_and_lww_skips_local_newer():
     c = _conn()
     c.execute("INSERT INTO sync_meta (key,value) VALUES (?,?)",
               (svc.WATERMARK_KEY, "2026-11-18 10:00:00|2"))
+    rid = record_identity.legacy_record_uuid(
+        "aftersale_records", ("2026-11-18 09:00:00", "u", "1", "p1"))
     c.execute("INSERT INTO aftersale_records "
-              "(created_at,creator,table_no,problem,updated_at,solution) "
-              "VALUES ('2026-11-18 09:00:00','u','1','p1',"
-              "'2026-11-18 12:00:00','local-newer')")
+              "(record_uuid,created_at,creator,table_no,problem,updated_at,solution) "
+              "VALUES (?,'2026-11-18 09:00:00','u','1','p1',"
+              "'2026-11-18 12:00:00','local-newer')", (rid,))
     t = FakeTransport({"2026-11-18 10:00:00|2": {
         "rows": [_row("p1", "2026-11-18 11:00:00", "server-older")],
         "has_more": False, "next_cursor": "2026-11-18 11:00:00|3"}})
@@ -76,10 +81,12 @@ def test_second_pull_starts_from_watermark_and_lww_skips_local_newer():
 
 def test_server_newer_updates_only_shared_columns():
     c = _conn()
+    rid = record_identity.legacy_record_uuid(
+        "aftersale_records", ("2026-11-18 09:00:00", "u", "1", "p1"))
     c.execute("INSERT INTO aftersale_records "
-              "(created_at,creator,table_no,problem,updated_at,solution) "
-              "VALUES ('2026-11-18 09:00:00','u','1','p1',"
-              "'2026-11-18 09:00:00','old')")
+              "(record_uuid,created_at,creator,table_no,problem,updated_at,solution) "
+              "VALUES (?,'2026-11-18 09:00:00','u','1','p1',"
+              "'2026-11-18 09:00:00','old')", (rid,))
     t = FakeTransport({None: {
         "rows": [_row("p1", "2026-11-18 10:00:00", "new")],
         "has_more": False, "next_cursor": "2026-11-18 10:00:00|9"}})

@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS billiard_tables (
     createTime TEXT DEFAULT '',
     roomAddress TEXT DEFAULT '',
     sales TEXT DEFAULT '',
-    sales_transfer TEXT DEFAULT ''
+    sales_transfer TEXT DEFAULT '',
+    tableType TEXT DEFAULT ''
 );
 """,
     "sync_meta": """
@@ -78,6 +79,8 @@ CREATE TABLE IF NOT EXISTS xqzg_status (
     rubbish_files   TEXT DEFAULT '[]',
     version_files   TEXT DEFAULT '[]'
 );
+CREATE INDEX IF NOT EXISTS idx_xqzg_file_path_id ON xqzg_status(file_path, id);
+CREATE INDEX IF NOT EXISTS idx_xqzg_device_path_id ON xqzg_status(device_code, file_path, id);
 """,
     "kd_status": """
 CREATE TABLE IF NOT EXISTS kd_status (
@@ -151,6 +154,7 @@ CREATE TABLE IF NOT EXISTS health_alerts (
     "aftersale_records": """
 CREATE TABLE IF NOT EXISTS aftersale_records (
     id            INTEGER PRIMARY KEY,
+    record_uuid   TEXT DEFAULT '',
     created_at    TEXT DEFAULT '',
     occurred_at   TEXT DEFAULT '',
     creator       TEXT DEFAULT '',
@@ -178,10 +182,13 @@ CREATE INDEX IF NOT EXISTS idx_aftersale_cycle
     ON aftersale_records(cycle_start, id);
 CREATE INDEX IF NOT EXISTS idx_aftersale_table_no
     ON aftersale_records(table_no);
+CREATE INDEX IF NOT EXISTS idx_aftersale_updated_id ON aftersale_records(updated_at, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_aftersale_record_uuid ON aftersale_records(record_uuid);
 """,
     "ledger_records": """
 CREATE TABLE IF NOT EXISTS ledger_records (
     id INTEGER PRIMARY KEY,
+    record_uuid TEXT DEFAULT '',
     category TEXT DEFAULT '',
     kind TEXT DEFAULT '',
     room_name TEXT DEFAULT '',
@@ -198,6 +205,8 @@ CREATE TABLE IF NOT EXISTS ledger_records (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_records(category, id);
 CREATE INDEX IF NOT EXISTS idx_ledger_signer ON ledger_records(signer);
+CREATE INDEX IF NOT EXISTS idx_ledger_updated_id ON ledger_records(updated_at, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_ledger_record_uuid ON ledger_records(record_uuid);
 """,
     # ---- 工作留痕（2026-11-06 新增，design/worklog_hub_v1.html） ----
     "worklog_records": """
@@ -294,7 +303,8 @@ GOLDEN_MYSQL_DDL = {
             createTime       VARCHAR(32) DEFAULT '',
             roomAddress      TEXT,
             sales            VARCHAR(255) DEFAULT '',
-            sales_transfer   VARCHAR(255) DEFAULT ''
+            sales_transfer   VARCHAR(255) DEFAULT '',
+            tableType        VARCHAR(16) DEFAULT ''
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "sync_meta": """
@@ -333,7 +343,9 @@ GOLDEN_MYSQL_DDL = {
             accuracy_files   LONGTEXT,
             already_files    LONGTEXT,
             rubbish_files    LONGTEXT,
-            version_files    LONGTEXT
+            version_files    LONGTEXT,
+            INDEX idx_xqzg_file_path_id (file_path, id),
+            INDEX idx_xqzg_device_path_id (device_code, file_path, id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "kd_status": """
@@ -408,6 +420,7 @@ GOLDEN_MYSQL_DDL = {
     "aftersale_records": """
         CREATE TABLE IF NOT EXISTS aftersale_records (
             id            INT AUTO_INCREMENT PRIMARY KEY,
+            record_uuid   CHAR(64) DEFAULT (UUID()),
             created_at    VARCHAR(32) DEFAULT '',
             occurred_at   VARCHAR(32) DEFAULT '',
             creator       VARCHAR(255) DEFAULT '',
@@ -429,14 +442,21 @@ GOLDEN_MYSQL_DDL = {
             updated_at    VARCHAR(32) DEFAULT '',
             is_important TINYINT DEFAULT 0,
             deleted TINYINT DEFAULT 0,
-            deleted_at VARCHAR(32) DEFAULT '',
+            deleted_at DATETIME,
             INDEX idx_aftersale_cycle (cycle_start),
-            INDEX idx_aftersale_table_no (table_no)
+            INDEX idx_aftersale_table_no (table_no),
+            INDEX idx_aftersale_updated_id (updated_at, id),
+            INDEX idx_occurred (occurred_at),
+            INDEX idx_aftersale_region (region),
+            INDEX idx_aftersale_issue_type (issue_type),
+            INDEX idx_aftersale_record_date ((substr(CASE WHEN occurred_at LIKE '____-__-__%' THEN occurred_at ELSE created_at END, 1, 10))),
+            UNIQUE INDEX uk_aftersale_record_uuid (record_uuid)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "ledger_records": """
         CREATE TABLE IF NOT EXISTS ledger_records (
             id INT AUTO_INCREMENT PRIMARY KEY,
+            record_uuid CHAR(64) DEFAULT (UUID()),
             category VARCHAR(32) DEFAULT '',
             kind VARCHAR(255) DEFAULT '',
             room_name VARCHAR(255) DEFAULT '',
@@ -451,7 +471,9 @@ GOLDEN_MYSQL_DDL = {
             created_at VARCHAR(32) DEFAULT '',
             updated_at VARCHAR(32) DEFAULT '',
             INDEX idx_ledger_category (category),
-            INDEX idx_ledger_signer (signer)
+            INDEX idx_ledger_signer (signer),
+            INDEX idx_ledger_updated_id (updated_at, id),
+            UNIQUE INDEX uk_ledger_record_uuid (record_uuid)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     # ---- 工作留痕（2026-11-06 新增） ----
@@ -775,3 +797,28 @@ def test_mysql_ddl_unknown_table_raises():
     import pytest
     with pytest.raises(KeyError):
         schema.to_mysql_ddl("no_such_table")
+
+
+def test_mysql_create_index_sql_for_existing_table():
+    idx = next(i for i in schema.TABLE_INDEXES["xqzg_status"]
+               if i.mysql_name == "idx_xqzg_device_path_id")
+    assert schema.mysql_create_index_sql("xqzg_status", idx) == (
+        "CREATE INDEX idx_xqzg_device_path_id ON xqzg_status "
+        "(device_code, file_path, id)")
+
+
+def test_mysql_expression_index_migration_sql():
+    idx = next(i for i in schema.TABLE_INDEXES["aftersale_records"]
+               if i.mysql_name == "idx_aftersale_record_date")
+    sql = schema.mysql_create_index_sql("aftersale_records", idx)
+    assert sql.startswith("CREATE INDEX idx_aftersale_record_date ON aftersale_records ((substr(")
+    assert "CASE WHEN occurred_at LIKE '____-__-__%'" in sql
+    assert sql.endswith("END, 1, 10)))")
+
+
+def test_mysql_create_index_sql_rejects_empty_mysql_definition():
+    from dataclasses import replace
+    import pytest
+    idx = schema.TABLE_INDEXES["kd_status"][0]
+    with pytest.raises(ValueError):
+        schema.mysql_create_index_sql("kd_status", replace(idx, mysql_cols=()))

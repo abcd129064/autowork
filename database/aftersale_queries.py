@@ -12,6 +12,7 @@ from datetime import datetime
 
 from database.aftersale_query_sql import (
     _RECORD_DATE_EXPR, _build_order, _build_where)
+from database.table_db import clamp_page
 
 
 def _adb():
@@ -70,19 +71,21 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     周期筛选走 cycle_start 物化列等值过滤，COUNT + LIMIT/OFFSET 在
     数据库侧完成；排序也下沉到 SQL，跨页排序才与全量数据一致。
     sort_key/sort_order 见 _LIST_SORT，未知键按 id DESC 返回。
+    分页参数经 clamp_page 夹逼（页码≥1、页大小 1..500，与球桌/Web 同口径）。
     """
+    page_no, page_size = clamp_page(page_no, page_size)
     conn = _conn()
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
     where, params = _append_cycle_where(where, params, cycle_start)
     total = conn.execute(
         f"SELECT COUNT(*) FROM aftersale_records{where}", params).fetchone()[0]
-    offset = (max(1, page_no) - 1) * page_size
+    offset = (page_no - 1) * page_size
     order = _build_order(sort_key, sort_order)
     cur = conn.execute(
         f"SELECT id, {', '.join(_record_fields())} FROM aftersale_records"
         f"{where} ORDER BY {order} LIMIT ? OFFSET ?",
-        params + [int(page_size), offset])
+        params + [page_size, offset])
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     return int(total or 0), rows

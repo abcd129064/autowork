@@ -4,8 +4,8 @@
 只提供只读接口，写操作仍走桌面端。MySQL 凭据经 .env（chmod 600）注入。
 周期口径与桌面端一致：
 - 周期模式 tue/mon/custom/month（默认 tue=自然周，周二为起点，span=7）
-- 记录归属周期用 _RECORD_DATE_EXPR = substr(COALESCE(NULLIF(occurred_at,''),created_at),1,10)
-- 非当前模式合法周期起点 → 该筛选命中 0 条（与桌面端 WHERE 1=0 等价）
+- 记录归属日期用 _RECORD_DATE_EXPR = substr(CASE WHEN occurred_at LIKE '____-__-__%' THEN occurred_at ELSE created_at END,1,10)
+- 周期筛选走 cycle_start 物化列等值（桌面 S3 同口径）；非当前模式合法周期起点 → 该筛选命中 0 条（与桌面端 WHERE 1=0 等价）
 """
 import os
 from datetime import datetime, timedelta
@@ -30,8 +30,13 @@ DB = dict(
     autocommit=True,
 )
 
-# 记录日期表达式（与桌面端 _RECORD_DATE_EXPR 一致，两方言通用）
-DATE_EXPR = "substr(COALESCE(NULLIF(occurred_at,''),created_at),1,10)"
+# 记录日期表达式（与桌面端 _RECORD_DATE_EXPR 逐字一致）：仅外形合法的
+# occurred_at 优先，非法非空值也回退 created_at；表达式索引必须使用同一串。
+# 模式尾缀写 %%：pymysql 带参数执行按 query % args 格式化，裸 % 会被当
+# 格式符抛 ValueError（与 backend.convert_placeholders 同款坑）；格式化
+# 还原后服务端收到的仍是单 %，与表达式索引定义一致。
+DATE_EXPR = ("substr(CASE WHEN occurred_at LIKE '____-__-__%%' "
+             "THEN occurred_at ELSE created_at END, 1, 10)")
 
 
 def _db():
@@ -91,16 +96,22 @@ def _build_where(keyword: str, issue_type: str, resolved: str,
         # 按发生日期精确筛（记录归属日期口径与账期一致：occurred_at 缺失回退 created_at）
         conds.append(f"{DATE_EXPR} = %s"); params.append(str(occurred_at).strip()[:10])
     if keyword:
+        # 覆盖列与桌面 _SEARCH_FIELDS 完全一致（8 列，含 region/resolver），
+        # 两端同关键词必须同结果
         k = f"%{str(keyword).strip()}%"
         conds.append("(table_no LIKE %s OR room_name LIKE %s OR problem LIKE %s OR "
-                     "cause LIKE %s OR solution LIKE %s OR creator LIKE %s)")
-        params += [k] * 6
+                     "region LIKE %s OR cause LIKE %s OR solution LIKE %s OR "
+                     "resolver LIKE %s OR creator LIKE %s)")
+        params += [k] * 8
     cyc = _cycle_range(cycle_start) if cycle_start else None
     if cycle_start and cyc is None:
         conds.append("1 = 0")  # 非当前模式合法起点 → 0 条（对齐桌面端）
     elif cyc:
-        conds.append(f"{DATE_EXPR} >= %s AND {DATE_EXPR} < %s")
-        params += list(cyc)
+        # 周期走 cycle_start 物化列等值（桌面 S3 同口径，idx_aftersale_cycle
+        # 可用，不再包列表达式全表扫）。该列由桌面 insert/recalc 与 Web
+        # create_record 共同维护；_cycle_range 仅做起点合法性校验
+        conds.append("cycle_start = %s")
+        params.append(str(cycle_start).strip())
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     return where, params
 
@@ -163,7 +174,12 @@ def records(
     s_by = str(sort_by or "").strip().lower()
     s_ord = "ASC" if str(sort_order or "").strip().lower() == "asc" else "DESC"
     if s_by in _SORTABLE:
-        order = f"ORDER BY {s_by} {s_ord}, id DESC"
+        col = s_by
+        if s_by in ("resolved", "is_initiative", "is_our_problem"):
+            # 是/否列映射数值排序（是1 否0 空-1），与桌面 _yes_no_rank 同口径，
+            # 避免中文排序规则差异导致两端同列排序顺序不同
+            col = f"CASE {s_by} WHEN '是' THEN 1 WHEN '否' THEN 0 ELSE -1 END"
+        order = f"ORDER BY {col} {s_ord}, id DESC"
     with _db() as c:
         with c.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) n FROM aftersale_records{where}", params)
@@ -172,17 +188,27 @@ def records(
                 f"SELECT * FROM aftersale_records{where} {order} LIMIT %s OFFSET %s",
                 params + [page_size, (page - 1) * page_size])
             rows = cur.fetchall()
-            # 统计：与列表同一筛选口径（KPI 跟随筛选变化）
-            def cnt(extra: str):
-                cond = f"({extra})"
-                w = (where + " AND " + cond) if where else f" WHERE {cond}"
-                cur.execute(f"SELECT COUNT(*) n FROM aftersale_records{w}", params)
-                return cur.fetchone()["n"]
+            # 统计与桌面 query_with_stats 同口径：不带 resolved/is_initiative/
+            # is_our_problem 筛选——否则筛「已解决」时未解决计数恒 0，KPI 退化。
+            # 其余筛选（关键词/类型/周期/日期/地区/球房/桌号）与列表一致。
+            s_where, s_params = _build_where(
+                keyword, issue_type, "", "", "", cycle_start,
+                occurred_at, region, room_name, table_no)
+            # 单条聚合替代旧 4 条 COUNT；unresolved=总数-已解决，
+            # 空值/非法 resolved 值计入未解决（与桌面 n_all-n_resolved 一致）
+            cur.execute(
+                "SELECT COUNT(*) n_all, SUM(resolved = '是') n_res, "
+                "SUM(is_initiative = '是') n_init, "
+                f"SUM(is_our_problem = '是') n_our FROM aftersale_records{s_where}",
+                s_params)
+            s = cur.fetchone()
+            n_all = int(s["n_all"] or 0)
+            n_res = int(s["n_res"] or 0)
             stats = {
-                "total": cnt("1=1"),
-                "unresolved": cnt("resolved = '否'"),
-                "initiative": cnt("is_initiative = '是'"),
-                "our_problem": cnt("is_our_problem = '是'"),
+                "total": n_all,
+                "unresolved": n_all - n_res,
+                "initiative": int(s["n_init"] or 0),
+                "our_problem": int(s["n_our"] or 0),
             }
     return {"total": total, "rows": rows, "stats": stats,
             "page": page, "page_size": page_size}
@@ -208,7 +234,7 @@ def table_columns():
 from fastapi import Depends
 
 # ===== PHASE-2 APPEND: auth + write APIs (gated) =====
-import json as _json, time as _time
+import json as _json, time as _time, uuid as _uuid
 from datetime import datetime as _dt
 try:
     import bcrypt as _bcrypt
@@ -266,7 +292,8 @@ def auth_me(user = Depends(require_auth)):
 def tables_search(room: str = "", limit: int = 30, user=Depends(require_auth)):
     """按球房名模糊搜索球桌（与桌面端 table_db.query_tables_by_room 同源同过滤）。
 
-    过滤：排除「公司测试」与手动设备（@s）；返回 name/roomName/snk_code/city。
+    过滤：排除内部测试球房与手动版本设备（tableType='2'）；
+    返回 name/roomName/snk_code/city。
     需要 aftersale_ro 对 autowork.billiard_tables 的 SELECT 权限。
     """
     kw = str(room or "").strip()
@@ -277,12 +304,26 @@ def tables_search(room: str = "", limit: int = 30, user=Depends(require_auth)):
     except (TypeError, ValueError):
         limit = 30
     like = f"%{kw}%"
+    # 测试球房排除名单与桌面 TEST_ROOM_NAMES 同源（Web 独立部署无法 import
+    # 桌面模块，改动时必须两侧同步）：「公司球房测试」是独立测试球房，
+    # 漏登会无论开关开或关都恒显示
+    test_rooms = ("公司测试", "公司球房测试", "办公室测试", "外借测试")
+    ph = ", ".join(["%s"] * len(test_rooms))
     sql = ("SELECT name, roomName, snk_code, city FROM billiard_tables "
-           "WHERE TRIM(roomName) != %s "
-           "AND name NOT LIKE %s AND roomName NOT LIKE %s "
+           f"WHERE TRIM(roomName) NOT IN ({ph}) "
+           "{manual_cond}"
            "AND roomName LIKE %s ORDER BY name LIMIT %s")
     with _db() as c, c.cursor() as cur:
-        cur.execute(sql, ["公司测试", "%@s%", "%@s%", like, limit])
+        try:
+            cur.execute(sql.format(manual_cond="AND IFNULL(tableType, '') != %s "),
+                        [*test_rooms, "2", like, limit])
+        except pymysql.err.OperationalError as e:
+            # 1054=生产表尚未补 tableType 列：降级为不过滤手动设备（与旧
+            # @s 规则实际效果一致——数据中已无 @s 设备）；桌面端下次 MySQL
+            # 连接按 schema 迁移注册表自动补列后恢复完整口径
+            if e.args[0] != 1054:
+                raise
+            cur.execute(sql.format(manual_cond=""), [*test_rooms, like, limit])
         rows = cur.fetchall()
     return {"rows": rows}
 
@@ -315,6 +356,13 @@ def create_record(rec: dict = Body(...), user = Depends(require_auth)):
         if k in rec and rec[k] is not None:
             fields.append(k); values.append(rec[k])
     if not fields: raise HTTPException(400, "no writable fields")
+    # 同步身份由服务端生成，客户端不能通过 _WRITABLE 伪造或更新。
+    fields.insert(0, "record_uuid"); values.insert(0, _uuid.uuid4().hex)
+    # 默认值显式写入，避免依赖生产库历史 DEFAULT（桌面/schema 权威口径）。
+    for key, default in (("resolved", "否"), ("is_initiative", "否"),
+                         ("is_our_problem", "是")):
+        if key not in fields:
+            fields.append(key); values.append(default)
     # ---- 系统字段（对齐桌面端 insert_record）----
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     # created_at=填写时刻：NULL 会导致「填写时间」显示 "-" 且 ORDER BY
@@ -495,7 +543,9 @@ _DIM = {
     "is_initiative": "is_initiative", "is_our_problem": "is_our_problem",
     "table_no": "table_no", "creator": "creator", "resolver": "resolver",
     "day": DATE_EXPR,
-    "week": "DATE_FORMAT(" + DATE_EXPR + ", '%x-W%u')",
+    # DATE_FORMAT 格式符写 %%：pymysql 带参执行做 query % args 格式化，
+    # 裸 %x/%u 会被当 Python 格式符（%u 直接 ValueError，week 维度此前必炸）
+    "week": "DATE_FORMAT(" + DATE_EXPR + ", '%%x-W%%u')",
 }
 
 @app.post("/api/stats/query")
@@ -801,27 +851,40 @@ def batch_import(payload: dict = Body(...), user = Depends(require_auth)):
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     imported, skipped = 0, 0
     with _db() as c, c.cursor() as cur:
-        for r in rows:
-            if not isinstance(r, dict): skipped += 1; continue
-            fields, values = [], []
-            for k in _WRITABLE:
-                v = r.get(k)
-                if v is not None and str(v).strip() != "":
-                    fields.append(k); values.append(str(v).strip())
-            if not any(k in fields for k in ("room_name", "table_no", "problem")):
-                skipped += 1; continue
-            fields += ["created_at", "updated_at"]; values += [now_str, now_str]
-            if "occurred_at" not in fields:
-                fields.append("occurred_at"); values.append(now_str[:10])
-            occ = str(values[fields.index("occurred_at")])[:10]
-            if "cycle_start" not in fields:
-                fields.append("cycle_start"); values.append(_cycle_start_of(occ))
-            if "creator" not in fields:
-                fields.append("creator"); values.append(user)
-            placeholders = ",".join(["%s"]*len(fields))
-            cur.execute(f"INSERT INTO aftersale_records ({','.join(fields)}) "
-                        f"VALUES ({placeholders})", values)
-            imported += 1
+        # autocommit=True 下逐行 INSERT 会各自落盘；显式事务保证第 N 行
+        # 失败时不留下前 N-1 行，调用方可以按同一批次安全重试。
+        c.begin()
+        try:
+            for r in rows:
+                if not isinstance(r, dict): skipped += 1; continue
+                fields, values = [], []
+                for k in _WRITABLE:
+                    v = r.get(k)
+                    if v is not None and str(v).strip() != "":
+                        fields.append(k); values.append(str(v).strip())
+                if not any(k in fields for k in ("room_name", "table_no", "problem")):
+                    skipped += 1; continue
+                fields.insert(0, "record_uuid"); values.insert(0, _uuid.uuid4().hex)
+                for key, default in (("resolved", "否"), ("is_initiative", "否"),
+                                     ("is_our_problem", "是")):
+                    if key not in fields:
+                        fields.append(key); values.append(default)
+                fields += ["created_at", "updated_at"]; values += [now_str, now_str]
+                if "occurred_at" not in fields:
+                    fields.append("occurred_at"); values.append(now_str[:10])
+                occ = str(values[fields.index("occurred_at")])[:10]
+                if "cycle_start" not in fields:
+                    fields.append("cycle_start"); values.append(_cycle_start_of(occ))
+                if "creator" not in fields:
+                    fields.append("creator"); values.append(user)
+                placeholders = ",".join(["%s"]*len(fields))
+                cur.execute(f"INSERT INTO aftersale_records ({','.join(fields)}) "
+                            f"VALUES ({placeholders})", values)
+                imported += 1
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
     _audit(user, "import", detail=f"imported={imported},skipped={skipped}")
     return {"imported": imported, "skipped": skipped}
 

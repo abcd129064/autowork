@@ -69,17 +69,13 @@ class _FakeConn:
 
 
 def _sqlite_with_aftersale(db, rows):
-    """建 aftersale_records 表并插入测试行"""
+    """按合并列清单建售后表，列增减时测试仍验证真实参数映射。"""
     sl = sqlite3.connect(db)
-    sl.execute("""CREATE TABLE aftersale_records(
-        created_at TEXT, occurred_at TEXT, creator TEXT, issue_type TEXT,
-        table_no TEXT, room_name TEXT, region TEXT, problem TEXT, cause TEXT,
-        resolved TEXT, is_initiative TEXT, is_our_problem TEXT, solution TEXT,
-        resolver TEXT, response_time TEXT, snk_code TEXT, device_code TEXT,
-        cycle_start TEXT, updated_at TEXT)""")
+    sl.execute("CREATE TABLE aftersale_records(" +
+               ",".join(f"{c} TEXT" for c in mb._AFTERSALE_COLS) + ")")
     sl.executemany(
-        "INSERT INTO aftersale_records VALUES(" + ",".join(["?"] * 19) + ")",
-        rows)
+        "INSERT INTO aftersale_records VALUES(" +
+        ",".join(["?"] * len(mb._AFTERSALE_COLS)) + ")", rows)
     sl.commit()
     sl.close()
 
@@ -138,6 +134,57 @@ def test_aftersale_skip_when_mysql_newer(monkeypatch, tmp_path):
     # 不应有 INSERT 或 UPDATE
     assert not any("INSERT" in s or "UPDATE" in s
                    for s, _ in conn._cur.executed)
+
+
+def _sqlite_with_ledger(db, rows):
+    """按 RECORD_FIELDS 顺序建跑视频表；该元组已包含 updated_at。"""
+    from database import ledger_db
+    sl = sqlite3.connect(db)
+    cols = ("record_uuid",) + tuple(ledger_db.RECORD_FIELDS)
+    sl.execute("CREATE TABLE ledger_records(" +
+               ",".join(f"{c} TEXT" for c in cols) + ")")
+    sl.executemany(
+        "INSERT INTO ledger_records VALUES(" +
+        ",".join(["?"] * len(cols)) + ")", rows)
+    sl.commit()
+    sl.close()
+
+
+def _ledger_row(**kw):
+    from database import ledger_db
+    return tuple(kw.get(c, "") for c in ("record_uuid",) + tuple(ledger_db.RECORD_FIELDS))
+
+
+def test_merge_ledger_insert_has_no_duplicate_updated_at(monkeypatch, tmp_path):
+    """新增合并的 INSERT 列清单唯一，参数仍与 RECORD_FIELDS 一一对应。"""
+    db = str(tmp_path / "ledger.db")
+    monkeypatch.setattr(mb, "DB_PATH", db)
+    _sqlite_with_ledger(db, [_ledger_row(
+        created_at="2026-12-20 10:00:00", signer="A", category="问题",
+        kind="K", video_name="V", updated_at="2026-12-20 10:00:00")])
+    conn = _FakeConn({"SELECT updated_at FROM": None})
+    assert mb.merge_ledger(conn) == 1
+    writes = [(s, p) for s, p in conn._cur.executed if "INSERT INTO" in s]
+    assert len(writes) == 1
+    sql, params = writes[0]
+    assert sql.count("`updated_at`") == 1
+    assert len(params) == len(set(mb.ledger_db.RECORD_FIELDS)) + 1 == 14
+
+
+def test_merge_ledger_update_has_no_duplicate_updated_at(monkeypatch, tmp_path):
+    """本地较新时 UPDATE 的参数顺序不变，SET 中 updated_at 只出现一次。"""
+    db = str(tmp_path / "ledger.db")
+    monkeypatch.setattr(mb, "DB_PATH", db)
+    _sqlite_with_ledger(db, [_ledger_row(
+        created_at="2026-12-20 10:00:00", signer="A", category="问题",
+        kind="K", video_name="V", updated_at="2026-12-20 12:00:00")])
+    conn = _FakeConn({"SELECT updated_at FROM": ("2026-12-20 10:00:00",)})
+    assert mb.merge_ledger(conn) == 1
+    writes = [(s, p) for s, p in conn._cur.executed if s.startswith("UPDATE `ledger_records`")]
+    assert len(writes) == 1
+    sql, params = writes[0]
+    assert sql.count("`updated_at`") == 1
+    assert len(params) == len(set(mb.ledger_db.RECORD_FIELDS)) + 1 == 14
 
 
 def test_parse_dt_invalid_returns_min():

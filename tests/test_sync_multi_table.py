@@ -10,6 +10,7 @@ import pytest
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_ROOT, "web", "aftersale_api"))
 import sync_core as core  # noqa: E402
+from database import record_identity  # noqa: E402
 from database import sync_service as svc  # noqa: E402
 from database import sync_transport as st  # noqa: E402
 
@@ -78,7 +79,7 @@ class FakeTransport:
 def _ledger_conn():
     c = sqlite3.connect(":memory:")
     c.execute("CREATE TABLE ledger_records ("
-              "id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT, kind TEXT, "
+              "id INTEGER PRIMARY KEY AUTOINCREMENT, record_uuid TEXT, category TEXT, kind TEXT, "
               "room_name TEXT, video_name TEXT, frame TEXT, description TEXT, "
               "repro TEXT, new_program TEXT, remark TEXT, signer TEXT, "
               "occurred_at TEXT, created_at TEXT, updated_at TEXT)")
@@ -90,6 +91,8 @@ def test_sync_service_pulls_ledger_with_own_key_and_watermark():
     c = _ledger_conn()
     row = {"id": 1, "created_at": "2026-11-18 09:00:00", "signer": "u",
            "category": "A", "kind": "k", "video_name": "v.mp4",
+           "record_uuid": record_identity.legacy_record_uuid(
+               "ledger_records", ("2026-11-18 09:00:00", "u", "A", "k", "v.mp4")),
            "updated_at": "2026-11-18 10:00:00", "description": "d"}
     t = FakeTransport([row])
     service = svc.SyncService(t, c, table="ledger_records")

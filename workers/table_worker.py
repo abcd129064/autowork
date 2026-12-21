@@ -2,7 +2,7 @@
 """球桌数据 API 异步请求 Worker
 
 包含三个 Worker：
-    - TableFetchWorker: 球桌列表接口 wechat2-billiard.newbv.cn（无认证）
+    - TableFetchWorker: 球桌列表接口 xqzg.newbv.cn:15082（无认证，后台管理系统同源后端）
     - SnookerOmFetchWorker: 新球房运维管理后台接口 xqzg.newbv.cn（Session + CSRF 认证）
     - DevicesFetchWorker: 球房运维管理后台接口 kd.newbv.cn:30005（JWT Bearer Token 认证）
 
@@ -46,16 +46,33 @@ def get_active_api_source() -> str:
     return src if src in ("kd", "xqzg") else "kd"
 
 
-# ==================== 原有接口（wechat2-billiard） ====================
+# ==================== 原有接口（billiard listext） ====================
 
-# 老球桌列表接口：无认证，靠固定查询条件筛选，分页参数在 _fetch_page 里单独拼
-BASE_URL = "https://wechat2-billiard.newbv.cn/prod-api/api/billiardtable/listext"
+# 球桌列表接口：无认证，靠固定查询条件筛选，分页参数在 _fetch_page 里单独拼。
+# 2026-12-21 迁移：旧 wechat2-billiard.newbv.cn 证书过期（2026-12-20 到期），
+# 服务已并入后台管理系统同源后端；admin-billiard.newbv.cn 证书/反代尚未配好
+# （实测 502），故走 xqzg 域名 + 15082 端口（与 admin 前端 baseUrl 同源）。
+# 明文 HTTP 为服务端现状（同 kd 接口）；本接口无认证凭据，无凭据泄露面。
+BASE_URL = "http://xqzg.newbv.cn:15082/prod-api/api/billiardtable/listext"
 DEFAULT_HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "User-Agent": "AutoWork/1.0",
     # version 是接口自己的版本协商字段，不是 AutoWork 的版本号，改动会影响返回结构
     "version": "1.4.0",
 }
+
+
+def _ssl_error_msg(exc: Exception, host: str) -> str:
+    """SSL 证书失败的专用文案。SSLError 是 ConnectionError 子类，必须先于它捕获，
+    否则证书过期会被误报成「请检查网络」，把排查方向带偏到本机网络。"""
+    text = str(exc)
+    if "certificate has expired" in text:
+        return (f"服务器证书已过期（{host}），非本机网络问题，"
+                "请联系服务端管理员续期证书")
+    if "CERTIFICATE_VERIFY_FAILED" in text:
+        return (f"服务器证书校验失败（{host}），非网络连通问题，"
+                "请检查服务端证书配置")
+    return f"SSL 连接失败（{host}）: {text[:120]}"
 
 
 class TableFetchWorker(QThread):
@@ -143,6 +160,8 @@ class TableFetchWorker(QThread):
         # 其余异常保留原文，便于定位接口改版或字段缺失。
         except requests.exceptions.Timeout:
             self.error.emit("请求超时（20秒），请检查网络后重试")
+        except requests.exceptions.SSLError as e:
+            self.error.emit(_ssl_error_msg(e, "xqzg.newbv.cn:15082"))
         except requests.exceptions.ConnectionError:
             self.error.emit("网络连接失败，请检查网络")
         except Exception as e:
@@ -265,6 +284,8 @@ class SnookerOmFetchWorker(QThread):
 
         except requests.exceptions.Timeout:
             self.error.emit("接口1请求超时（30秒），请检查网络")
+        except requests.exceptions.SSLError as e:
+            self.error.emit(_ssl_error_msg(e, "xqzg.newbv.cn"))
         except requests.exceptions.ConnectionError:
             self.error.emit("接口1网络连接失败")
         except Exception as e:
@@ -595,6 +616,9 @@ class MigrateImageWorker(QThread):
 
         except requests.exceptions.Timeout:
             self.error.emit("迁移请求超时，请检查网络")
+        except requests.exceptions.SSLError as e:
+            host = "xqzg.newbv.cn" if self.source == "xqzg" else "kd.newbv.cn"
+            self.error.emit(_ssl_error_msg(e, host))
         except requests.exceptions.ConnectionError:
             self.error.emit("网络连接失败")
         except Exception as e:
@@ -993,6 +1017,9 @@ class LoginTestWorker(QThread):
                 self.error.emit(f"登录失败（HTTP {resp.status_code}），请检查账号密码")
         except requests.exceptions.Timeout:
             self.error.emit("连接超时（15秒），请检查网络")
+        except requests.exceptions.SSLError as e:
+            host = "xqzg.newbv.cn" if self.api_name == "api1" else "kd.newbv.cn"
+            self.error.emit(_ssl_error_msg(e, host))
         except requests.exceptions.ConnectionError:
             self.error.emit("网络连接失败，请检查网络")
         except Exception as e:

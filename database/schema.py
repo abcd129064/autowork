@@ -135,6 +135,10 @@ class IndexDef:
     sqlite_cols: Tuple[str, ...] = ()
     mysql_name: str = ""
     mysql_cols: Tuple[str, ...] = ()
+    sqlite_unique: bool = False
+    mysql_unique: bool = False
+    # MySQL 表达式索引（如售后记录日期）；普通列索引保持 mysql_cols。
+    mysql_expression: str = ""
 
 
 # ==================== 列元数据（单一来源） ====================
@@ -167,6 +171,9 @@ TABLE_COLUMNS = {
         # 销售转移（xqzg status/ 接口 sales_transfer，如 "谢正钱 → 贾高阳"；
         # listext 无此字段——由 save_xqzg 回填，save_all 全量替换时保护旧值）
         ColumnDef("sales_transfer", "TEXT", "VARCHAR(255)", "''", "''"),
+        # 球桌类型（wechat listext tableType）：'2'=手动版本设备，面板筛选
+        # 判定依据。另有 '斯诺克' 等非数字取值，须 TEXT 存储按字符串比较
+        ColumnDef("tableType", "TEXT", "VARCHAR(16)", "''", "''"),
     ],
     "sync_meta": [
         ColumnDef("key", "TEXT", "VARCHAR(128)", sqlite_extra="PRIMARY KEY",
@@ -284,6 +291,8 @@ TABLE_COLUMNS = {
     "aftersale_records": [
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
                   mysql_extra="AUTO_INCREMENT PRIMARY KEY"),
+        # 同步身份：存量按旧业务键确定性回填，新记录随机 UUID；两端不再靠 id 撞车。
+        ColumnDef("record_uuid", "TEXT", "CHAR(64)", "''", "(UUID())"),
         ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("occurred_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("creator", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -309,7 +318,7 @@ TABLE_COLUMNS = {
         ColumnDef("is_important", "INTEGER", "TINYINT", "0", "0"),
         # 软删除回收站（Web 端删除先进回收站，deleted=1；桌面端仅读取过滤）
         ColumnDef("deleted", "INTEGER", "TINYINT", "0", "0"),
-        ColumnDef("deleted_at", "TEXT", "VARCHAR(32)", "''", "''"),
+        ColumnDef("deleted_at", "TEXT", "DATETIME", "''", None),
     ],
     # 跑视频记录（跑视频面板，双后端）：字段来源 在线模板.xlsx 的
     # 问题/未复现/精度/使用 四个数据 sheet（sheet 名即 category 分类；
@@ -318,6 +327,7 @@ TABLE_COLUMNS = {
     "ledger_records": [
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
                   mysql_extra="AUTO_INCREMENT PRIMARY KEY"),
+        ColumnDef("record_uuid", "TEXT", "CHAR(64)", "''", "(UUID())"),
         ColumnDef("category", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("kind", "TEXT", "VARCHAR(255)", "''", "''"),
         ColumnDef("room_name", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -435,6 +445,13 @@ TABLE_COLUMNS = {
 # ==================== 索引元数据（单一来源） ====================
 
 TABLE_INDEXES = {
+    "xqzg_status": [
+        # 日期分区列表/分页与单设备最新分区：生产大表必须覆盖的两条主查询。
+        IndexDef("idx_xqzg_file_path_id", ("file_path", "id"),
+                 "idx_xqzg_file_path_id", ("file_path", "id")),
+        IndexDef("idx_xqzg_device_path_id", ("device_code", "file_path", "id"),
+                 "idx_xqzg_device_path_id", ("device_code", "file_path", "id")),
+    ],
     "kd_status": [
         # SQLite 覆盖索引 (file_path, id)：日期分区 + 默认 id 排序的分页
         # 查询无需回表；MySQL 侧为单列索引（历史 DDL 保持一致）
@@ -453,6 +470,19 @@ TABLE_INDEXES = {
                  "idx_aftersale_cycle", ("cycle_start",)),
         IndexDef("idx_aftersale_table_no", ("table_no",),
                  "idx_aftersale_table_no", ("table_no",)),
+        # /api/sync 增量游标：updated_at + id 等值/范围排序共用。
+        IndexDef("idx_aftersale_updated_id", ("updated_at", "id"),
+                 "idx_aftersale_updated_id", ("updated_at", "id")),
+        # Web 生产补充索引回填到统一元数据；SQLite 保持原有轻量索引集。
+        IndexDef("", (), "idx_occurred", ("occurred_at",)),
+        IndexDef("", (), "idx_aftersale_region", ("region",)),
+        IndexDef("", (), "idx_aftersale_issue_type", ("issue_type",)),
+        IndexDef("", (), "idx_aftersale_record_date", (),
+                 mysql_expression=("substr(CASE WHEN occurred_at LIKE '____-__-__%' "
+                                   "THEN occurred_at ELSE created_at END, 1, 10)")),
+        IndexDef("uk_aftersale_record_uuid", ("record_uuid",),
+                 "uk_aftersale_record_uuid", ("record_uuid",),
+                 sqlite_unique=True, mysql_unique=True),
     ],
     "ledger_records": [
         # 分类筛选与署名统计（模板「计数」sheet 按署名汇总四分类）
@@ -460,6 +490,11 @@ TABLE_INDEXES = {
                  "idx_ledger_category", ("category",)),
         IndexDef("idx_ledger_signer", ("signer",),
                  "idx_ledger_signer", ("signer",)),
+        IndexDef("idx_ledger_updated_id", ("updated_at", "id"),
+                 "idx_ledger_updated_id", ("updated_at", "id")),
+        IndexDef("uk_ledger_record_uuid", ("record_uuid",),
+                 "uk_ledger_record_uuid", ("record_uuid",),
+                 sqlite_unique=True, mysql_unique=True),
     ],
     "worklog_records": [
         # 主查询口径：区间 + 软删除过滤（记录/时间轴/思维导图/统计四页共用）
@@ -550,6 +585,9 @@ MIGRATIONS: dict = {
         # 销售转移（xqzg status/ 回填，2026-10-11 二期）
         ColumnMigration("billiard_tables", "sales_transfer", "TEXT", "''",
                         "VARCHAR(255)", "''"),
+        # 球桌类型（手动版本筛选判定依据，见 TABLE_COLUMNS 注释）
+        ColumnMigration("billiard_tables", "tableType", "TEXT", "''",
+                        "VARCHAR(16)", "''"),
     ],
     "health_alerts": [
         # 旧库补 device_code（xqzg update_health 接口入参，见 TABLE_COLUMNS）
@@ -571,6 +609,14 @@ MIGRATIONS: dict = {
         # 重要标记列（SQLite 自动补列；MySQL 上线时人工 ALTER，此处登记幂等兜底）
         ColumnMigration("aftersale_records", "is_important", "INTEGER", "0",
                         "TINYINT", "0"),
+        # 软删除列也必须进入老库迁移：查询层固定过滤 deleted=0，缺列会让
+        # SQLite 兜底直接报 no such column；类型与 TABLE_COLUMNS 保持一致。
+        ColumnMigration("aftersale_records", "deleted", "INTEGER", "0",
+                        "TINYINT", "0"),
+        ColumnMigration("aftersale_records", "deleted_at", "TEXT", "''",
+                        "DATETIME", None),
+        ColumnMigration("aftersale_records", "record_uuid", "TEXT", "''",
+                        "CHAR(64)", "''"),
     ],
     "xqzg_status": [
         ColumnMigration("xqzg_status", "device_code", "TEXT", "''",
@@ -635,6 +681,8 @@ MIGRATIONS: dict = {
         # 视频/记录日期（需求7）：与 aftersale_records.occurred_at 同语义
         ColumnMigration("ledger_records", "occurred_at", "TEXT", "''",
                         "VARCHAR(32)", "''"),
+        ColumnMigration("ledger_records", "record_uuid", "TEXT", "''",
+                        "CHAR(64)", "''"),
     ],
 }
 
@@ -698,22 +746,52 @@ def _render_mysql_column(col: ColumnDef) -> str:
     return " ".join(parts)
 
 
-def to_sqlite_ddl(table: str) -> str:
+def sqlite_create_index_sql(table: str, idx: IndexDef) -> str:
+    """生成幂等 SQLite 索引 SQL；老库须先补列/回填再调用。"""
+    if table not in TABLE_COLUMNS:
+        raise KeyError(f"未知表名: {table}")
+    if not idx.sqlite_name or not idx.sqlite_cols:
+        raise ValueError(f"{table} 的索引缺少 SQLite 名称或列")
+    unique = "UNIQUE " if idx.sqlite_unique else ""
+    return (f"CREATE {unique}INDEX IF NOT EXISTS {idx.sqlite_name} "
+            f"ON {table}({', '.join(idx.sqlite_cols)})")
+
+
+def to_sqlite_ddl(table: str, include_indexes: bool = True) -> str:
     """生成指定表的 SQLite 方言 DDL
 
     CREATE TABLE IF NOT EXISTS ...（幂等）；索引以独立
-    CREATE INDEX IF NOT EXISTS 语句追加（与 table_db 历史常量一致）。
+    CREATE INDEX IF NOT EXISTS 语句追加。老库迁移可将 include_indexes=False，
+    先补列和回填唯一身份，再逐个调用 sqlite_create_index_sql。
     """
     if table not in TABLE_COLUMNS:
         raise KeyError(f"未知表名: {table}")
     cols = [_render_sqlite_column(c) for c in TABLE_COLUMNS[table]]
     col_block = ",\n".join(f"    {c}" for c in cols)
     ddl = f"CREATE TABLE IF NOT EXISTS {table} (\n{col_block}\n);"
-    for idx in TABLE_INDEXES.get(table, []):
-        if idx.sqlite_name and idx.sqlite_cols:
-            ddl += (f"\nCREATE INDEX IF NOT EXISTS {idx.sqlite_name} "
-                    f"ON {table}({', '.join(idx.sqlite_cols)});")
+    if include_indexes:
+        for idx in TABLE_INDEXES.get(table, []):
+            if idx.sqlite_name and idx.sqlite_cols:
+                ddl += "\n" + sqlite_create_index_sql(table, idx) + ";"
     return ddl
+
+
+def mysql_create_index_sql(table: str, idx: IndexDef) -> str:
+    """生成已有 MySQL 表的显式索引迁移 SQL。
+
+    MySQL 的 CREATE INDEX 没有可移植的 IF NOT EXISTS；调用方必须先查
+    information_schema.STATISTICS，避免重复执行和并发误报。
+    """
+    if table not in TABLE_COLUMNS:
+        raise KeyError(f"未知表名: {table}")
+    if not idx.mysql_name or not (idx.mysql_cols or idx.mysql_expression):
+        raise ValueError(f"{table} 的索引缺少 MySQL 名称、列或表达式")
+    unique = "UNIQUE " if idx.mysql_unique else ""
+    target = idx.mysql_expression or ", ".join(idx.mysql_cols)
+    # 表达式索引在 MySQL DDL 中需要额外一层括号。
+    if idx.mysql_expression:
+        target = f"({target})"
+    return f"CREATE {unique}INDEX {idx.mysql_name} ON {table} ({target})"
 
 
 def to_mysql_ddl(table: str) -> str:
@@ -729,9 +807,12 @@ def to_mysql_ddl(table: str) -> str:
     # 索引内联为表内 INDEX 行（与历史 MYSQL_DDL 布局一致：列尾 + 索引行
     # 统一用 ",\\n" 分隔，无需手动补列尾逗号，避免双逗号）
     for idx in TABLE_INDEXES.get(table, []):
-        if idx.mysql_name and idx.mysql_cols:
-            lines.append(f"    INDEX {idx.mysql_name} "
-                         f"({', '.join(idx.mysql_cols)})")
+        if idx.mysql_name and (idx.mysql_cols or idx.mysql_expression):
+            unique = "UNIQUE " if idx.mysql_unique else ""
+            target = idx.mysql_expression or ", ".join(idx.mysql_cols)
+            if idx.mysql_expression:
+                target = f"({target})"
+            lines.append(f"    {unique}INDEX {idx.mysql_name} ({target})")
     col_block = ",\n".join(lines)
     return (f"CREATE TABLE IF NOT EXISTS {table} (\n{col_block}\n) "
             f"{_MYSQL_TABLE_OPTIONS}")

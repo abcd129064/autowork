@@ -18,12 +18,12 @@ from database import sync_transport as st
 #   upsert_kd  —— 按 (file_path,device_code) 覆盖，绝不删本地其他设备行
 TABLE_SPECS = {
     "aftersale_records": {
-        "key": ("created_at", "creator", "table_no", "problem"),
+        "key": ("record_uuid",),
         "watermark": "last_sync_api_aftersale_records",
         "has_deleted": True, "strategy": "lww",
     },
     "ledger_records": {
-        "key": ("created_at", "signer", "category", "kind", "video_name"),
+        "key": ("record_uuid",),
         "watermark": "last_sync_api_ledger_records",
         "has_deleted": False, "strategy": "lww",
     },

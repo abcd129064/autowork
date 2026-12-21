@@ -25,7 +25,7 @@ import os
 from datetime import datetime, timedelta
 
 from core import app_settings
-from database import aftersale_cycle, aftersale_settings, table_db
+from database import aftersale_cycle, aftersale_settings, record_identity, table_db
 from database import aftersale_queries
 from database.aftersale_query_sql import (
     LIST_SORT_KEYS, _LIST_SORT, _RECORD_DATE_EXPR, _SEARCH_FIELDS,
@@ -58,10 +58,9 @@ RECORD_FIELDS = (
     "updated_at",
 )
 
-# 售后业务键：SQLite 与 MySQL 两侧 id 各自
-# 增长会撞车，按 created_at, creator, table_no, problem 判定同一条记录。
-# merge_back / 历史 mysql_sync 推送共用此定义。
-RECORD_KEY_COLS = ("created_at", "creator", "table_no", "problem")
+# 稳定同步身份：存量由旧业务键确定性回填，新记录随机 UUID；不再用两端
+# 各自增长的 id 或可能重复的业务文本判断同一条记录。
+RECORD_KEY_COLS = ("record_uuid",)
 
 
 # 导出表头
@@ -253,9 +252,22 @@ def _lookup_table_binding(table_no: str) -> tuple:
     device = ""
     try:
         conn = _conn()
-        row = conn.execute(
-            "SELECT device_code FROM kd_status WHERE TRIM(table_id) = ? "
-            "ORDER BY file_path DESC LIMIT 1", (name,)).fetchone()
+        # 快路径：先查最新分区（MAX 走索引 + 分区内约千行扫描），活跃设备
+        # 绝大多数命中；未命中再回退全分区倒序反查，语义与旧实现完全一致。
+        # 旧实现 TRIM(table_id) 包列无法用索引，每条新增记录全扫 7 万行。
+        fp_row = conn.execute(
+            "SELECT MAX(file_path) FROM kd_status WHERE file_path != ''").fetchone()
+        fp = str(fp_row[0] or "") if fp_row else ""
+        row = None
+        if fp:
+            row = conn.execute(
+                "SELECT device_code FROM kd_status "
+                "WHERE file_path = ? AND TRIM(table_id) = ? LIMIT 1",
+                (fp, name)).fetchone()
+        if row is None:
+            row = conn.execute(
+                "SELECT device_code FROM kd_status WHERE TRIM(table_id) = ? "
+                "ORDER BY file_path DESC LIMIT 1", (name,)).fetchone()
         device = str(row[0] or "").strip() if row else ""
     except Exception:
         pass
@@ -284,12 +296,13 @@ def insert_record(record: dict) -> int:
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     cur = conn.execute(
         "INSERT INTO aftersale_records "
-        "(created_at, occurred_at, creator, issue_type, table_no, room_name, "
+        "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, room_name, "
         "region, problem, cause, resolved, is_initiative, is_our_problem, "
         "solution, resolver, response_time, snk_code, device_code, "
         "cycle_start, updated_at, is_important) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (created_at, occurred,
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (record_identity.ensure_new_uuid("aftersale_records", record),
+         created_at, occurred,
          str(record.get("creator") or ""),
          str(record.get("issue_type") or ""),
          str(record.get("table_no") or ""),
@@ -776,18 +789,20 @@ def _write_stats_sheet(wb, rows):
 
 def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
                 issue_type: str = "", resolved: str = "",
-                is_initiative: str = "", is_our_problem: str = "") -> int:
+                is_initiative: str = "", is_our_problem: str = "",
+                *, progress=None, is_cancelled=None):
     """按筛选条件导出 xlsx（实现见 database.aftersale_excel）。"""
     return aftersale_excel.export_xlsx(
         path, keyword, cycle_start, issue_type, resolved,
-        is_initiative, is_our_problem)
+        is_initiative, is_our_problem, progress=progress,
+        is_cancelled=is_cancelled)
 
 
-def parse_excel_rows(xlsx_path: str) -> tuple:
+def parse_excel_rows(xlsx_path: str, **kwargs):
     """解析售后汇总 Excel（实现见 database.aftersale_excel）。"""
-    return aftersale_excel.parse_excel_rows(xlsx_path)
+    return aftersale_excel.parse_excel_rows(xlsx_path, **kwargs)
 
 
-def import_excel_rows(xlsx_path: str) -> int:
+def import_excel_rows(xlsx_path: str, **kwargs):
     """一次性导入历史 Excel（实现见 database.aftersale_excel）。"""
-    return aftersale_excel.import_excel_rows(xlsx_path)
+    return aftersale_excel.import_excel_rows(xlsx_path, **kwargs)

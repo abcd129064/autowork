@@ -47,19 +47,21 @@ table_db._fts_available = False
 backend.is_mysql_test_mode = lambda: False
 
 _ROWS = (
-    ("A01", "球房甲", "200070-20061-100836", "0"),
-    ("B02", "球房乙", "20058-10001-100002", "0"),
-    ("C03", "球房丙", "100000-10000-100000", "0"),
-    ("D04", "球房丁", "200070-77777-000003", "0"),   # 含 200070 的第三台
-    ("E05", "球房戊", "200070-88888-000004", "2"),   # 退单：默认不显示
-    ("F06", "公司测试", "200070-99999-000005", "0"),  # 测试球房：默认不显示
+    ("A01", "球房甲", "200070-20061-100836", "0", "1"),
+    ("B02", "球房乙", "20058-10001-100002", "0", "1"),
+    ("C03", "球房丙", "100000-10000-100000", "0", "1"),
+    ("D04", "球房丁", "200070-77777-000003", "0", "1"),   # 含 200070 的第三台
+    ("E05", "球房戊", "200070-88888-000004", "2", "1"),   # 退单：默认不显示
+    ("F06", "公司测试", "200070-99999-000005", "0", "1"),  # 测试球房：默认不显示
+    ("G07", "手动球房", "123456", "0", "2"),               # 手动版本 tableType=2：默认不显示
+    ("H08", "公司球房测试", "200070-11111-000006", "0", "1"),  # 独立测试球房：默认不显示
 )
 
 conn = table_db._get_conn()          # 触发真实初始化（建表 + FTS5 + 触发器）
 assert table_db._fts_available is True, "本机 SQLite 应支持 fts5 trigram"
 conn.executemany(
-    "INSERT INTO billiard_tables (name, roomName, deviceVersion, status) "
-    "VALUES (?, ?, ?, ?)", _ROWS)
+    "INSERT INTO billiard_tables (name, roomName, deviceVersion, status, tableType) "
+    "VALUES (?, ?, ?, ?, ?)", _ROWS)
 conn.commit()
 
 # ---- 构建页面（stub frps 感知，避免冒烟触碰生产 frps 管理接口） ----
@@ -117,11 +119,27 @@ def _search(kw, expect_names):
     return names, versions
 
 
-# 初始全量（默认隐藏测试球房/退单设备 → 4 台）
+# 初始全量（默认隐藏测试球房/退单/手动设备 → 4 台）
 assert _pump(lambda: page._total == 4), (
     f"初始加载异常：total={page._total}")
 print(f"初始列表: {page._table.rowCount()} 行（共 {page._total} 条，"
       f"已排除测试球房/退单/手动设备）")
+
+# 手动版本开关（tableType=2 判定）：勾选后 G07 出现，取消后隐藏
+page._manual_cb.setChecked(True)
+assert _pump(lambda: page._total == 5 and "G07" in _names()), (
+    f"勾选手动版本后异常：total={page._total} names={_names()}")
+page._manual_cb.setChecked(False)
+assert _pump(lambda: page._total == 4 and "G07" not in _names())
+print("手动版本开关：G07（tableType=2）勾选可见/取消隐藏 ✓")
+
+# 公司测试开关：勾选后 F06 与 H08（公司球房测试）都出现，取消后都隐藏
+page._test_cb.setChecked(True)
+assert _pump(lambda: page._total == 6 and {"F06", "H08"} <= set(_names())), (
+    f"勾选公司测试后异常：total={page._total} names={_names()}")
+page._test_cb.setChecked(False)
+assert _pump(lambda: page._total == 4 and not ({"F06", "H08"} & set(_names())))
+print("公司测试开关：F06/H08（含公司球房测试）勾选可见/取消隐藏 ✓")
 
 print("搜索断言：")
 names, versions = _search("200070", ["A01", "D04"])
@@ -142,6 +160,6 @@ _search("200070", ["A01", "D04"])
 page.grab().save(out)
 print("SMOKE_OK",
       f"ver_col={_VER_COL}",
-      "cases=200070/20058/200/100000/球房甲/无命中",
+      "cases=200070/20058/200/100000/球房甲/无命中/手动开关/测试开关",
       f"fts={table_db._fts_available}",
       f"shot={out}")

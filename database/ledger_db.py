@@ -19,7 +19,7 @@ MySQL 不可用时自动降级本地 SQLite，恢复后由 merge_back 合并回 
 from datetime import datetime
 
 from core import app_settings
-from database import table_db
+from database import record_identity, table_db
 
 # ==================== 字段枚举（来源：在线模板.xlsx 解析） ====================
 
@@ -59,10 +59,9 @@ RECORD_FIELDS = (
     "occurred_at", "created_at", "updated_at",
 )
 
-# 跑视频业务键（多用户共享去重/合并定位用）：SQLite 与 MySQL 两侧 id
-# 各自增长会撞车，按 (created_at, signer, category, kind, video_name)
-# 判定同一条记录。merge_back 共用此定义（单一来源）。
-RECORD_KEY_COLS = ("created_at", "signer", "category", "kind", "video_name")
+# 稳定同步身份：存量按旧五元组确定性回填，新记录随机 UUID；merge_back
+# 与同步 API 共用此定义，不再让相同业务内容互相覆盖。
+RECORD_KEY_COLS = ("record_uuid",)
 
 # 关键词搜索覆盖列（全字段模糊匹配）
 _SEARCH_FIELDS = (
@@ -109,10 +108,10 @@ def insert_record(record: dict) -> int:
     """
     conn = table_db.get_conn()
     now = _now_str()
-    # 列顺序取 RECORD_FIELDS，与建表 DDL 一致；不要按 dict 顺序拼 INSERT
-    cols = [c for c in RECORD_FIELDS]
-    # 缺字段按空串落库而不是 NULL：查询侧不做 IS NULL 分支，空串即「未填」
-    vals = [_clean(record.get(c)) for c in cols]
+    # record_uuid 独立于界面可写字段；业务列仍保持 RECORD_FIELDS 原顺序。
+    cols = ["record_uuid"] + [c for c in RECORD_FIELDS]
+    vals = [record_identity.ensure_new_uuid("ledger_records", record)]
+    vals += [_clean(record.get(c)) for c in RECORD_FIELDS]
     # created_at / updated_at 由服务端统一维护，调用方传入值忽略
     vals[cols.index("created_at")] = now
     vals[cols.index("updated_at")] = now

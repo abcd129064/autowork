@@ -54,7 +54,7 @@ def _row(db, name):
 
 
 def test_sync_inserts_only_valid_alerts(monkeypatch, tmp_path):
-    """过滤规则：<=4000 / >40万 / 公司测试 全部排除，返回未处理条数"""
+    """过滤规则：<=4000 / >40万 / 内部测试球房 / 退单 全部排除，返回未处理条数"""
     _setup_sqlite(monkeypatch, tmp_path)
     rows = [
         {"name": "A", "health": 4500, "roomName": "R1",
@@ -65,6 +65,11 @@ def test_sync_inserts_only_valid_alerts(monkeypatch, tmp_path):
         {"name": "D", "health": 4000},         # 接口默认值 → 排除
         {"name": "E", "health": 500000},       # 脏数据 → 排除
         {"name": "F", "health": 4200, "roomName": "公司测试"},  # 测试房 → 排除
+        {"name": "F2", "health": 4200, "roomName": "公司球房测试"},  # 独立测试房 → 排除
+        {"name": "T1", "health": 19791.5, "roomName": "苏尊台球（石路太阳广场店）",
+         "status": 2},                            # 退单（int）→ 排除
+        {"name": "T2", "health": 5138.5, "roomName": "苏尊台球（繁花中心店）",
+         "status": "2"},                          # 退单（str）→ 排除
         {"name": "", "health": 9999},          # 无名 → 排除
         {"name": "G", "health": "bad"},        # 非数字 → 排除
     ]
@@ -216,6 +221,49 @@ def test_sync_empty_round_keeps_history(monkeypatch, tmp_path):
         [{"name": "X", "health": 100}]) == 1
 
 
+def test_sync_cleans_existing_tuidan_alerts(monkeypatch, tmp_path):
+    """已入库告警的设备后来退单：下一轮同步必须清掉（2026-12-21 实报回归）
+
+    56-31/55-S1 场景：设备退单（status=2）后下线停报，health 冻结旧值，
+    旧实现不过滤 status，告警长期挂榜。修复后随 NOT IN 清理删除。
+    """
+    _setup_sqlite(monkeypatch, tmp_path)
+    table_db.sync_health_alerts([
+        {"name": "56-31", "health": 19791.5, "roomName": "苏尊台球（石路太阳广场店）",
+         "onlineStatusName": "下线", "status": 0},
+        {"name": "A", "health": 4500, "roomName": "R1",
+         "onlineStatusName": "空闲", "status": 0},
+    ])
+    conn = table_db._get_conn()
+    assert conn.execute(
+        "SELECT COUNT(*) FROM health_alerts").fetchone()[0] == 2
+    # 56-31 退单（接口回 int 2）；A 仍正常
+    assert table_db.sync_health_alerts([
+        {"name": "56-31", "health": 19791.5, "roomName": "苏尊台球（石路太阳广场店）",
+         "onlineStatusName": "下线", "status": 2},
+        {"name": "A", "health": 4500, "roomName": "R1",
+         "onlineStatusName": "空闲", "status": 0},
+    ]) == 1
+    names = [r[0] for r in conn.execute(
+        "SELECT name FROM health_alerts").fetchall()]
+    assert names == ["A"]
+
+
+def test_filter_tuidan_status_variants():
+    """退单判定：int 2 / str '2' 排除；0/'0'/None/缺省保留（正常设备）"""
+    base = {"health": 4500, "roomName": "R1", "onlineStatusName": "空闲"}
+    rows = [
+        dict(base, name="T1", status=2),
+        dict(base, name="T2", status="2"),
+        dict(base, name="N1", status=0),
+        dict(base, name="N2", status="0"),
+        dict(base, name="N3", status=None),
+        dict(base, name="N4"),
+    ]
+    items = table_db._filter_alert_items(rows)
+    assert {t[0] for t in items} == {"N1", "N2", "N3", "N4"}
+
+
 # ==================== MySQL 路径：executemany 批量 upsert ====================
 
 class _FakeCursor:
@@ -268,6 +316,8 @@ def test_mysql_sync_batches_upsert():
          "onlineStatusName": "忙碌", "code": "CODE-B"},
         {"name": "C", "health": 100},              # 正常 → 过滤
         {"name": "D", "health": 4200, "roomName": "公司测试"},  # 过滤
+        {"name": "E", "health": 19791.5, "roomName": "R3",
+         "status": 2},                             # 退单 → 过滤
     ]
     ret = table_db._sync_health_alerts_mysql(
         conn, rows, "2026-08-23 02:00:00", "2026-08-21 02:00:00")

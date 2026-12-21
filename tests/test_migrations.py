@@ -22,8 +22,7 @@ from database import schema
 
 def test_record_key_cols_definition():
     """RECORD_KEY_COLS 为售后业务键单一来源"""
-    assert aftersale_db.RECORD_KEY_COLS == (
-        "created_at", "creator", "table_no", "problem")
+    assert aftersale_db.RECORD_KEY_COLS == ("record_uuid",)
 
 
 def test_merge_back_uses_record_key_cols():
@@ -44,9 +43,9 @@ def test_migrations_cover_historical_columns():
                 for t, migs in schema.MIGRATIONS.items()}
     # billiard_tables：snk_code / code / city
     assert {"snk_code", "code", "city"} <= by_table["billiard_tables"]
-    # aftersale_records：is_initiative / is_our_problem / occurred_at / updated_at
-    assert {"is_initiative", "is_our_problem", "occurred_at", "updated_at"} \
-        <= by_table["aftersale_records"]
+    # aftersale_records：历史业务列与 Web 软删除列都必须覆盖老库迁移
+    assert {"is_initiative", "is_our_problem", "occurred_at", "updated_at",
+            "deleted", "deleted_at"} <= by_table["aftersale_records"]
     # xqzg_status / kd_status：device_code（扩展字段入口）+ file_path
     assert "device_code" in by_table["xqzg_status"]
     assert "file_path" in by_table["xqzg_status"]
@@ -64,9 +63,9 @@ def test_migrations_dialect_column_sets_match():
         for m in migs:
             assert m.table == table  # 注册条目表名与键一致
             assert m.sqlite_type and m.mysql_type
-            # MySQL TEXT/LONGTEXT 不允许字面量 DEFAULT（与 ColumnDef/
-            # schema 头注释口径一致），其余列应有默认值
-            if m.mysql_type in ("TEXT", "LONGTEXT"):
+            # TEXT/LONGTEXT 不允许字面量 DEFAULT；DATETIME 采用 NULL 语义，
+            # 其余列应有默认值（与 ColumnDef/schema 口径一致）。
+            if m.mysql_type in ("TEXT", "LONGTEXT", "DATETIME"):
                 assert m.mysql_default is None
             else:
                 assert m.mysql_default is not None
@@ -108,6 +107,9 @@ class _IterRows:
     def fetchall(self):
         return self._rows
 
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
 
 class _FakeMysqlConn:
     """记录 _ensure_mysql_tables 执行的 DDL；SHOW COLUMNS 返回预设旧列集"""
@@ -123,7 +125,7 @@ class _FakeMysqlConn:
         if s.startswith("SHOW COLUMNS FROM"):
             table = sql.split("FROM", 1)[1].strip().strip("`")
             return _IterRows([[c] for c in self._old_cols.get(table, set())])
-        if s.startswith("ALTER TABLE"):
+        if s.startswith("ALTER TABLE") and "ADD COLUMN" in s:
             self.alters.append(sql)
         return _IterRows([])
 
@@ -233,6 +235,20 @@ def test_sqlite_migration_idempotent():
         assert table_db._migrate_sqlite_add_columns(conn, table) is True
     for table in _OLD_SCHEMA:
         assert table_db._migrate_sqlite_add_columns(conn, table) is False
+
+
+def test_aftersale_soft_delete_columns_available_after_legacy_migration():
+    """老 SQLite 补列后即可执行统一的软删除过滤，重复迁移保持幂等。"""
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE aftersale_records(id INTEGER PRIMARY KEY, created_at TEXT)")
+    conn.execute("INSERT INTO aftersale_records(created_at) VALUES('2026-12-20 10:00:00')")
+    assert table_db._migrate_sqlite_add_columns(conn, "aftersale_records") is True
+    cols = {r[1]: r for r in conn.execute("PRAGMA table_info(aftersale_records)")}
+    assert cols["deleted"][4] == "0"
+    assert cols["deleted_at"][4] == "''"
+    assert conn.execute(
+        "SELECT COUNT(*) FROM aftersale_records WHERE deleted = 0").fetchone()[0] == 1
+    assert table_db._migrate_sqlite_add_columns(conn, "aftersale_records") is False
 
 
 def test_migration_skips_missing_table():

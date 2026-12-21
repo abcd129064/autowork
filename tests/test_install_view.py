@@ -22,7 +22,7 @@ import database.backend as backend
 import database.table_db as table_db
 from database import schema
 
-# 造数样本：两个球房（其一两台不同日期）+ 公司测试 + 退单 + @s 设备
+# 造数样本：两个球房（其一两台不同日期）+ 公司测试 + 退单 + 手动版本设备
 _ROWS = (
     {"id": 1, "name": "389-13", "roomName": "胖胖台球馆", "code": "C1",
      "sales": "刘绪德", "roomAddress": "上海市嘉定区柳湖路751号",
@@ -45,10 +45,11 @@ _ROWS = (
     {"id": 6, "name": "77-01", "roomName": "退单球房", "code": "C5",
      "sales": "张三", "roomAddress": "y", "createTime": "2026-09-05 00:00:00",
      "status": 2},
-    # 手动版本 @s（默认包含：人工样例含 @s 设备）
+    # 手动版本（tableType=2，默认包含：人工样例含手动版本设备；
+    # 名字含 @s 只是历史形态，2026-12 起不再参与判定）
     {"id": 7, "name": "200-01", "roomName": "KingTV@s", "code": "C6",
      "sales": "李四", "roomAddress": "z", "createTime": "2026-09-03 00:00:00",
-     "status": 0},
+     "status": 0, "tableType": "2"},
 )
 
 
@@ -145,14 +146,19 @@ def test_sales_transfer_in_query_and_search(monkeypatch, tmp_path):
 # ==================== 查询 ====================
 
 def test_query_install_page_filters(monkeypatch, tmp_path):
-    """月份/销售/关键词筛选 + 公司测试默认排除 + 退单/@s 默认包含"""
+    """月份/销售/关键词筛选 + 公司测试默认排除 + 退单/手动版本默认包含"""
     _seed(monkeypatch, tmp_path)
-    # 默认：排除公司测试，包含退单与 @s → 7-1=6 行
+    # 默认：排除公司测试，包含退单与手动版本 → 7-1=6 行
     total, rows = table_db.query_install_page(1, 50)
     assert total == 6, total
     names = {r["name"] for r in rows}
     assert "100-01" not in names
     assert {"77-01", "200-01"} <= names
+
+    # 手动版本显式排除：只排 tableType='2' 的 200-01（@s 名称不再参与判定）
+    total, rows = table_db.query_install_page(1, 50, include_manual=False)
+    assert total == 5, total
+    assert "200-01" not in {r["name"] for r in rows}
 
     # 月份筛选：2026-08 只有一台
     total, rows = table_db.query_install_page(1, 50, ym="2026-08")
@@ -169,6 +175,21 @@ def test_query_install_page_filters(monkeypatch, tmp_path):
     # 公司测试显式包含
     total, _rows = table_db.query_install_page(1, 50, include_test=True)
     assert total == 7, total
+
+
+def test_install_page_excludes_company_room_test(monkeypatch, tmp_path):
+    """「公司球房测试」独立测试球房默认排除（2026-12 恒显示 bug 回归）"""
+    conn = _seed(monkeypatch, tmp_path)
+    conn.execute(
+        "INSERT INTO billiard_tables (name, roomName, createTime, sales) "
+        "VALUES ('Q-1', '公司球房测试', '2026-09-02 00:00:00', '内部')")
+    conn.commit()
+    total, rows = table_db.query_install_page(1, 50)
+    assert "Q-1" not in {r["name"] for r in rows}
+    total_all, rows_all = table_db.query_install_page(1, 50, include_test=True)
+    assert "Q-1" in {r["name"] for r in rows_all}
+    # 默认口径同时排除 公司测试（样本 id5）与 公司球房测试（Q-1）两台
+    assert total == 6 and total_all == 8
 
 
 def test_query_install_page_room_count_and_order(monkeypatch, tmp_path):
@@ -264,6 +285,76 @@ def test_export_xlsx_single_row_group_no_merge(monkeypatch, tmp_path):
     flat = [str(c.value) for row in ws2.iter_rows(min_row=2)
             for c in row if c.value is not None]
     assert "bad-date" in flat
+
+
+# ==================== 预聚合改写等价性（P1-1，2026-12-21） ====================
+
+# 旧关联子查询口径（对照基准）：room_count 与组内 MAX 逐行相关子查询。
+# 改写为预聚合 LEFT JOIN 后，用这份基准逐行比对，证明语义零漂移。
+_LEGACY_ROOM_COUNT = (
+    "(SELECT COUNT(*) FROM billiard_tables t2 "
+    "WHERE TRIM(t2.roomName) = TRIM(b.roomName) "
+    "AND substr(COALESCE(t2.createTime, ''), 1, 7) = "
+    "substr(COALESCE(b.createTime, ''), 1, 7))")
+_LEGACY_GROUP_MAX = (
+    "(SELECT MAX(COALESCE(t3.createTime, '')) FROM billiard_tables t3 "
+    "WHERE TRIM(t3.roomName) = TRIM(b.roomName) "
+    "AND substr(COALESCE(t3.createTime, ''), 1, 7) = "
+    "substr(COALESCE(b.createTime, ''), 1, 7))")
+
+
+def test_install_page_matches_legacy_subquery(monkeypatch, tmp_path):
+    """预聚合 JOIN 与旧关联子查询逐行等价（id 序列 + room_count）。
+
+    覆盖 TRIM 归组、跨月分组、bad-date、NULL roomName/createTime 边界：
+    NULL 行旧口径得 room_count=0 且仍返回，LEFT JOIN + COALESCE 必须对齐。
+    """
+    conn = _seed(monkeypatch, tmp_path)
+    conn.execute(
+        "INSERT INTO billiard_tables (name, roomName, createTime, sales) "
+        "VALUES ('X-1', '异常球房', 'bad-date', '谁')")
+    conn.execute(
+        "INSERT INTO billiard_tables (name, roomName, createTime, sales) "
+        "VALUES ('N-1', NULL, '2026-09-10 00:00:00', '谁')")
+    conn.execute(
+        "INSERT INTO billiard_tables (name, roomName, createTime, sales) "
+        "VALUES ('N-2', '无日期球房', NULL, '谁')")
+    conn.commit()
+    legacy = conn.execute(
+        f"SELECT b.id, {_LEGACY_ROOM_COUNT} AS room_count "
+        f"FROM billiard_tables b "
+        f"ORDER BY {_LEGACY_GROUP_MAX} DESC, b.roomName, "
+        f"b.createTime DESC, b.name").fetchall()
+    total, rows = table_db.query_install_page(1, 500, include_test=True)
+    assert total == len(legacy)
+    assert [(r["id"], r["room_count"]) for r in rows] == legacy
+    # NULL roomName 行不丢且 room_count=0（INNER JOIN 会整行丢掉）
+    by_name = {r["name"]: r for r in rows}
+    assert by_name["N-1"]["room_count"] == 0
+    assert by_name["N-2"]["room_count"] == 1
+
+
+def test_install_page_no_correlated_subquery(monkeypatch, tmp_path):
+    """执行计划不得再出现逐行相关子查询（O(N²) 回归守卫）"""
+    _seed(monkeypatch, tmp_path)
+    conn = table_db._get_conn()
+    sql = (
+        f"SELECT b.id, COALESCE(g.cnt, 0) AS room_count "
+        f"FROM billiard_tables b {table_db._INSTALL_GROUP_JOIN_SQL} "
+        f"ORDER BY g.mx DESC, b.roomName, b.createTime DESC, b.name "
+        f"LIMIT 50 OFFSET 0")
+    plan = " ".join(str(r[-1]) for r in conn.execute(
+        "EXPLAIN QUERY PLAN " + sql))
+    assert "CORRELATED SCALAR SUBQUERY" not in plan, plan
+
+
+def test_install_room_count_ignores_filters(monkeypatch, tmp_path):
+    """room_count 是全表分组口径：关键词/月份筛选不改变组内计数"""
+    _seed(monkeypatch, tmp_path)
+    # 关键词只命中胖胖 9 月两台之一，room_count 仍为 2（含未命中的同组行）
+    total, rows = table_db.query_install_page(1, 50, keyword="389-13")
+    assert total == 1
+    assert rows[0]["room_count"] == 2
 
 
 # ==================== 旧库迁移 ====================

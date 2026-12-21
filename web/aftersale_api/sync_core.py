@@ -13,27 +13,42 @@ from datetime import datetime
 
 # 契约版本由服务端声明，客户端必须先校验一致再同步；升级语义时递增。
 # 步骤 4 加表属向后兼容增量，版本保持不变以免本地与生产错配。
-CONTRACT_VERSION = "1.0.0-alpha.1"
+CONTRACT_VERSION = "1.0.0-alpha.2"
 
 # 售后 LWW 字段与业务键：与 database/merge_back.py 的 _AFTERSALE_COLS /
 # aftersale_db.RECORD_KEY_COLS 同口径，服务端不得各维护一份而错配。
 AFTERSALE_COLS = (
-    "created_at", "occurred_at", "creator", "issue_type", "table_no",
+    "record_uuid", "created_at", "occurred_at", "creator", "issue_type", "table_no",
     "room_name", "region", "problem", "cause", "resolved",
     "is_initiative", "is_our_problem", "solution", "resolver",
     "response_time", "snk_code", "device_code", "cycle_start", "updated_at",
 )
-RECORD_KEY_COLS = ("created_at", "creator", "table_no", "problem")
+RECORD_KEY_COLS = ("record_uuid",)
 
 # 跑视频表：以 database/ledger_db.py::RECORD_FIELDS / RECORD_KEY_COLS 为权威。
 # merge_back.merge_ledger 曾把已含 updated_at 的 RECORD_FIELDS 又追加一次
 # updated_at（重复列名），那是既有实现疑点；新链路不复制该行为。
 LEDGER_COLS = (
-    "category", "kind", "room_name", "video_name", "frame",
+    "record_uuid", "category", "kind", "room_name", "video_name", "frame",
     "description", "repro", "new_program", "remark", "signer",
     "occurred_at", "created_at", "updated_at",
 )
-LEDGER_KEY_COLS = ("created_at", "signer", "category", "kind", "video_name")
+LEDGER_KEY_COLS = ("record_uuid",)
+
+# alpha.1 客户端没有 record_uuid；用旧键做确定性回填，算法与桌面端
+# database/record_identity.py 保持逐字节一致，tests 会做跨端同源校验。
+LEGACY_BUSINESS_KEYS = {
+    "aftersale_records": ("created_at", "creator", "table_no", "problem"),
+    "ledger_records": ("created_at", "signer", "category", "kind", "video_name"),
+}
+
+
+def legacy_record_uuid(table: str, raw: dict) -> str:
+    values = ["" if raw.get(c) is None else str(raw.get(c))
+              for c in LEGACY_BUSINESS_KEYS[table]]
+    payload = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 # 运维/映射表列清单：从 database/schema.py::TABLE_COLUMNS 提取，顺序即
 # INSERT 列顺序。id 是显式主键（billiard_tables 等没有 AUTO_INCREMENT），
@@ -41,7 +56,7 @@ LEDGER_KEY_COLS = ("created_at", "signer", "category", "kind", "video_name")
 BILLIARD_COLS = (
     "id", "name", "roomName", "onlineStatusName", "remark", "cameraPassExt",
     "snk_code", "code", "city", "deviceVersion", "status", "createTime",
-    "roomAddress", "sales", "sales_transfer",
+    "roomAddress", "sales", "sales_transfer", "tableType",
 )
 XQZG_COLS = (
     "id", "file_path", "table_id", "club_name", "pic_total", "normal_count",
@@ -361,7 +376,17 @@ def normalize_upsert_rows(rows, table: str = "aftersale_records") -> tuple:
         if not isinstance(raw, dict):
             errors.append(f"row {i}: not an object")
             continue
-        row = ["" if raw.get(c) is None else raw.get(c) for c in cols]
+        raw_with_id = dict(raw)
+        if table in LEGACY_BUSINESS_KEYS and not str(
+                raw_with_id.get("record_uuid") or "").strip():
+            legacy_cols = LEGACY_BUSINESS_KEYS[table]
+            # 兼容旧客户端不等于给全空行伪造身份；沿用旧版的空键拒绝语义。
+            if not any(str(raw_with_id.get(c) or "").strip()
+                       for c in legacy_cols):
+                errors.append(f"row {i}: empty business key")
+                continue
+            raw_with_id["record_uuid"] = legacy_record_uuid(table, raw_with_id)
+        row = ["" if raw_with_id.get(c) is None else raw_with_id.get(c) for c in cols]
         d = dict(zip(cols, row))
         if not any(str(d[c]).strip() for c in key_cols):
             errors.append(f"row {i}: empty business key")

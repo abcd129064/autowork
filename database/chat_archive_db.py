@@ -178,18 +178,19 @@ def insert_messages(rows, default_room_id: str = "",
     fresh = [r for r in normalized if r["msg_id"] not in exists]
     if not fresh:
         return {"inserted": 0, "skipped": len(normalized), "invalid": invalid}
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cols = ", ".join(MESSAGE_FIELDS)
     marks = "(" + ", ".join(["?"] * len(MESSAGE_FIELDS)) + ")"
-    # 多行 VALUES 一次写入：逐行 INSERT 在 MySQL 侧每行一次往返，几千条要几十秒
-    for i in range(0, len(fresh), _INSERT_CHUNK):
-        chunk = fresh[i:i + _INSERT_CHUNK]
-        conn.execute(
-            f"INSERT INTO chat_archive_messages ({cols}) "
-            f"VALUES {', '.join([marks] * len(chunk))}",
-            [r[f] for r in chunk for f in MESSAGE_FIELDS])
-    # 整批一次提交：sqlite 每条 commit 都是一次 fsync，MySQL 则是一次往返
-    conn.commit()
+    # MySQL autocommit=True 下每个分块原本都会独立落盘；整批显式圈事务，
+    # 任一块失败都回滚到调用前，重采不会重复计算已成功分块。
+    with table_db._batch_transaction(conn):
+        for i in range(0, len(fresh), _INSERT_CHUNK):
+            chunk = fresh[i:i + _INSERT_CHUNK]
+            conn.execute(
+                f"INSERT INTO chat_archive_messages ({cols}) "
+                f"VALUES {', '.join([marks] * len(chunk))}",
+                [r[f] for r in chunk for f in MESSAGE_FIELDS])
     return {"inserted": len(fresh), "skipped": len(normalized) - len(fresh),
             "invalid": invalid}
 
@@ -221,6 +222,7 @@ def set_cursor(scope: str, next_cursor: str = "", last_msg_ts: str = "",
     后者虽然被 backend 转换支持，但 MySQL 侧 VALUES() 语义与 SQLite
     excluded.* 有细微差异，断点表是断档自愈的唯一依据，这里选最稳的写法。
     """
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     scope = _clean(scope)
     now = _now_str()
@@ -406,22 +408,24 @@ def delete_room(room_id: str) -> int:
     不自动重置断点是有意的：断点还前进着，重采才会从上次的位置继续；
     一并清掉会让采集器把整个群的历史从头再扫一遍。
     """
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
-    cur = conn.execute(
-        "SELECT msg_id FROM chat_archive_messages WHERE room_id = ?",
-        (_clean(room_id),))
-    # 先删标签再删消息：两表没有外键级联，顺序反了会留下指向已删消息的孤儿标签
-    ids = [r[0] for r in cur.fetchall()]
-    if not ids:
-        return 0
-    for i in range(0, len(ids), _LOOKUP_CHUNK):
-        chunk = ids[i:i + _LOOKUP_CHUNK]
-        marks = ", ".join(["?"] * len(chunk))
-        conn.execute(f"DELETE FROM chat_archive_tags WHERE msg_id IN ({marks})",
-                     chunk)
-    conn.execute("DELETE FROM chat_archive_messages WHERE room_id = ?",
-                 (_clean(room_id),))
-    conn.commit()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            "SELECT msg_id FROM chat_archive_messages WHERE room_id = ?",
+            (_clean(room_id),))
+        # 先删标签再删消息：两表没有外键级联，顺序反了会留下孤儿标签。
+        # 两步必须在同一事务，消息删除失败时标签删除也要回滚。
+        ids = [r[0] for r in cur.fetchall()]
+        if not ids:
+            return 0
+        for i in range(0, len(ids), _LOOKUP_CHUNK):
+            chunk = ids[i:i + _LOOKUP_CHUNK]
+            marks = ", ".join(["?"] * len(chunk))
+            conn.execute(f"DELETE FROM chat_archive_tags WHERE msg_id IN ({marks})",
+                         chunk)
+        conn.execute("DELETE FROM chat_archive_messages WHERE room_id = ?",
+                     (_clean(room_id),))
     return len(ids)
 
 
@@ -432,6 +436,7 @@ def add_tag(msg_id: str, category: str, matched_rule: str = "",
     不做去重：规则标签与人工改判要能并存，读取侧按 id 取第一条作准，
     重复打同一条规则标签只是多一行，不影响结论。
     """
+    table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
         "INSERT INTO chat_archive_tags "

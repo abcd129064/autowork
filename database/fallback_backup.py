@@ -30,7 +30,10 @@ BACKUP_INTERVAL_DAYS = 7
 # 就不完整；sync_meta 只是备份自身的记账，不跟业务数据一起走
 _BACKUP_TABLES = (
     "billiard_tables", "xqzg_status", "kd_status", "submission_log",
-    "device_mapping", "aftersale_records", "health_alerts",
+    "device_mapping", "aftersale_records", "ledger_records", "health_alerts",
+    # 父表先于子表：当前无外键，顺序也为后续关系约束保留兼容路径。
+    "worklog_members", "worklog_records",
+    "chat_archive_messages", "chat_archive_tags", "chat_archive_cursor",
 )
 _LAST_BACKUP_KEY = "mysql_last_backup"
 

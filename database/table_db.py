@@ -20,13 +20,14 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from database import backend
+from database import record_identity
 from database import schema
 
 # 数据库文件路径：database/tables.db（随项目目录）
 _DB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database")
 DB_PATH = os.path.join(_DB_DIR, "tables.db")
 
-# ==================== 原有球桌表（wechat2-billiard 接口） ====================
+# ==================== 原有球桌表（billiard listext 接口） ====================
 
 # 存储的字段（与面板展示列一致）
 FIELDS = ("name", "roomName", "onlineStatusName", "remark", "cameraPassExt", "snk_code", "code")
@@ -235,13 +236,34 @@ def _build_order_clause(order_by: str, desc: bool) -> str:
     数值字段以 TEXT 存储，直接排序会按字典序（"9" > "100"），
     需 CAST(col AS REAL)；非数字内容 CAST 后为 0.0，自然排在数值最小端。
     非法/未知列名回退为默认 id 排序，杜绝 SQL 注入。
+    白名单排序末尾恒补 id DESC：等值键跨页顺序在 MySQL filesort 下
+    不保证，无并列键会重行/漏行（与 aftersale _build_order 同范式）。
     """
     direction = "DESC" if desc else "ASC"
     if not order_by or order_by not in _SORTABLE_COLUMNS:
         return f" ORDER BY id {direction}"
     if order_by in _NUMERIC_SORT_FIELDS:
-        return f" ORDER BY CAST({order_by} AS REAL) {direction}"
-    return f" ORDER BY {order_by} {direction}"
+        return f" ORDER BY CAST({order_by} AS REAL) {direction}, id DESC"
+    return f" ORDER BY {order_by} {direction}, id DESC"
+
+
+def clamp_page(page_no, page_size) -> tuple:
+    """分页参数夹逼：页码≥1，页大小 1..500（与 Web sync_core 同口径）。
+
+    负 OFFSET 在 SQLite 静默返回第 1 页、在 MySQL 是非法语法；
+    page_size 为 0 会让 COUNT>0 却页页为空。必须在查询入口夹住，
+    不能只依赖 UI 自觉。非法类型抛错与旧行为一致（调用方均传 int）。
+    """
+    return max(1, int(page_no)), max(1, min(500, int(page_size)))
+
+
+def escape_like_keyword(kw) -> str:
+    """用户关键词转 LIKE 字面量：%/_ 不再当通配符（与 FTS 路径同口径）。
+
+    转义符用 ! 避开反斜杠：MySQL 字符串字面量会吃掉反斜杠而 SQLite
+    不会，ESCAPE '\\' 两端语义不同；! 无方言歧义。SQL 侧需配 ESCAPE '!'。
+    """
+    return str(kw).replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 _CREATE_STATUS_SQL = "\n".join((
     schema.to_sqlite_ddl("xqzg_status"),
@@ -258,11 +280,13 @@ _CREATE_MAPPING_SQL = schema.to_sqlite_ddl("device_mapping")
 
 # ==================== 售后记录表（售后面板，双后端） ====================
 
-_CREATE_AFTERSALE_SQL = schema.to_sqlite_ddl("aftersale_records")
+_CREATE_AFTERSALE_SQL = schema.to_sqlite_ddl(
+    "aftersale_records", include_indexes=False)
 
 # ==================== 跑视频记录表（跑视频面板，双后端） ====================
 
-_CREATE_LEDGER_SQL = schema.to_sqlite_ddl("ledger_records")
+_CREATE_LEDGER_SQL = schema.to_sqlite_ddl(
+    "ledger_records", include_indexes=False)
 
 # ==================== 工作留痕表（工作留痕面板，双后端） ====================
 
@@ -314,6 +338,16 @@ def _migrate_sqlite_add_columns(conn, table: str) -> bool:
     return changed
 
 
+def _ensure_record_identities(conn):
+    """补身份并最后建索引，防止老库空 UUID 先撞唯一约束。"""
+    for table in ("aftersale_records", "ledger_records"):
+        record_identity.backfill_record_uuids(conn, table)
+        for idx in schema.TABLE_INDEXES.get(table, []):
+            if idx.sqlite_name and idx.sqlite_cols:
+                conn.execute(schema.sqlite_create_index_sql(table, idx))
+    conn.commit()
+
+
 def _ensure_initialized(conn):
     """首次连接时执行建表与迁移检查（整个进程生命周期只跑一次）"""
     global _initialized
@@ -342,6 +376,7 @@ def _ensure_initialized(conn):
     _migrate_sqlite_add_columns(conn, "health_alerts")
     _migrate_sqlite_add_columns(conn, "kd_status")
     _migrate_sqlite_add_columns(conn, "xqzg_status")
+    _ensure_record_identities(conn)
     # 迁移修复：若 billiard_tables 被误改为新字段（缺少 name 列），DROP 重建
     cols = {r[1] for r in conn.execute(
         "PRAGMA table_info(billiard_tables)").fetchall()}
@@ -574,6 +609,44 @@ def _trigger_merge_back():
 _merge_back_workers = set()  # 保活合并 worker，防被 GC 导致崩溃
 
 
+def _ensure_mysql_indexes(conn, table: str):
+    """按元数据补齐已有 MySQL 表的索引；重复竞态须复核后才可忽略。"""
+    for idx in schema.TABLE_INDEXES.get(table, []):
+        if not idx.mysql_name or not (idx.mysql_cols or idx.mysql_expression):
+            continue
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.STATISTICS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
+            "AND INDEX_NAME = ? LIMIT 1", (table, idx.mysql_name)).fetchone()
+        if row:
+            continue
+        try:
+            conn.execute(schema.mysql_create_index_sql(table, idx))
+        except Exception:
+            # 多客户端同时启动可能都通过缺失检查；仅在另一客户端已建好
+            # 同名索引时允许继续，其他错误（列缺失、权限不足）必须上抛。
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
+                "AND INDEX_NAME = ? LIMIT 1", (table, idx.mysql_name)).fetchone()
+            if not row:
+                raise
+
+
+def _ensure_mysql_uuid_default(conn, table: str):
+    """回填完成后才启用 UUID 默认值，规避 MySQL 1674 复制安全限制。"""
+    row = conn.execute(
+        "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
+        "AND COLUMN_NAME = 'record_uuid'", (table,)).fetchone()
+    current = str(row[0] if row else "").lower()
+    if "uuid" in current:
+        return
+    conn.execute(
+        f"ALTER TABLE {table} MODIFY COLUMN record_uuid "
+        "CHAR(64) DEFAULT (UUID())")
+
+
 def _ensure_mysql_tables(conn):
     """MySQL 模式首次连接时确保全部表存在（幂等）"""
     for ddl in backend.MYSQL_DDL.values():
@@ -600,10 +673,25 @@ def _ensure_mysql_tables(conn):
             changed = True
         if changed:
             conn.commit()
+    # 唯一身份必须先回填再建索引；其余缺失索引也按同一元数据幂等补齐。
+    for table in ("aftersale_records", "ledger_records"):
+        record_identity.backfill_record_uuids(conn, table)
+        _ensure_mysql_uuid_default(conn, table)
+    for table in schema.TABLE_INDEXES:
+        _ensure_mysql_indexes(conn, table)
+    conn.commit()
 
 
 # 公开别名：aftersale_db 等同包模块复用双后端连接路由（私有名保留不破坏存量调用）
 get_conn = _get_conn
+
+
+def require_online_for_unsynced_writes():
+    """对尚无回写策略的表拒绝降级写入，避免产生无法合并的本地分叉。"""
+    if (backend.is_mysql_test_mode()
+            and backend.get_state() != backend.STATE_ONLINE):
+        raise RuntimeError(
+            "MySQL 当前不可用，这类数据暂不支持离线回写；请恢复连接后再保存")
 
 
 def close():
@@ -719,26 +807,43 @@ def save_all(rows: list) -> int:
                 str(item.get("roomAddress") or ""),
                 str(item.get("sales") or ""),
                 transfer,
+                # 球桌类型（'2'=手动版本）：接口可能回 int，同 status 转 str
+                str(item.get("tableType")
+                    if item.get("tableType") is not None else "").strip(),
             ))
         conn.executemany(
             "INSERT OR REPLACE INTO billiard_tables "
             "(id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, city, "
-            "deviceVersion, status, createTime, roomAddress, sales, sales_transfer) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", data)
+            "deviceVersion, status, createTime, roomAddress, sales, sales_transfer, tableType) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", data)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         # 同步时间戳：双后端兼容 upsert（MySQL 下 INSERT 已存在 key 会 1062）
         _upsert_sync_meta(conn, "last_sync", now)
     return len(data)
 
 
-# 内部测试球房（公司测试/办公室测试/外借测试，面板筛选默认不展示，数据仍入库保留）
-TEST_ROOM_NAMES = ("公司测试", "办公室测试", "外借测试")
+# 内部测试球房（面板筛选默认不展示，数据仍入库保留）。
+# 「公司球房测试」是与「公司测试」并存的独立测试球房（2026-12 实测），
+# 名单漏登会导致它无论开关开或关都恒显示
+TEST_ROOM_NAMES = ("公司测试", "公司球房测试", "办公室测试", "外借测试")
 
-# 手动版本设备标识（name 或 roomName 中含 @s，面板筛选默认不展示，数据仍入库保留）
-MANUAL_DEVICE_FLAG = "@s"
+# 手动版本设备判定：wechat listext tableType='2'（取代旧 @s 名称规则——
+# 实测接口数据已无 @s 设备，旧规则空转）。面板筛选默认不展示，数据仍入库
+MANUAL_TABLE_TYPE = "2"
 
 # 退单设备状态值（wechat listext status：0=正常启动 2=退单；面板默认不展示）
 TUIDAN_STATUS = "2"
+
+
+def _test_room_exclude_cond():
+    """内部测试球房排除条件：占位符按 TEST_ROOM_NAMES 动态生成，补球房不用改 SQL。"""
+    ph = ", ".join("?" * len(TEST_ROOM_NAMES))
+    return f"TRIM(roomName) NOT IN ({ph})", list(TEST_ROOM_NAMES)
+
+
+def _manual_exclude_cond():
+    """手动版本设备排除条件：IFNULL 兜底 NULL/空串（未同步新字段的旧行按非手动）。"""
+    return "IFNULL(tableType, '') != ?", [MANUAL_TABLE_TYPE]
 
 
 # ToDesk 富集缓存：原实现每次分页都带 50 个 device_code 扫一遍 xqzg_status，
@@ -947,12 +1052,12 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
                include_tuidan: bool = True,
                online_status: str = "", version_kw: str = "",
                version_mode: str = "contains",
-               version_invert: bool = False) -> tuple:
+               version_invert: bool = False, *, unpaged: bool = False) -> tuple:
     """本地分页查询，支持全字段模糊搜索
 
     Args:
-        include_test: 是否包含「公司测试」球房数据；False 时排除（面板默认）
-        include_manual: 是否包含手动版本设备（name 或 roomName 含 @s）；False 时排除（面板默认）
+        include_test: 是否包含内部测试球房（TEST_ROOM_NAMES）；False 时排除（面板默认）
+        include_manual: 是否包含手动版本设备（tableType='2'）；False 时排除（面板默认）
         include_tuidan: 是否包含退单设备（status=2）；False 时排除（面板默认）
         online_status: 在线状态精确筛选（运行中/空闲/下线）；空串不筛选
         version_kw: 版本号条件文本（见 parse_version_filter）；空串不筛选
@@ -962,10 +1067,19 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     Returns:
         (total, rows)  rows 为 list[dict]
 
-    关键词按三级递进，上一级命中就不付下一级的成本：
-    L1 原 FTS / 8 列 LIKE；L2 归一化列值（修带空格设备号）；
-    L3 跨表 ToDesk 号反查（修号码只存在于 xqzg_status 的设备）。
+    关键词搜索把 L1 原文（FTS/8 列 LIKE）与 L2 归一化列值合并进同一条
+    SQL，原文命中不再掩盖只有归一化后才命中的设备；L3 跨表 ToDesk 号
+    反查仍是零命中兜底（纯数字长号才触发）。
+
+    口径说明：COUNT 与分页 SELECT 是两条独立语句，MySQL autocommit 下
+    与 save_all 整表替换并发时 total/rows 可能跨新旧快照；同步完成回调
+    会重置页码重查，界面最终一致，不为此刻意包读事务。
+
+    unpaged=True 为导出专用全量通道：不带 LIMIT/OFFSET、绕过页大小
+    clamp（分页口径夹 1..500，导出借分页参数拉全量会被截成 500 行）。
     """
+    if not unpaged:
+        page_no, page_size = clamp_page(page_no, page_size)
     conn = _get_conn()
     conds = []
     params = []
@@ -983,12 +1097,13 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
             conds.append(ver[0])
             params.extend(ver[1])
     if not include_test:
-        conds.append("TRIM(roomName) NOT IN (?, ?, ?)")
-        params.extend(TEST_ROOM_NAMES)
+        cond, cond_params = _test_room_exclude_cond()
+        conds.append(cond)
+        params.extend(cond_params)
     if not include_manual:
-        # 实际数据中 @s 标记出现在球房名（roomName）里，仅查 name 会漏排
-        conds.append("(name NOT LIKE ? AND roomName NOT LIKE ?)")
-        params.extend([f"%{MANUAL_DEVICE_FLAG}%", f"%{MANUAL_DEVICE_FLAG}%"])
+        cond, cond_params = _manual_exclude_cond()
+        conds.append(cond)
+        params.extend(cond_params)
     if not include_tuidan:
         # 退单设备（status=2）默认排除；IFNULL 兜底 NULL/空串（非退单正常展示）
         conds.append("IFNULL(status, '') != ?")
@@ -1004,39 +1119,45 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         total = conn.execute(
             f"SELECT COUNT(*) FROM billiard_tables{where}", all_params).fetchone()[0]
         if total == 0:
-            # COUNT 已判空就别再跑分页 SELECT；L1/L2 未命中时各省一条 SQL，
-            # 三级搜索最多只付三次轻量 COUNT 而不是六条查询。
+            # COUNT 已判空就别再跑分页 SELECT；合并搜索未命中只付一条
+            # COUNT，L3 兜底命中才再付一轮 COUNT+SELECT。
             return 0, []
-        offset = (page_no - 1) * page_size
-        cursor = conn.execute(
+        select = (
             f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
             f"deviceVersion, status "
-            f"FROM billiard_tables{where} ORDER BY id DESC LIMIT ? OFFSET ?",
-            all_params + [page_size, offset])
+            f"FROM billiard_tables{where} ORDER BY id DESC")
+        if unpaged:
+            cursor = conn.execute(select, all_params)
+        else:
+            offset = (page_no - 1) * page_size
+            cursor = conn.execute(
+                select + " LIMIT ? OFFSET ?", all_params + [page_size, offset])
         cols = [d[0] for d in cursor.description]
         return total, [dict(zip(cols, r)) for r in cursor.fetchall()]
 
-    # L1 快路径：FTS trigram 或原 8 列 LIKE，命中时零额外查询。
+    # L1+L2 合并进同一条 SQL：L1 原文 FTS/8 列 LIKE，L2 归一化列值
+    # （修带空格设备号）。归一化作用在列值侧——即使关键词本身无空白，
+    # 原文命中也会掩盖只有归一化后才命中的设备（同号一台备注带空格、
+    # 一台不带），故关键词非空就把两段条件 OR 齐。仍只付 COUNT+SELECT
+    # 两条 SQL，代价是 WHERE 里多一段归一化扫描（生产 1409 行约 20ms）。
     if kw:
         fts = _fts_cond("tables_fts", kw)
         if fts:
             fast_cond, fast_params = fts[0], fts[1]
         else:
-            like = f"%{kw}%"
+            like = f"%{escape_like_keyword(kw)}%"
             fast_cond = "(" + " OR ".join(
-                f"{f} LIKE ?" for f in SEARCH_FIELDS) + ")"
+                f"{f} LIKE ? ESCAPE '!'" for f in SEARCH_FIELDS) + ")"
             fast_params = [like] * len(SEARCH_FIELDS)
+        if norm_kw:
+            norm_like = f"%{escape_like_keyword(norm_kw)}%"
+            norm_cond = "(" + " OR ".join(
+                f"{_norm_col_sql(f)} LIKE ? ESCAPE '!'" for f in SEARCH_FIELDS) + ")"
+            fast_cond = f"({fast_cond} OR {norm_cond})"
+            fast_params = fast_params + [norm_like] * len(SEARCH_FIELDS)
     else:
         fast_cond, fast_params = "", []
     total, rows = _run(fast_cond, fast_params)
-
-    # L2：仅 L1 为 0 时扫一次归一化列。生产实测 1409 行约 20ms，
-    # 替换关键词条件而非 OR 合并，避免把 L1 那条 SQL 再跑一遍。
-    if kw and total == 0 and norm_kw:
-        like = f"%{norm_kw}%"
-        norm_cond = "(" + " OR ".join(
-            f"{_norm_col_sql(f)} LIKE ?" for f in SEARCH_FIELDS) + ")"
-        total, rows = _run(norm_cond, [like] * len(SEARCH_FIELDS))
 
     # L3：ToDesk 号只存在于 xqzg_status 的设备兜底。纯数字长号才触发，
     # 普通 miss 不会去扫 7 万行状态表；命中编码回主表按同一套筛选重跑。
@@ -1073,22 +1194,19 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
 def query_tables_by_room(room_kw: str, limit: int = 30) -> list:
     """按球房名模糊查询球桌列表（售后面板：球房带出桌号）
 
-    与 query_page 的全字段搜索不同：只匹配 roomName，排除「公司测试」
-    与手动版本设备，结果按桌号升序，返回 list[dict]（name/roomName/snk_code/city）。
+    与 query_page 的全字段搜索不同：只匹配 roomName，排除内部测试球房
+    （TEST_ROOM_NAMES）与手动版本设备（tableType='2'），结果按桌号升序，
+    返回 list[dict]（name/roomName/snk_code/city）。
     """
     kw = str(room_kw or "").strip()
     if not kw:
         return []
     conn = _get_conn()
-    like = f"%{kw}%"
-    conds = [
-        "TRIM(roomName) NOT IN (?, ?, ?)",
-        "(name NOT LIKE ? AND roomName NOT LIKE ?)",
-        "roomName LIKE ?",
-    ]
-    params = [*TEST_ROOM_NAMES,
-              f"%{MANUAL_DEVICE_FLAG}%", f"%{MANUAL_DEVICE_FLAG}%",
-              like]
+    like = f"%{escape_like_keyword(kw)}%"
+    test_cond, test_params = _test_room_exclude_cond()
+    manual_cond, manual_params = _manual_exclude_cond()
+    conds = [test_cond, manual_cond, "roomName LIKE ? ESCAPE '!'"]
+    params = [*test_params, *manual_params, like]
     cursor = conn.execute(
         f"SELECT id, name, roomName, snk_code, city FROM billiard_tables"
         f" WHERE {' AND '.join(conds)} ORDER BY name LIMIT ?",
@@ -1229,7 +1347,9 @@ def _filter_alert_items(rows) -> list:
     - name 为空或 health 无法解析为数字；
     - health <= 4000：正常或接口默认值（4000 视为空值）；
     - health > 40万：脏数据（异常数字）；
-    - roomName 为「公司测试」：内部测试数据（同球桌管理页筛选口径）。
+    - roomName 属内部测试球房（TEST_ROOM_NAMES）：同球桌管理页筛选口径；
+    - status='2'（退单）：设备已回收，必然下线停报、health 冻结旧值，
+      告警是纯噪音（2026-12-21 用户实报 56-31/55-S1 等 9 台）。
 
     同名设备多次出现时以最后一条为准（与旧逐行实现「先 INSERT 再
     UPDATE」的最终落库结果一致）。
@@ -1248,6 +1368,10 @@ def _filter_alert_items(rows) -> list:
             continue
         if str(item.get("roomName") or "").strip() in TEST_ROOM_NAMES:
             continue
+        # 接口 status 回 int（0/2），转 str 与 TUIDAN_STATUS 同口径比较
+        if str(item.get("status")
+               if item.get("status") is not None else "") == TUIDAN_STATUS:
+            continue
         items[name] = (
             name,
             str(item.get("roomName") or ""),
@@ -1264,7 +1388,9 @@ def sync_health_alerts(rows: list) -> int:
     规则（基准 4000）：
     - health <= 4000：正常或接口默认值（4000 视为空值），不展示；
     - health > 40万：脏数据（异常数字），直接排除不展示；
-    - roomName 为「公司测试」：内部测试数据，排除（与球桌管理页口径一致）；
+    - roomName 属内部测试球房（TEST_ROOM_NAMES）：排除（与球桌管理页口径一致）；
+    - status='2'（退单设备）：排除（与球桌管理页退单筛选同口径），
+      已入库的退单告警随本轮 NOT IN 清理删除；
     - 4000 < health：写入/更新记录；已标记处理（resolved_health 非空）时：
         health 与处理时一致 → 保持已处理不展示；
         health 变化但仍异常 → 清除已处理标记重新展示；
@@ -1639,7 +1765,7 @@ def update_sales_transfer_from_xqzg(rows: list) -> int:
 def query_xqzg_page(page_no: int, page_size: int, keyword: str = "",
                     file_path: str = "",
                     order_by: str = "", desc: bool = False,
-                    include_files: bool = False) -> tuple:
+                    include_files: bool = False, *, unpaged: bool = False) -> tuple:
     """接口1数据分页查询
 
     Args:
@@ -1648,10 +1774,11 @@ def query_xqzg_page(page_no: int, page_size: int, keyword: str = "",
         desc: 是否降序
         include_files: 是否携带 8 类文件清单 JSON（列表页用默认轻量模式，
             详情按需走 get_xqzg_row_full 按 id 懒加载）
+        unpaged: 导出专用全量通道（绕过页大小 clamp，见 _query_status_page）
     """
     return _query_status_page("xqzg_status", page_no, page_size, keyword,
                               order_by, desc, file_path=file_path,
-                              include_files=include_files)
+                              include_files=include_files, unpaged=unpaged)
 
 
 # ==================== 接口2 kd_status 表操作 ====================
@@ -1709,43 +1836,44 @@ def upsert_kd(rows: list, file_path: str = "") -> int:
     conn = _get_conn()
     all_fields = STATUS_FIELDS + KD_EXTRA_FIELDS
     set_clause = ", ".join(f"{f} = ?" for f in all_fields)
-    max_id = conn.execute("SELECT MAX(id) FROM kd_status").fetchone()[0] or 0
-    next_id = max_id + 1
-    updated = 0
-    inserts = []
-    for item in rows:
-        device_code = str(item.get("device_code") or "").strip()
-        if not device_code:
-            continue
-        vals = []
-        for f in STATUS_FIELDS:
-            vals.append(str(item.get(f) if item.get(f) is not None else ""))
-        for f in KD_EXTRA_FIELDS:
-            val = item.get(f)
-            if f in KD_FILE_FIELDS:
-                vals.append(json.dumps(val if isinstance(val, list) else [], ensure_ascii=False))
-            else:
-                vals.append(str(val if val is not None else ""))
-        cur = conn.execute(
-            f"UPDATE kd_status SET {set_clause} "
-            f"WHERE file_path = ? AND device_code = ?",
-            vals + [file_path, device_code])
-        if cur.rowcount:
-            updated += cur.rowcount
-            continue
-        inserts.append(tuple([next_id, file_path] + vals))
-        next_id += 1
-    if inserts:
-        placeholders = ", ".join(["?"] * (len(all_fields) + 2))
-        col_names = "id, file_path, " + ", ".join(all_fields)
-        conn.executemany(
-            f"INSERT OR REPLACE INTO kd_status ({col_names}) VALUES ({placeholders})",
-            inserts)
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    meta_key = f"last_sync_kd_{file_path.replace('/', '')}"
-    # 同步时间戳：双后端兼容 upsert（MySQL 下重复刷新同日期会 1062）
-    _upsert_sync_meta(conn, meta_key, now)
-    conn.commit()
+    # 更新、插入和同步水位必须同生共死；MySQL autocommit 下逐条 UPDATE
+    # 若中途失败，不能让调用方误以为整批已同步而跳过下轮重试。
+    with _batch_transaction(conn):
+        max_id = conn.execute("SELECT MAX(id) FROM kd_status").fetchone()[0] or 0
+        next_id = max_id + 1
+        updated = 0
+        inserts = []
+        for item in rows:
+            device_code = str(item.get("device_code") or "").strip()
+            if not device_code:
+                continue
+            vals = []
+            for f in STATUS_FIELDS:
+                vals.append(str(item.get(f) if item.get(f) is not None else ""))
+            for f in KD_EXTRA_FIELDS:
+                val = item.get(f)
+                if f in KD_FILE_FIELDS:
+                    vals.append(json.dumps(val if isinstance(val, list) else [], ensure_ascii=False))
+                else:
+                    vals.append(str(val if val is not None else ""))
+            cur = conn.execute(
+                f"UPDATE kd_status SET {set_clause} "
+                f"WHERE file_path = ? AND device_code = ?",
+                vals + [file_path, device_code])
+            if cur.rowcount:
+                updated += cur.rowcount
+                continue
+            inserts.append(tuple([next_id, file_path] + vals))
+            next_id += 1
+        if inserts:
+            placeholders = ", ".join(["?"] * (len(all_fields) + 2))
+            col_names = "id, file_path, " + ", ".join(all_fields)
+            conn.executemany(
+                f"INSERT OR REPLACE INTO kd_status ({col_names}) VALUES ({placeholders})",
+                inserts)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        meta_key = f"last_sync_kd_{file_path.replace('/', '')}"
+        _upsert_sync_meta(conn, meta_key, now)
     return updated + len(inserts)
 
 
@@ -1770,7 +1898,8 @@ def prune_kd_history(keep_days: int = 60) -> int:
 
 
 def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: str = "",
-                  order_by: str = "", desc: bool = False, include_files: bool = False) -> tuple:
+                  order_by: str = "", desc: bool = False, include_files: bool = False,
+                  *, unpaged: bool = False) -> tuple:
     """接口2数据分页查询
 
     Args:
@@ -1779,7 +1908,10 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
         desc: 是否降序
         include_files: 是否携带 8 类文件清单 JSON（列表页用默认轻量模式，
             详情按需走 get_kd_row_full 按 id 懒加载）
+        unpaged: 导出专用全量通道（绕过页大小 clamp，不带 LIMIT/OFFSET）
     """
+    if not unpaged:
+        page_no, page_size = clamp_page(page_no, page_size)
     conn = _get_conn()
     all_fields = (("file_path",) + STATUS_FIELDS + KD_EXTRA_FIELDS if include_files
                   else _KD_LIGHT_FIELDS)
@@ -1797,9 +1929,9 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
             conds.append(fts[0])
             params.extend(fts[1])
         else:
-            like = f"%{kw}%"
+            like = f"%{escape_like_keyword(kw)}%"
             search_fields = STATUS_FIELDS + ("device_code",)
-            kw_cond = " OR ".join([f"{f} LIKE ?" for f in search_fields])
+            kw_cond = " OR ".join([f"{f} LIKE ? ESCAPE '!'" for f in search_fields])
             conds.append(f"({kw_cond})")
             params.extend([like] * len(search_fields))
 
@@ -1808,13 +1940,15 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
     total = conn.execute(
         f"SELECT COUNT(*) FROM kd_status{where}", params).fetchone()[0]
 
-    offset = (page_no - 1) * page_size
     select_cols = "id, " + ", ".join(all_fields)
     order_sql = _build_order_clause(order_by, desc)
-    cursor = conn.execute(
-        f"SELECT {select_cols} "
-        f"FROM kd_status{where}{order_sql} LIMIT ? OFFSET ?",
-        params + [page_size, offset])
+    select = f"SELECT {select_cols} FROM kd_status{where}{order_sql}"
+    if unpaged:
+        cursor = conn.execute(select, params)
+    else:
+        offset = (page_no - 1) * page_size
+        cursor = conn.execute(
+            select + " LIMIT ? OFFSET ?", params + [page_size, offset])
     cols = [d[0] for d in cursor.description]
     rows = []
     for r in cursor.fetchall():
@@ -2557,14 +2691,17 @@ def _save_status_table(table_name: str, rows: list, meta_key: str) -> int:
 def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: str = "",
                        order_by: str = "", desc: bool = False,
                        file_path: str = "",
-                       include_files: bool = False) -> tuple:
+                       include_files: bool = False, *, unpaged: bool = False) -> tuple:
     """运维数据表通用分页查询（order_by/desc 见 _build_order_clause）
 
     include_files=False：只查轻量字段（状态/计数等，不含 8 类文件 JSON），
     文件清单按需走 get_xqzg_row_full 按 id 懒加载；True 时返回全部字段
     并反序列化文件清单（详情弹窗用）。
     file_path：日期分区筛选（如 "2026/08/02"），仅对含 file_path 列的表生效。
+    unpaged：导出专用全量通道，绕过页大小 clamp、不带 LIMIT/OFFSET。
     """
+    if not unpaged:
+        page_no, page_size = clamp_page(page_no, page_size)
     conn = _get_conn()
     all_fields = _XQZG_FULL_FIELDS if include_files else _XQZG_LIGHT_FIELDS
     conds = []
@@ -2582,9 +2719,9 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
             conds.append(fts[0])
             params.extend(fts[1])
         else:
-            like = f"%{kw}%"
+            like = f"%{escape_like_keyword(kw)}%"
             search_fields = STATUS_FIELDS + ("device_code",)
-            kw_cond = " OR ".join([f"{f} LIKE ?" for f in search_fields])
+            kw_cond = " OR ".join([f"{f} LIKE ? ESCAPE '!'" for f in search_fields])
             conds.append(f"({kw_cond})")
             params.extend([like] * len(search_fields))
 
@@ -2593,13 +2730,15 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
     total = conn.execute(
         f"SELECT COUNT(*) FROM {table_name}{where}", params).fetchone()[0]
 
-    offset = (page_no - 1) * page_size
     select_cols = "id, " + ", ".join(all_fields)
     order_sql = _build_order_clause(order_by, desc)
-    cursor = conn.execute(
-        f"SELECT {select_cols} "
-        f"FROM {table_name}{where}{order_sql} LIMIT ? OFFSET ?",
-        params + [page_size, offset])
+    select = f"SELECT {select_cols} FROM {table_name}{where}{order_sql}"
+    if unpaged:
+        cursor = conn.execute(select, params)
+    else:
+        offset = (page_no - 1) * page_size
+        cursor = conn.execute(
+            select + " LIMIT ? OFFSET ?", params + [page_size, offset])
     cols = [d[0] for d in cursor.description]
     rows = []
     for r in cursor.fetchall():
@@ -2629,19 +2768,21 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
 _INSTALL_SEARCH_FIELDS = ("name", "roomName", "roomAddress", "sales",
                           "sales_transfer", "code")
 
-# 同球房同月分组的两个关联子查询（room_count / 组内最晚安装时间）。
+# 同球房同月预聚合派生表（room_count / 组内最晚安装时间一次算齐）。
+# 旧实现是两个关联子查询（SELECT 里 COUNT、ORDER BY 里 MAX），每行各扫
+# 一遍全表，1500 行实测分页 98ms/导出 186ms 且随行数平方增长；改一次
+# GROUP BY + LEFT JOIN 后同数据 0.7ms。必须 LEFT JOIN：roomName 为 NULL
+# 的行在旧标量子查询里得 0/NULL 但仍返回，INNER JOIN 会整行丢掉。
 # 排序口径复刻人工样例：球房分组聚合、组按最晚安装日期倒序、组内相邻
 #（样例实测 74 组中 6 组日期不一致但全部组内相邻，非纯日期排序）。
-_INSTALL_ROOM_COUNT_SQL = (
-    "(SELECT COUNT(*) FROM billiard_tables t2 "
-    "WHERE TRIM(t2.roomName) = TRIM(b.roomName) "
-    "AND substr(COALESCE(t2.createTime, ''), 1, 7) = "
-    "substr(COALESCE(b.createTime, ''), 1, 7))")
-_INSTALL_GROUP_MAX_SQL = (
-    "(SELECT MAX(COALESCE(t3.createTime, '')) FROM billiard_tables t3 "
-    "WHERE TRIM(t3.roomName) = TRIM(b.roomName) "
-    "AND substr(COALESCE(t3.createTime, ''), 1, 7) = "
-    "substr(COALESCE(b.createTime, ''), 1, 7))")
+_INSTALL_GROUP_JOIN_SQL = (
+    "LEFT JOIN (SELECT TRIM(roomName) AS rn, "
+    "substr(COALESCE(createTime, ''), 1, 7) AS ym, "
+    "COUNT(*) AS cnt, MAX(COALESCE(createTime, '')) AS mx "
+    "FROM billiard_tables "
+    "GROUP BY TRIM(roomName), substr(COALESCE(createTime, ''), 1, 7)) g "
+    "ON g.rn = TRIM(b.roomName) "
+    "AND g.ym = substr(COALESCE(b.createTime, ''), 1, 7)")
 
 # 安装清单导出表头/列宽：前 7 列与人工样例《球房安装清单202609.xlsx》
 # 实测一致；第 8 列「销售转移」为接口增量信息（xqzg sales_transfer）
@@ -2657,16 +2798,18 @@ def _build_install_where(keyword: str = "", ym: str = "", sales: str = "",
     """构造安装清单 WHERE 子句与参数（SQLite 占位符，MySQL 自动转换）
 
     与 query_page 的过滤口径对齐，默认值差异：手动版本/退单设备默认
-    包含——安装台账记录安装事实（人工样例含 @s 设备）；公司测试球房
-    默认排除（非真实安装）。
+    包含——安装台账记录安装事实（人工样例含手动版本设备）；内部测试
+    球房默认排除（非真实安装）。
     """
     conds, params = [], []
     if not include_test:
-        conds.append("TRIM(roomName) NOT IN (?, ?, ?)")
-        params.extend(TEST_ROOM_NAMES)
+        cond, cond_params = _test_room_exclude_cond()
+        conds.append(cond)
+        params.extend(cond_params)
     if not include_manual:
-        conds.append("(name NOT LIKE ? AND roomName NOT LIKE ?)")
-        params.extend([f"%{MANUAL_DEVICE_FLAG}%", f"%{MANUAL_DEVICE_FLAG}%"])
+        cond, cond_params = _manual_exclude_cond()
+        conds.append(cond)
+        params.extend(cond_params)
     if not include_tuidan:
         conds.append("IFNULL(status, '') != ?")
         params.append(TUIDAN_STATUS)
@@ -2680,8 +2823,8 @@ def _build_install_where(keyword: str = "", ym: str = "", sales: str = "",
         params.append(sales_kw)
     kw = str(keyword or "").strip()
     if kw:
-        like = f"%{kw}%"
-        kw_cond = " OR ".join(f"{f} LIKE ?" for f in _INSTALL_SEARCH_FIELDS)
+        like = f"%{escape_like_keyword(kw)}%"
+        kw_cond = " OR ".join(f"{f} LIKE ? ESCAPE '!'" for f in _INSTALL_SEARCH_FIELDS)
         conds.append(f"({kw_cond})")
         params.extend([like] * len(_INSTALL_SEARCH_FIELDS))
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
@@ -2696,10 +2839,11 @@ def query_install_page(page_no: int, page_size: int, keyword: str = "",
     """安装清单分页查询（球桌 createTime 视角），返回 (total, rows)
 
     rows 每行：id/name/roomName/roomAddress/createTime/sales/code +
-    room_count（该球房当月安装数量，子查询动态算）。排序：球房分组聚合、
-    组按最晚安装时间倒序、组内安装时间倒序 + 桌号（同球房多桌天然相邻，
-    导出时按此合并 A/B/C 列，与人工样例排序一致）。
+    room_count（该球房当月安装数量，预聚合派生表动态算）。排序：球房分组
+    聚合、组按最晚安装时间倒序、组内安装时间倒序 + 桌号（同球房多桌天然
+    相邻，导出时按此合并 A/B/C 列，与人工样例排序一致）。
     """
+    page_no, page_size = clamp_page(page_no, page_size)
     conn = _get_conn()
     where, params = _build_install_where(keyword, ym, sales,
                                          include_test, include_manual,
@@ -2707,13 +2851,15 @@ def query_install_page(page_no: int, page_size: int, keyword: str = "",
     total = conn.execute(
         f"SELECT COUNT(*) FROM billiard_tables b{where}",
         params).fetchone()[0]
-    offset = max(0, int(page_no) - 1) * int(page_size)
+    offset = (page_no - 1) * page_size
+    # room_count 取全表分组口径（不受 keyword/ym/sales 筛选影响），与旧
+    # 关联子查询一致；NULL roomName 行无分组匹配，COALESCE 回 0 对齐旧语义
     cursor = conn.execute(
         f"SELECT b.id, b.name, b.roomName, b.roomAddress, b.createTime, "
         f"b.sales, b.sales_transfer, b.code, "
-        f"{_INSTALL_ROOM_COUNT_SQL} AS room_count "
-        f"FROM billiard_tables b{where} "
-        f"ORDER BY {_INSTALL_GROUP_MAX_SQL} DESC, b.roomName, "
+        f"COALESCE(g.cnt, 0) AS room_count "
+        f"FROM billiard_tables b {_INSTALL_GROUP_JOIN_SQL}{where} "
+        f"ORDER BY g.mx DESC, b.roomName, "
         f"b.createTime DESC, b.name "
         f"LIMIT ? OFFSET ?",
         params + [int(page_size), offset])
@@ -2729,7 +2875,10 @@ def install_month_options() -> list:
             "SELECT DISTINCT substr(COALESCE(createTime, ''), 1, 7) AS ym "
             "FROM billiard_tables WHERE TRIM(COALESCE(createTime, '')) != '' "
             "ORDER BY ym DESC").fetchall()
-    except Exception:
+    except Exception as e:
+        # 候选是增强项：失败返回空保住页面可用，但必须留痕，
+        # 否则「查询失败」与「真没数据」在界面上无法区分
+        _log_install_options_failure("月份", e)
         return []
     return [str(r[0]) for r in rows if r[0]]
 
@@ -2741,9 +2890,19 @@ def install_sales_options() -> list:
         rows = conn.execute(
             "SELECT DISTINCT sales FROM billiard_tables "
             "WHERE TRIM(COALESCE(sales, '')) != '' ORDER BY sales").fetchall()
-    except Exception:
+    except Exception as e:
+        _log_install_options_failure("销售", e)
         return []
     return [str(r[0]) for r in rows if r[0]]
+
+
+def _log_install_options_failure(kind: str, exc: Exception):
+    """下拉候选查询失败记日志（best-effort，日志失败不阻断页面）"""
+    try:
+        from core.conn_logger import conn_logger
+        conn_logger.error("install_options", f"{kind}候选查询失败: {exc}")
+    except Exception:
+        pass
 
 
 def _install_export_sheet_name(ym: str) -> str:
@@ -2792,9 +2951,9 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
                                          include_tuidan)
     rows = conn.execute(
         f"SELECT b.name, b.roomName, b.roomAddress, b.createTime, b.sales, "
-        f"b.sales_transfer, {_INSTALL_ROOM_COUNT_SQL} AS room_count "
-        f"FROM billiard_tables b{where} "
-        f"ORDER BY {_INSTALL_GROUP_MAX_SQL} DESC, b.roomName, "
+        f"b.sales_transfer, COALESCE(g.cnt, 0) AS room_count "
+        f"FROM billiard_tables b {_INSTALL_GROUP_JOIN_SQL}{where} "
+        f"ORDER BY g.mx DESC, b.roomName, "
         f"b.createTime DESC, b.name",
         params).fetchall()
 

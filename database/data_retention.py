@@ -151,7 +151,7 @@ def _table_size_bytes(conn, table):
             cur = conn.execute(
                 "SELECT data_length + index_length "
                 "FROM information_schema.tables "
-                "WHERE table_schema = DATABASE() AND table_name = %s",
+                "WHERE table_schema = DATABASE() AND table_name = ?",
                 (table,))
             row = cur.fetchone()
             return int(row[0]) if row and row[0] else 0

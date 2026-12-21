@@ -235,3 +235,35 @@ def test_is_mysql_conn_detects_adapter_type():
     conn = sqlite3.connect(":memory:")
     assert dr._is_mysql_conn(conn) is False
     conn.close()
+
+
+def test_table_size_bytes_mysql_uses_adapter_placeholders():
+    """SQL 经适配层后必须是单个 %s，且表名仍走参数绑定。"""
+    class _Cursor:
+        def __init__(self):
+            self.sql = None
+            self.params = None
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            self.params = params
+
+        def fetchone(self):
+            return (851968,)
+
+        def close(self):
+            pass
+
+    class _RawConn:
+        def __init__(self):
+            self.cur = _Cursor()
+
+        def cursor(self):
+            return self.cur
+
+    raw = _RawConn()
+    conn = backend.MysqlConnectionAdapter(raw)
+    assert dr._table_size_bytes(conn, "aftersale_records") == 851968
+    assert "table_name = %s" in raw.cur.sql
+    assert "%%s" not in raw.cur.sql
+    assert raw.cur.params == ("aftersale_records",)
