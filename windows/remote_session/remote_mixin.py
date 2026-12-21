@@ -6,6 +6,7 @@ windows/remote_session/；main_window.main_window 按新路径导入，无 shim�
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 import time
@@ -25,11 +26,9 @@ from qfluentwidgets.components.widgets.menu import (
 if TYPE_CHECKING:
     from autowork_with_table import Ui_MainWindow
 
-try:
-    import paramiko
-    PARAMIKO_AVAILABLE = True
-except ImportError:
-    PARAMIKO_AVAILABLE = False
+# 可用性探测不执行模块：paramiko 导入链约 0.4s，本 mixin 只查可用性，
+# 实际 SSH/SFTP 调用都在 worker 线程内按需导入
+PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
 from workers.network_workers import TCPWorker
 from windows.remote_session.sftp_window import SFTPPanel

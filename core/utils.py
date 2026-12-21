@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """通用工具函数：网络异常分类、自然排序、Transport 安全关闭、日志目录闭环清理"""
 
+import importlib.util
 import os
 import re
 import socket
@@ -8,11 +9,9 @@ import subprocess
 import threading
 import time
 
-try:
-    import paramiko
-    PARAMIKO_AVAILABLE = True
-except ImportError:
-    PARAMIKO_AVAILABLE = False
+# paramiko 导入链约 0.4s（transport→invoke→mock），启动期不付：
+# 可用性用 find_spec 探测（不执行模块），实际导入推迟到异常分类时。
+PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
 
 # 网络就绪类错误关键词，匹配时自动重试，认证失败等错误不重试
@@ -36,6 +35,9 @@ def classify_conn_error(e):
         return '主机不可达，请检查网络连通性'
     if isinstance(e, OSError) and getattr(e, 'winerror', None) == 10060:
         return '连接超时（主机无响应），请检查防火墙或网络'
+    # 按需导入：只有真拿到 SSH 异常才付 paramiko 的导入成本
+    if PARAMIKO_AVAILABLE:
+        import paramiko
     if PARAMIKO_AVAILABLE and isinstance(e, paramiko.AuthenticationException):
         return '认证失败，请检查用户名和密码'
     if PARAMIKO_AVAILABLE and isinstance(e, paramiko.BadHostKeyException):

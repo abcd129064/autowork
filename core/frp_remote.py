@@ -27,6 +27,7 @@ SSH 凭据与 frpc 服务器配置复用 settings.json（ssh_user/ssh_pass/frpc_
 from __future__ import annotations
 
 import base64
+import importlib.util
 import json
 import os
 import re
@@ -40,11 +41,9 @@ from datetime import datetime
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
-try:
-    import paramiko  # noqa: F401
-    PARAMIKO_AVAILABLE = True
-except ImportError:
-    PARAMIKO_AVAILABLE = False
+# 可用性探测不执行模块：paramiko 导入链约 0.4s，本模块只查可用性、
+# 不调用 paramiko，启动期不该为它买单（实际导入在会话 worker 内）
+PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
 from core.app_paths import get_app_dir
 from core.secrets import decrypt_settings

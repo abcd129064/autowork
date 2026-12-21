@@ -11,9 +11,18 @@ from qfluentwidgets import BodyLabel, CaptionLabel, MessageBoxBase, TitleLabel
 
 # ==================== 版本信息（帮助→关于） ====================
 # 版本号 {主.次}.{提交数}[-分支] 由 core/version.py 按 git 分支与提交数算出，
-# 主.次在 BASE_VERSION 手工维护，修订号随提交自增，这里只负责展示
-from core.version import APP_VERSION
+# 主.次在 BASE_VERSION 手工维护，修订号随提交自增，这里只负责展示。
+# 模块引用而非 from-import APP_VERSION：后者会在导入期触发 git 子进程，
+# 压在启动关键路径上；改为弹窗构建时取值（core.version 内部已做缓存）。
+from core import version as _version
 GITHUB_REPO = "https://github.com/abcd129064/autowork"
+
+
+def __getattr__(name):
+    # 兼容旧 `from ...about_dialog import APP_VERSION`：取值时才触发计算
+    if name == "APP_VERSION":
+        return _version.APP_VERSION
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # 关于弹窗「链接」区
 ABOUT_LINKS = [
@@ -49,7 +58,7 @@ class AboutDialog(MessageBoxBase):
         self.viewLayout.addWidget(CaptionLabel(
             "用于视频播放、日志管理与数据记录的桌面自动化工具", self))
         self.viewLayout.addWidget(BodyLabel(
-            f"版本: {APP_VERSION} for Windows (x64)", self))
+            f"版本: {_version.APP_VERSION} for Windows (x64)", self))
 
         # 链接区
         self.viewLayout.addSpacing(8)

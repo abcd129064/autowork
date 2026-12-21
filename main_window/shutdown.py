@@ -32,10 +32,17 @@ def shutdown_main_window(host) -> None:
     # -1. 先停掉迁入侧边导航的业务子页后台线程
     # 运维/售后/跑视频/工作留痕各 Hub 子页的 worker 挂页面属性上，原先由各
     # FluentWindow 面板的 closeEvent 统一 detach；迁入主窗口后必须在此
-    # 补上，否则关闭时线程仍在跑会报 QThread: Destroyed while running
-    for hub_name in ("management_hub", "aftersale_hub", "ledger_hub",
-                     "worklog_hub"):
-        hub = getattr(host, hub_name, None)
+    # 补上，否则关闭时线程仍在跑会报 QThread: Destroyed while running。
+    # 懒构建后只 detach 已构建的 Hub：真实主窗口上 getattr(hub属性) 会
+    # 触发按需构建，关窗不该把没打开过的面板全造出来；fake host（测试）
+    # 没有 _hub_built，回退旧 getattr 路径保持兼容。
+    built = getattr(host, "_hub_built", None)
+    if built is not None:
+        hubs = [h for h in built.values() if h is not None]
+    else:
+        hubs = [getattr(host, n, None) for n in
+                ("management_hub", "aftersale_hub", "ledger_hub", "worklog_hub")]
+    for hub in hubs:
         if hub is not None:
             try:
                 hub.detach_workers()

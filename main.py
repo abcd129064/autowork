@@ -45,58 +45,13 @@ import core.acrylic_patch  # noqa: F401
 from PySide6.QtWidgets import QApplication, QSplashScreen
 from PySide6.QtCore import Qt, QRect, qInstallMessageHandler
 from PySide6.QtGui import QFont, QIcon, QColor, QPainter, QPixmap
-from qfluentwidgets import setTheme, setThemeColor, Theme, setFontFamilies
 
-# 中央拦截菜单弹出动画：按「面板覆盖→全局」生效值降级（含库内硬编码的
-# ComboBox 下拉），开关切换后下一次弹出即生效（幂等，重复调用无害）；
-# 大屏超阈值时同样降级 NONE（P0-3：DROP_DOWN 每帧 setMask=SetWindowRgn）
-from core.perf import (patch_menu_animation, patch_dialog_animation,
-                       patch_table_hover_repaint,
-                       patch_lean_table_delegate,
-                       patch_table_scroll_blit,
-                       patch_mica_policy,
-                       patch_switch_animation,
-                       patch_acrylic_downsample)
-patch_menu_animation()
-# 云母环境兜底（2026-09-24）：RDP 会话 / 系统透明效果关闭时 DWM 静默
-# 不渲染 Mica backdrop，而 qfw 已把窗口背景置全透明——表现为"同一份产物
-# 有的电脑没云母且窗口生硬"。命中时双层短路，窗口回退纯主题色背景
-patch_mica_policy()
-# 中央拦截 MessageBoxBase 弹窗淡入/淡出（QGraphicsOpacityEffect 整窗离屏
-# 渲染是「双击打开面板」低帧/卡顿主因）：动画关闭或大屏超阈值时直接显示，
-# 秒开无渐变；超阈值另把卡片阴影半径 60→30（P0-1，2026-09-25）
-patch_dialog_animation()
-# 大屏/超高 DPI 自动降级（P0-2/P0-3，2026-09-25）：亚克力模糊强制降采样
-# （4K 级 160~1090ms → 数 ms）+ 页面切换超阈值直切。阈值 perf 域
-# perf_dpi_degrade_pixels（默认 600 万物理像素，0=关闭），阈值以下零变化
-patch_acrylic_downsample()
-patch_switch_animation()
-# 中央拦截 TableWidget hover 重绘：鼠标扫过行只重绘新旧两行条带（替代
-# 库默认整视口重绘），滚轮滚动 + 鼠标移动叠加场景掉帧显著减少（幂等）
-patch_table_hover_repaint()
-# 表格委托换轻量实现（P0-1）：保留库的 hover/圆角/自绘勾选框等全部视觉，
-# 只把每格文本绘制从 QTextLayout 排版换成 drawText + 省略号缓存。实测滚动
-# 耗时 -49.4%（售后 60 行 × 13 列：11.9 → 6.0 ms/帧），全局表格自动生效（幂等）
-patch_lean_table_delegate()
-# 表格滚动「位块搬移」（2026-10-06）：根因与机制已查明——qfw 给表格挂 QSS +
-# 自绘悬浮滚动条压住 viewport，两条各自都足以让 Qt 放弃 QWidget::scroll()
-# 的位块搬移，导致滚动条每动一格整视口重绘（光栅面积本可省到 1/758、
-# 实测 10.0 → 1.2ms/步）。但真机验证发现该实现会让表格**整片叠影**：
-# WA_OpaquePaintEvent 让 Qt 不再代擦背景，而本项目表格底色本来是透明的
-# （QSS transparent + 单元格 2px 透明缝隙 + 行底色只有状态行才画）。
-# 故功能**已下线**（开关仅 perf 域 perf_table_scroll_blit_experimental，
-# 无 UI 入口），挂载点保留供「viewport 真正不透明」改造复用。
-# 详见 docs/表格滚动位块搬移修复2026-10-06.md
-patch_table_scroll_blit()
-# SwitchButton 状态文本统一中文「开/关」（库默认 "On"/"Off"，patch
-# __init__ 对全项目所有直接实例化处一次生效，幂等）
-from core.switch_cn_patch import patch_switch_cn_text
-patch_switch_cn_text()
-
+# 启动关键路径只留轻量导入：qfw / 性能 patch / MainWindow 全部挪进
+# run_app 的闪屏之后（重导入 ~0.5s 曾让用户双击后无任何反馈）。
+# conn_logger/app_paths/design_tokens 无重依赖，异常钩子与闪屏要用。
 from core.app_paths import get_resource_dir
 from core.conn_logger import conn_logger, qt_message_handler
 from core.design_tokens import pt_to_px
-from main_window import MainWindow
 
 
 def _make_splash(app, is_dark):
@@ -168,7 +123,10 @@ def run_app():
         _settings = app_settings.get_merged()
     except Exception:
         _settings = {}
-    MainWindow.apply_dpi_scale(_settings)
+    # 与 MainWindow.apply_dpi_scale 同源（实现本就在 core.ui_scale），
+    # 直调纯函数，避免闪屏前牵入主窗口导入链
+    from core.ui_scale import apply_dpi_scale
+    apply_dpi_scale(_settings)
 
     app = QApplication(list(sys.argv))
 
@@ -184,10 +142,23 @@ def run_app():
     if os.path.isfile(_icon_path):
         app.setWindowIcon(QIcon(_icon_path))
 
-    # 【关键】在创建任何 Fluent 控件之前设定主题（_settings 已由配置门面在启动迁移时读取）
-    _is_dark = MainWindow._effective_is_dark(_settings)
+    # 主题判定走 core.theme_policy 纯函数（与 UIMixin 静态委托同源），
+    # 不依赖 qfw/主窗口——闪屏才能在重导入之前亮起来
+    from core import theme_policy
+    _is_dark = theme_policy.effective_is_dark(_settings, theme_policy.system_is_dark)
+
+    # 闪屏尽早 show：遮住后续重导入 + 主窗口构建 + 首帧预热。
+    # 此前重导入（qfw/主窗口链）在闪屏之前跑，用户双击后约 1s 无任何反馈。
+    splash = _make_splash(app, _is_dark)
+    if splash is not None:
+        splash.show()
+        app.processEvents()
+
+    # ---- 重导入区（闪屏已亮，导入成本对用户可见为「正在启动…」）----
+    from qfluentwidgets import setTheme, setThemeColor, Theme, setFontFamilies
+    # 【关键】在创建任何 Fluent 控件之前设定主题
     setTheme(Theme.DARK if _is_dark else Theme.LIGHT)
-    setThemeColor(MainWindow._parse_theme_color(_settings), lazy=True)
+    setThemeColor(theme_policy.parse_theme_color(_settings), lazy=True)
     # 锁定 Qt 调色板，禁止 Windows 深色模式向应用注入深色调色板
     QApplication.styleHints().setColorScheme(
         Qt.ColorScheme.Dark if _is_dark else Qt.ColorScheme.Light)
@@ -214,6 +185,30 @@ def run_app():
     except Exception:
         pass
 
+    # 中央性能 patch（必须在 MainWindow 构建前；亚克力 PIL 补丁已在模块
+    # 顶层先于 qfw 注入）。各 patch 语义与降级阈值见 core/perf 文档串：
+    # 菜单/弹窗动画拦截、云母兜底、亚克力降采样、hover 条带重绘、
+    # 轻量表格委托、位块搬移挂载点（默认关）、Switch 中文。
+    from core.perf import (patch_menu_animation, patch_dialog_animation,
+                           patch_table_hover_repaint,
+                           patch_lean_table_delegate,
+                           patch_table_scroll_blit,
+                           patch_mica_policy,
+                           patch_switch_animation,
+                           patch_acrylic_downsample)
+    patch_menu_animation()
+    patch_mica_policy()
+    patch_dialog_animation()
+    patch_acrylic_downsample()
+    patch_switch_animation()
+    patch_table_hover_repaint()
+    patch_lean_table_delegate()
+    patch_table_scroll_blit()
+    from core.switch_cn_patch import patch_switch_cn_text
+    patch_switch_cn_text()
+    if splash is not None:
+        app.processEvents()
+
     # 本地售后面板 Web 服务：daemon 线程托管前端静态页 + 反代云端 API，
     # 浏览器访问 http://localhost:8787（settings.json local_web 节点可配置/关闭）
     try:
@@ -224,11 +219,8 @@ def run_app():
     except Exception:
         pass
 
-    # 创建并显示主窗口（闪屏遮首帧：offscreen 预热布局/样式后再 reveal）
-    splash = _make_splash(app, _is_dark)
-    if splash is not None:
-        splash.show()
-        app.processEvents()
+    # 主窗口导入 + 构建（Hub 懒构建：启动只注册导航占位，真面板按需构建）
+    from main_window import MainWindow
     main_window = MainWindow()
     # offscreen 预热：强制完成首帧布局（FlowLayout 工具栏/按钮高度强制/
     # qfw polish 的 singleShot(0) 任务），用户不会看到半成品第一帧。

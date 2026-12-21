@@ -15,7 +15,8 @@ from datetime import datetime
 
 from PySide6.QtCore import QThread, Signal
 
-import paramiko
+# paramiko 不在顶层导入：导入链约 0.4s，会经 remote_mixin 压在启动关键
+# 路径上。各 worker 在 run/_do_connect 内按需导入（都在工作线程里付成本）。
 
 from core.conn_logger import conn_logger
 from core.transfer_verify import (
@@ -52,6 +53,7 @@ class TCPWorker(QThread):
 又把实际登录身份回显给用户——密码对应的账号和预期不符时一眼能看出来。
 """
         try:
+            import paramiko
             conn_logger.info('SSH', '开始连接', host=self.host, port=self.port, user=self.username)
             self._client = paramiko.SSHClient()
             self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -111,6 +113,7 @@ transport 是外部传入的共享连接，这里只借它开 channel、绝不 c
 """
         sftp = None
         try:
+            import paramiko
             # 为共享 transport 的 socket 设置超时，防止连接假死后列目录无限阻塞
             try:
                 if hasattr(self.transport, 'sock') and self.transport.sock:
@@ -281,6 +284,7 @@ class SFTPOperationWorker(QThread):
         transport = None
         sftp = None
         try:
+            import paramiko
             host, port, username, password = self.conn_params
             transport = paramiko.Transport((host, port))
             # banner/auth 单独设超时：默认无限制，坏网络下 connect 可能无限阻塞
@@ -398,6 +402,7 @@ class SFTPDirTransferWorker(QThread):
         transport = None
         sftp = None
         try:
+            import paramiko
             host, port, username, password = self.conn_params
             transport = paramiko.Transport((host, port))
             transport.banner_timeout = 15
@@ -751,6 +756,7 @@ class SFTPConnectWorker(_BaseConnectWorker):
         保活包不能省：NAT 与防火墙会掐掉长时间空闲的连接，
         面板放着不动几十分钟，再点一下就成了「连接已断开」。
         """
+        import paramiko
         self._transport = paramiko.Transport((self.host, self.port))
         self._transport.banner_timeout = 15
         self._transport.auth_timeout = 15
@@ -804,6 +810,7 @@ class SSHConnectWorker(_BaseConnectWorker):
         host key 用 AutoAddPolicy 直接接受：本工具面向内网自有机器，
         弹确认框会让自动重试卡在无人值守的界面上。
         """
+        import paramiko
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         client.connect(

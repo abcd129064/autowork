@@ -15,7 +15,7 @@ from core import theme_policy, ui_scale
 # 都按 main_window.ui_mixin.X 取符号，删掉就得全仓改调用点
 from .ui import (appearance, context_menus, menu_actions, navigation,  # noqa: F401
                  settings_dialogs, status_bar, qss_runtime)
-from .ui.about_dialog import (APP_VERSION, ABOUT_LINKS, ABOUT_OSS_LIBS,
+from .ui.about_dialog import (ABOUT_LINKS, ABOUT_OSS_LIBS,
     GITHUB_REPO, AboutDialog)
 from .ui.acrylic_menu import (_ensure_menu_fit, _patch_acrylic_exec,
     _VisibleAcrylicView, VisibleAcrylicMenu)
@@ -27,6 +27,15 @@ from .ui.settings_dialogs import SettingsDialogsMixin
 from .ui.shortcut_edit import _ShortcutKeyEdit
 from .ui.status_bar import StatusBarMixin
 from .ui.newlog_dialog import NewLogDialog
+
+
+def __getattr__(name):
+    # APP_VERSION 惰性 re-export：顶层 from-import 会在导入期触发 git
+    # 子进程（启动关键路径）；旧调用点按名取值时才计算，兼容不变。
+    if name == "APP_VERSION":
+        from .ui import about_dialog
+        return about_dialog.APP_VERSION
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class UIMixin(StatusBarMixin, ContextMenuMixin, MenuBarMixin,

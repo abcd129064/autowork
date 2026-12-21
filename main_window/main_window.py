@@ -9,7 +9,7 @@ import time
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout,
     QListWidgetItem, QSplitter)
 from PySide6.QtCore import Slot, QTimer, Qt, QDate, QDateTime, QThread, Signal
-from PySide6.QtGui import QColor, QBrush, QShortcut, QKeySequence, QTextCharFormat
+from PySide6.QtGui import QColor, QBrush, QShortcut, QKeySequence, QTextCharFormat, QPainter
 from qfluentwidgets import (FluentTitleBar, FluentIcon,
     MessageBoxBase, BodyLabel, ComboBox, isDarkTheme)
 # FluentWindow = FluentWindowBase + NavigationInterface（侧边导航）。
@@ -108,6 +108,54 @@ class _LogLoadWorker(QThread):
 
 
 
+class _LazyHubContainer(QWidget):
+    """Hub 懒构建占位容器：objectName 即导航 routeKey，与真 Hub 同名。
+
+    启动期只注册本容器（轻量 QWidget），真 Hub 在首次可见或首次属性
+    访问时构建并填进布局。导航选中态按 objectName 匹配、路由历史按
+    routeKey 记录，容器与真 Hub 同名保证替换前后语义不变。
+    构建前画几条灰带占位（骨架），避免导航空白页。
+    """
+
+    def __init__(self, key, parent=None):
+        super().__init__(parent)
+        self.setObjectName(key)
+        self._key = key
+        self._requested = False
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(0)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 首次可见才触发构建；singleShot(0) 让占位骨架先画一帧，
+        # 构建阻塞落在下一轮事件循环，用户先看到反馈再看到内容
+        if not self._requested:
+            self._requested = True
+            QTimer.singleShot(0, self._build)
+
+    def _build(self):
+        win = self.window()
+        if win is not None and hasattr(win, "_ensure_hub"):
+            win._ensure_hub(self._key)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.layout().count() > 0:
+            return  # 真 Hub 已填入，骨架让位
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # 中性半透明灰带：深浅主题都成立，不引入主题色硬编码
+        band = QColor(255, 255, 255, 20) if isDarkTheme() else QColor(0, 0, 0, 14)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(band)
+        w = max(200, self.width())
+        p.drawRoundedRect(24, 24, w // 3, 28, 8, 8)
+        p.drawRoundedRect(24, 72, w - 48, 120, 12, 12)
+        p.drawRoundedRect(24, 208, w - 48, 120, 12, 12)
+        p.end()
+
+
 # Mixin 必须排在 FluentWindow 之前：MRO 从左到右解析，页面代码调到的
 # _load_settings/_save_settings 要先命中 SettingsMixin，基类放最后才不会被遮蔽。
 class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin, FluentWindow):
@@ -174,6 +222,10 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self.resize(1500, 900)
 
         # 业务域容器页（完整版导航：6 个一级页 + 底部设置/关于）
+        # Hub 懒构建状态：占位容器先注册导航，真 Hub 按需构建（见 _ensure_hub）
+        self._hub_built = {}
+        self._hub_containers = {}
+        self._hub_failed = set()
         self._build_hub_pages()
 
         # 连接信号和槽
@@ -199,32 +251,31 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             pass
 
     def _build_hub_pages(self):
-        """按 2026-09-06 修订装配导航：
+        """按 2026-09-06 修订装配导航（2026-12-21 起 Hub 懒构建）：
 
-            ⌂ 工作台 │ ▤ 运维管理 │ ☺ 售后 │ ▶ 跑视频
+            ⌂ 工作台 │ ▤ 运维管理 │ ☺ 售后 │ ▶ 跑视频 │ 远程 │ 相机 │ 工具 │ 工作留痕
             底部：⚙ 设置 │ ⓘ 关于
 
-        运维管理/售后/跑视频为 Pivot 二级容器（原 FluentWindow 面板降层，
-        不再含各自设置页）；远程会话列入二期（design/remote_session_v2.html）；
-        统计图表不单独建页（记录页工具栏按钮直开，与重构前一致）。
+        启动只注册占位容器（_LazyHubContainer），真 Hub 首次导航/首次属性
+        访问时构建——9 个 Hub 全量 eager 曾占启动约 2.5s。设置页信号连线
+        延迟到设置 Hub 构建时（lambda 按需取目标 Hub，避免启动期连锁构建）。
         """
         from core.frp_remote import get_session_manager
         from qfluentwidgets import NavigationItemPosition
-        from main_window.hub_pages import (ManagementHub, AftersaleHub,
-                                           LedgerHub, SettingsHubPage, AboutPage)
-        from main_window.tool_hub import ToolHub
-        from windows.remote_session.remote_hub import RemoteHub
-        from windows.worklog.hub import WorkLogHub
+        from main_window.hub_pages import AboutPage
         try:
-            # 延迟导入：NetSDK 缺失（如未随包分发 vendor/dahua）时不拖垮主窗口
-            from windows.camera import CameraHub
+            # 可用性预检与旧行为一致：NetSDK 缺失时不注册相机导航；
+            # 只导入不构建，构建成本仍摊到首次进入相机页
+            from windows.camera import CameraHub  # noqa: F401
+            _camera_ok = True
         except Exception as e:  # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning("相机面板加载失败（已跳过）: %s", e)
-            CameraHub = None
+            _camera_ok = False
 
         # 页面通过 getattr(self.window(), "_remote_bridge", None) 取远程会话中心
-        # （全局单例，与球桌面板/主窗口远程面板共享同一 frpc 进程）
+        # （全局单例，与球桌面板/主窗口远程面板共享同一 frpc 进程）。
+        # 工作台 P2P 面板初始化即需要会话管理器，此块保持 eager。
         self._remote_bridge = get_session_manager()
         from windows.remote_session.tunnel_notice import install as _install_tunnel_notice
         _install_tunnel_notice(self._remote_bridge)
@@ -232,56 +283,35 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         from windows.remote_session.session_ui import install as _install_session_ui
         _install_session_ui(self._remote_bridge)
 
-        self.management_hub = ManagementHub(self)
-        self.aftersale_hub = AftersaleHub(self)
-        self.ledger_hub = LedgerHub(self)
-        self.remote_hub = RemoteHub(self)
-        self.camera_hub = CameraHub(self) if CameraHub is not None else None
-        self.tool_hub = ToolHub(self)
-        # 工作留痕（2026-11-06，design/worklog_hub_v1.html）：五页签量化面板
-        self.worklog_hub = WorkLogHub(self)
-        self.settings_hub = SettingsHubPage(self)
-        self.about_page = AboutPage(self)
-        # 关于页「检查更新」按钮 → 主窗口编排（worker/对话框/安装退出都在 UpdateMixin）
-        self.about_page.on_check_update = self.check_for_update
-
-        # 统一设置页 → 各 Hub 刷新（替代原面板内部信号连线）
-        self.settings_hub.aftersale_cycle_saved.connect(
-            self.aftersale_hub.reload_cycles)
-        # 自动刷新开关/间隔变更 → 售后记录页即时启停定时器（2026-09-16）
-        self.settings_hub.aftersale_auto_refresh_changed.connect(
-            self.aftersale_hub.apply_auto_refresh)
-        # 跑视频自动刷新开关/间隔变更 → 记录页即时启停定时器（需求4）
-        self.settings_hub.ledger_auto_refresh_changed.connect(
-            self.ledger_hub.apply_auto_refresh)
-        self.settings_hub.table_smooth_changed.connect(
-            self._apply_all_table_smooth)
-
-        for hub, icon, text in (
-                (self.management_hub, FluentIcon.LIBRARY, "运维管理"),
-                (self.aftersale_hub, FluentIcon.PEOPLE, "售后"),
-                (self.ledger_hub, FluentIcon.VIDEO, "跑视频"),
-                # 二期（2026-09-07）：远程会话中心（design/remote_page_v2.html），
-                # qfw 1.11.x 无 FluentIcon.REMOTE，用 LINK 代替
-                (self.remote_hub, FluentIcon.LINK, "远程"),
-                # 相机面板（2026-10-07）：从工具页签升级为面板级导航
-                (self.camera_hub, FluentIcon.CAMERA, "相机"),
-                # 二期（2026-09-07）：工具独立工作页（design/tools_page_v2.html）
-                (self.tool_hub, FluentIcon.DEVELOPER_TOOLS, "工具"),
-                # 工作留痕（2026-11-06，design/worklog_hub_v1.html）：qfw 无
-                # FluentIcon.NOTEBOOK 枚举，用 EDIT 近似替代（先例：远程页缺
-                # REMOTE 用 LINK）
-                (self.worklog_hub, FluentIcon.EDIT, "工作留痕")):
-            if hub is None:  # 相机面板加载失败时跳过（NetSDK 缺失等）
-                continue
-            self.addSubInterface(hub, icon, text)
+        specs = [
+            ("managementHub", FluentIcon.LIBRARY, "运维管理"),
+            ("aftersaleHub", FluentIcon.PEOPLE, "售后"),
+            ("ledgerHub", FluentIcon.VIDEO, "跑视频"),
+            # 二期（2026-09-07）：远程会话中心，qfw 1.11.x 无 REMOTE 用 LINK
+            ("remoteHub", FluentIcon.LINK, "远程"),
+        ]
+        if _camera_ok:
+            specs.append(("cameraHub", FluentIcon.CAMERA, "相机"))
+        specs += [
+            ("toolHub", FluentIcon.DEVELOPER_TOOLS, "工具"),
+            ("worklogHub", FluentIcon.EDIT, "工作留痕"),
+        ]
+        for key, icon, text in specs:
+            container = _LazyHubContainer(key, self)
+            self._hub_containers[key] = container
+            self.addSubInterface(container, icon, text)
 
         self.navigationInterface.addSeparator()
         # 更新状态图标（2026-09-20 需求）：必须在设置项之前加入，
         # BOTTOM 位按加入顺序排 → 更新 在 设置 上方；平时隐藏，发现新版才显示
         self.init_update_nav()
-        self.addSubInterface(self.settings_hub, FluentIcon.SETTING, "设置",
+        settings_container = _LazyHubContainer("settingsHub", self)
+        self._hub_containers["settingsHub"] = settings_container
+        self.addSubInterface(settings_container, FluentIcon.SETTING, "设置",
                              NavigationItemPosition.BOTTOM)
+        self.about_page = AboutPage(self)
+        # 关于页「检查更新」按钮 → 主窗口编排（worker/对话框/安装退出都在 UpdateMixin）
+        self.about_page.on_check_update = self.check_for_update
         self.addSubInterface(self.about_page, FluentIcon.INFO, "关于",
                              NavigationItemPosition.BOTTOM)
 
@@ -289,23 +319,122 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # singleShot(0) 等事件循环起来再切，避开构造期副作用
         QTimer.singleShot(0, self._apply_startup_default_page)
 
+    # ---------- Hub 懒构建：属性访问即按需构建 ----------
+    # 测试/设置连线/跳转代码按旧名字取 Hub 的语义不变，只是把构建成本
+    # 从启动期摊到首次真正使用时。构建失败缓存 None（相机 NetSDK 缺失等）。
+
+    @property
+    def management_hub(self):
+        return self._ensure_hub("managementHub")
+
+    @property
+    def aftersale_hub(self):
+        return self._ensure_hub("aftersaleHub")
+
+    @property
+    def ledger_hub(self):
+        return self._ensure_hub("ledgerHub")
+
+    @property
+    def remote_hub(self):
+        return self._ensure_hub("remoteHub")
+
+    @property
+    def camera_hub(self):
+        return self._ensure_hub("cameraHub")
+
+    @property
+    def tool_hub(self):
+        return self._ensure_hub("toolHub")
+
+    @property
+    def worklog_hub(self):
+        return self._ensure_hub("worklogHub")
+
+    @property
+    def settings_hub(self):
+        return self._ensure_hub("settingsHub")
+
+    def _ensure_hub(self, key):
+        if key in self._hub_built:
+            return self._hub_built[key]
+        if key in self._hub_failed:
+            return None
+        try:
+            hub = self._hub_factory(key)
+        except Exception as e:  # noqa: BLE001
+            self._hub_failed.add(key)
+            import logging
+            logging.getLogger(__name__).warning("面板构建失败（%s）: %s", key, e)
+            return None
+        self._hub_built[key] = hub
+        container = self._hub_containers.get(key)
+        if container is not None:
+            container._requested = True
+            container.layout().addWidget(hub)
+            # switchTo(真Hub) 经此映射回占位容器（真Hub不在 stackedWidget 里）
+            hub._lazy_container = container
+        return hub
+
+    def _hub_factory(self, key):
+        # 构造期 parent 必须是 MainWindow：Settings/Tool/Remote Hub 把
+        # parent 存成 _win 调 _load_settings 等服务。构建后由 _ensure_hub
+        # 的 addWidget 重父到占位容器（_win 引用仍指 MainWindow，不受影响）。
+        parent = self
+        if key == "managementHub":
+            from main_window.hub_pages import ManagementHub
+            return ManagementHub(parent)
+        if key == "aftersaleHub":
+            from main_window.hub_pages import AftersaleHub
+            return AftersaleHub(parent)
+        if key == "ledgerHub":
+            from main_window.hub_pages import LedgerHub
+            return LedgerHub(parent)
+        if key == "remoteHub":
+            from windows.remote_session.remote_hub import RemoteHub
+            return RemoteHub(parent)
+        if key == "cameraHub":
+            from windows.camera import CameraHub
+            return CameraHub(parent)
+        if key == "toolHub":
+            from main_window.tool_hub import ToolHub
+            return ToolHub(parent)
+        if key == "worklogHub":
+            from windows.worklog.hub import WorkLogHub
+            return WorkLogHub(parent)
+        if key == "settingsHub":
+            from main_window.hub_pages import SettingsHubPage
+            hub = SettingsHubPage(parent)
+            self._wire_settings_signals(hub)
+            return hub
+        raise KeyError(key)
+
+    def _wire_settings_signals(self, settings_hub):
+        """设置页信号 → 各 Hub（懒连线：目标 Hub 未构建时属性访问先构建）"""
+        settings_hub.aftersale_cycle_saved.connect(
+            lambda: self.aftersale_hub.reload_cycles())
+        settings_hub.aftersale_auto_refresh_changed.connect(
+            lambda: self.aftersale_hub.apply_auto_refresh())
+        settings_hub.ledger_auto_refresh_changed.connect(
+            lambda: self.ledger_hub.apply_auto_refresh())
+        settings_hub.table_smooth_changed.connect(self._apply_all_table_smooth)
+
+    def switchTo(self, interface):
+        """真 Hub 不在 stackedWidget 里（挂在占位容器内），切页映射回容器"""
+        container = getattr(interface, "_lazy_container", None)
+        if container is not None:
+            interface = container
+        super().switchTo(interface)
+
     def _apply_startup_default_page(self):
         """按配置 startup_default_page 切换启动展示的界面（非法值回退工作台）"""
         try:
             key = str(self._load_settings().get(
                 "startup_default_page", "homeInterface") or "homeInterface")
-            pages = {
-                "homeInterface": self.homeInterface,
-                "managementHub": self.management_hub,
-                "aftersaleHub": self.aftersale_hub,
-                "ledgerHub": self.ledger_hub,
-                "remoteHub": self.remote_hub,
-                "cameraHub": self.camera_hub,
-                "toolHub": self.tool_hub,
-                "worklogHub": self.worklog_hub,
-            }
-            # 相机面板加载失败时 camera_hub 是 None，配置项却可能仍指向它；
-            # 取到 None 就停在当前页而不是抛错，避免启动流程卡在异常分支里。
+            # 占位容器即导航页：切到容器后 showEvent 触发真 Hub 构建，
+            # 不在启动期按配置键连锁访问 Hub 属性（那会提前构建）
+            pages = {"homeInterface": self.homeInterface}
+            pages.update(self._hub_containers)
             target = pages.get(key)
             if target is not None and self.stackedWidget.currentWidget() is not target:
                 self.switchTo(target)
@@ -313,14 +442,25 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             pass
 
     def _apply_all_table_smooth(self, scope: str = "all"):
-        """统一设置页任意表格平滑开关变更 → 刷新三个 Hub + 已打开远程窗口"""
-        # 已弹出的独立窗口不挂在 Hub 树内，扫不到，只能单独通知远程窗口那份实现；
-        # 少调一个就会出现「内嵌表变平滑、弹出窗口还是旧行为」的不一致。
-        self.management_hub._apply_table_smooth_all()
-        self.ledger_hub._apply_table_smooth_all()
-        self.remote_hub._apply_table_smooth_all()
-        self.aftersale_hub.refresh_smooth()
-        self.management_hub._apply_remote_table_smooth()
+        """统一设置页任意表格平滑开关变更 → 刷新已构建 Hub + 已打开远程窗口
+
+        懒构建后只通知已构建的 Hub：未构建面板在构建时读取当前设置，
+        开关变更不该把没打开过的面板全造出来。已弹出的独立窗口不挂在
+        Hub 树内，扫不到，只能单独通知远程窗口那份实现。
+        """
+        for hub in self._hub_built.values():
+            if hub is None:
+                continue
+            for name in ("_apply_table_smooth_all", "refresh_smooth"):
+                fn = getattr(hub, name, None)
+                if fn is not None:
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+        mgmt = self._hub_built.get("managementHub")
+        if mgmt is not None:
+            mgmt._apply_remote_table_smooth()
 
     # ---------- 页面路由与既有调用兼容 ----------
 
@@ -489,8 +629,10 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self.ui.date.setDate(yesterday)
         self.ui.date.blockSignals(False)
 
-        # 预热日历面板，避免首次点击弹出延迟
-        self._warmup_calendar_view()
+        # 日历预热挪到窗口可见之后：构建 CalendarView 整棵月历控件要几百 ms，
+        # 压在 init_ui 里会拖慢首帧。800ms 内用户就点日历的概率极低，
+        # 即便点了也只是走 qfw 原始慢路径（功能不受影响），预热完成后自动切快路径。
+        QTimer.singleShot(800, self._warmup_calendar_view)
 
         # 初始化程序下拉框 - 扫描 snooker/bin64 目录下的 SnookerTracking*.exe
         self._load_exe_list()

@@ -87,5 +87,17 @@ def get_app_version() -> str:
     return v
 
 
-# 模块级缓存（导入时计算一次，供各处直接引用）
-APP_VERSION = get_app_version()
+# APP_VERSION 惰性计算（PEP 562 模块 __getattr__）：导入期不跑 git 子进程
+# （开发态两次 subprocess 约 0.1s，曾压在启动关键路径上），首次属性访问
+# 才算并缓存。注意 `from core.version import APP_VERSION` 仍会立即触发
+# 计算——启动路径上的消费方应改为模块引用、用时取值（见 ui/about_dialog）。
+_APP_VERSION_CACHE = None
+
+
+def __getattr__(name):
+    global _APP_VERSION_CACHE
+    if name == "APP_VERSION":
+        if _APP_VERSION_CACHE is None:
+            _APP_VERSION_CACHE = get_app_version()
+        return _APP_VERSION_CACHE
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
