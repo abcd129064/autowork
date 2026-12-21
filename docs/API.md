@@ -1130,7 +1130,7 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 |------|------|
 | `parse_snk_code(remark)` | 从 remark 正则提取 snk 标识（如 `snk_001`），无则返回空串 |
 | `save_all(rows)` | 全量覆盖写入球桌表，返回条数（自动解析 snk_code；remark 无 snk 时保留旧库手动值） |
-| `query_page(page_no, page_size, keyword="", include_test=True, include_manual=True, include_tuidan=True, online_status="", version_kw="", version_mode="contains", version_invert=False)` | 分页查询，返回 `(total, rows)`；`include_test` 排除内部测试球房（`TEST_ROOM_NAMES`=公司测试/公司球房测试/办公室测试/外借测试）、`include_manual` 排除手动版本设备（`tableType='2'`，2026-12 起取代旧 `@s` 名称规则）、`include_tuidan` 排除退单设备（status=2）、`online_status` 按在线状态等值筛选（运行中/空闲/下线，空串不筛选）、`version_kw`/`version_mode`/`version_invert` 为版本号筛选（见下） |
+| `query_page(page_no, page_size, keyword="", include_test=True, include_manual=True, include_tuidan=True, online_status="", version_kw="", version_mode="contains", version_invert=False, order_by="", desc=False, *, unpaged=False)` | 分页查询，返回 `(total, rows)`；`include_test` 排除内部测试球房（`TEST_ROOM_NAMES`=公司测试/公司球房测试/办公室测试/外借测试）、`include_manual` 排除手动版本设备（`tableType='2'`，2026-12 起取代旧 `@s` 名称规则）、`include_tuidan` 排除退单设备（status=2）、`online_status` 按在线状态等值筛选（运行中/空闲/下线，空串不筛选）、`version_kw`/`version_mode`/`version_invert` 为版本号筛选（见下）；`order_by` 为 `TABLE_SORTABLE_COLUMNS` 白名单排序字段（直列下推 `ORDER BY col ASC/DESC, id DESC`，`todesk_id`/`sunflower_id` 全量富集后 Python 稳定排序再分页，空/非法回退既有默认 `id DESC`） |
 | `parse_version_filter(text, mode="contains")` | 版本号条件文本 → `(op, values)`；空输入返回 `None`，非法输入抛 `ValueError`。文本自带运算符（`<200072` / `>=200078` / `!=200072`）时覆盖 `mode`；全角 `＜＞≤≥` 与全角数字自动归一；区间写作 `200070~200078`（也认 `..` 与逗号，含两端、自动升序） |
 | `build_version_cond(text, mode="contains", invert=False)` | 版本号条件 → `(SQL 片段, 参数)`，空输入返回 `None`。`contains` 走 `deviceVersion` 子串 LIKE；其余按主版本号数值比较（`CAST(IFNULL(deviceVersion,'') AS DECIMAL)` 取首段，MySQL/SQLite 同方言），仅固件格式（含 `-` 分段）且首段 >0 的行参与——无版本号/非数字/人工 placeholder 版本（如 `123456`）不参与数值比较；`invert` 取反整个条件（这些行会被括回来） |
 | `insert_one(record)` | 手动插入一条记录（API 失效时的兜底入口） |
@@ -1142,6 +1142,8 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 **关键词搜索口径（2026-11-28）**：`query_page` 三级递进，上一级命中即停。L1 为原 FTS trigram / 8 列 `LIKE`（`SEARCH_FIELDS`）；L1 为 0 时 L2 用 `normalize_search_text` 归一关键词，SQL 侧 `REPLACE` 去空白并把全角冒号转半角后重扫 8 列，修「备注写 `todesk：122 338457`、表格显示 `122338457`」这类可见不可搜；L2 仍为 0 且关键词为不少于 6 位纯数字时 L3 到 `xqzg_status` 按去空格 `todesk_id` 反查 `device_code`，覆盖号码只在状态表、备注没写的设备。常态命中零额外 SQL，补充查询只发生在 0 结果时，导出 Excel（xlsx）复用同一口径。回归见 `tests/test_table_search_todesk.py`。
 
 **版本号筛选 UI（2026-11-14）**：`windows/management/table_page.py` 工具栏「在线状态」右侧为版本号搜索框 + 比较口径下拉（包含/低于/不高于/高于/不低于/等于/区间）+ 常驻「反选」开关。三者经 `_version_args()` 统一取值后透传 `_query_tables_page_with_stats` → `query_page`，导出 Excel（xlsx）复用同一份口径；非法条件不抛错，按不筛选处理并在状态栏标注「版本号条件无效，已忽略」+ InfoBar 提示。回归见 `tests/test_table_version_filter.py`。
+
+**表头排序（2026-12-22）**：球桌管理表格改用 `_SortableTableWidget` 并直连表头 `sectionClicked` → `_on_header_clicked`，交互与设备状态页一致（同列再点翻转升/降序、换列默认升序、`setSortIndicator` 更新箭头、排序变化回第一页并重查，条件未变不重复查库）。排序下推查询层 `ORDER BY`（跨页正确，恒补 `id DESC` 并列键）；`todesk_id`/`sunflower_id` 派生列走全量富集排序后分页，`frps_online` 实时列由 `_query_tables_page_with_stats` 取全量按 `_sort_rows_by_frps` 排序后本地分页；操作列不参与排序。导出 Excel 透传当前排序。回归见 `tests/test_table_sort.py`。
 
 #### 安装清单视图（createTime 视角，2026-10-11）
 
@@ -1396,8 +1398,9 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | 函数 | 签名 | 说明 |
 |------|------|------|
 | `_safe_sheet_title(title)` | `(str) -> str` | Excel sheet 名约束：≤31 字符，`: \ / ? * [ ]` 转 `-`，空串回退「未分类」 |
-| `_write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None)` | `(Worksheet, list) -> bool` | 表头加粗浅青底 + 数据行 + 列宽 + 冻结首行；周期列按发生时间动态归属；写行间回报进度并检查取消，取消返回 False |
-| `_write_stats_sheet(wb, rows)` | `(Workbook, list) -> None` | 统计图表 sheet：类型×状态数据表 + 数量柱状图 + 解决状态饼图 |
+| `_is_resolved_yes(rec)` | `(dict) -> bool` | 是否解决唯一判定（精确 `resolved == "是"`，不 strip），主表着色与统计表计数共用 |
+| `_write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None, tab_color=None)` | `(Worksheet, list) -> bool` | 深青表头白字 + 斑马纹 + 仅横线与外框 + 彩色编码（问题类型按枚举调色板着浅底标签色 `_type_color`、响应档位按快慢分色 `_response_tone`、是否解决：是=绿粗体浅底、否=琥珀粗体浅底、空值/脏值中性灰常规）+ 14 列表头口径批注；数据一律 `str` + `@` 文本格式（`=` 开头强制文本，桌号/时间/周期不被改写）；行高估算上限 `_ROW_MAX_LINES=6`→94pt；右侧 `P:W` 统计侧栏（`_write_export_side_panel`：指标卡 + 类型/地区/响应档位/解决人分布 + 注释，只占已有数据行、不扩 max_row）+ 悬浮饼图/柱图（`_add_export_side_charts`，不占单元格）；冻结 A2、自动筛选、打印横向 A4（打印区域仍 A1:N{last}）。周期列按发生时间动态归属；取消返回 False；0 条仅写表头 |
+| `_write_stats_sheet(wb, rows)` | `(Workbook, list) -> None` | 统计图表 sheet：类型×状态数据表 + 数量柱状图 + 解决状态饼图；0 条不建表。数据表 `A1:D{last}`（合计行静态 int，不写公式、不进柱图系列），`pr = last + 3` 空一行后放状态源（已解决=0 也保留 0 行），`A{pr+3}` 起 4 行口径注释（不合并、不参与图表引用）；`A{pr+8}` 起「关键指标」块（已/未解决率、平均每类、覆盖球房/地区、最多类型）与地区分布 TOP5（彩色标签）；未解决用琥珀色，图表显式配色/字体/数据标签（类别 > 8 关闭值标签）、不设内置 style |
 | `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选导出全部记录；主 sheet + 按类型分 sheet + 统计图表，返回条数。`progress(done, total)` 汇报整数百分比（0→100）；同目录临时文件写完后原子替换，取消或失败保留旧目标并清理临时文件，取消返回 None |
 | `parse_excel_rows(xlsx_path, *, progress=None, is_cancelled=None, with_report=False)` | `-> (headers, rows)` 或 `ImportParseResult \| None` | 只读解析售后汇总 Excel：中文表头定位、类型向下填充、解决只认是或否并默认「否」、缺必需列抛 ValueError。全空行计入 `skipped`；有内容但缺必需字段的行计入 `errors` 并记入 `error_rows`，不写入。`progress(done, total)` 按已扫描数据行汇报；取消返回 None；`with_report=True` 返回 `ImportParseResult(headers, rows, skipped=0, errors=0, error_rows=[])`，其中 `will_write` 属性等于 `len(rows)`，默认仍返回旧二元组 |
 | `import_excel_rows(xlsx_path, *, progress=None, is_cancelled=None)` | `-> int \| None` | 解析后批量写入，返回实际导入条数、取消返回 None。进度：扫描行映射到 0 至 70，75 准备写入，85 开始落库，100 提交完成。每条生成独立 `record_uuid`，提交不可中断；提交后取消仍按成功返回。成功后失效候选缓存 |
@@ -1938,7 +1941,7 @@ ManagementPanelWindow(parent=None)
 
 | 页面 | 类 | 说明 |
 |------|------|------|
-| 球桌管理 | `TablePage` | billiard listext 球桌数据：表格/搜索/分页/列筛选/右键复制/手动添加记录；含 `code`（设备编码）列，默认隐藏可在「筛选」菜单勾选显示（`_hidden_cols = {在线状态, 设备编码}`） |
+| 球桌管理 | `TablePage` | billiard listext 球桌数据：表格/搜索/分页/表头排序（与设备状态页同交互）/列筛选/右键复制/手动添加记录；含 `code`（设备编码）列，默认隐藏可在「筛选」菜单勾选显示（`_hidden_cols = {在线状态, 设备编码}`） |
 | 设备状态 | `DevicePage` | kd / xqzg 数据源切换（`get_active_api_source`），按日期分区查看；集成图片迁移 |
 | 设备健康度管理 | `HealthPage` | 健康度异常告警：每 30 分钟全量拉取 health（`TableFetchWorker` → `sync_health_alerts` 落库），每 1 小时重载展示；阈值 4000/5000/40 万；支持标记已处理 |
 | 管理设置 | `AdminSettingsPage` | 数据源选择（kd/xqzg）、双接口账号密码、测试连接，合并写入 `settings.json` |
@@ -2005,7 +2008,7 @@ AftersalePanelWindow(parent=None)
 
 **异步任务反馈（记录页工具栏）**：导入、导出、统计按钮右侧各有一个 `TaskFeedback`（`windows/aftersale/records/task_feedback.py`），空闲隐藏，运行时显示任务名及确定进度，取消请求后显示「取消中…」并锁住取消入口，最终保留结果条数或「已取消」。取消只代表请求已发出，按钮等后台确认终态后恢复；不可中断的保存、提交或图表渲染返回后若已提交则成功优先，若尚未落盘则丢弃。
 
-- **导出**：后台按当前筛选写出 xlsx，进度紧邻按钮；成功时 InfoBar 保留「打开所在文件夹」动作（优先在资源管理器选中文件，文件已移走则退到父目录），动作闭包捕获本次导出路径。
+- **导出**：后台按当前筛选写出 xlsx，进度紧邻按钮；成功时 InfoBar 保留「打开所在文件夹」动作（优先在资源管理器选中文件，文件已移走则退到父目录），动作闭包捕获本次导出路径。查询未回落时直接忽略点击；当前结果 0 条在选路径前拦截并提示（有筛选给「清除筛选」动作），不生成/不覆盖旧文件；竞态下后端返回 0 条提示「文件仅含表头」；失败保留异常原文、按钮 tooltip 常驻原因并给「重试导出」动作。`TaskFeedback.finish(text, kind=...)` 仅按语义给终态文字着色（默认 neutral）。
 - **导入**：解析阶段显示扫描进度，预览展示将写入、跳过、错误计数；用户确认后进入独立提交阶段并汇报写入进度，解析取消不弹预览，提交前取消不写库。
 - **统计**：`StatsOpener` 数据加载阶段显示「统计中…」，数据就绪后显示「生成图表… N 条」；取消加载不会导入 pygwalker 或启动浏览器，取消生成在其返回后丢弃 HTML 且不打开浏览器。
 

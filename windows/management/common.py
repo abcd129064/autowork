@@ -69,6 +69,7 @@ __all__ = [
     "_query_tables_page_with_stats",
     "_confirm_offline_connect", "_open_in_explorer", "_show_export_bar",
     "_DBQueryWorker", "_SortableTableWidget", "_ReadOnlySelectDelegate",
+    "_sort_rows_by_frps",
     "TextDragSelectTableMixin",
     "_copy_table_selection", "_FIXED_ROW_HEIGHT", "_fit_table_rows",
     "write_rows_xlsx",
@@ -354,22 +355,56 @@ def _query_xqzg_page_with_stats(page_no, page_size, keyword, date,
     return total, rows, hf
 
 
+def _sort_rows_by_frps(rows, desc=False):
+    """按 frps 实时感知状态排序（网页在线→离线→未注册→无感知）。
+
+    该列是 get_frps_client 实时缓存值不落库，无法下推 SQL ORDER BY；
+    表格与导出共用这一份口径，稳定排序在初序 id DESC 上保持并列 id DESC。
+    """
+    from core.frps_admin import get_frps_client
+    client = get_frps_client()
+    ranks = {"online": 0, "offline": 1, "unregistered": 2}
+
+    def _rank(rec):
+        snk = str(rec.get("snk_code") or "").strip()
+        state = client.online(snk) if snk else None
+        return ranks.get(state, 3)
+
+    return sorted(rows, key=_rank, reverse=bool(desc))
+
+
 def _query_tables_page_with_stats(page_no, page_size, keyword, hf_days,
                                   include_test, include_manual,
                                   include_tuidan, online_status="",
                                   version_kw="", version_mode="contains",
-                                  version_invert=False):
+                                  version_invert=False,
+                                  order_by="", desc=False):
     """球桌分页查询 + 高频问题统计（Worker 线程内一次完成，界面零同步查询）
 
     高频统计若留在 _populate 里，GUI 线程每次查询完成都要同步查一次远程
     MySQL：网络闪断后旧连接半开，SQL 挂到 TCP 读超时才返回，实测可冻结
     界面十秒上下（搜索/翻页全部经 _populate，症状表现为"概率性卡死"）。
+    order_by/desc 透传查询层 ORDER BY（白名单校验），与设备状态页同规则；
+    frps_online 为实时感知列，取全量命中行按状态稳定排序后再本地分页。
     """
-    total, rows = table_db.query_page(
-        page_no, page_size, keyword, include_test=include_test,
-        include_manual=include_manual, include_tuidan=include_tuidan,
-        online_status=online_status, version_kw=version_kw,
-        version_mode=version_mode, version_invert=version_invert)
+    if order_by == "frps_online":
+        total, all_rows = table_db.query_page(
+            page_no, page_size, keyword, include_test=include_test,
+            include_manual=include_manual, include_tuidan=include_tuidan,
+            online_status=online_status, version_kw=version_kw,
+            version_mode=version_mode, version_invert=version_invert,
+            unpaged=True)
+        ordered = _sort_rows_by_frps(all_rows, desc=desc)
+        pno, psize = table_db.clamp_page(page_no, page_size)
+        offset = (pno - 1) * psize
+        rows = ordered[offset:offset + psize]
+    else:
+        total, rows = table_db.query_page(
+            page_no, page_size, keyword, include_test=include_test,
+            include_manual=include_manual, include_tuidan=include_tuidan,
+            online_status=online_status, version_kw=version_kw,
+            version_mode=version_mode, version_invert=version_invert,
+            order_by=order_by, desc=desc)
     try:
         hf = table_db.get_submission_stats(days=hf_days)
     except Exception:

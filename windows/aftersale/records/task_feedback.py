@@ -10,7 +10,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget, QHBoxLayout
 from qfluentwidgets import CaptionLabel, ProgressBar, PushButton
 
-from core.design_tokens import UI_V2
+from core.design_tokens import SEMANTIC, UI_V2
 
 
 class TaskFeedback(QWidget):
@@ -59,12 +59,25 @@ class TaskFeedback(QWidget):
         if value is not None:
             self.progress.setValue(int(value))
 
+    def _apply_kind_style(self, kind: str):
+        """按语义给状态文字着色；只改文字颜色，不增删控件，也不改文案。"""
+        colors = {
+            "success": SEMANTIC["success"],
+            "warning": SEMANTIC["warning"],
+            "danger": SEMANTIC["danger"],
+            "info": SEMANTIC["info"],
+            "neutral": SEMANTIC["neutral"],
+        }
+        color = colors.get(kind, SEMANTIC["neutral"])
+        self.label.setStyleSheet("color: %s;" % color)
+
     def begin(self, text: str):
         """启动新任务：显示任务名和可用的取消按钮，清掉上一条任务的进度。"""
         self.state = "running"
         self._busy_text = str(text)
         self._pct = None
         self.label.setText(self._busy_text)
+        self._apply_kind_style("info")
         self._set_progress_visible(False, 0)
         self.cancel_button.setText("取消")
         self._set_cancel_visible(True)
@@ -116,14 +129,20 @@ class TaskFeedback(QWidget):
             return
         self.state = "cancelling"
         self.label.setText("取消中…")
+        self._apply_kind_style("warning")
         self.cancel_button.setEnabled(False)
         self.layout_changed.emit()
 
-    def finish(self, text: str):
-        """任务进入终态：保留结果或取消文案，收起进度条与取消按钮。"""
+    def finish(self, text: str, kind: str = "neutral"):
+        """任务进入终态：保留结果或取消文案，收起进度条与取消按钮。
+
+        kind 取 neutral/success/warning/danger/info，按语义给终态文字着色；
+        不传时与旧行为一致（neutral），既有导入/统计调用无需改动。
+        """
         self.state = "terminal"
         self._pct = None
         self.label.setText(str(text))
+        self._apply_kind_style(kind)
         if self._progress_visible:
             self._set_progress_visible(False)
         self.cancel_button.hide()
@@ -137,6 +156,7 @@ class TaskFeedback(QWidget):
         self._busy_text = ""
         self._pct = None
         self.label.clear()
+        self.label.setStyleSheet("")
         if self._progress_visible:
             self._set_progress_visible(False)
         self.cancel_button.hide()

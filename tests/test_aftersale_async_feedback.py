@@ -144,6 +144,14 @@ def test_export_reports_monotonic_progress_and_writes_full_workbook(isolated_db,
         assert exported["问题0"] == "甲球房"
     finally:
         wb.close()
+    # 导出 → 回导往返：美化后的样式/侧栏/批注不得改变表头/字段值/条数
+    round_report = ax.parse_excel_rows(str(target), with_report=True)
+    round_headers, round_rows = round_report.headers, round_report.rows
+    assert "类型" in round_headers and "周期" in round_headers
+    assert len(round_rows) == 4
+    assert round_report.skipped == 0 and round_report.errors == 0
+    assert {r["issue_type"] for r in round_rows} == {"硬件问题", "其他类型"}
+    assert all(r["room_name"] == "甲球房" for r in round_rows)
     assert not [name for name in os.listdir(target.parent) if name.startswith('~autowork_export_')]
 
 
@@ -550,9 +558,11 @@ def test_records_page_export_cancel_button_waits_for_worker(qapp, isolated_db, t
     monkeypatch.setattr(page_mod, 'show_info_bar', lambda *a, **k: messages.append((a, k)) or SimpleNamespace())
     target = tmp_path / '不会生成.xlsx'
     monkeypatch.setattr(page_mod, 'QFileDialog', SimpleNamespace(getSaveFileName=lambda *a, **k: (str(target), '')))
+    _insert_records(1)
     page = page_mod.RecordsPage()
     page.show()
     try:
+        assert _wait_until(lambda: page._table.rowCount() == 1 and not page._loading)
         page._on_export()
         assert started.wait(3)
         assert _wait_until(lambda: page._export_feedback.label.text() == '导出中… 5%')
@@ -569,6 +579,93 @@ def test_records_page_export_cancel_button_waits_for_worker(qapp, isolated_db, t
         assert page._export_path == '' and messages == []
         assert not target.exists() and not page._controller.cancel_export()
         assert entered and observed_cancel == [True]
+    finally:
+        _close_records_page(page)
+
+
+def test_task_feedback_finish_kind_semantic_colors(qapp):
+    from windows.aftersale.records.task_feedback import TaskFeedback
+
+    widget = TaskFeedback()
+    widget.begin('导出中…')
+    assert '#0078d4' in widget.label.styleSheet().lower()
+    widget.mark_cancelling()
+    assert '#c98a2d' in widget.label.styleSheet().lower()
+    widget.finish('导出失败', kind='danger')
+    assert '#cf4452' in widget.label.styleSheet().lower()
+    widget.finish('4 条')
+    assert '#5c6675' in widget.label.styleSheet().lower()
+    widget.begin('导入中…')
+    assert '#0078d4' in widget.label.styleSheet().lower()
+    widget.reset()
+    assert widget.label.styleSheet() == ''
+
+
+def test_records_page_export_blocks_empty_and_reports_zero_and_failure(
+        qapp, isolated_db, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from windows.aftersale.records import page as page_mod
+
+    messages = []
+    monkeypatch.setattr(page_mod, 'show_info_bar',
+                        lambda *a, **k: messages.append((a, k)) or SimpleNamespace())
+    dialog_calls = []
+    monkeypatch.setattr(page_mod, 'QFileDialog', SimpleNamespace(
+        getSaveFileName=lambda *a, **k: dialog_calls.append(a) or ('', '')))
+    page = page_mod.RecordsPage()
+    page.show()
+    try:
+        assert _wait_until(lambda: not page._loading and page._total == 0)
+        # 空库无筛选：选路径前拦住，不弹保存框
+        page._on_export()
+        assert dialog_calls == []
+        args, kwargs = messages[-1]
+        assert args[:2] == ('暂无售后记录，没有可导出的内容', 'warning')
+        assert kwargs['title'] == '无法导出' and kwargs['duration'] == 4000
+        assert 'action' not in kwargs
+        # 查询失败导致无数据：不与「暂无记录」混淆，给重试出口
+        monkeypatch.setattr(page, '_load_failed', True)
+        page._on_export()
+        args, kwargs = messages[-1]
+        assert args[:2] == ('当前查询失败，请先重试刷新后再导出', 'warning')
+        assert kwargs['action'] == ('重试', page._on_retry_clicked)
+        monkeypatch.setattr(page, '_load_failed', False)
+        # 有筛选但 0 条：同一出口给「清除筛选」
+        monkeypatch.setattr(page, '_has_active_filters', lambda: True)
+        page._on_export()
+        assert dialog_calls == []
+        args, kwargs = messages[-1]
+        assert args[:2] == ('当前筛选条件下没有记录，未生成导出文件', 'warning')
+        action_label, action_cb = kwargs['action']
+        assert action_label == '清除筛选' and action_cb == page._clear_filters
+        # 查询未回落：静默 return，不误判也不开保存框
+        before = len(messages)
+        monkeypatch.setattr(page, '_loading', True)
+        page._on_export()
+        assert len(messages) == before and dialog_calls == []
+        monkeypatch.setattr(page, '_loading', False)
+        # 竞态兜底：后端已完成写入仅含表头的空簿
+        page._export_path = str(tmp_path / '空.xlsx')
+        page._on_export_done(0)
+        assert page._btn_export.isEnabled()
+        assert page._export_feedback.label.text() == '0 条'
+        args, kwargs = messages[-1]
+        assert args[:2] == ('当前筛选下没有记录，文件仅含表头', 'warning')
+        assert kwargs['title'] == '无可导出记录' and kwargs['duration'] == 4000
+        assert kwargs['action'][0] == '打开所在文件夹'
+        # 导出失败：保留原文、danger 终态、tooltip 常驻原因、可一键重试
+        page._on_export_error('文件被占用：请先关闭 Excel')
+        assert page._btn_export.isEnabled()
+        assert page._export_feedback.state == 'terminal'
+        assert page._export_feedback.label.text() == '导出失败'
+        assert '#cf4452' in page._export_feedback.label.styleSheet().lower()
+        assert page._export_path == ''
+        assert '上次导出失败：文件被占用：请先关闭 Excel' in page._btn_export.toolTip()
+        args, kwargs = messages[-1]
+        assert args == ('文件被占用：请先关闭 Excel', 'error')
+        assert kwargs['title'] == '导出失败' and kwargs['duration'] == 8000
+        retry_label, retry_cb = kwargs['action']
+        assert retry_label == '重试导出' and retry_cb == page._on_export
     finally:
         _close_records_page(page)
 

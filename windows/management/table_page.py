@@ -142,6 +142,9 @@ class TablePage(QWidget):
         self._page_no = 1
         self._page_size = 50
         self._total = 0
+        # 排序状态与设备状态页同构：空 key = 默认 id DESC；点击表头切换
+        self._sort_key = ""
+        self._sort_desc = False
         # 每类异步任务单槽位：用 isRunning() 挡重复点击比禁用按钮可靠 ——
         # 异常路径一旦忘了恢复，按钮会永久卡灰。
         self._worker = None
@@ -272,7 +275,9 @@ class TablePage(QWidget):
         # --- 表格 ---
         # 列定义集中在 TABLE_COLUMNS：建列、填充、导出共用同一份元数据，
         # 新增字段只改 common.py 一处；代码里取列索引必须动态定位，不能写死数字。
-        self._table = TableWidget(self)
+        # 排序直连 sectionClicked 手写（更新箭头 + SQL 重查），不走 QTableView
+        # 内置排序：后者只重排当前页，且 Qt 内部 C++ 路径会绕过 Python 重写
+        self._table = _SortableTableWidget(self)
         # 性能（2026-08-26）：管理面板表格接入平滑滚动开关（覆盖→全局）
         apply_table_smooth_mode(self._table, panel="management")
         # 行尾「操作」列（2026-12-21）：把原先只藏在右键菜单里的整行动作
@@ -310,6 +315,8 @@ class TablePage(QWidget):
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
+        # 表头点击排序：与设备状态页同一交互（更新箭头后由查询层 ORDER BY 重查）
+        header.sectionClicked.connect(self._on_header_clicked)
         # 列宽拖动不再触发全表行高重算（固定行高，无需测量）
         for i, (_, _, w) in enumerate(TABLE_COLUMNS):
             self._table.setColumnWidth(i, w)
@@ -426,7 +433,8 @@ class TablePage(QWidget):
             self._page_no, self._page_size, keyword, _HF_DAYS,
             self._show_test, self._show_manual, self._show_tuidan,
             self._status_filter(), version_kw=ver_kw, version_mode=ver_op,
-            version_invert=ver_inv)
+            version_invert=ver_inv,
+            order_by=self._sort_key, desc=self._sort_desc)
         self._query_worker.result_ready.connect(
             lambda result, kw=keyword, vt=self._version_tip(), ve=self._ver_err:
             self._on_query_finished(result, kw, vt, ve))
@@ -707,6 +715,31 @@ class TablePage(QWidget):
         self._lbl_info.setText(f"共 {self._total} 条{suffix}")
 
     # ---------- 交互 ----------
+
+    def _on_header_clicked(self, column):
+        """表头点击：同列切换升/降序，新列默认升序；更新箭头后重查数据库
+
+        与设备状态页同一套规则：同列再点翻转方向、换列从升序开始、
+        箭头先更新且条件未变不重复查库；排序条件变化回第一页。
+        实际排序由查询层 ORDER BY 完成（跨页顺序正确），不做客户端排序。
+        """
+        if not (0 <= column < len(TABLE_COLUMNS)):
+            return
+        key = TABLE_COLUMNS[column][0]
+        if key == self._sort_key:
+            desc = not self._sort_desc
+        else:
+            desc = False
+        order = (Qt.SortOrder.DescendingOrder if desc
+                 else Qt.SortOrder.AscendingOrder)
+        self._table.setSortIndicator(column, order)
+        # 箭头先更新；排序条件没变就不必再查库（重复点同方向是空操作）
+        if key == self._sort_key and desc == self._sort_desc:
+            return
+        self._sort_key = key
+        self._sort_desc = desc
+        self._page_no = 1
+        self._load_local()
 
     def _on_search_input(self, _=""):
         """搜索输入防抖入口：重启 300ms 定时器，连续输入合并为一次查询
@@ -1066,12 +1099,16 @@ class TablePage(QWidget):
             # 否则用户以为导出了筛选结果，实际拿到的是未筛选口径
             show_info_bar(self._ver_err, "warning", title="版本号条件无效",
                           parent=self, duration=3000, key=f"ver:{id(self)}")
+        sort_key = getattr(self, "_sort_key", "")
         self._export_worker = _DBQueryWorker(
             table_db.query_page, 1, 0, keyword,
             include_test=self._show_test, include_manual=self._show_manual,
             include_tuidan=self._show_tuidan,
             online_status=self._status_filter(), version_kw=ver_kw,
-            version_mode=ver_op, version_invert=ver_inv, unpaged=True)
+            version_mode=ver_op, version_invert=ver_inv,
+            order_by=(sort_key
+                      if sort_key in table_db.TABLE_SORTABLE_COLUMNS else ""),
+            desc=bool(getattr(self, "_sort_desc", False)), unpaged=True)
         self._export_worker.result_ready.connect(
             lambda result, p=path: self._on_export_query(result, p))
         self._export_worker.error.connect(
@@ -1085,6 +1122,10 @@ class TablePage(QWidget):
         派生列（frps 实时感知）没有对应 DB 字段，收集表头时直接跳过。
         """
         _total, rows = result
+        if getattr(self, "_sort_key", "") == "frps_online":
+            # frps 在线是实时感知值，SQL 不含该列：导出前按当前方向补排序
+            rows = _sort_rows_by_frps(
+                rows, desc=bool(getattr(self, "_sort_desc", False)))
         header = []
         keys = []
         for k, t, _w in TABLE_COLUMNS:

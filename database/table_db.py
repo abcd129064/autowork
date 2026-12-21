@@ -145,6 +145,31 @@ _NUMERIC_SORT_FIELDS = frozenset({
 # 两张运维数据表允许排序的列白名单（防 SQL 注入，列名只能来自此集合）
 _SORTABLE_COLUMNS = frozenset(STATUS_FIELDS) | {"id", "table_id", "club_name", "status"}
 
+# 球桌管理可排序字段：直接对应 billiard_tables 列的白名单（ORDER BY 下推 SQL）
+_TABLE_DIRECT_SORT_FIELDS = frozenset({
+    "id", "name", "roomName", "onlineStatusName", "remark",
+    "cameraPassExt", "snk_code", "code", "city", "deviceVersion",
+    "status", "createTime",
+})
+# 导出展示的派生列：todesk_id 来自 xqzg_status 缓存、sunflower_id 解析 remark，
+# 不在主表列里，需要全量富集后 Python 排序再分页（跨页顺序仍全局一致）
+_TABLE_DERIVED_SORT_FIELDS = frozenset({"todesk_id", "sunflower_id"})
+# 对外可排序列集合（frps_online 是实时感知值不落库，不在此列）
+TABLE_SORTABLE_COLUMNS = _TABLE_DIRECT_SORT_FIELDS | _TABLE_DERIVED_SORT_FIELDS
+
+
+def _build_table_order_clause(order_by: str, desc: bool) -> str:
+    """球桌列表 ORDER BY 子句（白名单校验 + 恒补 id DESC 并列键）
+
+    规则与设备状态 _build_order_clause 一致：同方向升/降序、非法字段不拼接
+    SQL、并列时补 id DESC 保证跨页稳定。区别是空白/非法排序保持球桌页既有
+    默认顺序 id DESC，不因新增排序改变未排序时的列表。
+    """
+    if not order_by or order_by not in _TABLE_DIRECT_SORT_FIELDS:
+        return " ORDER BY id DESC"
+    direction = "DESC" if desc else "ASC"
+    return f" ORDER BY {order_by} {direction}, id DESC"
+
 # ==================== FTS5 全文搜索 ====================
 # trigram 分词器支持任意位置子串匹配（等价 LIKE '%kw%'），但要求关键词
 # ≥ 3 个字符；更短的关键词回退多列 LIKE。external content 表 + 触发器
@@ -1052,8 +1077,10 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
                include_tuidan: bool = True,
                online_status: str = "", version_kw: str = "",
                version_mode: str = "contains",
-               version_invert: bool = False, *, unpaged: bool = False) -> tuple:
-    """本地分页查询，支持全字段模糊搜索
+               version_invert: bool = False,
+               order_by: str = "", desc: bool = False, *,
+               unpaged: bool = False) -> tuple:
+    """本地分页查询，支持全字段模糊搜索与跨页排序
 
     Args:
         include_test: 是否包含内部测试球房（TEST_ROOM_NAMES）；False 时排除（面板默认）
@@ -1063,6 +1090,8 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         version_kw: 版本号条件文本（见 parse_version_filter）；空串不筛选
         version_mode: 版本比较口径（contains/lt/le/gt/ge/eq/between）
         version_invert: 反选，取反版本条件（显示不满足条件的球桌）
+        order_by: 排序字段（TABLE_SORTABLE_COLUMNS 白名单）；空/非法按 id DESC
+        desc: 是否降序；并列值恒补 id DESC 保证跨页顺序稳定
 
     Returns:
         (total, rows)  rows 为 list[dict]
@@ -1111,6 +1140,23 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     kw = keyword.strip()
     norm_kw = normalize_search_text(kw)
 
+    derived_sort = order_by if order_by in _TABLE_DERIVED_SORT_FIELDS else ""
+    order_sql = _build_table_order_clause(order_by, desc)
+
+    def _derived_key():
+        """派生排序列的取值函数：取数口径与返回富集完全一致"""
+        if derived_sort == "todesk_id":
+            try:
+                cache = _get_todesk_cache(conn)
+            except Exception:
+                cache = {}
+
+            def _key(row):
+                rec = cache.get(str(row.get("code") or "").strip()) or {}
+                return str(rec.get("todesk_id") or "")
+            return _key
+        return lambda row: str(parse_sunflower_id(row.get("remark") or ""))
+
     def _run(kw_cond, kw_params):
         """同一套筛选条件下替换关键词条件，重跑 COUNT 与分页 SELECT。"""
         all_conds = conds + ([kw_cond] if kw_cond else [])
@@ -1122,10 +1168,25 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
             # COUNT 已判空就别再跑分页 SELECT；合并搜索未命中只付一条
             # COUNT，L3 兜底命中才再付一轮 COUNT+SELECT。
             return 0, []
+        if derived_sort:
+            # 派生列不在主表：取全部命中轻量行，富集排序键后 Python 稳定排序
+            # （初序 id DESC 即并列键）再切片分页，跨页顺序仍全局一致。
+            # 仅点击 ToDesk/向日葵 列时走此路，不影响默认与直列的 SQL 排序。
+            cursor = conn.execute(
+                f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
+                f"deviceVersion, status FROM billiard_tables{where} ORDER BY id DESC",
+                all_params)
+            cols = [d[0] for d in cursor.description]
+            all_rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
+            all_rows.sort(key=_derived_key(), reverse=bool(desc))
+            if unpaged:
+                return total, all_rows
+            offset = (page_no - 1) * page_size
+            return total, all_rows[offset:offset + page_size]
         select = (
             f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
             f"deviceVersion, status "
-            f"FROM billiard_tables{where} ORDER BY id DESC")
+            f"FROM billiard_tables{where}{order_sql}")
         if unpaged:
             cursor = conn.execute(select, all_params)
         else:
