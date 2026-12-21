@@ -65,7 +65,7 @@ autowork/
 
 | 表 | 内容 | 备注 |
 | --- | --- | --- |
-| `billiard_tables` | 球桌库（wechat2-billiard 接口落库） | 含设备编码 `code`（界面默认隐藏列） |
+| `billiard_tables` | 球桌库（billiard listext 接口落库） | 含设备编码 `code`（界面默认隐藏列） |
 | `sync_meta` | 双后端同步元数据（LWW 水位、降级标记） | `key`/`value` 为 MySQL 保留字，生成 DDL 加反引号 |
 | `xqzg_status` / `kd_status` | 设备状态快照，按日期分区（`file_path`=`yyyy/MM/dd`） | 过期分区自动清理（默认 60 天） |
 | `submission_log` | 提交流水 | MySQL 侧 AUTO_INCREMENT |

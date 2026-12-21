@@ -30,6 +30,7 @@ docs/
 │                      GPLv3依赖合规说明.md
 ├── 设计方案类         MySQL兜底降级设计.md / auto_update_research.md /
 │                      架构评审与SQL代码优化方案.md / 售后面板UI改进方案.md /
+│                      球桌管理与售后查询审查与修复2026-12-21.md /
 │                      frp-source-integration.md / settings_panel_redesign/
 ├── 性能调查类         PERF_REVIEW.md / perf_scroll_investigation.md /
 │                      售后面板性能调查报告2026-09-06.md / QSS使用审计与弃用评估.md /
@@ -39,7 +40,8 @@ docs/
 │                      大屏与超高DPI渲染性能调查报告2026-09-25.md /
 │                      硬件加速方案调研报告2026-09-28.md /
 │                      表格滚动位块搬移修复2026-10-06.md /
-│                      自适应降级阈值与弹窗快照淡入2026-10-07.md
+│                      自适应降级阈值与弹窗快照淡入2026-10-07.md /
+│                      启动性能优化与数据层骨架屏2026-12-21.md
 ├── 外部接口类         xqzg接口清单.md / newbv_inventory_fields.md
 ├── 技术栈调研         WinUI3重构可行性调研2026-09-30.md
 └── 图表              class-diagram.mermaid / sequence-diagram.mermaid
@@ -78,6 +80,8 @@ docs/
 | [MySQL兜底降级设计.md](MySQL兜底降级设计.md) | MySQL 为唯一主库，不可用时自动透明回退本地 SQLite，恢复后按 LWW 自动合并增量 | 设计·已落地（`database/backend.py`、`fallback_backup.py`、`merge_back.py`） |
 | [auto_update_research.md](auto_update_research.md) | 程序内「检查更新 → 下载 → 替换重启」全链路调研，选定方案 A（整包 zip + 独立 updater 脚本 + nginx 静态分发） | 设计·已落地（`core/updater.py`、`tools/deploy/publish_update.py`、`tools/update_sim/`） |
 | [架构评审与SQL代码优化方案.md](架构评审与SQL代码优化方案.md) | 代码拆分/合并需求评审 + SQL 代码专项优化（双后端方言、镜像推送下线等） | 设计·已落地（T01-T05 全过 QA，见文档第 10 节） |
+| [球桌管理与售后查询审查与修复2026-12-21.md](球桌管理与售后查询审查与修复2026-12-21.md) | 球桌管理/售后搜索查询链路专项审查（条件/分页排序/性能/边界/错误处理/可维护性）+ P1 三项与 P2 九项修复记录：安装清单 O(N²)→预聚合 JOIN（101→1.2ms）、Web 统计口径对齐、搜索掩盖合并、分页 clamp + unpaged 导出通道、LIKE 字面量、pymysql % 转义等；含回归证据与生产挂账 | 审查快照 + P1/P2 已落地（2026-12-21，回归见 `tests/test_query_hardening_p2.py`、`tests/test_web_records_stats.py`） |
+| [启动性能优化与数据层骨架屏2026-12-21.md](启动性能优化与数据层骨架屏2026-12-21.md) | 启动慢专项：到窗口可见 6.9→4.9s、首反馈 ~1.0s→0.075s（paramiko/version 懒加载 + 9 Hub 懒构建 + 闪屏提前 + 日历预热延迟）；数据层骨架屏 `windows/table_skeleton.py`（查询在途灰行、延迟 150ms、零 cellWidget、不盖旧数据）接入球桌/设备/售后记录三页；含 offscreen 打点证据与全量回归归因 | 已落地（2026-12-21，回归见 `tests/test_startup_lazy.py`、`tests/test_table_skeleton.py`；真机复测待做） |
 | [售后期记录页分层改造与UI组织评审2026-10-18.md](售后期记录页分层改造与UI组织评审2026-10-18.md) | 回应「为什么没有 .ui」：核查生成链已断、qfw 下 .ui 不适用；并记录 records 页 P0 补测试 + P1 拆四层（query_state/table_adapter/controller/page）+ P2-1 跨页排序下沉与行 id 锚 + P2-2 纯逻辑 32 例的试点、行为保持清单、验证证据与遗留项 | 设计·已落地（P0/P1/P2-1/P2-2，2026-10-18） |
 | [架构重构清单2026-10-18.md](架构重构清单2026-10-18.md) | 后续重构的执行清单：已完成项、P0/P1/P2 顺序、UIMixin 子 mixin 的边界与验收门禁；含审计修正、死代码清单与 qfw 测试环境说明 | 执行中（2026-11-30：重排为 1–5，第 1–4 项代码已改、全量待跑，第 5 项待定） |
 | [架构重构清单复评2026-11-28.md](架构重构清单复评2026-11-28.md) | 对 10-18 重构清单的复评：按当前仓库数据逐项复核前提，补三类缺口（反向依赖、兜底库不迁移缺陷、基线与测试环境固化），给出调整后的顺序 | 已采纳（2026-11-30 重排为 1–5） |
