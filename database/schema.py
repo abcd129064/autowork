@@ -312,9 +312,10 @@ TABLE_COLUMNS = {
         # 不允许 DEFAULT 子句，与历史 DDL 一致
         ColumnDef("problem", "TEXT", "TEXT", "''", None),
         ColumnDef("cause", "TEXT", "TEXT", "''", None),
-        ColumnDef("resolved", "TEXT", "VARCHAR(255)", "'否'", "'否'"),
-        ColumnDef("is_initiative", "TEXT", "VARCHAR(255)", "'否'", "'否'"),
-        ColumnDef("is_our_problem", "TEXT", "VARCHAR(255)", "'是'", "'是'"),
+        # 值域已由 chk_aftersale_flags 限定为 是/否，MySQL 宽度由 255 收敛到 8（保留默认值）
+        ColumnDef("resolved", "TEXT", "VARCHAR(8)", "'否'", "'否'"),
+        ColumnDef("is_initiative", "TEXT", "VARCHAR(8)", "'否'", "'否'"),
+        ColumnDef("is_our_problem", "TEXT", "VARCHAR(8)", "'是'", "'是'"),
         ColumnDef("solution", "TEXT", "TEXT", "''", None),
         ColumnDef("resolver", "TEXT", "VARCHAR(255)", "''", "''"),
         ColumnDef("response_time", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -467,10 +468,26 @@ TABLE_COLUMNS = {
         ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''"),
         ColumnDef("applied_at", "TEXT", "VARCHAR(32)", None),
     ],
+    # ToDesk 当前态物化表（P1-6）：把每设备最新非空 todesk_id/status/action 预聚合，
+    # 读取侧不再每次全扫 xqzg_status 历史分区。区分指令态 todesk_action 与上报态
+    # todesk_status（关闭不上报），source_file_path 防止补拉旧分区覆盖新值。
+    "device_todesk_current": [
+        ColumnDef("device_code", "TEXT", "VARCHAR(255)", sqlite_extra="PRIMARY KEY",
+                  mysql_extra="PRIMARY KEY"),
+        ColumnDef("todesk_id", "TEXT", "VARCHAR(64)", "''", "''"),
+        ColumnDef("todesk_status", "TEXT", "VARCHAR(16)", "''", "''"),
+        ColumnDef("todesk_action", "TEXT", "VARCHAR(16)", "''", "''"),
+        ColumnDef("source_file_path", "TEXT", "VARCHAR(32)", "''", "''"),
+        ColumnDef("updated_at", "TEXT", "VARCHAR(32)", "''", "''"),
+    ],
 }
 
 # 只存在于本地 SQLite，不参与生产 MySQL 建表。
 LOCAL_ONLY_TABLES = ("sync_outbox",)
+
+# 辅助派生表：双方言都建（由 table_db 初始化显式创建），不进 TABLE_NAMES，
+# 不参与对外同步契约，也不占用 TABLE_NAMES 尾部归档表的位置约束。
+AUX_TABLES: Tuple[str, ...] = ("device_todesk_current",)
 
 # 第二批统一业务约束：(约束名, 双方言 CHECK 表达式)。表达式显式含 IS NOT NULL，
 # 防止 SQL CHECK 对 NULL 默认放行；MySQL 8.0.43 与 SQLite 都会强制执行。
@@ -513,6 +530,13 @@ TABLE_FOREIGN_KEYS = {
 # ==================== 索引元数据（单一来源） ====================
 
 TABLE_INDEXES = {
+    "billiard_tables": [
+        # 设备反查（非唯一：snk_code/code 均可能存在占位或历史重复值，不加 UNIQUE）
+        IndexDef("idx_billiard_snk_code", ("snk_code",),
+                 "idx_billiard_snk_code", ("snk_code",)),
+        IndexDef("idx_billiard_code", ("code",),
+                 "idx_billiard_code", ("code",)),
+    ],
     "xqzg_status": [
         # 日期分区列表/分页与单设备最新分区：生产大表必须覆盖的两条主查询。
         IndexDef("idx_xqzg_file_path_id", ("file_path", "id"),
@@ -525,8 +549,9 @@ TABLE_INDEXES = {
         # 查询无需回表；MySQL 侧为单列索引（历史 DDL 保持一致）
         IndexDef("idx_kd_status_path_id", ("file_path", "id"),
                  "idx_kd_file_path", ("file_path",)),
-        # MySQL 侧额外的 device_code 索引；SQLite 无此索引
-        IndexDef("", (), "idx_kd_device_code", ("device_code",)),
+        # P2-8：设备趋势/最新状态用 (device_code, file_path, id) 复合索引替代单列 device_code
+        IndexDef("idx_kd_device_path_id", ("device_code", "file_path", "id"),
+                 "idx_kd_device_path_id", ("device_code", "file_path", "id")),
         # device_uid 为 NULL 的占位行可并存；真实设备在日期分区唯一。
         IndexDef("uk_kd_file_device_uid", ("file_path", "device_uid"),
                  "uk_kd_file_device_uid", ("file_path", "device_uid"),
@@ -538,6 +563,9 @@ TABLE_INDEXES = {
         IndexDef("uk_submission_log_uuid", ("log_uuid",),
                  "uk_submission_log_uuid", ("log_uuid",),
                  sqlite_unique=True, mysql_unique=True),
+        # P2-8：近 N 天 created_at 过滤 + device/table 分组统计的覆盖索引
+        IndexDef("idx_sub_created_cover", ("created_at", "device_code", "table_id"),
+                 "idx_sub_created_cover", ("created_at", "device_code", "table_id")),
     ],
     "aftersale_records": [
         # SQLite 覆盖索引含 id；MySQL 侧仅为 cycle_start（历史 DDL 保持一致）
@@ -548,6 +576,9 @@ TABLE_INDEXES = {
         # /api/sync 增量游标：updated_at + id 等值/范围排序共用。
         IndexDef("idx_aftersale_updated_id", ("updated_at", "id"),
                  "idx_aftersale_updated_id", ("updated_at", "id")),
+        # P2-8：默认列表 WHERE deleted=0 ORDER BY created_at DESC, id DESC 消除 filesort
+        IndexDef("idx_aftersale_deleted_created", ("deleted", "created_at", "id"),
+                 "idx_aftersale_deleted_created", ("deleted", "created_at", "id")),
         # Web 生产补充索引回填到统一元数据；SQLite 保持原有轻量索引集。
         IndexDef("", (), "idx_occurred", ("occurred_at",)),
         IndexDef("", (), "idx_aftersale_region", ("region",)),
@@ -572,12 +603,13 @@ TABLE_INDEXES = {
                  sqlite_unique=True, mysql_unique=True),
     ],
     "worklog_records": [
-        # 主查询口径：区间 + 软删除过滤（记录/时间轴/思维导图/统计四页共用）
-        IndexDef("idx_worklog_date_deleted", ("work_date", "deleted"),
-                 "idx_worklog_date_deleted", ("work_date", "deleted")),
-        # 成员维度汇总（成员统计表、按成员分组的时间轴/思维导图）
-        IndexDef("idx_worklog_member_date", ("member_id", "work_date"),
-                 "idx_worklog_member_date", ("member_id", "work_date")),
+        # P2-8：等值软删除在前、范围日期在后（记录/时间轴/思维导图/统计四页共用）
+        IndexDef("idx_worklog_deleted_date", ("deleted", "work_date"),
+                 "idx_worklog_deleted_date", ("deleted", "work_date")),
+        # 成员维度：member_id 等值 + deleted 等值 + work_date 范围
+        IndexDef("idx_worklog_member_deleted_date", ("member_id", "deleted", "work_date"),
+                 "idx_worklog_member_deleted_date",
+                 ("member_id", "deleted", "work_date")),
     ],
     "chat_archive_messages": [
         # 报告主查询：按群 + 时间段（room_id 分组，room_name 仅展示）
@@ -600,6 +632,15 @@ TABLE_INDEXES = {
     "sync_outbox": [
         IndexDef("idx_sync_outbox_status_seq", ("status", "seq")),
     ],
+}
+
+# 已被新复合索引替代的旧索引：{表: {旧索引名: 必须已存在的新索引名}}，先验新再删旧。
+OBSOLETE_INDEXES = {
+    "kd_status": {"idx_kd_device_code": "idx_kd_device_path_id"},
+    "worklog_records": {
+        "idx_worklog_date_deleted": "idx_worklog_deleted_date",
+        "idx_worklog_member_date": "idx_worklog_member_deleted_date",
+    },
 }
 
 

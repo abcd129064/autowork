@@ -33,6 +33,8 @@ B. 按大小清理（其余业务流水表）
       "tables": [...]              // B：白名单子集（默认全部 4 张）
     }
 
+调度职责（P2-10）：MySQL 共享库清理由服务端定时任务以 allow_mysql=True 单独执行；桌面端只在纯本地 SQLite 模式运行本模块。
+
 双后端说明
 ----------
 - 表大小统计：MySQL 用 information_schema.tables 的
@@ -284,18 +286,45 @@ def _mark_size_checked(conn):
 
 # ==================== 主入口 ====================
 
-def run_cleanup(progress_cb=None):
-    """执行一轮数据保留清理（A + B）
+def _merged_config(overrides) -> dict:
+    """合并默认配置与调用方覆盖（服务端显式传参时用）。"""
+    if not overrides:
+        return _load_config()
+    cfg = _load_config()
+    for k, v in overrides.items():
+        if k == "tables" and isinstance(v, list):
+            cfg[k] = [t for t in v if t in _SIZE_TABLES]
+        elif k in cfg:
+            cfg[k] = v
+    return cfg
+
+
+def run_cleanup(progress_cb=None, *, allow_mysql: bool = False,
+                conn=None, config_overrides=None) -> tuple:
+    """执行一轮数据保留清理（A + B）。
+
+    单调度口径（P2-10）：
+    - 桌面端默认 allow_mysql=False：MySQL 主库模式（含降级兜底期间）直接跳过，
+      不向共享 MySQL 发重复 DELETE，也不删本地待回写的兜底增量；
+      仅在纯本地 SQLite 模式（未启用 MySQL）清理本地库。
+    - 服务端定时任务传 allow_mysql=True + 显式 MySQL conn + config_overrides，
+      由服务端单一调度器统一执行共享库清理。
 
     Returns:
         (ok: bool, msg: str, deleted: int) —— deleted 为两类清理删除总行数
     """
-    cfg = _load_config()
+    from database import backend
+    cfg = _merged_config(config_overrides)
     if not cfg.get("enabled", True):
         return True, "数据保留清理已禁用，跳过", 0
+    if not allow_mysql and backend.is_mysql_test_mode():
+        return True, "MySQL 模式数据保留由服务端单调度执行，客户端跳过", 0
     try:
         from database import table_db
-        conn = table_db._get_conn()
+        if conn is None:
+            conn = table_db._get_conn()
+        elif _is_mysql_conn(conn) and not allow_mysql:
+            return True, "MySQL 连接非服务端清理授权，跳过", 0
     except Exception as e:
         return False, f"获取数据库连接失败: {type(e).__name__}: {e}", 0
 

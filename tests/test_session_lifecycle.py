@@ -387,17 +387,17 @@ def test_edit_snk_write_runs_in_worker(fake_db_worker, monkeypatch):
 
     monkeypatch.setattr(tp, "EditSnkDialog", _FakeDlg)
     direct = []
-    monkeypatch.setattr(table_db, "update_snk_by_name",
+    monkeypatch.setattr(table_db, "update_snk_by_id",
                         lambda *a: direct.append(a) or 1)
     p = MagicMock()
     p._on_snk_saved = MagicMock()
     p._on_snk_save_error = MagicMock()
 
-    tp.TablePage._edit_snk(p, "49-01", "OLD")
+    tp.TablePage._edit_snk(p, "49-01", "OLD", table_id=42)
     assert direct == [], "保存不得同步写库"
     assert len(fake_db_worker) == 1
     w = fake_db_worker[0]
-    assert w.args == ("49-01", "SNK-NEW")
+    assert w.args == (42, "SNK-NEW")
     assert w.started
 
     w.result_ready.slots[0](1)

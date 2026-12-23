@@ -21,6 +21,8 @@ from datetime import datetime
 from core import app_settings
 from database import record_identity, table_db
 from database import sync_outbox
+from database.query_cache import count_cache, make_filter_hash
+from database.table_db import clamp_page
 
 # ==================== 字段枚举（来源：在线模板.xlsx 解析） ====================
 
@@ -126,6 +128,7 @@ def insert_record(record: dict) -> int:
             f"VALUES ({', '.join(['?'] * len(cols))})", vals)
         sync_outbox.record_row_by_id(
             conn, "ledger_records", cur.lastrowid, "insert")
+    count_cache.invalidate("ledger")
     return int(cur.lastrowid or 0)
 
 
@@ -159,6 +162,7 @@ def update_record(record_id: int, record: dict) -> bool:
             vals)
         if cur.rowcount:
             sync_outbox.record_row_by_id(conn, "ledger_records", int(record_id), "update")
+    count_cache.invalidate("ledger")
     return cur.rowcount > 0
 
 
@@ -173,6 +177,7 @@ def delete_record(record_id: int) -> bool:
         if cur.rowcount:
             sync_outbox.record_row_by_id(
                 conn, "ledger_records", int(record_id), "delete")
+    count_cache.invalidate("ledger")
     return cur.rowcount > 0
 
 
@@ -235,18 +240,20 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     先 COUNT 再 LIMIT/OFFSET：分页器要总数，两次查询共用同一个 where；
     中间若有并发写入，总数与当前页可能略有偏差，对本场景可接受。
     """
+    page_no, page_size = clamp_page(page_no, page_size)
     conn = table_db.get_conn()
     where, params = _build_where(keyword, category, kind, signer,
                                  date_from, date_to, repro)
-    # COUNT 与下面的取页共用同一份 where/params，筛选条件只构造一次
-    total = conn.execute(
-        f"SELECT COUNT(*) FROM ledger_records{where}", params).fetchone()[0]
-    # page_no 从 1 开始；异常入参（0 或负数）钳到 0，不把异常抛给界面
-    offset = max(0, int(page_no) - 1) * int(page_size)
+    # COUNT 按筛选哈希短 TTL 缓存（写操作已显式失效），翻页不重复 COUNT
+    total = count_cache.get_or_compute(
+        "ledger", make_filter_hash(where, params),
+        lambda: conn.execute(
+            f"SELECT COUNT(*) FROM ledger_records{where}", params).fetchone()[0])
+    offset = (page_no - 1) * page_size
     cur = conn.execute(
         f"SELECT id, {', '.join(RECORD_FIELDS)} FROM ledger_records"
         f"{where} ORDER BY id DESC LIMIT ? OFFSET ?",
-        params + [int(page_size), offset])
+        params + [page_size, offset])
     # 用游标描述符取列名：SELECT 里额外拼了 id，也能自动对上，不必手写列名表
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
@@ -437,3 +444,28 @@ def change_fingerprint() -> tuple:
         "SELECT SUM(deleted=0), MAX(updated_at), MAX(id) "
         "FROM ledger_records").fetchone()
     return (int(row[0] or 0), str(row[1] or ""), int(row[2] or 0))
+
+
+def query_cursor(page_size: int = 50, last_id=None, keyword: str = "",
+                 category: str = "", kind: str = "", signer: str = "",
+                 date_from: str = "", date_to: str = "", repro: str = "") -> dict:
+    """跑视频 keyset 游标分页（WHERE id < last_id ORDER BY id DESC，无 OFFSET/COUNT）。"""
+    ps = clamp_page(1, page_size)[1]
+    where, params = _build_where(keyword, category, kind, signer,
+                                 date_from, date_to, repro)
+    if last_id is not None and str(last_id) != "":
+        lid = int(last_id)
+        if lid > 0:
+            where += " AND id < ?"
+            params.append(lid)
+    cur = table_db.get_conn().execute(
+        f"SELECT id, {', '.join(RECORD_FIELDS)} FROM ledger_records"
+        f"{where} ORDER BY id DESC LIMIT ?",
+        params + [ps + 1])
+    cols = [d[0] for d in cur.description]
+    all_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    has_more = len(all_rows) > ps
+    rows = all_rows[:ps]
+    next_cursor = rows[-1]["id"] if rows and has_more else None
+    return {"rows": rows, "next_cursor": next_cursor,
+            "has_more": has_more, "page_size": ps}

@@ -412,7 +412,7 @@ def _ensure_initialized(conn):
     # 先只建表，完成补列/回填/约束后统一创建全部 TABLE_INDEXES。
     for table in schema.TABLE_NAMES:
         conn.executescript(schema.to_sqlite_ddl(table, include_indexes=False))
-    for table in schema.LOCAL_ONLY_TABLES:
+    for table in list(schema.LOCAL_ONLY_TABLES) + list(schema.AUX_TABLES):
         conn.executescript(schema.to_sqlite_ddl(table, include_indexes=False))
     # 迁移：旧库按 schema.MIGRATIONS 注册表补列（列级元数据单一来源）。
     # 简单补列表（aftersale_records / kd_status / xqzg_status）统一走
@@ -498,10 +498,13 @@ def _ensure_initialized(conn):
     except sqlite3.Error:
         pass  # FTS 表尚不存在，由 _setup_fts 正常创建
     # 全部补列、身份回填与约束迁移完成后再建普通/唯一索引，避免老库缺列先建索引失败。
-    for table in list(schema.TABLE_NAMES) + list(schema.LOCAL_ONLY_TABLES):
+    for table in list(schema.TABLE_NAMES) + list(schema.LOCAL_ONLY_TABLES) + list(schema.AUX_TABLES):
         for idx in schema.TABLE_INDEXES.get(table, []):
             if idx.sqlite_name and idx.sqlite_cols:
                 conn.execute(schema.sqlite_create_index_sql(table, idx))
+    conn.commit()
+    # 替代新索引就位后清理被替代的旧索引
+    constraints.drop_obsolete_sqlite_indexes(conn)
     conn.commit()
     # FTS5 全文索引（放在迁移补列之后，确保 xqzg/kd 全部列就绪）
     _setup_fts(conn)
@@ -728,6 +731,8 @@ def _ensure_mysql_tables(conn):
     """MySQL 模式首次连接时确保全部表存在（幂等）"""
     for ddl in backend.MYSQL_DDL.values():
         conn.execute(ddl)
+    for table in schema.AUX_TABLES:
+        conn.execute(schema.to_mysql_ddl(table))
     conn.commit()
     # 迁移：按 schema.MIGRATIONS 注册表逐表补列（MySQL 侧）。
     # 列级元数据（类型/默认值）与 SQLite 侧共用单一来源；文件列 LONGTEXT
@@ -762,6 +767,8 @@ def _ensure_mysql_tables(conn):
     constraints.ensure_mysql_constraints(conn)
     for table in schema.TABLE_INDEXES:
         _ensure_mysql_indexes(conn, table)
+    constraints.drop_obsolete_mysql_indexes(conn)
+    constraints.ensure_mysql_type_narrowing(conn)
     conn.commit()
 
 
@@ -952,8 +959,134 @@ def invalidate_todesk_cache():
         _todesk_cache_ts = 0.0
 
 
+_todesk_table_ready_keys = set()
+_todesk_ddl_lock = threading.Lock()
+
+
+def _todesk_conn_is_mysql(conn) -> bool:
+    return type(conn).__name__ == "MysqlConnectionAdapter"
+
+
+def ensure_todesk_current_table(conn) -> None:
+    """确保 ToDesk 物化表存在（按数据源身份缓存；DDL 在写事务外执行）。
+
+    单元测试常绕过 _ensure_initialized 直接调用 save_xqzg，此处在事务外幂等建表，
+    避免依赖全局 _initialized 标志，也避免 MySQL 事务内 DDL 隐式提交。
+    """
+    key = _todesk_cache_key()
+    with _todesk_ddl_lock:
+        if key in _todesk_table_ready_keys:
+            return
+        ddl = (schema.to_mysql_ddl("device_todesk_current")
+               if _todesk_conn_is_mysql(conn)
+               else schema.to_sqlite_ddl("device_todesk_current", include_indexes=False))
+        conn.execute(ddl)
+        _todesk_table_ready_keys.add(key)
+
+
+def _upsert_todesk_current_rows(conn, rows, now_str: str) -> None:
+    """按「不早于当前来源分区的非空字段」规则批量 upsert 物化表（单批 <=500）。"""
+    if not rows:
+        return
+    if _todesk_conn_is_mysql(conn):
+        sql = (
+            "INSERT INTO device_todesk_current "
+            "(device_code, todesk_id, todesk_status, todesk_action, source_file_path, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON DUPLICATE KEY UPDATE "
+            "todesk_id=IF(VALUES(source_file_path) >= device_todesk_current.source_file_path "
+            "AND VALUES(todesk_id) <> '', VALUES(todesk_id), device_todesk_current.todesk_id), "
+            "todesk_status=IF(VALUES(source_file_path) >= device_todesk_current.source_file_path "
+            "AND VALUES(todesk_status) <> '', VALUES(todesk_status), device_todesk_current.todesk_status), "
+            "todesk_action=IF(VALUES(source_file_path) >= device_todesk_current.source_file_path "
+            "AND VALUES(todesk_action) <> '', VALUES(todesk_action), device_todesk_current.todesk_action), "
+            "source_file_path=IF(VALUES(source_file_path) > device_todesk_current.source_file_path, "
+            "VALUES(source_file_path), device_todesk_current.source_file_path), "
+            "updated_at=VALUES(updated_at)"
+        )
+    else:
+        sql = (
+            "INSERT INTO device_todesk_current "
+            "(device_code, todesk_id, todesk_status, todesk_action, source_file_path, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(device_code) DO UPDATE SET "
+            "todesk_id=CASE WHEN excluded.source_file_path >= device_todesk_current.source_file_path "
+            "AND excluded.todesk_id <> '' THEN excluded.todesk_id ELSE device_todesk_current.todesk_id END, "
+            "todesk_status=CASE WHEN excluded.source_file_path >= device_todesk_current.source_file_path "
+            "AND excluded.todesk_status <> '' THEN excluded.todesk_status ELSE device_todesk_current.todesk_status END, "
+            "todesk_action=CASE WHEN excluded.source_file_path >= device_todesk_current.source_file_path "
+            "AND excluded.todesk_action <> '' THEN excluded.todesk_action ELSE device_todesk_current.todesk_action END, "
+            "source_file_path=CASE WHEN excluded.source_file_path > device_todesk_current.source_file_path "
+            "THEN excluded.source_file_path ELSE device_todesk_current.source_file_path END, "
+            "updated_at=excluded.updated_at"
+        )
+    rows = list(rows)
+    for i in range(0, len(rows), 500):
+        chunk = [(r[0], r[1], r[2], r[3], r[4], now_str) for r in rows[i:i + 500]]
+        conn.executemany(sql, chunk)
+
+
+def _sync_todesk_current_from_entries(conn, entries, file_path: str, now_str: str) -> None:
+    """同事务增量维护：合并同分区本批同设备多条记录后写物化表（不 commit）。"""
+    agg = {}
+    for code, tid, tst, tact in entries or ():
+        key = str(code or "").strip()
+        # 占位码 TUIDANSHEBEI/退单 一天挂几十台不同设备，不能当唯一键聚合 ToDesk 号
+        if not device_keys.is_unique_device_code(key):
+            continue
+        rec = agg.setdefault(key, {"todesk_id": "", "todesk_status": "", "todesk_action": ""})
+        for field, val in (("todesk_id", tid), ("todesk_status", tst), ("todesk_action", tact)):
+            s = str(val or "")
+            if s:
+                rec[field] = s
+    if not agg:
+        return
+    fp = str(file_path or "")
+    rows = [(k, v["todesk_id"], v["todesk_status"], v["todesk_action"], fp)
+            for k, v in agg.items()]
+    _upsert_todesk_current_rows(conn, rows, now_str)
+
+
+def backfill_todesk_current(conn=None, rebuild: bool = True) -> int:
+    """从 xqzg_status 历史快照全量重算物化表并事务内替换（返回设备数）。
+
+    升序遍历分区并对非空字段覆盖，等价于旧缓存「file_path DESC 各字段首个非空」，
+    补拉旧日期分区不会覆盖新分区的非空值。仅用于首次构建/离线核对重建。
+    """
+    conn = conn if conn is not None else _get_conn()
+    ensure_todesk_current_table(conn)
+    cur = conn.execute(
+        "SELECT device_code, todesk_id, todesk_status, todesk_action, file_path "
+        "FROM xqzg_status "
+        "WHERE (todesk_id != '' OR todesk_status != '' OR todesk_action != '') "
+        "ORDER BY file_path ASC, id ASC")
+    acc = {}
+    for code, tid, tst, tact, fp_val in cur.fetchall():
+        key = str(code or "").strip()
+        if not device_keys.is_unique_device_code(key):
+            continue
+        rec = acc.setdefault(key, {"todesk_id": "", "todesk_status": "",
+                                   "todesk_action": "", "source_file_path": ""})
+        for field, val in (("todesk_id", tid), ("todesk_status", tst), ("todesk_action", tact)):
+            s = str(val or "")
+            if s:
+                rec[field] = s
+        fp_s = str(fp_val or "")
+        if fp_s > rec["source_file_path"]:
+            rec["source_file_path"] = fp_s
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = [(k, v["todesk_id"], v["todesk_status"], v["todesk_action"], v["source_file_path"])
+            for k, v in acc.items()]
+    with _batch_transaction(conn):
+        if rebuild:
+            conn.execute("DELETE FROM device_todesk_current")
+        _upsert_todesk_current_rows(conn, rows, now_str)
+    invalidate_todesk_cache()
+    return len(rows)
+
+
 def _get_todesk_cache(conn):
-    """全量 ToDesk 映射，归并口径与原逐块查询一致：分区倒序、各字段取首个非空。"""
+    """全量 ToDesk 映射：优先读物化小表（约千行），表未建/空时回退历史分区扫描。"""
     global _todesk_cache, _todesk_cache_identity, _todesk_cache_ts
     ident = _todesk_cache_key()
     now = time.monotonic()
@@ -962,27 +1095,42 @@ def _get_todesk_cache(conn):
                 and now - _todesk_cache_ts < _TODESK_CACHE_TTL):
             return _todesk_cache
         data = {}
+        mrows = []
         try:
-            cur = conn.execute(
+            mrows = conn.execute(
                 "SELECT device_code, todesk_id, todesk_status, todesk_action "
-                "FROM xqzg_status "
-                "WHERE (todesk_id != '' OR todesk_status != '' OR todesk_action != '') "
-                "ORDER BY file_path DESC")
-            for code, tid, tst, tact in cur.fetchall():
-                key = str(code or "").strip()
-                if not key:
-                    continue
-                rec = data.setdefault(key, {"todesk_id": "", "todesk_status": "",
-                                           "todesk_action": ""})
-                if not rec["todesk_id"] and tid:
-                    rec["todesk_id"] = str(tid)
-                if not rec["todesk_status"] and tst:
-                    rec["todesk_status"] = str(tst)
-                if not rec["todesk_action"] and tact:
-                    rec["todesk_action"] = str(tact)
+                "FROM device_todesk_current").fetchall()
         except Exception:
-            # 旧库缺表/缺列：缓存空映射，TTL 内不重复探测，不阻断球桌管理
-            data = {}
+            mrows = []
+        if mrows:
+            for code, tid, tst, tact in mrows:
+                key = str(code or "").strip()
+                if device_keys.is_unique_device_code(key):
+                    data[key] = {"todesk_id": str(tid or ""),
+                                 "todesk_status": str(tst or ""),
+                                 "todesk_action": str(tact or "")}
+        else:
+            # 兼容未建物化表或尚未回填的环境：沿用历史分区倒序归并
+            try:
+                cur = conn.execute(
+                    "SELECT device_code, todesk_id, todesk_status, todesk_action "
+                    "FROM xqzg_status "
+                    "WHERE (todesk_id != '' OR todesk_status != '' OR todesk_action != '') "
+                    "ORDER BY file_path DESC")
+                for code, tid, tst, tact in cur.fetchall():
+                    key = str(code or "").strip()
+                    if not device_keys.is_unique_device_code(key):
+                        continue
+                    rec = data.setdefault(key, {"todesk_id": "", "todesk_status": "",
+                                               "todesk_action": ""})
+                    if not rec["todesk_id"] and tid:
+                        rec["todesk_id"] = str(tid)
+                    if not rec["todesk_status"] and tst:
+                        rec["todesk_status"] = str(tst)
+                    if not rec["todesk_action"] and tact:
+                        rec["todesk_action"] = str(tact)
+            except Exception:
+                data = {}
         _todesk_cache = data
         _todesk_cache_identity = ident
         _todesk_cache_ts = now
@@ -1372,6 +1520,22 @@ def update_snk_by_name(name: str, snk_code: str) -> int:
     cur = conn.execute(
         "UPDATE billiard_tables SET snk_code = ? WHERE TRIM(name) = ?",
         (str(snk_code or "").strip(), name))
+    conn.commit()
+    return cur.rowcount
+
+
+def update_snk_by_id(table_id: int, snk_code: str) -> int:
+    """按球桌主表行 id 精确更新 snk_code（避免同球房重名桌号被批量误改）。
+
+    table_id <= 0 返回 0；snk_code 传空串表示清空。返回受影响行数（0 或 1）。
+    """
+    tid = int(table_id or 0)
+    if tid <= 0:
+        return 0
+    conn = _get_conn()
+    cur = conn.execute(
+        "UPDATE billiard_tables SET snk_code = ? WHERE id = ?",
+        (str(snk_code or "").strip(), tid))
     conn.commit()
     return cur.rowcount
 
@@ -1772,15 +1936,20 @@ def update_todesk_status(device_code: str, todesk_status) -> int:
         return 0
     action = "20" if status == "1" else "80"
     conn = _get_conn()
+    ensure_todesk_current_table(conn)
 
     row = conn.execute(
-        "SELECT id FROM xqzg_status WHERE TRIM(device_code) = ? "
+        "SELECT id, file_path FROM xqzg_status WHERE TRIM(device_code) = ? "
         "ORDER BY file_path DESC, id DESC LIMIT 1", (code,)).fetchone()
     if row is None:
         return 0
-    cur = conn.execute(
-        "UPDATE xqzg_status SET todesk_action = ? WHERE id = ?", (action, row[0]))
-    conn.commit()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _batch_transaction(conn):
+        cur = conn.execute(
+            "UPDATE xqzg_status SET todesk_action = ? WHERE id = ?", (action, row[0]))
+        # 同事务同步物化表指令态 todesk_action（只写非空 action，不动上报态 todesk_status）
+        _sync_todesk_current_from_entries(
+            conn, [(code, "", "", action)], str(row[1] or ""), now_str)
     invalidate_todesk_cache()
     return cur.rowcount
 
@@ -1802,6 +1971,7 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
         raise ValueError(
             f"file_path 必须为 yyyy/MM/dd 格式（如 2026/08/02），收到: {file_path!r}")
     conn = _get_conn()
+    ensure_todesk_current_table(conn)
     with _batch_transaction(conn):
         _probe_status_ext_cols(conn, "xqzg_status")
         # 只删除该日期的数据，保留其他日期
@@ -1816,10 +1986,14 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
         # 获取当前最大 id，续接编号
         max_id = conn.execute("SELECT MAX(id) FROM xqzg_status").fetchone()[0] or 0
         data = []
+        todesk_entries = []
         for idx, item in enumerate(rows, max_id + 1):
-            row_vals = [idx, file_path, parse_todesk_id(item),
-                        _norm_todesk_status(item.get("todesk_status")),
-                        str(item.get("todesk_action") or "")]
+            tid_v = parse_todesk_id(item)
+            tst_v = _norm_todesk_status(item.get("todesk_status"))
+            tact_v = str(item.get("todesk_action") or "")
+            row_vals = [idx, file_path, tid_v, tst_v, tact_v]
+            todesk_entries.append((str(item.get("device_code") or "").strip(),
+                                   tid_v, tst_v, tact_v))
             for f in STATUS_FIELDS:
                 row_vals.append(str(item.get(f) if item.get(f) is not None else ""))
             for f in KD_EXTRA_FIELDS:
@@ -1839,6 +2013,8 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
         # table_id ↔ 球桌号 合并进 billiard_tables（安装清单页数据源），
         # 随本事务一并提交
         _apply_sales_transfer(conn, rows)
+        # ToDesk 物化表同事务维护：补拉旧分区非空值不会覆盖新来源分区
+        _sync_todesk_current_from_entries(conn, todesk_entries, file_path, now)
     invalidate_todesk_cache()
     return len(data)
 
@@ -3127,3 +3303,39 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
 
     wb.save(path)
     return len(rows)
+
+
+def query_status_cursor(table_name: str = "kd_status", last_id=None, page_size: int = 50,
+                        file_path: str = "", device_code: str = "") -> dict:
+    """状态表 keyset 游标分页（P2-9）：WHERE id < last_id ORDER BY id DESC。
+
+    深翻页不走 OFFSET，也不为每次翻页重跑全表 COUNT(*)。
+    返回 {rows, next_cursor, has_more, page_size}；next_cursor 为末行 id（无更多为 None）。
+    """
+    if table_name not in ("kd_status", "xqzg_status"):
+        raise ValueError(f"不支持的状态表: {table_name!r}")
+    ps = max(1, min(int(page_size or 50), 500))
+    conds, params = [], []
+    if last_id is not None and str(last_id) != "":
+        lid = int(last_id)
+        if lid > 0:
+            conds.append("id < ?")
+            params.append(lid)
+    if file_path:
+        conds.append("file_path = ?")
+        params.append(str(file_path))
+    if device_code:
+        conds.append("device_code = ?")
+        params.append(str(device_code).strip())
+    where = (" WHERE " + " AND ".join(conds)) if conds else ""
+    conn = _get_conn()
+    cur = conn.execute(
+        f"SELECT * FROM {table_name}{where} ORDER BY id DESC LIMIT ?",
+        params + [ps + 1])
+    cols = [d[0] for d in cur.description]
+    all_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    has_more = len(all_rows) > ps
+    rows = all_rows[:ps]
+    next_cursor = rows[-1]["id"] if rows and has_more else None
+    return {"rows": rows, "next_cursor": next_cursor,
+            "has_more": has_more, "page_size": ps}

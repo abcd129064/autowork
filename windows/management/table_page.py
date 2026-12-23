@@ -584,6 +584,9 @@ class TablePage(QWidget):
                     cell = QTableWidgetItem(val)
                     tip = str(item.get(key) or "")
                     cell.setToolTip(tip)
+                    if key == "name":
+                        # 存主表行 id 供 SNK 修改按 id 精确定位，重名桌号不误伤他行
+                        cell.setData(Qt.ItemDataRole.UserRole, item.get("id"))
                     if key == "onlineStatusName":
                         color = _STATUS_COLORS.get(val)
                         if color:
@@ -936,13 +939,14 @@ class TablePage(QWidget):
         col_of = {k: i for i, (k, _t, _w) in enumerate(TABLE_COLUMNS)}
         name_item = self._table.item(row, 0)
         table_name = name_item.text().strip() if name_item else ""
+        table_id = name_item.data(Qt.ItemDataRole.UserRole) if name_item else None
         # SNK 标识：无 snk 设备的远程入口依赖此值，支持手动写入/修改
         if col_key in (None, "snk_code") and table_name:
             snk_item = self._table.item(row, col_of.get("snk_code", 7))
             current = snk_item.text().strip() if snk_item else ""
             act_snk = Action(FluentIcon.EDIT, "修改 SNK 标识", self._table)
             act_snk.triggered.connect(
-                lambda _=False, n=table_name, c=current: self._edit_snk(n, c))
+                lambda _=False, n=table_name, c=current, tid=table_id: self._edit_snk(n, c, table_id=tid))
             menu.addAction(act_snk)
         # 打开 ToDesk：菜单固定只保留打开入口，不随字体颜色或历史状态变成关闭
         if col_key in (None, "todesk_id"):
@@ -1136,7 +1140,7 @@ class TablePage(QWidget):
             return
         _show_export_bar(self, path, len(rows))
 
-    def _edit_snk(self, table_name, current):
+    def _edit_snk(self, table_name, current, table_id=None):
         """弹窗手动写入/修改指定球桌的 snk 标识，保存后刷新当前页
 
         受影响行数为 0 说明桌号在最近一次同步里被改了，提示后不刷新表格，
@@ -1152,7 +1156,10 @@ class TablePage(QWidget):
         bar_key = f"snk:{id(self)}:{table_name}"
         show_info_bar("正在保存 SNK 标识…", "info", title="SNK",
                       parent=self, duration=15000, key=bar_key)
-        w = _DBQueryWorker(table_db.update_snk_by_name, table_name, new_snk)
+        # 统一按行 id 精确写 SNK；缺 id 的旧调用路径才回退按名称
+        fn = table_db.update_snk_by_id if table_id else table_db.update_snk_by_name
+        arg1 = int(table_id) if table_id else table_name
+        w = _DBQueryWorker(fn, arg1, new_snk)
         w.result_ready.connect(
             lambda affected, t=table_name, v=new_snk, b=bar_key:
             self._on_snk_saved(t, v, affected, b))

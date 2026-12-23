@@ -374,18 +374,22 @@ def create_record(rec: dict = Body(...), user = Depends(require_auth)):
     occ = str(values[fields.index("occurred_at")])[:10]
     if "cycle_start" not in fields:
         fields.append("cycle_start"); values.append(_cycle_start_of(occ))
-    # snk_code/device_code 未提供时按桌号精确匹配球桌管理库带出
+    # snk_code/device_code 未提供时按 (room_name, table_no) 精确匹配且唯一候选才带出
     def _val(k):
         return str(values[fields.index(k)] or "").strip() if k in fields else ""
     if not _val("snk_code") and _val("table_no"):
         with _db() as c, c.cursor() as cur:
             cur.execute(
                 "SELECT snk_code, code FROM billiard_tables "
-                "WHERE TRIM(name)=%s LIMIT 1", [_val("table_no")])
-            row = cur.fetchone() or {}
-        snk = str(row.get("snk_code") or "")
-        if snk:
-            fields.append("snk_code"); values.append(snk)
+                "WHERE TRIM(name)=%s AND TRIM(roomName)=%s LIMIT 2",
+                [_val("table_no"), _val("room_name")])
+            cands = cur.fetchall() or []
+        # 多候选不自动选（跨房同桌号/同房重名必须交由用户确认），0 或唯一才继续
+        if len(cands) == 1:
+            row = cands[0]
+            snk = str(row.get("snk_code") or "")
+            if snk:
+                fields.append("snk_code"); values.append(snk)
             dev = str(row.get("code") or "")
             if dev and "device_code" not in fields:
                 fields.append("device_code"); values.append(dev)
@@ -438,24 +442,45 @@ def delete_record(rid: int, user = Depends(require_auth)):
 @app.post("/api/records/batch-resolve")
 def batch_resolve(payload: dict = Body(...), user = Depends(require_auth)):
     if not _write_enabled(): raise HTTPException(503, "write not enabled")
-    ids = payload.get("ids", [])
+    ids = list(payload.get("ids", []))
     if not ids: raise HTTPException(400, "ids required")
-    placeholders = ",".join(["%s"]*len(ids))
-    with _db() as c, c.cursor() as cur:
-        cur.execute(f"UPDATE aftersale_records SET resolved='是', updated_at=NOW() WHERE id IN ({placeholders})", ids)
-        n = cur.rowcount
+    # 按 500 个 ID 分块控制单条 SQL 占位符规模，整批包在一个事务内失败整体回滚
+    n = 0
+    with _db() as c:
+        c.begin()
+        try:
+            with c.cursor() as cur:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    placeholders = ",".join(["%s"]*len(chunk))
+                    cur.execute(f"UPDATE aftersale_records SET resolved='是', updated_at=NOW() WHERE id IN ({placeholders})", chunk)
+                    n += int(cur.rowcount or 0)
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
     _audit(user, "batch_resolve", detail=f"ids={ids}")
     return {"updated": n}
 
 @app.post("/api/records/batch-delete")
 def batch_delete(payload: dict = Body(...), user = Depends(require_auth)):
     if not _write_enabled(): raise HTTPException(503, "write not enabled")
-    ids = payload.get("ids", [])
+    ids = list(payload.get("ids", []))
     if not ids: raise HTTPException(400, "ids required")
-    placeholders = ",".join(["%s"]*len(ids))
-    with _db() as c, c.cursor() as cur:
-        cur.execute(f"UPDATE aftersale_records SET deleted=1, deleted_at=NOW() WHERE id IN ({placeholders})", ids)
-        n = cur.rowcount
+    n = 0
+    with _db() as c:
+        c.begin()
+        try:
+            with c.cursor() as cur:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    placeholders = ",".join(["%s"]*len(chunk))
+                    cur.execute(f"UPDATE aftersale_records SET deleted=1, deleted_at=NOW() WHERE id IN ({placeholders})", chunk)
+                    n += int(cur.rowcount or 0)
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
     _audit(user, "batch_delete", detail=f"ids={ids}")
     return {"deleted": n, "soft": True}
 
@@ -815,13 +840,23 @@ def recycle_list(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le
 def restore_records(payload: dict = Body(...), user = Depends(require_auth)):
     """从回收站恢复（deleted 置回 0）"""
     if not _write_enabled(): raise HTTPException(503, "write not enabled")
-    ids = payload.get("ids", [])
+    ids = list(payload.get("ids", []))
     if not ids: raise HTTPException(400, "ids required")
-    placeholders = ",".join(["%s"]*len(ids))
-    with _db() as c, c.cursor() as cur:
-        cur.execute(f"UPDATE aftersale_records SET deleted=0, deleted_at=NULL "
-                    f"WHERE id IN ({placeholders})", ids)
-        n = cur.rowcount
+    n = 0
+    with _db() as c:
+        c.begin()
+        try:
+            with c.cursor() as cur:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    placeholders = ",".join(["%s"]*len(chunk))
+                    cur.execute(f"UPDATE aftersale_records SET deleted=0, deleted_at=NULL "
+                                f"WHERE id IN ({placeholders})", chunk)
+                    n += int(cur.rowcount or 0)
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
     _audit(user, "restore", detail=f"ids={ids}")
     return {"restored": n}
 
@@ -830,12 +865,22 @@ def restore_records(payload: dict = Body(...), user = Depends(require_auth)):
 def purge_records(payload: dict = Body(...), user = Depends(require_auth)):
     """彻底删除（硬删，回收站不可恢复）"""
     if not _write_enabled(): raise HTTPException(503, "write not enabled")
-    ids = payload.get("ids", [])
+    ids = list(payload.get("ids", []))
     if not ids: raise HTTPException(400, "ids required")
-    placeholders = ",".join(["%s"]*len(ids))
-    with _db() as c, c.cursor() as cur:
-        cur.execute(f"DELETE FROM aftersale_records WHERE id IN ({placeholders})", ids)
-        n = cur.rowcount
+    n = 0
+    with _db() as c:
+        c.begin()
+        try:
+            with c.cursor() as cur:
+                for i in range(0, len(ids), 500):
+                    chunk = ids[i:i + 500]
+                    placeholders = ",".join(["%s"]*len(chunk))
+                    cur.execute(f"DELETE FROM aftersale_records WHERE id IN ({placeholders})", chunk)
+                    n += int(cur.rowcount or 0)
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
     _audit(user, "purge", detail=f"ids={ids}")
     return {"purged": n}
 

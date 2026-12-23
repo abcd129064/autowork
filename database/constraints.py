@@ -208,3 +208,71 @@ def ensure_sqlite_constraints(conn) -> list:
     if fk_errors:
         raise RuntimeError(f"SQLite 迁移后 foreign_key_check 异常: {fk_errors[:5]}")
     return rebuilt_needed
+
+
+# ==================== 第四批字段类型与旧索引收敛 ====================
+
+def ensure_mysql_type_narrowing(conn) -> list:
+    """收敛 aftersale 是/否标志列 VARCHAR(255) → VARCHAR(8)（幂等，返回修改列名）。
+
+    值域已由 chk_aftersale_flags 强制为 '是'/'否'，生产实测最大长度 1；
+    用 schema.mysql_column_ddl 保留原默认值与空值属性，不触碰历史 UUID/时间列。
+    """
+    changed = []
+    target_cols = {c.name: c for c in schema.TABLE_COLUMNS["aftersale_records"]
+                   if c.name in ("resolved", "is_initiative", "is_our_problem")}
+    for name, col in target_cols.items():
+        rows = conn.execute(
+            "SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
+            "AND COLUMN_NAME = ?", ("aftersale_records", name)).fetchall()
+        if not rows:
+            # 表/列尚不存在或测试假连接无元数据：跳过，不盲目 ALTER
+            continue
+        max_len = int(rows[0][0] or 0)
+        if max_len == 8:
+            continue
+        conn.execute(f"ALTER TABLE aftersale_records MODIFY COLUMN {schema.mysql_column_ddl(col)}")
+        changed.append(name)
+    return changed
+
+
+def drop_obsolete_mysql_indexes(conn) -> list:
+    """确认替代新索引已存在后再删除旧索引（按 OBSOLETE_INDEXES 幂等执行）。"""
+    dropped = []
+    for table, mapping in schema.OBSOLETE_INDEXES.items():
+        for old_name, new_name in mapping.items():
+            new_rows = conn.execute(
+                "SELECT INDEX_NAME FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
+                "AND INDEX_NAME = ? LIMIT 1", (table, new_name)).fetchall()
+            if not new_rows or str(new_rows[0][0] or "") != new_name:
+                continue  # 新索引未就位时绝不删旧索引
+            old_rows = conn.execute(
+                "SELECT INDEX_NAME FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
+                "AND INDEX_NAME = ? LIMIT 1", (table, old_name)).fetchall()
+            if not old_rows or str(old_rows[0][0] or "") != old_name:
+                continue
+            conn.execute(f"DROP INDEX `{old_name}` ON `{table}`")
+            dropped.append((table, old_name))
+    return dropped
+
+
+def drop_obsolete_sqlite_indexes(conn) -> list:
+    """SQLite 侧在替代索引已存在后幂等删除旧索引（DROP INDEX 不带表名）。"""
+    dropped = []
+    for table, mapping in schema.OBSOLETE_INDEXES.items():
+        for old_name, new_name in mapping.items():
+            new_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                (new_name,)).fetchone()
+            if not new_exists:
+                continue
+            old_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                (old_name,)).fetchone()
+            if old_exists:
+                conn.execute(f'DROP INDEX IF EXISTS "{old_name}"')
+                dropped.append((table, old_name))
+    return dropped

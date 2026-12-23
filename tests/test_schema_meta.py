@@ -23,23 +23,25 @@ from database import schema
 GOLDEN_SQLITE_DDL = {
     "billiard_tables": """
 CREATE TABLE IF NOT EXISTS billiard_tables (
-    id      INTEGER PRIMARY KEY,
-    name    TEXT DEFAULT '',
+    id INTEGER PRIMARY KEY,
+    name TEXT DEFAULT '',
     roomName TEXT DEFAULT '',
     onlineStatusName TEXT DEFAULT '',
-    remark  TEXT DEFAULT '',
+    remark TEXT DEFAULT '',
     cameraPassExt TEXT DEFAULT '',
     snk_code TEXT DEFAULT '',
-    code    TEXT DEFAULT '',
-    city    TEXT DEFAULT '',
+    code TEXT DEFAULT '',
+    city TEXT DEFAULT '',
     deviceVersion TEXT DEFAULT '',
-    status  TEXT DEFAULT '',
+    status TEXT DEFAULT '',
     createTime TEXT DEFAULT '',
     roomAddress TEXT DEFAULT '',
     sales TEXT DEFAULT '',
     sales_transfer TEXT DEFAULT '',
     tableType TEXT DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_billiard_snk_code ON billiard_tables(snk_code);
+CREATE INDEX IF NOT EXISTS idx_billiard_code ON billiard_tables(code);
 """,
     "sync_meta": """
 CREATE TABLE IF NOT EXISTS sync_meta (
@@ -84,55 +86,56 @@ CREATE INDEX IF NOT EXISTS idx_xqzg_device_path_id ON xqzg_status(device_code, f
 """,
     "kd_status": """
 CREATE TABLE IF NOT EXISTS kd_status (
-    id              INTEGER PRIMARY KEY,
-    device_uid      TEXT,
-    file_path       TEXT DEFAULT '',
-    table_id        TEXT DEFAULT '',
-    club_name       TEXT DEFAULT '',
-    pic_total       TEXT DEFAULT '',
-    normal_count    TEXT DEFAULT '',
-    normal_total    TEXT DEFAULT '',
-    except_count    TEXT DEFAULT '',
-    operation_rate  TEXT DEFAULT '',
+    id INTEGER PRIMARY KEY,
+    device_uid TEXT,
+    file_path TEXT DEFAULT '',
+    table_id TEXT DEFAULT '',
+    club_name TEXT DEFAULT '',
+    pic_total TEXT DEFAULT '',
+    normal_count TEXT DEFAULT '',
+    normal_total TEXT DEFAULT '',
+    except_count TEXT DEFAULT '',
+    operation_rate TEXT DEFAULT '',
     untreated_count TEXT DEFAULT '',
     operation_count TEXT DEFAULT '',
-    accuracy_count  TEXT DEFAULT '',
-    already_count   TEXT DEFAULT '',
-    rubbish_count   TEXT DEFAULT '',
-    error_rate      TEXT DEFAULT '',
-    device_code     TEXT DEFAULT '',
+    accuracy_count TEXT DEFAULT '',
+    already_count TEXT DEFAULT '',
+    rubbish_count TEXT DEFAULT '',
+    error_rate TEXT DEFAULT '',
+    device_code TEXT DEFAULT '',
     target_directory TEXT DEFAULT '',
-    status          TEXT DEFAULT '',
-    normal_files    TEXT DEFAULT '[]',
-    except_files    TEXT DEFAULT '[]',
+    status TEXT DEFAULT '',
+    normal_files TEXT DEFAULT '[]',
+    except_files TEXT DEFAULT '[]',
     untreated_files TEXT DEFAULT '[]',
     operation_files TEXT DEFAULT '[]',
-    accuracy_files  TEXT DEFAULT '[]',
-    already_files   TEXT DEFAULT '[]',
-    rubbish_files   TEXT DEFAULT '[]',
-    version_files   TEXT DEFAULT '[]'
+    accuracy_files TEXT DEFAULT '[]',
+    already_files TEXT DEFAULT '[]',
+    rubbish_files TEXT DEFAULT '[]',
+    version_files TEXT DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_kd_status_path_id ON kd_status(file_path, id);
+CREATE INDEX IF NOT EXISTS idx_kd_device_path_id ON kd_status(device_code, file_path, id);
 CREATE UNIQUE INDEX IF NOT EXISTS uk_kd_file_device_uid ON kd_status(file_path, device_uid);
 """,
     "submission_log": """
 CREATE TABLE IF NOT EXISTS submission_log (
-    id             INTEGER PRIMARY KEY,
-    log_uuid       TEXT DEFAULT '',
-    created_at     TEXT DEFAULT '',
-    device_code    TEXT DEFAULT '',
-    table_id       TEXT DEFAULT '',
-    club_name      TEXT DEFAULT '',
-    category       TEXT DEFAULT '',
-    file_name      TEXT DEFAULT '',
+    id INTEGER PRIMARY KEY,
+    log_uuid TEXT DEFAULT '',
+    created_at TEXT DEFAULT '',
+    device_code TEXT DEFAULT '',
+    table_id TEXT DEFAULT '',
+    club_name TEXT DEFAULT '',
+    category TEXT DEFAULT '',
+    file_name TEXT DEFAULT '',
     file_path_date TEXT DEFAULT '',
-    collect_ok     INTEGER DEFAULT 0,
-    upload_zip     TEXT,
-    upload_ok      INTEGER
+    collect_ok INTEGER DEFAULT 0,
+    upload_zip TEXT,
+    upload_ok INTEGER
 );
-CREATE INDEX IF NOT EXISTS idx_submission_device_time
-    ON submission_log(device_code, created_at);
+CREATE INDEX IF NOT EXISTS idx_submission_device_time ON submission_log(device_code, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS uk_submission_log_uuid ON submission_log(log_uuid);
+CREATE INDEX IF NOT EXISTS idx_sub_created_cover ON submission_log(created_at, device_code, table_id);
 """,
     "device_mapping": """
 CREATE TABLE IF NOT EXISTS device_mapping (
@@ -157,27 +160,27 @@ CREATE TABLE IF NOT EXISTS health_alerts (
 """,
     "aftersale_records": """
 CREATE TABLE IF NOT EXISTS aftersale_records (
-    id            INTEGER PRIMARY KEY,
-    record_uuid   TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
-    created_at    TEXT DEFAULT '',
-    occurred_at   TEXT DEFAULT '',
-    creator       TEXT DEFAULT '',
-    issue_type    TEXT DEFAULT '',
-    table_no      TEXT DEFAULT '',
-    room_name     TEXT DEFAULT '',
-    region        TEXT DEFAULT '',
-    problem       TEXT DEFAULT '',
-    cause         TEXT DEFAULT '',
-    resolved      TEXT DEFAULT '否',
+    id INTEGER PRIMARY KEY,
+    record_uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+    created_at TEXT DEFAULT '',
+    occurred_at TEXT DEFAULT '',
+    creator TEXT DEFAULT '',
+    issue_type TEXT DEFAULT '',
+    table_no TEXT DEFAULT '',
+    room_name TEXT DEFAULT '',
+    region TEXT DEFAULT '',
+    problem TEXT DEFAULT '',
+    cause TEXT DEFAULT '',
+    resolved TEXT DEFAULT '否',
     is_initiative TEXT DEFAULT '否',
     is_our_problem TEXT DEFAULT '是',
-    solution      TEXT DEFAULT '',
-    resolver      TEXT DEFAULT '',
+    solution TEXT DEFAULT '',
+    resolver TEXT DEFAULT '',
     response_time TEXT DEFAULT '',
-    snk_code      TEXT DEFAULT '',
-    device_code   TEXT DEFAULT '',
-    cycle_start   TEXT DEFAULT '',
-    updated_at    TEXT DEFAULT '',
+    snk_code TEXT DEFAULT '',
+    device_code TEXT DEFAULT '',
+    cycle_start TEXT DEFAULT '',
+    updated_at TEXT DEFAULT '',
     is_important INTEGER NOT NULL DEFAULT 0,
     deleted INTEGER NOT NULL DEFAULT 0,
     deleted_at TEXT,
@@ -186,11 +189,10 @@ CREATE TABLE IF NOT EXISTS aftersale_records (
     CONSTRAINT chk_aftersale_deleted_flags CHECK (deleted IS NOT NULL AND is_important IS NOT NULL AND deleted IN (0,1) AND is_important IN (0,1)),
     CONSTRAINT chk_aftersale_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS idx_aftersale_cycle
-    ON aftersale_records(cycle_start, id);
-CREATE INDEX IF NOT EXISTS idx_aftersale_table_no
-    ON aftersale_records(table_no);
+CREATE INDEX IF NOT EXISTS idx_aftersale_cycle ON aftersale_records(cycle_start, id);
+CREATE INDEX IF NOT EXISTS idx_aftersale_table_no ON aftersale_records(table_no);
 CREATE INDEX IF NOT EXISTS idx_aftersale_updated_id ON aftersale_records(updated_at, id);
+CREATE INDEX IF NOT EXISTS idx_aftersale_deleted_created ON aftersale_records(deleted, created_at, id);
 CREATE UNIQUE INDEX IF NOT EXISTS uk_aftersale_record_uuid ON aftersale_records(record_uuid);
 """,
     "ledger_records": """
@@ -241,8 +243,8 @@ CREATE TABLE IF NOT EXISTS worklog_records (
     CONSTRAINT chk_worklog_progress CHECK (progress IS NOT NULL AND progress BETWEEN 0 AND 100),
     CONSTRAINT chk_worklog_hours CHECK (hours IS NOT NULL AND hours >= 0 AND hours <= 24)
 );
-CREATE INDEX IF NOT EXISTS idx_worklog_date_deleted ON worklog_records(work_date, deleted);
-CREATE INDEX IF NOT EXISTS idx_worklog_member_date ON worklog_records(member_id, work_date);
+CREATE INDEX IF NOT EXISTS idx_worklog_deleted_date ON worklog_records(deleted, work_date);
+CREATE INDEX IF NOT EXISTS idx_worklog_member_deleted_date ON worklog_records(member_id, deleted, work_date);
 """,
     "worklog_members": """
 CREATE TABLE IF NOT EXISTS worklog_members (
@@ -306,25 +308,27 @@ CREATE TABLE IF NOT EXISTS chat_archive_cursor (
 
 GOLDEN_MYSQL_DDL = {
     "billiard_tables": """
-        CREATE TABLE IF NOT EXISTS billiard_tables (
-            id               INT PRIMARY KEY,
-            name             VARCHAR(255) DEFAULT '',
-            roomName         VARCHAR(255) DEFAULT '',
-            onlineStatusName VARCHAR(255) DEFAULT '',
-            remark           TEXT,
-            cameraPassExt    VARCHAR(512) DEFAULT '',
-            snk_code         VARCHAR(128) DEFAULT '',
-            code             VARCHAR(255) DEFAULT '',
-            city             VARCHAR(255) DEFAULT '',
-            deviceVersion    VARCHAR(255) DEFAULT '',
-            status           VARCHAR(16) DEFAULT '',
-            createTime       VARCHAR(32) DEFAULT '',
-            roomAddress      TEXT,
-            sales            VARCHAR(255) DEFAULT '',
-            sales_transfer   VARCHAR(255) DEFAULT '',
-            tableType        VARCHAR(16) DEFAULT ''
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
+CREATE TABLE IF NOT EXISTS billiard_tables (
+    id INT PRIMARY KEY,
+    name VARCHAR(255) DEFAULT '',
+    roomName VARCHAR(255) DEFAULT '',
+    onlineStatusName VARCHAR(255) DEFAULT '',
+    remark TEXT,
+    cameraPassExt VARCHAR(512) DEFAULT '',
+    snk_code VARCHAR(128) DEFAULT '',
+    code VARCHAR(255) DEFAULT '',
+    city VARCHAR(255) DEFAULT '',
+    deviceVersion VARCHAR(255) DEFAULT '',
+    status VARCHAR(16) DEFAULT '',
+    createTime VARCHAR(32) DEFAULT '',
+    roomAddress TEXT,
+    sales VARCHAR(255) DEFAULT '',
+    sales_transfer VARCHAR(255) DEFAULT '',
+    tableType VARCHAR(16) DEFAULT '',
+    INDEX idx_billiard_snk_code (snk_code),
+    INDEX idx_billiard_code (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+""",
     "sync_meta": """
         CREATE TABLE IF NOT EXISTS sync_meta (
             `key`  VARCHAR(128) PRIMARY KEY,
@@ -367,57 +371,58 @@ GOLDEN_MYSQL_DDL = {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "kd_status": """
-        CREATE TABLE IF NOT EXISTS kd_status (
-            id               INT AUTO_INCREMENT PRIMARY KEY,
-            device_uid       VARCHAR(255),
-            file_path        VARCHAR(64) DEFAULT '',
-            table_id         VARCHAR(255) DEFAULT '',
-            club_name        VARCHAR(255) DEFAULT '',
-            pic_total        VARCHAR(64) DEFAULT '',
-            normal_count     VARCHAR(64) DEFAULT '',
-            normal_total     VARCHAR(64) DEFAULT '',
-            except_count     VARCHAR(64) DEFAULT '',
-            operation_rate   VARCHAR(64) DEFAULT '',
-            untreated_count  VARCHAR(64) DEFAULT '',
-            operation_count  VARCHAR(64) DEFAULT '',
-            accuracy_count   VARCHAR(64) DEFAULT '',
-            already_count    VARCHAR(64) DEFAULT '',
-            rubbish_count    VARCHAR(64) DEFAULT '',
-            error_rate       VARCHAR(64) DEFAULT '',
-            device_code      VARCHAR(255) DEFAULT '',
-            target_directory VARCHAR(512) DEFAULT '',
-            status           VARCHAR(32) DEFAULT '',
-            normal_files     LONGTEXT,
-            except_files     LONGTEXT,
-            untreated_files  LONGTEXT,
-            operation_files  LONGTEXT,
-            accuracy_files   LONGTEXT,
-            already_files    LONGTEXT,
-            rubbish_files    LONGTEXT,
-            version_files    LONGTEXT,
-            INDEX idx_kd_file_path (file_path),
-            INDEX idx_kd_device_code (device_code),
-            UNIQUE INDEX uk_kd_file_device_uid (file_path, device_uid)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
+CREATE TABLE IF NOT EXISTS kd_status (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    device_uid VARCHAR(255),
+    file_path VARCHAR(64) DEFAULT '',
+    table_id VARCHAR(255) DEFAULT '',
+    club_name VARCHAR(255) DEFAULT '',
+    pic_total VARCHAR(64) DEFAULT '',
+    normal_count VARCHAR(64) DEFAULT '',
+    normal_total VARCHAR(64) DEFAULT '',
+    except_count VARCHAR(64) DEFAULT '',
+    operation_rate VARCHAR(64) DEFAULT '',
+    untreated_count VARCHAR(64) DEFAULT '',
+    operation_count VARCHAR(64) DEFAULT '',
+    accuracy_count VARCHAR(64) DEFAULT '',
+    already_count VARCHAR(64) DEFAULT '',
+    rubbish_count VARCHAR(64) DEFAULT '',
+    error_rate VARCHAR(64) DEFAULT '',
+    device_code VARCHAR(255) DEFAULT '',
+    target_directory VARCHAR(512) DEFAULT '',
+    status VARCHAR(32) DEFAULT '',
+    normal_files LONGTEXT,
+    except_files LONGTEXT,
+    untreated_files LONGTEXT,
+    operation_files LONGTEXT,
+    accuracy_files LONGTEXT,
+    already_files LONGTEXT,
+    rubbish_files LONGTEXT,
+    version_files LONGTEXT,
+    INDEX idx_kd_file_path (file_path),
+    INDEX idx_kd_device_path_id (device_code, file_path, id),
+    UNIQUE INDEX uk_kd_file_device_uid (file_path, device_uid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+""",
     "submission_log": """
-        CREATE TABLE IF NOT EXISTS submission_log (
-            id             INT AUTO_INCREMENT PRIMARY KEY,
-            log_uuid       CHAR(64) DEFAULT (UUID()),
-            created_at     VARCHAR(32) DEFAULT '',
-            device_code    VARCHAR(255) DEFAULT '',
-            table_id       VARCHAR(255) DEFAULT '',
-            club_name      VARCHAR(255) DEFAULT '',
-            category       VARCHAR(64) DEFAULT '',
-            file_name      VARCHAR(512) DEFAULT '',
-            file_path_date VARCHAR(64) DEFAULT '',
-            collect_ok     TINYINT DEFAULT 0,
-            upload_zip     VARCHAR(512),
-            upload_ok      TINYINT,
-            INDEX idx_sub_device_time (device_code, created_at),
-            UNIQUE INDEX uk_submission_log_uuid (log_uuid)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
+CREATE TABLE IF NOT EXISTS submission_log (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    log_uuid CHAR(64) DEFAULT (UUID()),
+    created_at VARCHAR(32) DEFAULT '',
+    device_code VARCHAR(255) DEFAULT '',
+    table_id VARCHAR(255) DEFAULT '',
+    club_name VARCHAR(255) DEFAULT '',
+    category VARCHAR(64) DEFAULT '',
+    file_name VARCHAR(512) DEFAULT '',
+    file_path_date VARCHAR(64) DEFAULT '',
+    collect_ok TINYINT DEFAULT 0,
+    upload_zip VARCHAR(512),
+    upload_ok TINYINT,
+    INDEX idx_sub_device_time (device_code, created_at),
+    UNIQUE INDEX uk_submission_log_uuid (log_uuid),
+    INDEX idx_sub_created_cover (created_at, device_code, table_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+""",
     "device_mapping": """
         CREATE TABLE IF NOT EXISTS device_mapping (
             device_code VARCHAR(255) PRIMARY KEY,
@@ -440,45 +445,46 @@ GOLDEN_MYSQL_DDL = {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "aftersale_records": """
-        CREATE TABLE IF NOT EXISTS aftersale_records (
-            id            INT AUTO_INCREMENT PRIMARY KEY,
-            record_uuid   CHAR(64) NOT NULL DEFAULT (UUID()),
-            created_at    VARCHAR(32) DEFAULT '',
-            occurred_at   VARCHAR(32) DEFAULT '',
-            creator       VARCHAR(255) DEFAULT '',
-            issue_type    VARCHAR(255) DEFAULT '',
-            table_no      VARCHAR(255) DEFAULT '',
-            room_name     VARCHAR(255) DEFAULT '',
-            region        VARCHAR(255) DEFAULT '',
-            problem       TEXT,
-            cause         TEXT,
-            resolved      VARCHAR(255) DEFAULT '否',
-            is_initiative VARCHAR(255) DEFAULT '否',
-            is_our_problem VARCHAR(255) DEFAULT '是',
-            solution      TEXT,
-            resolver      VARCHAR(255) DEFAULT '',
-            response_time VARCHAR(255) DEFAULT '',
-            snk_code      VARCHAR(255) DEFAULT '',
-            device_code   VARCHAR(255) DEFAULT '',
-            cycle_start   VARCHAR(32) DEFAULT '',
-            updated_at    VARCHAR(32) DEFAULT '',
-            is_important TINYINT NOT NULL DEFAULT 0,
-            deleted TINYINT NOT NULL DEFAULT 0,
-            deleted_at DATETIME,
-            INDEX idx_aftersale_cycle (cycle_start),
-            INDEX idx_aftersale_table_no (table_no),
-            INDEX idx_aftersale_updated_id (updated_at, id),
-            INDEX idx_occurred (occurred_at),
-            INDEX idx_aftersale_region (region),
-            INDEX idx_aftersale_issue_type (issue_type),
-            INDEX idx_aftersale_record_date ((substr(CASE WHEN occurred_at LIKE '____-__-__%' THEN occurred_at ELSE created_at END, 1, 10))),
-            UNIQUE INDEX uk_aftersale_record_uuid (record_uuid),
-            CONSTRAINT chk_aftersale_record_uuid CHECK (length(record_uuid) > 0),
-            CONSTRAINT chk_aftersale_flags CHECK (resolved IS NOT NULL AND resolved IN ('是','否') AND is_initiative IS NOT NULL AND is_initiative IN ('是','否') AND is_our_problem IS NOT NULL AND is_our_problem IN ('是','否')),
-            CONSTRAINT chk_aftersale_deleted_flags CHECK (deleted IS NOT NULL AND is_important IS NOT NULL AND deleted IN (0,1) AND is_important IN (0,1)),
-            CONSTRAINT chk_aftersale_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
+CREATE TABLE IF NOT EXISTS aftersale_records (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    record_uuid CHAR(64) NOT NULL DEFAULT (UUID()),
+    created_at VARCHAR(32) DEFAULT '',
+    occurred_at VARCHAR(32) DEFAULT '',
+    creator VARCHAR(255) DEFAULT '',
+    issue_type VARCHAR(255) DEFAULT '',
+    table_no VARCHAR(255) DEFAULT '',
+    room_name VARCHAR(255) DEFAULT '',
+    region VARCHAR(255) DEFAULT '',
+    problem TEXT,
+    cause TEXT,
+    resolved VARCHAR(8) DEFAULT '否',
+    is_initiative VARCHAR(8) DEFAULT '否',
+    is_our_problem VARCHAR(8) DEFAULT '是',
+    solution TEXT,
+    resolver VARCHAR(255) DEFAULT '',
+    response_time VARCHAR(255) DEFAULT '',
+    snk_code VARCHAR(255) DEFAULT '',
+    device_code VARCHAR(255) DEFAULT '',
+    cycle_start VARCHAR(32) DEFAULT '',
+    updated_at VARCHAR(32) DEFAULT '',
+    is_important TINYINT NOT NULL DEFAULT 0,
+    deleted TINYINT NOT NULL DEFAULT 0,
+    deleted_at DATETIME,
+    INDEX idx_aftersale_cycle (cycle_start),
+    INDEX idx_aftersale_table_no (table_no),
+    INDEX idx_aftersale_updated_id (updated_at, id),
+    INDEX idx_aftersale_deleted_created (deleted, created_at, id),
+    INDEX idx_occurred (occurred_at),
+    INDEX idx_aftersale_region (region),
+    INDEX idx_aftersale_issue_type (issue_type),
+    INDEX idx_aftersale_record_date ((substr(CASE WHEN occurred_at LIKE '____-__-__%' THEN occurred_at ELSE created_at END, 1, 10))),
+    UNIQUE INDEX uk_aftersale_record_uuid (record_uuid),
+    CONSTRAINT chk_aftersale_record_uuid CHECK (length(record_uuid) > 0),
+    CONSTRAINT chk_aftersale_flags CHECK (resolved IS NOT NULL AND resolved IN ('是','否') AND is_initiative IS NOT NULL AND is_initiative IN ('是','否') AND is_our_problem IS NOT NULL AND is_our_problem IN ('是','否')),
+    CONSTRAINT chk_aftersale_deleted_flags CHECK (deleted IS NOT NULL AND is_important IS NOT NULL AND deleted IN (0,1) AND is_important IN (0,1)),
+    CONSTRAINT chk_aftersale_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+""",
     "ledger_records": """
         CREATE TABLE IF NOT EXISTS ledger_records (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -509,27 +515,27 @@ GOLDEN_MYSQL_DDL = {
     """,
     # ---- 工作留痕（2026-11-06 新增） ----
     "worklog_records": """
-        CREATE TABLE IF NOT EXISTS worklog_records (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            work_date VARCHAR(32) DEFAULT '',
-            member_id INT DEFAULT 0,
-            title VARCHAR(512) DEFAULT '',
-            project VARCHAR(255) DEFAULT '',
-            category VARCHAR(64) DEFAULT '',
-            hours DOUBLE DEFAULT 0,
-            progress INT DEFAULT 0,
-            status VARCHAR(32) DEFAULT '',
-            note TEXT,
-            created_at VARCHAR(32) DEFAULT '',
-            updated_at VARCHAR(32) DEFAULT '',
-            deleted TINYINT NOT NULL DEFAULT 0,
-            INDEX idx_worklog_date_deleted (work_date, deleted),
-            INDEX idx_worklog_member_date (member_id, work_date),
-            CONSTRAINT chk_worklog_deleted CHECK (deleted IS NOT NULL AND deleted IN (0,1)),
-            CONSTRAINT chk_worklog_progress CHECK (progress IS NOT NULL AND progress BETWEEN 0 AND 100),
-            CONSTRAINT chk_worklog_hours CHECK (hours IS NOT NULL AND hours >= 0 AND hours <= 24)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    """,
+CREATE TABLE IF NOT EXISTS worklog_records (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    work_date VARCHAR(32) DEFAULT '',
+    member_id INT DEFAULT 0,
+    title VARCHAR(512) DEFAULT '',
+    project VARCHAR(255) DEFAULT '',
+    category VARCHAR(64) DEFAULT '',
+    hours DOUBLE DEFAULT 0,
+    progress INT DEFAULT 0,
+    status VARCHAR(32) DEFAULT '',
+    note TEXT,
+    created_at VARCHAR(32) DEFAULT '',
+    updated_at VARCHAR(32) DEFAULT '',
+    deleted TINYINT NOT NULL DEFAULT 0,
+    INDEX idx_worklog_deleted_date (deleted, work_date),
+    INDEX idx_worklog_member_deleted_date (member_id, deleted, work_date),
+    CONSTRAINT chk_worklog_deleted CHECK (deleted IS NOT NULL AND deleted IN (0,1)),
+    CONSTRAINT chk_worklog_progress CHECK (progress IS NOT NULL AND progress BETWEEN 0 AND 100),
+    CONSTRAINT chk_worklog_hours CHECK (hours IS NOT NULL AND hours >= 0 AND hours <= 24)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+""",
     "worklog_members": """
         CREATE TABLE IF NOT EXISTS worklog_members (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -675,8 +681,8 @@ def test_worklog_records_indexes_cover_query_paths():
     """两条索引对应记录页的两条主查询：区间+软删除、成员维度汇总"""
     idx = {(i.sqlite_name, i.sqlite_cols)
            for i in schema.TABLE_INDEXES["worklog_records"]}
-    assert ("idx_worklog_date_deleted", ("work_date", "deleted")) in idx
-    assert ("idx_worklog_member_date", ("member_id", "work_date")) in idx
+    assert ("idx_worklog_deleted_date", ("deleted", "work_date")) in idx
+    assert ("idx_worklog_member_deleted_date", ("member_id", "deleted", "work_date")) in idx
 
 
 def test_worklog_records_has_soft_delete_column():

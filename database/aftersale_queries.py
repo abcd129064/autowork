@@ -78,8 +78,13 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
     where, params = _append_cycle_where(where, params, cycle_start)
-    total = conn.execute(
-        f"SELECT COUNT(*) FROM aftersale_records{where}", params).fetchone()[0]
+    # P2-9：COUNT 按筛选哈希短 TTL 缓存（写操作经 _invalidate_field_cands_cache 失效）；
+    # 翻页只重跑当前页 SELECT，不重复全表 COUNT，也不使用更慢的 COUNT(*) OVER()。
+    from database.query_cache import count_cache, make_filter_hash
+    total = count_cache.get_or_compute(
+        "aftersale", make_filter_hash(where, params),
+        lambda: conn.execute(
+            f"SELECT COUNT(*) FROM aftersale_records{where}", params).fetchone()[0])
     offset = (page_no - 1) * page_size
     order = _build_order(sort_key, sort_order)
     cur = conn.execute(
@@ -348,3 +353,61 @@ def get_cycle_options() -> list:
             cycles.add(c)
     cycles.discard(None)
     return sorted(cycles, reverse=True)
+
+
+def query_page_cursor(page_size: int = 50, cursor: str = "", keyword: str = "",
+                      cycle_start: str = "", issue_type: str = "",
+                      resolved: str = "", is_initiative: str = "",
+                      is_our_problem: str = "", extra: dict = None) -> dict:
+    """keyset 游标顺序翻页（按 created_at DESC, id DESC，走 idx_aftersale_deleted_created）。
+
+    用于顺序翻下一页，不做 OFFSET 也不跑 COUNT(*)；跳第 N 页仍用 query_page。
+    cursor 格式为 "<created_at>|<id>"，空串表示从头开始；非法游标视为从头拉取以便自愈。
+    返回 {rows, next_cursor, has_more, page_size}。
+    """
+    ps = clamp_page(1, page_size)[1]
+    where, params = _build_where(keyword, issue_type, resolved,
+                                 is_initiative, is_our_problem)
+    where, params = _append_cycle_where(where, params, cycle_start)
+    # 内联可选外部精确筛选（自包含实现，不依赖其他未提交模块辅助函数）
+    if extra:
+        conds = []
+        for key, col in (("room_name_eq", "TRIM(room_name)"),
+                         ("table_no_eq", "TRIM(table_no)"),
+                         ("region_eq", "TRIM(region)")):
+            val = str(extra.get(key) or "").strip()
+            if val:
+                conds.append(f"{col} = ?")
+                params.append(val)
+        start = str(extra.get("start") or "").strip()
+        end = str(extra.get("end") or "").strip()
+        if start:
+            conds.append(f"{_RECORD_DATE_EXPR} >= ?")
+            params.append(start)
+        if end:
+            conds.append(f"{_RECORD_DATE_EXPR} <= ?")
+            params.append(end)
+        if conds:
+            where += (" AND " if where else " WHERE ") + " AND ".join(conds)
+    cs = str(cursor or "").strip()
+    if cs:
+        try:
+            c_at, c_id_s = cs.rsplit("|", 1)
+            c_id = int(c_id_s)
+            cond = ("(created_at < ? OR (created_at = ? AND id < ?))")
+            where += (" AND " if where else " WHERE ") + cond
+            params.extend([c_at, c_at, c_id])
+        except (ValueError, TypeError):
+            pass
+    cur = _conn().execute(
+        f"SELECT id, {', '.join(_record_fields())} FROM aftersale_records"
+        f"{where} ORDER BY created_at DESC, id DESC LIMIT ?",
+        params + [ps + 1])
+    cols = [d[0] for d in cur.description]
+    all_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    has_more = len(all_rows) > ps
+    rows = all_rows[:ps]
+    next_cursor = (f"{rows[-1].get('created_at') or ''}|{rows[-1]['id']}"
+                   if rows and has_more else "")
+    return {"rows": rows, "next_cursor": next_cursor,
+            "has_more": has_more, "page_size": ps}

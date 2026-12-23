@@ -136,7 +136,7 @@ def test_table_db_create_script_covers_both_tables():
     ddl = table_db._CREATE_WORKLOG_SQL
     for table in schema.WORKLOG_TABLES:
         assert f"CREATE TABLE IF NOT EXISTS {table}" in ddl
-    assert "idx_worklog_date_deleted" in ddl
+    assert "idx_worklog_deleted_date" in ddl
 
 
 # ==================== 成员 ====================

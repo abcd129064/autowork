@@ -21,7 +21,7 @@
 import sqlite3
 from datetime import datetime
 
-from database import backend, table_db
+from database import backend, schema, table_db
 from database.table_db import DB_PATH
 
 BACKUP_INTERVAL_DAYS = 7
@@ -92,71 +92,149 @@ def is_backup_due() -> bool:
     return (datetime.now() - dt).days >= BACKUP_INTERVAL_DAYS
 
 
+def _begin_mysql_snapshot(mysql_conn):
+    """在专用 MySQL 连接上开启只读一致性快照事务（InnoDB MVCC）。"""
+    raw = getattr(mysql_conn, "_conn", None)
+    if raw is not None:
+        cur = raw.cursor()
+        try:
+            cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            cur.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        finally:
+            cur.close()
+        return
+    begin_fn = getattr(mysql_conn, "begin", None)
+    if callable(begin_fn):
+        begin_fn()
+
+
+def _end_mysql_snapshot(mysql_conn):
+    """结束只读快照事务（rollback 释放 MVCC read view，不提交任何写）。"""
+    rb = getattr(mysql_conn, "rollback", None)
+    if callable(rb):
+        try:
+            rb()
+        except Exception:
+            pass
+
+
+def _ensure_local_backup_tables(sl):
+    """确保本地兜底表结构就绪，不污染 table_db 的全局 _initialized 标志。
+
+    真实 MySQL 模式下 table_db._ensure_initialized 会直接早退，单靠它新建机器
+    一张本地表都建不出来；这里对缺失表按 schema 单一来源补建。
+    """
+    saved_init = getattr(table_db, "_initialized", False)
+    try:
+        table_db._ensure_initialized(sl)
+    finally:
+        table_db._initialized = saved_init
+    sl.execute("CREATE TABLE IF NOT EXISTS sync_meta("
+               "key VARCHAR(128) PRIMARY KEY, value TEXT)")
+    for tbl in _BACKUP_TABLES:
+        exists = sl.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (tbl,)).fetchone()
+        if not exists:
+            ddl = schema.to_sqlite_ddl(tbl, include_indexes=False).strip().rstrip(";")
+            sl.execute(ddl)
+    sl.commit()
+
+
 def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
-    """MySQL 全量 → 本地 SQLite 全量替换（兜底基线刷新）
+    """MySQL 一致性快照 → 本地 SQLite 单事务整批替换（兜底基线刷新）
 
-    仅在 ONLINE 时执行；连接失败则 mark_degraded 并返回失败。
-    逐表 DELETE + INSERT OR REPLACE，按列名取交集防御两侧列差异。
-    MySQL 侧连接走 backend（默认 tuple cursor），SQLite 侧直接连 tables.db。
-
-    先校验 ONLINE 再连库：降级态下 MySQL 可能半可用，此时拉到的数据未必比
-    本地新，全量替换反而会把兜底基线冲旧。
-
-    Returns:
-        (ok: bool, message: str, count: int)
+    一致性保证（P2-10）：
+    1. 专用 MySQL 连接开启 REPEATABLE READ READ ONLY + WITH CONSISTENT SNAPSHOT，
+       全部表在同一 MVCC 快照点读取；读取完毕后立即结束快照，不占远端读事务；
+    2. 本地在一个 BEGIN IMMEDIATE 事务内先按子表→父表清空、再按父表→子表写入，
+       并在同一事务内写入 mysql_last_backup 时间后一次 COMMIT；
+    3. 任意表读取或写入失败整体回滚，旧兜底基线行数与 mysql_last_backup 原样保留，
+       绝不留下跨表新旧混合的半批基线。
     """
     if backend.get_state() != backend.STATE_ONLINE:
         return False, "MySQL 非在线，跳过周备份", 0
     try:
         mysql_conn = backend.create_mysql_connection()
     except Exception as e:
-        # 连不上立即标记降级：其他模块据此切到本地库，不必各自等超时重试
         backend.mark_degraded()
         return False, f"MySQL 连接失败，跳过周备份：{e}", 0
 
-    sl = sqlite3.connect(DB_PATH)
-    total = 0
+    snapshot_started = False
     try:
-        table_db._ensure_initialized(sl)  # 确保本地表结构就绪
-        for tbl in _BACKUP_TABLES:
-            # 以本地表结构为准：MySQL 可能已加列，多出来的列写不进本地表
-            sl_cols = [r[1] for r in sl.execute(
-                f"PRAGMA table_info({tbl})").fetchall()]
-            if not sl_cols:
-                continue  # 本地无此表，跳过
-            cur = mysql_conn.execute(f"SELECT * FROM `{tbl}`")
-            rows = cur.fetchall()
-            if not rows:
-                # MySQL 无数据也清空本地表，保持基线一致
-                sl.execute(f'DELETE FROM "{tbl}"')
-                sl.commit()
-                if progress_cb:
-                    progress_cb(f"{tbl}: 0 条（已清空）")
-                continue
-            mysql_cols = [d[0] for d in cur.description]
-            common = [c for c in mysql_cols if c in sl_cols]
-            if not common:
-                continue
-            col_list = ",".join(f'"{c}"' for c in common)
-            ph = ",".join(["?"] * len(common))
-            idx = {c: i for i, c in enumerate(mysql_cols)}
-            data = [[r[idx[c]] for c in common] for r in rows]
-            # 先清空再批量写：只做 upsert 无法删掉 MySQL 侧已删除的行，基线会留下幽灵记录
-            sl.execute(f'DELETE FROM "{tbl}"')
-            sl.executemany(
-                f'INSERT OR REPLACE INTO "{tbl}" ({col_list}) VALUES ({ph})',
-                data)
+        try:
+            _begin_mysql_snapshot(mysql_conn)
+            snapshot_started = True
+        except Exception:
+            snapshot_started = False
+        # 第一阶段：在一致性快照内把全部表读到内存（关闭快照后再写本地，缩短两端重叠窗口）
+        collected = []
+        try:
+            for tbl in _BACKUP_TABLES:
+                cur = mysql_conn.execute(f"SELECT * FROM `{tbl}`")
+                rows = cur.fetchall()
+                mysql_cols = ([d[0] for d in cur.description] if rows else [])
+                collected.append((tbl, mysql_cols, rows))
+        finally:
+            if snapshot_started:
+                _end_mysql_snapshot(mysql_conn)
+
+        # 第二阶段：本地单事务整批替换 + 同事务写备份时间
+        sl = sqlite3.connect(DB_PATH)
+        try:
+            _ensure_local_backup_tables(sl)
+            local_cols = {}
+            for tbl in _BACKUP_TABLES:
+                cols = [r[1] for r in sl.execute(
+                    f'PRAGMA table_info("{tbl}")').fetchall()]
+                local_cols[tbl] = cols
+
+            sl.execute("BEGIN IMMEDIATE")
+            total = 0
+            messages = []
+            # 先全部清空（反序：子表先删）
+            for tbl in reversed(_BACKUP_TABLES):
+                if local_cols[tbl]:
+                    sl.execute(f'DELETE FROM "{tbl}"')
+            # 再全部写入（正序：父表先写）
+            for tbl, mysql_cols, rows in collected:
+                sl_cols = local_cols[tbl]
+                if not sl_cols or not rows:
+                    messages.append(f"{tbl}: {len(rows) if rows else 0} 条")
+                    continue
+                common = [c for c in mysql_cols if c in sl_cols]
+                if not common:
+                    continue
+                col_list = ",".join(f'"{c}"' for c in common)
+                ph = ",".join(["?"] * len(common))
+                idx = {c: i for i, c in enumerate(mysql_cols)}
+                data = [tuple(r[idx[c]] for c in common) for r in rows]
+                for i in range(0, len(data), 1000):
+                    sl.executemany(
+                        f'INSERT OR REPLACE INTO "{tbl}" ({col_list}) VALUES ({ph})',
+                        data[i:i + 1000])
+                total += len(data)
+                messages.append(f"{tbl}: {len(data)} 条")
+
+            now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            sl.execute(
+                "INSERT OR REPLACE INTO sync_meta(key,value) VALUES(?,?)",
+                (_LAST_BACKUP_KEY, now))
             sl.commit()
-            total += len(data)
-            if progress_cb:
-                progress_cb(f"{tbl}: {len(data)} 条")
-        # 所有表都成功后才记账：中途失败不写时间，下次启动会重跑完整备份
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        set_last_backup_time(now)
+        except Exception as e:
+            try:
+                sl.rollback()
+            except Exception:
+                pass
+            return False, f"周备份失败（已回滚，保留原兜底基线）：{type(e).__name__}: {e}", 0
+        finally:
+            sl.close()
+
+        if progress_cb:
+            for m in messages:
+                progress_cb(m)
         return True, f"周备份完成，共 {total} 条", total
     finally:
-        # 两侧连接都必须关：SQLite 句柄不释放会让下一次备份卡在库锁上
-        sl.close()
         try:
             mysql_conn.close()
         except Exception:

@@ -246,21 +246,45 @@ def _conn():
     return table_db.get_conn()
 
 
-def _lookup_table_binding(table_no: str) -> tuple:
-    """按桌号精确匹配球桌管理库，返回 snk_code, device_code
+def _lookup_table_binding(table_no: str, room_name=None) -> tuple:
+    """按球房+桌号精确匹配球桌管理库，返回 (snk_code, device_code)。
 
-    桌号自由文本允许非标格式，匹配不到返回空串不阻断。device_code 取该球桌最近一期 kd 状态记录。
+    room_name 非 None（生产写路径显式传入，含空串）：要求 (TRIM(roomName), TRIM(name))
+    唯一候选（恰好 1 行）才自动带出，跨房同号或同房重名一律返回空串交给用户选择，
+    绝不取 LIMIT 1 碰运气串绑。room_name=None 仅保留旧单参调用兼容。
+    device_code 优先取该桌号最近一期 kd 状态，其次取唯一主数据行的 code。
     """
     name = str(table_no or "").strip()
     if not name:
         return "", ""
-    snk = table_db.get_snk_by_name(name)
+    if room_name is None:
+        snk = table_db.get_snk_by_name(name)
+    else:
+        room = str(room_name or "").strip()
+        try:
+            conn = _conn()
+            cands = conn.execute(
+                "SELECT snk_code, code FROM billiard_tables "
+                "WHERE TRIM(name) = ? AND TRIM(roomName) = ? LIMIT 2",
+                (name, room)).fetchall()
+        except Exception:
+            return "", ""
+        if len(cands) != 1:
+            return "", ""
+        snk = str(cands[0][0] or "").strip()
+        master_code = str(cands[0][1] or "").strip() if len(cands[0]) > 1 else ""
+        return snk, (_lookup_kd_device(name) or master_code)
+    device = _lookup_kd_device(name)
+    return str(snk or ""), device
+
+
+def _lookup_kd_device(name: str) -> str:
+    """查 table_id 对应最近一期 kd_status 的 device_code（快路径优先最新分区）。"""
     device = ""
     try:
         conn = _conn()
-        # 快路径：先查最新分区（MAX 走索引 + 分区内约千行扫描），活跃设备
-        # 绝大多数命中；未命中再回退全分区倒序反查，语义与旧实现完全一致。
-        # 旧实现 TRIM(table_id) 包列无法用索引，每条新增记录全扫 7 万行。
+        # 快路径：先查最新分区（MAX 走索引 + 分区内扫描），活跃设备绝大多数命中；
+        # 未命中再回退全分区倒序反查，避免每条新增全扫全历史分区。
         fp_row = conn.execute(
             "SELECT MAX(file_path) FROM kd_status WHERE file_path != ''").fetchone()
         fp = str(fp_row[0] or "") if fp_row else ""
@@ -277,7 +301,16 @@ def _lookup_table_binding(table_no: str) -> tuple:
         device = str(row[0] or "").strip() if row else ""
     except Exception:
         pass
-    return str(snk or ""), device
+    return device
+
+
+_IN_CHUNK = 500
+
+
+def _id_chunks(ids):
+    ids = list(ids)
+    for i in range(0, len(ids), _IN_CHUNK):
+        yield ids[i:i + _IN_CHUNK]
 
 
 # ==================== 增删改 ====================
@@ -297,7 +330,10 @@ def insert_record(record: dict) -> int:
     snk = str(record.get("snk_code") or "").strip()
     device = str(record.get("device_code") or "").strip()
     if not snk:
-        snk, device = _lookup_table_binding(record.get("table_no"))
+        lk_snk, lk_dev = _lookup_table_binding(
+            record.get("table_no"), str(record.get("room_name") or ""))
+        snk = lk_snk
+        device = device or lk_dev
     conn = _conn()
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     record_uuid = record_identity.ensure_new_uuid("aftersale_records", record)
@@ -354,7 +390,10 @@ def update_record(record: dict) -> int:
     snk = str(record.get("snk_code") or "").strip()
     device = str(record.get("device_code") or "").strip()
     if not snk:
-        snk, device = _lookup_table_binding(record.get("table_no"))
+        lk_snk, lk_dev = _lookup_table_binding(
+            record.get("table_no"), str(record.get("room_name") or ""))
+        snk = lk_snk
+        device = device or lk_dev
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with table_db._batch_transaction(conn):
         cur = conn.execute(
@@ -410,17 +449,21 @@ def mark_resolved_batch(rec_ids) -> int:
     if not ids:
         return 0
     conn = _conn()
-    qs = ", ".join(["?"] * len(ids))
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    total = 0
+    # 按 500 分块控制单条 SQL 变量数/包大小，整批包在同一事务，失败整体回滚。
     with table_db._batch_transaction(conn):
-        cur = conn.execute(
-            f"UPDATE aftersale_records SET resolved = '是', updated_at = ? "
-            f"WHERE deleted=0 AND id IN ({qs})", [now_str] + list(ids))
+        for chunk in _id_chunks(ids):
+            qs = ", ".join(["?"] * len(chunk))
+            cur = conn.execute(
+                f"UPDATE aftersale_records SET resolved = '是', updated_at = ? "
+                f"WHERE deleted=0 AND id IN ({qs})", [now_str] + chunk)
+            total += int(cur.rowcount or 0)
         for rec_id in ids:
             sync_outbox.record_row_by_id(
                 conn, "aftersale_records", rec_id, "update")
     _invalidate_field_cands_cache()
-    return cur.rowcount
+    return total
 
 
 def restore_resolved(previous: dict) -> int:
@@ -437,11 +480,12 @@ def restore_resolved(previous: dict) -> int:
         for ids, val in ((yes_ids, "是"), (no_ids, "否")):
             if not ids:
                 continue
-            qs = ", ".join(["?"] * len(ids))
-            cur = conn.execute(
-                f"UPDATE aftersale_records SET resolved = ?, updated_at = ? "
-                f"WHERE deleted=0 AND id IN ({qs})", [val, now_str] + ids)
-            total += cur.rowcount
+            for chunk in _id_chunks(ids):
+                qs = ", ".join(["?"] * len(chunk))
+                cur = conn.execute(
+                    f"UPDATE aftersale_records SET resolved = ?, updated_at = ? "
+                    f"WHERE deleted=0 AND id IN ({qs})", [val, now_str] + chunk)
+                total += int(cur.rowcount or 0)
         for rec_id, _old in items:
             sync_outbox.record_row_by_id(
                 conn, "aftersale_records", rec_id, "update")
@@ -455,17 +499,20 @@ def delete_records(rec_ids) -> int:
     if not ids:
         return 0
     conn = _conn()
-    qs = ", ".join(["?"] * len(ids))
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    total = 0
     with table_db._batch_transaction(conn):
-        cur = conn.execute(
-            f"UPDATE aftersale_records SET deleted=1, deleted_at=?, updated_at=? "
-            f"WHERE deleted=0 AND id IN ({qs})", [now_str, now_str] + list(ids))
+        for chunk in _id_chunks(ids):
+            qs = ", ".join(["?"] * len(chunk))
+            cur = conn.execute(
+                f"UPDATE aftersale_records SET deleted=1, deleted_at=?, updated_at=? "
+                f"WHERE deleted=0 AND id IN ({qs})", [now_str, now_str] + chunk)
+            total += int(cur.rowcount or 0)
         for rec_id in ids:
             sync_outbox.record_row_by_id(
                 conn, "aftersale_records", rec_id, "delete")
     _invalidate_field_cands_cache()
-    return cur.rowcount
+    return total
 
 
 # ==================== 查询 ====================
@@ -745,9 +792,16 @@ _field_cands_cache: dict | None = None
 
 
 def _invalidate_field_cands_cache() -> None:
-    """写操作成功后置空候选缓存（下次 get_field_candidates 重建）"""
+    """写操作成功后置空候选缓存与分页 COUNT 缓存（下次访问重建）"""
     global _field_cands_cache
     _field_cands_cache = None
+    from database.query_cache import count_cache
+    count_cache.invalidate("aftersale")
+
+
+def query_page_cursor(page_size: int = 50, cursor: str = "", **filters) -> dict:
+    """keyset 游标顺序翻页入口（薄封装，实现见 aftersale_queries.query_page_cursor）"""
+    return aftersale_queries.query_page_cursor(page_size=page_size, cursor=cursor, **filters)
 
 
 def get_field_candidates() -> dict:
