@@ -17,7 +17,7 @@ set_keyword 预筛选（球房级=球房名，球桌级=桌号）。
 
 from datetime import date, timedelta
 
-from PySide6.QtCore import Qt, QRect, QRectF, QSize, QTimer, Signal
+from PySide6.QtCore import Qt, QEvent, QObject, QRect, QRectF, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QScrollArea, QSizePolicy,
@@ -31,7 +31,9 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
 from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
-from core.perf import apply_table_smooth_mode
+from core.perf import (apply_table_smooth_mode, get_table_smooth,
+                       make_smooth_wheel_controller,
+                       stop_table_smooth_animation)
 from core.theme_qss import current_accent_hex, set_transparent_bg
 from core.utils import show_info_bar
 from database import aftersale_db
@@ -84,7 +86,7 @@ _RANK_COLUMNS = (
     ("share", "占比", 56),
     ("unresolved", "未解决", 64),
     ("our_problem", "我方问题", 76),
-    ("last_occurred", "最近发生", 92),
+    ("last_occurred", "最近发生", 112),
     ("ops", "操作", 108),
 )
 # 名称与操作列的固定下标：这两列有特殊处理（名称放 tooltip、操作列挂链接），
@@ -132,6 +134,10 @@ class _RankHBarChart(QWidget):
         # 让「层级变了」这件事在图上也能看出来，而不是只看标题文字。
         self._bar_color = None
         self._hover = -1
+        # 顶部留给右侧表格表头的对齐高度：行 0 从 top_offset 起画，使左图每根
+        # 条形中心与右侧表格第 i 行中心严格相等（此前固定从 y=5 起画，左图整体
+        # 比右表高出一个表头 ≈30px，左图点第 N 条对应到右表第 N-1/N 名之间）。
+        self.top_offset = 0
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,
@@ -147,20 +153,24 @@ class _RankHBarChart(QWidget):
         self._rows = list(rows or [])
         self._bar_color = bar_color
         self._hover = -1
-        # 最小高度跟着行数走：只更新 sizeHint 不够，
-        # 外层滚动区已经按旧的最小高度定过视口，不抬下限照样被裁。
+        # 最小高度跟着行数与表头偏移走，让滚动区按完整内容计算范围
         self.setMinimumHeight(
-            len(self._rows) * self.ROW_H + 10 if self._rows else 64)
+            int(self.top_offset) + len(self._rows) * self.ROW_H + 4
+            if self._rows else 64)
         self.updateGeometry()   # 行数变化 → 通知父布局重算 sizeHint
         self.update()
 
     def sizeHint(self):
-        """告诉布局本图需要多高，行数一变就跟着变
+        """告诉布局本图需要多高（含顶部表头对齐偏移与行高）"""
+        return QSize(320, max(64, int(self.top_offset)
+                              + len(self._rows) * self.ROW_H + 4))
 
-        不返回随行数增长的高度，外层 QScrollArea 会把图裁到默认尺寸，
-        TOP 50 只能看到前七八行；下限 64 是给空态文案留的位置。
-        """
-        return QSize(320, max(64, len(self._rows) * self.ROW_H + 10))
+    def _row_index_at_y(self, y_pos: float) -> int:
+        """画布 y 坐标 → 行下标（扣除顶部表头偏移，越界返回 -1）"""
+        if not self._rows or y_pos < self.top_offset:
+            return -1
+        idx = int(y_pos - self.top_offset) // self.ROW_H
+        return idx if 0 <= idx < len(self._rows) else -1
 
     def mouseMoveEvent(self, e):
         """按 y 坐标换算行号，做悬停高亮与被截断名称的 tooltip
@@ -168,11 +178,7 @@ class _RankHBarChart(QWidget):
         行号用整除得到而不是逐行比较矩形：行高固定，整除是 O(1)，
         而且不会因为边界像素抖动在两个行之间反复切换。
         """
-        idx = -1
-        if self._rows:
-            idx = int(e.position().y()) // self.ROW_H
-            if not (0 <= idx < len(self._rows)):
-                idx = -1
+        idx = self._row_index_at_y(e.position().y())
         if idx != self._hover:
             self._hover = idx
             self.update()
@@ -211,8 +217,8 @@ class _RankHBarChart(QWidget):
         免得页面拿到一个不存在的行去做下钻。
         """
         if e.button() == Qt.MouseButton.LeftButton and self._rows:
-            idx = int(e.position().y()) // self.ROW_H
-            if 0 <= idx < len(self._rows):
+            idx = self._row_index_at_y(e.position().y())
+            if idx >= 0:
                 self.rowClicked.emit(idx)
         super().mousePressEvent(e)
 
@@ -239,12 +245,16 @@ class _RankHBarChart(QWidget):
         pad_l = 8   # 左内边距：名称不贴卡片边
         bar_x = pad_l + self.LABEL_W + 8
         bar_w = max(20.0, self.width() - bar_x - self.VAL_W - 8)
+        # 表头对齐区底部画一条细分隔线，与右表表头下沿对齐，填补顶部留白
+        if self.top_offset > 8:
+            p.setPen(QColor(_muted_color()))
+            p.drawLine(4, int(self.top_offset) - 2,
+                       self.width() - 4, int(self.top_offset) - 2)
         # 逐行绘制：悬停行先铺一层低透明度底色，再画名称、条形与数值。
         # 条形宽度按 max_v 归一化而不是按总记录数，这样最大的一条总是占满，
         # 行与行之间的相对差异才看得出来。
         for i, r in enumerate(self._rows):
-            # 顶部留 5px：第一行的悬停底色不贴画布边缘，否则圆角会被裁掉一半。
-            y = 5 + i * self.ROW_H
+            y = int(self.top_offset) + i * self.ROW_H
             if i == self._hover:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(hover_c)
@@ -276,6 +286,37 @@ class _RankHBarChart(QWidget):
 
 # ==================== 售后排行页 ====================
 
+class _OuterWheelForwarder(QObject):
+    """把子区域（左图/右表/表头）的纵向滚轮统一路由到外层整页平滑滚动器。
+
+    装在外层容器、表格 viewport 与图表容器 viewport 上；由于事件过滤器后装
+    先执行，先于 qfw SmoothScrollDelegate 消费纵向滚轮，内层表格/图表不再
+    各自滚动，彻底消除「内滚 35px 再穿透外层硬跳」的三层嵌套滚动割裂。
+    横向滚轮（angleDelta.x 主导）放行，不影响表格横向查看与 Shift 滚轮。
+    """
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.owner = owner
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel:
+            dy = event.angleDelta().y()
+            dx = event.angleDelta().x()
+            if dy != 0 and abs(dy) >= abs(dx):
+                ev = event  # 直接复用事件数值，不转交 C++ 事件所有权
+                sc = getattr(self.owner, "_page_wheel", None)
+                if sc is not None:
+                    sc.wheel_event(ev)
+                else:
+                    from PySide6.QtWidgets import QAbstractScrollArea
+                    QAbstractScrollArea.wheelEvent(
+                        self.owner._page_scroll, ev)
+                ev.setAccepted(True)
+                return True
+        return False
+
+
 class RankPage(QWidget):
     """售后排行页：筛选栏 + 概览 4 卡 + 球房/球桌排行（左图右表 + 下钻）
 
@@ -284,9 +325,11 @@ class RankPage(QWidget):
     返回全局榜。
     """
 
-    # 明细跳转只发关键词：记录页的搜索已经覆盖桌号与球房名，
-    # 发结构化条件会逼记录页支持一套它本来不需要的参数。
+    # 兼容信号：裸 RankPage 仍发关键词字符串，供旧调用方与测试使用。
+    # 宿主（AftersaleHub / AftersalePanelWindow）改用结构化信号并置
+    # use_structured_jump=True，明细跳转走 TRIM 精确条件而不串数据。
     jump_to_records = Signal(str)
+    jump_to_records_filtered = Signal(dict)
 
     # 平滑滚动开关按面板分组存储，售后页与记录页共用同一档设置。
     _PERF_PANEL_KEY = "aftersale"
@@ -300,6 +343,10 @@ class RankPage(QWidget):
         super().__init__(parent)
         self._worker = None
         self._options_worker = None
+        # 串行合并查询：在途 worker 未结束时只记录最新待查标记，不并发打库
+        self._pending_load = False
+        # 默认 False 保持旧字符串 jump_to_records 行为；宿主接入后改 True
+        self.use_structured_jump = False
         # 查询代数：每次发起查询自增，回调只接受最新一代的结果。
         # 没有它时，先发的慢查询可能后到，把用户刚改的条件覆盖回旧结果。
         self._query_seq = 0
@@ -316,7 +363,13 @@ class RankPage(QWidget):
         self._search_timer = QTimer(self)
         self._search_timer.setInterval(300)
         self._search_timer.setSingleShot(True)
-        self._search_timer.timeout.connect(self._on_filter_changed)
+        # 搜索框防抖到点后立即执行；离散筛选控件统一走 250ms _filter_timer，
+        # 避免「搜索防抖 300ms + 筛选防抖 250ms」串成 550ms 双重延迟。
+        self._search_timer.timeout.connect(self._run_debounced_load)
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setInterval(250)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.timeout.connect(self._run_debounced_load)
 
     # ---------- UI 构造 ----------
 
@@ -329,6 +382,12 @@ class RankPage(QWidget):
         self._page_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._page_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # 外层整页统一时间驱动平滑滚动器：左图与表格在同一个容器里一起滚动
+        self._page_wheel = make_smooth_wheel_controller(
+            self._page_scroll, vertical=True)
+        self._page_wheel.enabled = bool(get_table_smooth(self._PERF_PANEL_KEY))
+        self._wheel_forwarder = _OuterWheelForwarder(self)
+        self._page_scroll.viewport().installEventFilter(self._wheel_forwarder)
         page_lay = QVBoxLayout(self)
         page_lay.setContentsMargins(0, 0, 0, 0)
         page_lay.addWidget(self._page_scroll)
@@ -391,7 +450,9 @@ class RankPage(QWidget):
         self._end_picker.hide()
         self._lbl_to.hide()
 
-        toolbar.addWidget(CaptionLabel("地区：", self))
+        _lbl_region = CaptionLabel("地区：", self)
+        _lbl_region.setContentsMargins(8, 0, 0, 0)  # 与前一分段拉开，明确归属下一组
+        toolbar.addWidget(_lbl_region)
         self._region_combo = ComboBox(self)
         self._region_combo.setFixedWidth(120)
         self._region_combo.addItem("全部地区", userData="")
@@ -404,19 +465,25 @@ class RankPage(QWidget):
         self._resolved_seg = YesNoSegment("", self, include_all=True)
         self._resolved_seg.currentItemChanged.connect(
             lambda _k: self._on_filter_changed())
-        toolbar.addWidget(CaptionLabel("已解决：", self))
+        _lbl_res = CaptionLabel("已解决：", self)
+        _lbl_res.setContentsMargins(8, 0, 0, 0)
+        toolbar.addWidget(_lbl_res)
         toolbar.addWidget(self._resolved_seg)
         self._our_problem_seg = YesNoSegment("", self, include_all=True)
         self._our_problem_seg.setToolTip("我方问题")
         self._our_problem_seg.currentItemChanged.connect(
             lambda _k: self._on_filter_changed())
-        toolbar.addWidget(CaptionLabel("我方问题：", self))
+        _lbl_our = CaptionLabel("我方问题：", self)
+        _lbl_our.setContentsMargins(8, 0, 0, 0)
+        toolbar.addWidget(_lbl_our)
         toolbar.addWidget(self._our_problem_seg)
         self._initiative_seg = YesNoSegment("", self, include_all=True)
         self._initiative_seg.setToolTip("主动发起")
         self._initiative_seg.currentItemChanged.connect(
             lambda _k: self._on_filter_changed())
-        toolbar.addWidget(CaptionLabel("主动发起：", self))
+        _lbl_init = CaptionLabel("主动发起：", self)
+        _lbl_init.setContentsMargins(8, 0, 0, 0)
+        toolbar.addWidget(_lbl_init)
         toolbar.addWidget(self._initiative_seg)
 
         self._search_edit = SearchLineEdit(self)
@@ -429,8 +496,8 @@ class RankPage(QWidget):
         toolbar.addWidget(self._search_edit)
 
         self._btn_query = PrimaryPushButton(FluentIcon.SEARCH, "查询", self)
-        self._btn_query.setToolTip("按当前筛选重新查询排行")
-        self._btn_query.clicked.connect(self._load)
+        self._btn_query.setToolTip("立即按当前筛选查询排行（跳过防抖等待）")
+        self._btn_query.clicked.connect(self._run_debounced_load)
         toolbar.addWidget(self._btn_query)
         self._btn_reset = PushButton(FluentIcon.SYNC, "重置", self)
         self._btn_reset.setToolTip("恢复默认筛选")
@@ -508,10 +575,14 @@ class RankPage(QWidget):
         self._chart_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._chart_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 内层纵向滚动条关闭：左图完整展开，纵向滚动统一由外层 _page_scroll 承接
         self._chart_scroll.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._chart = _RankHBarChart(self._chart_scroll)
         self._chart_scroll.setWidget(self._chart)
+        self._chart_scroll.viewport().installEventFilter(self._wheel_forwarder)
+        self._chart_scroll.installEventFilter(self._wheel_forwarder)
+        self._chart.installEventFilter(self._wheel_forwarder)
         # 视口透明（FlowToolbarScrollArea 同款）：深色主题下 QScrollArea
         # 视口默认按 Base 色绘制，会在卡片内形成突兀黑块；必须在 setWidget
         # 之后设置（setWidget 会重建视口）
@@ -527,7 +598,7 @@ class RankPage(QWidget):
 
         self._table = TableWidget(card)
         install_ops_links(self._table, self._on_ops_link)
-        apply_table_smooth_mode(self._table, panel=self._PERF_PANEL_KEY)
+        self._apply_smooth_mode()
         self._table.setColumnCount(len(_RANK_COLUMNS))
         self._table.setHorizontalHeaderLabels(
             [c[1] for c in _RANK_COLUMNS])
@@ -539,6 +610,10 @@ class RankPage(QWidget):
         self._table.setWordWrap(False)
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(_FIXED_ROW_HEIGHT)
+        # 表格纵向滚动条关闭、内部不单独滚动：纵向滚轮经事件过滤器统一滚外层
+        self._table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._table.viewport().installEventFilter(self._wheel_forwarder)
+        self._table.installEventFilter(self._wheel_forwarder)
         header = self._table.horizontalHeader()
         # 关掉「最后一列自动拉伸」：它会把操作列的宽度吃掉，
         # 文字链接被挤成两行；宽度分配统一走下面的循环。
@@ -558,33 +633,46 @@ class RankPage(QWidget):
         self._sync_chart_height()
         self._sync_table_height()
 
-    def _sync_chart_height(self):
-        """按行数设定图表视口高度
+    def _apply_smooth_mode(self):
+        """按当前生效平滑设置刷新排行页滚动：表格模式 + 外层整页滚动器同步"""
+        apply_table_smooth_mode(self._table, panel=self._PERF_PANEL_KEY)
+        sc = getattr(self, "_page_wheel", None)
+        if sc is not None:
+            sc.enabled = bool(get_table_smooth(self._PERF_PANEL_KEY))
+            if not sc.enabled:
+                sc.stop()
 
-        TOP 10/20 要完整展示、不出现滚动条；行数再多就按实际高度展开，
-        超过 1600px 才封顶转内部滚动。封顶值不是随手取的：
-        再高整页滚动会让人失去「现在看到第几名」的定位感。
-        空数据给 280px，是为了空态文案与卡片留白不塌成一条缝。
+    def _header_h(self) -> int:
+        """表头高度（首次布局前 height 为 0 时用 sizeHint 兜底，两处共用同一口径）"""
+        hdr = self._table.horizontalHeader()
+        return hdr.height() or hdr.sizeHint().height() or 30
+
+    def _sync_chart_height(self):
+        """同步左图视口高度与表头偏移，使左图第 i 行与右表第 i 行逐行对齐
+
+        高度与表格使用同一公式（表头 + 行数×行高 + 4，1600 封顶，空态 280），
+        这样左右两栏不仅顶对齐，每一行中心和底部边缘也对齐。
         """
         n = len(self._rows)
-        h = min(n * _RankHBarChart.ROW_H + 18, 1600) if n else 280
+        hh = self._header_h()
+        # 不再 1600px 封顶：完整展开内容高度，纵向滚动全部交给外层唯一容器
+        h = int(hh + n * _FIXED_ROW_HEIGHT + 4) if n else 280
+        self._chart.top_offset = hh if n else 0
+        self._chart.setMinimumHeight(
+            int(self._chart.top_offset) + n * _FIXED_ROW_HEIGHT + 4 if n else 64)
         self._chart_scroll.setFixedHeight(h)
+        self._chart.updateGeometry()
+        self._chart.update()
 
     def _sync_table_height(self):
-        """把表格高度钉成「表头 + 行数 × 行高」
+        """把表格高度钉成「表头 + 行数 × 行高」（与 _sync_chart_height 同式，不封顶）
 
-        qfw TableWidget 的 sizeHint 明显虚高，十行数据能报出约 400px 的期望高度。
-        不钉死会出现两个问题：排行卡底部拖着一大片空白；右侧表格把 body
-        撑高后与左边图表顶部错位，看起来像两栏没对齐。
-        行数从 50 切回 10 时高度必须跟着缩，否则会残留上一次的高度。
-        1600px 以上封顶转表格内滚动，与图表的策略保持一致。
+        保持 TOP 10 精确内容高与空态 280 高以兼容既有布局契约；超高部分由外层
+        _page_scroll 平滑承接，表格自身不内滚，左右两栏永不脱钩。
         """
-        hdr = self._table.horizontalHeader()
-        # 表头高度取实测值，拿不到才回落到 sizeHint 与 30 的兜底：
-        # 表头在首次布局前 height() 是 0，直接用会把首屏高度算矮一截。
-        hh = hdr.height() or hdr.sizeHint().height() or 30
+        hh = self._header_h()
         n = len(self._rows)
-        h = int(min(hh + n * _FIXED_ROW_HEIGHT + 4, 1600)) if n else 280
+        h = int(hh + n * _FIXED_ROW_HEIGHT + 4) if n else 280
         self._table.setFixedHeight(h)
 
     @staticmethod
@@ -669,11 +757,18 @@ class RankPage(QWidget):
         self._on_filter_changed()
 
     def _on_filter_changed(self):
-        """任何筛选控件变化后的统一入口，直接重查
+        """离散筛选控件变化的统一入口：250ms 防抖合并连续切换为一次查询
 
-        不做额外去抖：能触发它的控件都是下拉或分段按钮，本身已经是
-        离散动作；真正高频的文本输入走的是 _search_timer 那条防抖路径。
+        切「自定义」、拨起止日期、改地区/是否等连续操作时，旧实现每动一下就
+        立刻发一次全表聚合；防抖合并后只查稳定下来的最终组合。「查询」按钮与
+        层级/下钻/重置走 _run_debounced_load 或 _load 立即生效，不等防抖。
         """
+        self._filter_timer.start()
+
+    def _run_debounced_load(self, *_a):
+        """立即执行一次查询（先停掉挂起的防抖定时器，防止稍后重复触发）"""
+        self._filter_timer.stop()
+        self._search_timer.stop()
         self._load()
 
     def _on_reset(self):
@@ -683,6 +778,8 @@ class RankPage(QWidget):
         否则每改一个就跑一次排行聚合，重置瞬间会把数据库打出十几倍的负载。
         下钻与层级一起复位，重置的语义是「回到刚进页面时的样子」。
         """
+        self._filter_timer.stop()
+        self._search_timer.stop()
         for seg in (self._resolved_seg, self._our_problem_seg,
                     self._initiative_seg):
             seg.blockSignals(True)
@@ -769,20 +866,26 @@ class RankPage(QWidget):
         self._load()
 
     def _load(self):
-        """按当前筛选发起一次异步排行查询
+        """按当前筛选发起异步排行查询（串行合并：同一时刻最多 1 条排行 SQL 在库执行）。
 
-        旧任务先请求中断：排行是聚合查询，在 MySQL 上可能跑上几秒，
-        让它在用户改完条件后继续占着连接毫无意义。
-        但中断只是尽力而为，SQLite 与部分驱动并不响应，所以还需要 _query_seq：
-        每轮自增一个代数，回调里对不上代数就直接丢掉结果。
-        两个机制要同时在，缺了中断会拖慢数据库，缺了代数会让旧结果覆盖新结果。
+        新查询发起前先停掉残余滚轮平滑动画，避免旧位置动画与新内容高度打架。
+        旧实现每次筛选变化都新建 worker 并发跑：AftersaleDBWorker 非协作模式下
+        只在 SQL 执行前后检查中断标志，MySQL 服务端仍在同时跑多条 TRIM 聚合。
+        改为在途 worker 未结束时只置 _pending_load 并请求中断，待 finished 信号
+        到达后再以最新筛选发起一次，彻底消除服务端并发堆叠。
         """
-        if self._worker and self._worker.isRunning():
+        sc = getattr(self, "_page_wheel", None)
+        if sc is not None:
+            sc.stop()
+        if self._worker is not None and self._worker.isRunning():
+            self._pending_load = True
             self._worker.requestInterruption()
+            return
+        self._pending_load = False
         self._query_seq += 1
         seq = self._query_seq
         f = self._current_filters()
-        self._worker = AftersaleDBWorker(
+        w = AftersaleDBWorker(
             aftersale_db.query_rank,
             self._level, int(self._limit_combo.currentData() or 10),
             str(self._sort_combo.currentData() or "total"),
@@ -790,14 +893,19 @@ class RankPage(QWidget):
             resolved=f["resolved"], is_initiative=f["is_initiative"],
             is_our_problem=f["is_our_problem"], region=f["region"],
             room_name=self._drill or "", keyword=f["keyword"])
-        # 代数用默认参数在连线时固化下来，而不是在回调里读 self._query_seq：
-        # 回调执行时这个属性早被下一轮查询改掉了，读到的永远是最新值，
-        # 守卫等于没有。默认参数在定义那一刻求值，正好钉住本轮代数。
-        self._worker.result_ready.connect(
-            lambda result, _s=seq: self._on_loaded(result, _s))
-        self._worker.error.connect(
-            lambda msg, _s=seq: self._on_error(msg, _s))
-        self._worker.start()
+        self._worker = w
+        w.result_ready.connect(lambda result, _s=seq: self._on_loaded(result, _s))
+        w.error.connect(lambda msg, _s=seq: self._on_error(msg, _s))
+        w.finished.connect(lambda _w=w: self._on_worker_finished(_w))
+        w.start()
+
+    def _on_worker_finished(self, w):
+        """在途 worker 退出（无论成功、取消还是异常都会触发 finished）后补查最新条件"""
+        if w is not self._worker:
+            return
+        if self._pending_load:
+            self._pending_load = False
+            self._load()
 
     def _on_loaded(self, result, seq=None):
         """查询成功：回写行数据、刷新概览卡与标题，再同步左右两栏
@@ -940,8 +1048,8 @@ class RankPage(QWidget):
                     it.setFont(bold)
                 table.setItem(r, 0, it)
 
-                # 球桌级的名称只显示桌号，球房信息挂进 tooltip：
-                # 名称列宽度有限，把「球房-桌号」拼进去会截断成一堆省略号。
+                # 名称列与 Web 端同口径：球房榜为球房名，球桌榜为「球房 · 桌号」联合名；
+                # tooltip 额外附独立球房与桌号字段，方便悬浮核对。
                 it = QTableWidgetItem(str(rec.get("name") or ""))
                 if rec.get("table_no"):
                     it.setToolTip(f"球房: {rec.get('room_name') or ''}\n"
@@ -1070,20 +1178,35 @@ class RankPage(QWidget):
         self._level_seg.blockSignals(False)
         self._load()
 
-    def _goto_detail(self, rec: dict):
-        """跳记录页，用桌号或球房名做关键词预筛选
+    def _detail_filter_payload(self, rec: dict) -> dict:
+        """构造与排行当前筛选同口径的结构化明细筛选参数。
 
-        桌号优先：球桌级的行带着 table_no，用它筛出来的记录最精确；
-        球房级没有桌号，退回球房名，让记录页把该球房全部记录列出来。
-        两者都没有时再退到名称列，避免发出一个空关键词把记录页筛空。
+        球房行按 TRIM(room_name) 精确筛（与排行分组键一致）；球桌行同时带
+        room_name_eq + table_no_eq，锁定「该球房的该桌」，不会像纯桌号 LIKE
+        那样把其他球房的同名桌号或含该数字的原因文本全搜出来。时间/账期、地区、
+        状态与关键词筛选全部原样带上，保证明细条数与排行上的数字可对账。
         """
+        f = self._current_filters()
+        payload = {
+            "start": f["start"], "end": f["end"], "cycle_start": f["cycle_start"],
+            "resolved": f["resolved"], "is_initiative": f["is_initiative"],
+            "is_our_problem": f["is_our_problem"], "keyword": f["keyword"],
+            "room_name_eq": str(rec.get("room_name") or "").strip(),
+            "table_no_eq": str(rec.get("table_no") or "").strip(),
+            "region_eq": str(f.get("region") or "").strip(),
+        }
+        return payload
+
+    def _goto_detail(self, rec: dict):
+        """跳记录页查看该排行项明细：宿主接入时走结构化精确筛选，兼容旧字符串信号"""
+        if self.use_structured_jump:
+            self.jump_to_records_filtered.emit(self._detail_filter_payload(rec))
+            return
         kw = (str(rec.get("table_no") or "").strip()
               if rec.get("table_no")
               else str(rec.get("room_name") or "").strip())
         if not kw:
             kw = str(rec.get("name") or "").strip()
-        # 关键词交给记录页的搜索框，而不是发结构化条件：
-        # 记录页的搜索本来就覆盖桌号与球房名，为这一个入口加参数不划算。
         self.jump_to_records.emit(kw)
 
     # ---------- 导出 ----------
@@ -1131,8 +1254,17 @@ class RankPage(QWidget):
         wb = Workbook()
         ws = wb.active
         ws.title = "售后排行"
-        headers = ("排名", "名称", "总量", "占比(%)", "未解决",
-                   "我方问题", "主动发起", "最近发生")
+        is_table_board = bool(self._drill or self._level == "table")
+        # 导出指标列与界面表格指标列严格一致（界面没有「主动发起」列，不再多导）；
+        # 球桌榜把「球房」「桌号」拆成独立两列，Excel 可直接按球房筛选/透视。
+        if is_table_board:
+            headers = ("排名", "球房", "桌号", "总量", "占比(%)",
+                       "未解决", "我方问题", "最近发生")
+            widths = (8, 28, 12, 8, 9, 9, 10, 12)
+        else:
+            headers = ("排名", "名称", "总量", "占比(%)",
+                       "未解决", "我方问题", "最近发生")
+            widths = (8, 32, 8, 9, 9, 10, 12)
         header_font = Font(bold=True)
         header_fill = PatternFill("solid", fgColor="D9F2F4")
         # 表头用手写浅青底而不是主题色：导出的文件多半在 Excel 里看，
@@ -1143,15 +1275,25 @@ class RankPage(QWidget):
             cell.fill = header_fill
             cell.alignment = Alignment(horizontal="center")
         for r, rec in enumerate(self._rows, 2):
-            values = (
-                int(rec.get("rank") or 0), str(rec.get("name") or ""),
-                int(rec.get("total") or 0), int(rec.get("share") or 0),
-                int(rec.get("unresolved") or 0),
-                int(rec.get("our_problem") or 0),
-                int(rec.get("initiative") or 0),
-                str(rec.get("last_occurred") or ""))
+            if is_table_board:
+                values = (
+                    int(rec.get("rank") or 0), str(rec.get("room_name") or ""),
+                    str(rec.get("table_no") or ""), int(rec.get("total") or 0),
+                    int(rec.get("share") or 0), int(rec.get("unresolved") or 0),
+                    int(rec.get("our_problem") or 0),
+                    str(rec.get("last_occurred") or ""))
+            else:
+                values = (
+                    int(rec.get("rank") or 0), str(rec.get("name") or ""),
+                    int(rec.get("total") or 0), int(rec.get("share") or 0),
+                    int(rec.get("unresolved") or 0),
+                    int(rec.get("our_problem") or 0),
+                    str(rec.get("last_occurred") or ""))
             for c, v in enumerate(values, 1):
-                ws.cell(row=r, column=c, value=v)
+                cell = ws.cell(row=r, column=c, value=v)
+                # 桌号等编号按纯文本写出，防 Excel 把 "01"/"9-8" 转成数字
+                if is_table_board and c == 3:
+                    cell.number_format = "@"
         # 数据从第 2 行开始，所以口径说明落在 len(rows) + 2 行上，
         # 正好在最后一行数据之下空出一行。
         s = self._summary
@@ -1163,7 +1305,7 @@ class RankPage(QWidget):
         ws.cell(row=last, column=1, value=summary_note).font = header_font
         # 列宽按内容长度硬编码：openpyxl 不会自动适配，
         # 不设的话名称列会在 Excel 里显示成一串 ####。
-        for c, w in enumerate((8, 32, 8, 8, 8, 10, 10, 12), 1):
+        for c, w in enumerate(widths, 1):
             ws.column_dimensions[ws.cell(row=1, column=c).column_letter].width = w
         # 冻结表头：导出的排行动辄几十上百行，
         # 往下翻时看不到列名就只能靠记忆判断某一列是什么。

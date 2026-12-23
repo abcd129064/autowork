@@ -61,6 +61,7 @@ class EditRecordDialog(MessageBoxBase):
             record.get("id") or record.get("created_at"))
         self._busy = False          # 异步落库在途，防重复提交
         self._validated_ok = False  # 最近一次 validate() 结果（供 _on_yes 判定）
+        self._cand_signal = None    # 已连接的候选信号源（关闭时自动解绑防累积）
         self._on_saved_cb = on_saved
         self._save_worker = None
         self.form = AftersaleForm(self)
@@ -163,6 +164,41 @@ class EditRecordDialog(MessageBoxBase):
             return False
         self._validated_ok = True
         return not self._continuous
+
+    def bind_candidates(self, signal):
+        """绑定候选字典信号到表单 load_candidates（幂等，关闭时自动解绑）。
+
+        旧做法在调用方直接 `controller.candidates_ready.connect(dlg.form.load_candidates)`
+        且从不 disconnect：弹窗以 page 为 parent 关闭只隐藏不销毁，每开一次弹窗就
+        永久多一条信号连接，之后一次候选刷新会回调 N 个隐藏表单。
+        """
+        self._unbind_candidates()
+        try:
+            signal.connect(self._on_candidates)
+            self._cand_signal = signal
+        except Exception:
+            self._cand_signal = None
+
+    def _on_candidates(self, cands):
+        """固定转发槽：连接/解绑都用类方法 self._on_candidates，身份稳定可靠"""
+        self.form.load_candidates(cands)
+
+    def _unbind_candidates(self):
+        sig, self._cand_signal = self._cand_signal, None
+        if sig is not None:
+            try:
+                sig.disconnect(self._on_candidates)
+            except Exception:
+                pass
+
+    def done(self, result):
+        """真正关闭弹窗（accept/reject 经确认通过）时解绑外部候选信号。
+
+        用户点「取消」但因未保存内容选择「继续编辑」时不会走到 done，
+        因此不会误断仍在编辑中的表单候选刷新。
+        """
+        self._unbind_candidates()
+        super().done(result)
 
     def exec(self):
         """每次模态执行前重置结果，避免复用实例时读到上一次的 collected。"""

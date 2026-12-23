@@ -75,18 +75,16 @@ def _badge_color(key: str, is_yes: bool) -> str:
 
 
 def _badge_cell(key: str, rec: dict, row_bg) -> CellSpec:
-    """是/否徽章文本化：只强调「是」（语义色加粗 + 极淡同色底）；
-    「否」统一中性灰加粗、无底色，避免三列满屏色块过渡渲染。"""
+    """是/否徽章文本化：只用语义色加粗文字强调「是」，不再铺整格半透明底色。
+
+    旧写法给「是」设 alpha=20 的 BackgroundRole，会被委托当作整格自定义底刷
+    铺满整格：既连成竖向色带、盖掉选中/hover 行高亮，又使 Lean 的 S5 缓存
+    因半透明刷规则跳过缓存而逐帧直绘。改为纯前景色后这三列可命中整格缓存。
+    """
     is_yes = str(rec.get(key) or "") == "是"
     color = _badge_color(key, is_yes)
-    bg = None
-    # 重要行已有淡黄底，再垫徽章底会互相打架，所以只在普通行上给「是」加底
-    if row_bg is None and is_yes:
-        bgc = QColor(color)
-        bgc.setAlpha(20)  # ~8% 透明度，更淡的徽章底（仅「是」）
-        bg = bgc
     return CellSpec(text="是" if is_yes else "否", font=FONT_BOLD,
-                    fg=QColor(color), bg=bg, align_center=True)
+                    fg=QColor(color), bg=None, align_center=True)
 
 
 def cell_for(key: str, rec: dict, row_bg=None) -> CellSpec:

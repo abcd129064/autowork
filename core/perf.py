@@ -179,14 +179,233 @@ def set_table_smooth(panel: str | None, enabled: bool | None):
         set_table_smooth_scroll_enabled(bool(enabled))
 
 
-def apply_table_smooth_mode(table, panel: str | None = None):
-    """把当前生效的平滑滚动设置应用到 TableWidget（开=LINEAR / 关=NO_SMOOTH，即时）
+class _AftersaleSmoothController:
+    """售后专用时间驱动滚轮平滑控制器（替代 qfw FixedStep 24 帧队列动画引擎）
 
-    整个应用过程吞异常：qfluentwidgets 的滚动委托在不同版本里属性名不一致，
-    为一项体验优化在表格构造期抛错会连带页面打不开，这里宁可保持库默认滚动。
+    解决 qfw 默认平滑引擎的四个实测痛点：
+    1) qfw LINEAR 三角形包络首步位移为 0，单格滚轮前 ~51ms 画面纹丝不动；
+    2) 队列累加 24 步任务 + 1.5 倍步长，单格飞 172px 持续 438ms，连滚 5 格飞
+       972px 且松手后还要再滑 ~456ms 才停；
+    3) SmoothScroll 对非 120 整数倍的 angleDelta（触控板/高精度滚轮）直接走
+       原生硬跳，鼠标有动画、触控板一顿一顿跳，手感割裂；
+    4) 外部（自动刷新还原、手动刷新、拖动滚动条）修改滚动条位置时引擎不知情，
+       下一帧又把位置拽回动画轨迹造成「先跳回再往前窜」的回弹。
+
+    本控制器做法：
+    - 位移基准与 Qt 原生 ScrollPerPixel 滚轮完全同源（实测原生 120 delta → 108px、
+      40 delta → 36px，比例恒为 0.9；触控板 pixelDelta 直接取像素增量）；
+    - 曲线 OutCubic（起步即快响应），按 QElapsedTimer 真实时间插值而非帧数步数；
+      鼠标整格时长 150ms，触控板小步长 90ms 跟手短过渡；
+    - 单目标合并：新滚轮在当前目标位置基础上累加、起点重置为当前滚动条位置，
+      正反方向随时接管，绝不堆积任务队列；
+    - 外部接管自停：每帧写入前比对当前值与上一帧写出值，一旦发现外部改动
+      （或外部调用 stop()）立即停止动画，绝不把外部位置拽走。
+    """
+
+    DURATION_WHEEL_MS = 150
+    DURATION_TRACKPAD_MS = 90
+    TICK_MS = 8
+
+    def __init__(self, widget, vertical: bool = True):
+        from PySide6.QtCore import QTimer, QElapsedTimer, Qt
+        self.widget = widget
+        self.vertical = vertical
+        self.enabled = False
+        self.target_value = None
+        self._start_value = 0
+        self._duration = self.DURATION_WHEEL_MS
+        self._last_sent = None
+        self._max_t = 0.0
+        self._elapsed = QElapsedTimer()
+        self._timer = QTimer(widget)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(self.TICK_MS)
+        self._timer.timeout.connect(self._tick)
+        # 供外部主动控制的标记位，模块级 stop/is_animating 直接读取
+        self.animating = False
+
+    def _bar(self):
+        if self.vertical:
+            return self.widget.verticalScrollBar()
+        return self.widget.horizontalScrollBar()
+
+    def _stop_internal(self):
+        self._timer.stop()
+        self.target_value = None
+        self._last_sent = None
+        self.animating = False
+
+    def stop(self):
+        """立即停止动画并释放目标（外部滚动条位置保持不变）。"""
+        self._stop_internal()
+
+    @staticmethod
+    def _clamp(v, lo, hi):
+        return max(lo, min(hi, v))
+
+    def wheel_event(self, e):
+        """挂到 SmoothScroll 实例的 wheelEvent 属性上，替代库内 %120 分支与引擎。"""
+        from PySide6.QtWidgets import QAbstractScrollArea, QApplication
+        from PySide6.QtCore import Qt
+
+        angle = e.angleDelta()
+        pixel = e.pixelDelta()
+        if self.vertical:
+            delta = angle.y()
+            pd = pixel.y()
+        else:
+            delta = angle.x()
+            pd = pixel.x()
+
+        if not self.enabled:
+            self._stop_internal()
+            QAbstractScrollArea.wheelEvent(self.widget, e)
+            return
+
+        # 位移基准：angleDelta 按实测原生 0.9 像素比换算；纯触控板 pixelDelta 直接取像素
+        if delta != 0:
+            px = -delta * 0.9
+            dur = (self.DURATION_WHEEL_MS if abs(delta) >= 120
+                   else self.DURATION_TRACKPAD_MS)
+        elif pd != 0:
+            px = -float(pd)
+            dur = self.DURATION_TRACKPAD_MS
+        else:
+            self._stop_internal()
+            QAbstractScrollArea.wheelEvent(self.widget, e)
+            return
+
+        sb = self._bar()
+        lo, hi = sb.minimum(), sb.maximum()
+        if hi <= lo:
+            return
+        # 当前已到达边界且没有正在运行的惯性目标时放行原生事件，让事件冒泡给外层
+        cur_val = sb.value()
+        base_target = self.target_value if self.target_value is not None else cur_val
+        new_target = self._clamp(base_target + px, lo, hi)
+        if new_target == base_target and self.target_value is None:
+            return
+
+        self._start_value = cur_val
+        self.target_value = new_target
+        self._duration = dur
+        self._last_sent = cur_val
+        self._max_t = 0.0
+        self.animating = True
+        self._elapsed.start()
+        # 立即推进第一帧（保底 8% 进度，OutCubic 下即完成 ~22% 位移），消除起步迟滞
+        self._tick(force_min_ratio=0.08)
+        if self.animating:
+            self._timer.start()
+
+    def _tick(self, force_min_ratio: float = 0.0):
+        if self.target_value is None:
+            self._stop_internal()
+            return
+        sb = self._bar()
+        cur = sb.value()
+        # 外部接管检测：上一帧写出的值若被外部改动超过 2px，立即让位不拽回
+        if self._last_sent is not None and abs(cur - self._last_sent) > 2:
+            self._stop_internal()
+            return
+
+        t = self._elapsed.elapsed() / float(self._duration)
+        if t < self._max_t:
+            t = self._max_t
+        if force_min_ratio > 0 and t < force_min_ratio:
+            t = force_min_ratio
+        self._max_t = t
+        done = t >= 1.0
+        if done:
+            t = 1.0
+        # OutCubic 缓动：起步响应快、收尾平滑减速
+        ease = 1.0 - (1.0 - t) ** 3
+        val = int(round(self._start_value
+                        + (self.target_value - self._start_value) * ease))
+        lo, hi = sb.minimum(), sb.maximum()
+        val = self._clamp(val, lo, hi)
+        sb.setValue(val)
+        self._last_sent = sb.value()
+        if done:
+            self._stop_internal()
+
+
+def _ensure_aftersale_smooth(table, on: bool):
+    """在售后表格或 SmoothScrollArea 上安装/切换时间驱动控制器（幂等）"""
+    from qfluentwidgets import SmoothMode
+    ctl_v = getattr(table, "_aw_smooth_v", None)
+    ctl_h = getattr(table, "_aw_smooth_h", None)
+    if ctl_v is None:
+        ctl_v = _AftersaleSmoothController(table, vertical=True)
+        table._aw_smooth_v = ctl_v
+    if ctl_h is None:
+        ctl_h = _AftersaleSmoothController(table, vertical=False)
+        table._aw_smooth_h = ctl_h
+    ctl_v.enabled = bool(on)
+    ctl_h.enabled = bool(on)
+    if not on:
+        ctl_v.stop()
+        ctl_h.stop()
+
+    dlg = table.scrollDelagate
+    mode = SmoothMode.LINEAR if on else SmoothMode.NO_SMOOTH
+    dlg.verticalSmoothScroll.setSmoothMode(mode)
+    # 实例属性 wheelEvent 覆盖：SmoothScrollDelegate.eventFilter 直接调用实例
+    # 属性的 wheelEvent，绕开库内 SmoothMode/非120硬跳与 FixedStep 队列动画
+    dlg.verticalSmoothScroll.wheelEvent = ctl_v.wheel_event
+    hs = (getattr(dlg, "horizonSmoothScroll", None)
+          or getattr(dlg, "horizontalSmoothScroll", None))
+    if hs is not None:
+        hs.setSmoothMode(mode)
+        hs.wheelEvent = ctl_h.wheel_event
+
+
+def make_smooth_wheel_controller(widget, vertical: bool = True):
+    """为非表格滚动容器（如整页 QScrollArea）创建售后时间驱动滚轮控制器。
+
+    调用方需自行设置返回实例的 `enabled`（平滑开关），并把滚轮事件转交给
+    `controller.wheel_event(event)` 消费；`stop_table_smooth_animation` 亦可
+    通过给容器挂 `_aw_smooth_v` 属性兼容停止。
+    """
+    return _AftersaleSmoothController(widget, vertical=vertical)
+
+
+def stop_table_smooth_animation(table):
+    """外部主动停止售后时间驱动平滑动画（翻页/筛选/刷新还原位置前调用）。"""
+    for attr in ("_aw_smooth_v", "_aw_smooth_h"):
+        ctl = getattr(table, attr, None)
+        if ctl is not None:
+            try:
+                ctl.stop()
+            except Exception:
+                pass
+
+
+def is_table_smooth_animating(table) -> bool:
+    """售后时间驱动平滑动画是否正在播放。"""
+    ctl = getattr(table, "_aw_smooth_v", None)
+    return bool(ctl is not None and ctl.animating)
+
+
+def apply_table_smooth_mode(table, panel: str | None = None):
+    """把当前生效的平滑滚动设置应用到 TableWidget / SmoothScrollArea（即时）
+
+    - 售后面板（panel == "aftersale"）：平滑开时走售后时间驱动单目标合并引擎
+      （触控板与鼠标统一平滑、外部改值自停），关闭时原生 NO_SMOOTH；
+    - 其他面板：保持 qfw 原生 LINEAR / NO_SMOOTH 行为不变，控制变更影响半径。
+
+    整个应用过程吞异常：为一项体验优化在表格构造期抛错会连带页面打不开。
     """
     from qfluentwidgets import SmoothMode
-    mode = SmoothMode.LINEAR if get_table_smooth(panel) else SmoothMode.NO_SMOOTH
+    on = get_table_smooth(panel)
+    if panel == "aftersale":
+        try:
+            _ensure_aftersale_smooth(table, on)
+            return
+        except Exception:
+            # 控制器挂载失败时退回下方库原生路径，保证表格始终可滚动
+            pass
+    mode = SmoothMode.LINEAR if on else SmoothMode.NO_SMOOTH
     try:
         dlg = table.scrollDelagate
         dlg.verticalSmoothScroll.setSmoothMode(mode)

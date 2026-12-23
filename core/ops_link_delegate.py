@@ -89,6 +89,9 @@ class _OpsLinkMixin:
     _link_font = None
     _link_fm = None
     _color_cache = None
+    _pen_cache = None
+    _dark_cache = None
+    _geom_cache = None
 
     # ---------------- 装配 ----------------
 
@@ -115,6 +118,9 @@ class _OpsLinkMixin:
         # 颜色对象缓存在委托实例上，主题或强调色一变必须整体作废；
         # 只重绘不失效缓存会让链接继续用旧色，切主题后整列颜色不对
         self._color_cache = None
+        self._pen_cache = None
+        self._dark_cache = None
+        self._geom_cache = None
         vp = self._viewport()
         if vp is not None:
             vp.update()
@@ -157,15 +163,24 @@ class _OpsLinkMixin:
     # ---------------- 几何：绘制与命中共用唯一算式 ----------------
 
     def _link_geom(self, option, links):
-        """单元格矩形 → [(文案, 色键, 动作键, 绘制矩形)]
+        """单元格矩形 → [(文案, 色键, 动作键, 绘制矩形)]（结果带缓存）
 
         窄列先收缩间距，仍放不下则省略号截断末段（命中矩形同步收缩）。
+        返回 tuple 防调用方误改缓存项；滚动/悬停时同尺寸同链接格直接命中，
+        不再每帧重算 3 次 horizontalAdvance 与分配多个 QRect。
         """
         font, fm = self._font_for(option)
         rect = option.rect
+        key = (rect.x(), rect.y(), rect.width(), rect.height(),
+               self._link_font_key, tuple(tuple(l) for l in links))
+        if self._geom_cache is None:
+            self._geom_cache = {}
+        hit = self._geom_cache.get(key)
+        if hit is not None:
+            return hit
+
         right = rect.right() - _INSET_R
         x = rect.left() + _INSET_L
-        # 取链接三元组的文案段（直接 str(link) 会把整个 tuple 画出来）
         texts = [str(link[0]) for link in links]
         widths = [fm.horizontalAdvance(t) for t in texts]
         n = len(links)
@@ -187,7 +202,27 @@ class _OpsLinkMixin:
             out.append((text, link[1], link[2] if len(link) > 2 else "",
                         QRect(x, y, w, fm.height())))
             x += w + gap
-        return out
+        res = tuple(out)
+        if len(self._geom_cache) > 512:
+            self._geom_cache.clear()
+        self._geom_cache[key] = res
+        return res
+
+    def _pen_for(self, key, dark):
+        """预构造链接 QPen（与颜色缓存同生命周期，免每帧逐段 new QPen）"""
+        if self._pen_cache is None:
+            self._pen_cache = {}
+        ck = (key, dark)
+        pen = self._pen_cache.get(ck)
+        if pen is None:
+            pen = QPen(self._color(key, dark))
+            self._pen_cache[ck] = pen
+        return pen
+
+    def _is_dark(self):
+        if self._dark_cache is None:
+            self._dark_cache = bool(isDarkTheme())
+        return self._dark_cache
 
     @staticmethod
     def _links_of(index):
@@ -205,8 +240,8 @@ class _OpsLinkMixin:
         links = self._links_of(index)
         if links is None:
             return
-        # 主题态每帧现取：同一个委托实例跨主题切换复用，不能在 init 时缓存一次
-        dark = bool(isDarkTheme())
+        # 主题态缓存在委托实例上，themeChanged/themeColorChanged 经 _ops_invalidate 失效
+        dark = self._is_dark()
         hover = self._hover_link
         hovered = (hover[2] if hover is not None
                    and (hover[0], hover[1]) == (index.row(), index.column())
@@ -219,7 +254,7 @@ class _OpsLinkMixin:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setFont(font)
         for i, (text, ckey, _act, r) in enumerate(geom):
-            painter.setPen(QPen(self._color(ckey, dark)))
+            painter.setPen(self._pen_for(ckey, dark))
             painter.drawText(
                 r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 text)

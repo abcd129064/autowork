@@ -517,15 +517,25 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             pass
 
     def _apply_all_table_smooth(self, scope: str = "all"):
-        """统一设置页任意表格平滑开关变更 → 刷新已构建 Hub + 已打开远程窗口
+        """统一设置页平滑滚动开关变更 → 刷新受影响 Hub + 已打开顶层窗口表格
 
-        懒构建后只通知已构建的 Hub：未构建面板在构建时读取当前设置，
-        开关变更不该把没打开过的面板全造出来。已弹出的独立窗口不挂在
-        Hub 树内，扫不到，只能单独通知远程窗口那份实现。
+        懒构建约束不变：只通知已构建的 Hub，不为刷新开关去实例化未打开面板。
+        scope 支持 'all'/空（全部）或具体面板 key（aftersale/management/video）。
+        除内嵌 Hub 外补扫不在 _hub_built 下的已打开顶层窗口（独立面板窗、
+        弹出 HubPopoutWindow、非模态统计弹窗），各自按 _apply_table_smooth_all 刷新。
         """
-        for hub in self._hub_built.values():
-            if hub is None:
+        hub_map = {"aftersale": ("aftersaleHub",),
+                   "management": ("managementHub",),
+                   "video": ("ledgerHub",)}
+        target_keys = None
+        if scope and scope != "all" and scope in hub_map:
+            target_keys = set(hub_map[scope])
+
+        seen = set()
+        for key, hub in list(self._hub_built.items()):
+            if hub is None or (target_keys is not None and key not in target_keys):
                 continue
+            seen.add(id(hub))
             for name in ("_apply_table_smooth_all", "refresh_smooth"):
                 fn = getattr(hub, name, None)
                 if fn is not None:
@@ -533,9 +543,37 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                         fn()
                     except Exception:
                         pass
-        mgmt = self._hub_built.get("managementHub")
-        if mgmt is not None:
-            mgmt._apply_remote_table_smooth()
+                    break
+        if scope in ("all", "", None, "management"):
+            mgmt = self._hub_built.get("managementHub")
+            if mgmt is not None:
+                try:
+                    mgmt._apply_remote_table_smooth()
+                except Exception:
+                    pass
+        try:
+            from PySide6.QtWidgets import QApplication
+            for w in QApplication.topLevelWidgets():
+                if w is self or id(w) in seen:
+                    continue
+                fn = getattr(w, "_apply_table_smooth_all", None)
+                if fn is None or not callable(fn):
+                    continue
+                if target_keys is not None:
+                    cls = type(w).__name__
+                    ok = (scope in cls
+                          or (scope == "aftersale" and cls in (
+                              "AftersalePanelWindow", "AfterSaleStatsDialog"))
+                          or (scope == "management" and cls == "ManagementPanelWindow"))
+                    if not ok:
+                        continue
+                seen.add(id(w))
+                try:
+                    fn()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     # ---------- 页面路由与既有调用兼容 ----------
 

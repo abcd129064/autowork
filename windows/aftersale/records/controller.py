@@ -116,25 +116,41 @@ class RecordsController(QObject):
     # ---------- 查询 ----------
 
     def query(self, filters: dict, page_no: int, page_size: int, seq,
-              sort_key: str = "", sort_order: str = "desc"):
+              sort_key: str = "", sort_order: str = "desc", extra: dict = None,
+              include_stats: bool = True):
         """分页查询 + 统计，先中断上一条查询，结果带 seq 回传
 
-        排序参数原样传给数据库层，页面不再对已加载的 60 行做本地排序。
+        include_stats=False 时只查分页数据（跳过全表 SUM 聚合），回调结果仍为
+        (total, rows, None) 三元组，由页面复用上次同筛选口径的概览统计。
         """
         if self._running(self._query_worker):
-            # 只 interrupt 不 disconnect：worker 检测到中断会静默返回，
-            # 不发 result_ready；disconnect 连内部 finished→_release 一起断，
-            # 会造成保活集合泄漏。第二道保险是页面侧 seq 守卫。
             self._query_worker.requestInterruption()
         f = filters
-        worker = AftersaleDBWorker(
-            aftersale_db.query_with_stats,
-            page_no, page_size,
-            keyword=f["keyword"], cycle_start=f["cycle_start"],
-            issue_type=f["issue_type"], resolved=f["resolved"],
-            is_initiative=f["is_initiative"],
-            is_our_problem=f["is_our_problem"],
-            sort_key=sort_key, sort_order=sort_order)
+        kw = dict(keyword=f["keyword"], cycle_start=f["cycle_start"],
+                  issue_type=f["issue_type"], resolved=f["resolved"],
+                  is_initiative=f["is_initiative"],
+                  is_our_problem=f["is_our_problem"])
+        if extra:
+            kw["extra"] = dict(extra)
+        if include_stats:
+            kw["sort_key"] = sort_key
+            kw["sort_order"] = sort_order
+            worker = AftersaleDBWorker(
+                aftersale_db.query_with_stats, page_no, page_size, **kw)
+        else:
+            # 纯翻页/排序复用概览缓存：省掉 query_with_stats 里的 SUM 聚合查询
+            kw["sort_key"] = sort_key
+            kw["sort_order"] = sort_order
+            worker = AftersaleDBWorker(
+                aftersale_db.query_page, page_no, page_size, **kw)
+            worker.result_ready.connect(
+                lambda r, _s=seq: self.rows_ready.emit(
+                    (r[0], r[1], None), _s))
+            worker.error.connect(
+                lambda msg, _s=seq: self.load_failed.emit(msg, _s))
+            self._query_worker = worker
+            worker.start()
+            return
         worker.result_ready.connect(
             lambda result, _s=seq: self.rows_ready.emit(result, _s))
         worker.error.connect(
@@ -228,12 +244,14 @@ class RecordsController(QObject):
         if self._running(self._export_worker):
             return False
         f = filters
+        kw = dict(keyword=f["keyword"], cycle_start=f["cycle_start"],
+                  issue_type=f["issue_type"], resolved=f["resolved"],
+                  is_initiative=f["is_initiative"],
+                  is_our_problem=f["is_our_problem"], _cooperative=True)
+        if f.get("extra"):
+            kw["extra"] = dict(f["extra"])
         worker = AftersaleDBWorker(
-            aftersale_db.export_xlsx, path,
-            keyword=f["keyword"], cycle_start=f["cycle_start"],
-            issue_type=f["issue_type"], resolved=f["resolved"],
-            is_initiative=f["is_initiative"],
-            is_our_problem=f["is_our_problem"], _cooperative=True)
+            aftersale_db.export_xlsx, path, **kw)
         worker.result_ready.connect(
             lambda count: self.export_done.emit(count))
         worker.error.connect(lambda msg: self.export_failed.emit(msg))

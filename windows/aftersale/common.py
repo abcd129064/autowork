@@ -41,7 +41,7 @@ __all__ = [
     "_SectionCard", "YesNoSegment", "_field_label", "_inline_error",
     "TABLE_COLUMNS", "_COL_CHECK", "_YES_NO_COLORS", "_badge_label",
     "_ROW_BTN_TMPL", "_row_btn", "_row_btn_css", "_prebuild_btn_css",
-    "_PREVIEW_COLUMNS", "_PREVIEW_WIDTHS",
+    "_PREVIEW_COLUMNS", "_PREVIEW_WIDTHS", "switch_host_to_page",
 ]
 
 # 表格固定行高（与管理面板一致，避免默认行高浪费纵向空间）
@@ -284,18 +284,18 @@ def _inline_error(text, parent=None) -> QLabel:
 # 表格展示列（信息整合版：位置列合并球房+地区+桌号，填写人并入填写时间，
 # 解决人并入解决时间；完整信息仍保留在行 tooltip，第 0 列为勾选列）
 TABLE_COLUMNS = (
-    ("created_at", "填写时间", 128),
-    ("occurred_at", "发生时间", 128),
-    ("issue_type", "类型", 90),
-    ("location", "位置", 200),
-    ("problem", "问题", 200),   # Interactive 列，初始宽度 200，可拖拽调宽
-    ("cause", "发生原因", 180),
-    ("solution", "解决方案", 180),
-    ("resolved", "解决", 70),
-    ("is_our_problem", "我们问题", 70),
-    ("is_initiative", "主动发起", 70),
-    ("response_time", "响应", 110),
-    ("ops", "操作", 168),   # stretch 拉伸列：初始 168，自动填满面板剩余宽度（按钮靠左）
+    ("created_at", "填写时间", 112),
+    ("occurred_at", "发生时间", 106),
+    ("issue_type", "类型", 84),
+    ("location", "位置", 172),
+    ("problem", "问题", 136),   # Interactive 列，默认紧凑集隐藏（可在列设置中开启）
+    ("cause", "发生原因", 150),
+    ("solution", "解决方案", 150),
+    ("resolved", "解决", 64),
+    ("is_our_problem", "我方问题", 80),
+    ("is_initiative", "主动发起", 80),
+    ("response_time", "响应", 110),   # 默认紧凑集隐藏，完整信息保留在行 tooltip
+    ("ops", "操作", 156),   # stretch 拉伸列：预留 3 段文字链接所需宽度
 )
 _COL_CHECK = 0  # 勾选列列号
 
@@ -308,7 +308,37 @@ _YES_NO_COLORS = {
 }
 
 
-# ---------- 表格行内控件工厂（徽章 / 小按钮） ----------
+def switch_host_to_page(host, page):
+    """把「切到某个页面」翻译为当前宿主支持的导航接口（消除页面里重复的鸭子路由）。
+
+    优先级：主窗口/弹出窗的路由函数 switch_to_page（能处理 Pivot 子页外层联动）
+    → 宿主自身的 FluentWindow/Pivot switchTo。
+    """
+    if host is None or page is None:
+        return False
+    router = getattr(host, "switch_to_page", None)
+    if callable(router):
+        try:
+            router(page)
+            return True
+        except Exception:
+            pass
+    switcher = getattr(host, "switchTo", None)
+    if callable(switcher):
+        try:
+            switcher(page)
+            return True
+        except Exception:
+            pass
+    return False
+
+
+# ---------- 行内小控件工厂（注意：并非死代码，请勿删除） ----------
+# _badge_label / _row_btn / _row_btn_css 当前同时被两处复用：
+# 1) 售后记录页批量操作条按钮（records/page.py 的 _make_batch_bar）；
+# 2) 跑视频面板公共模块 windows/run_video/common.py 直接 re-export 复用。
+# 单元格内的状态徽章与操作链接早已改为委托自绘（见 table_adapter.py），
+# 以下工厂只服务于上述少量布局内按钮，保留以维持跨模块兼容。
 
 def _badge_label(text: str, color: str, parent=None) -> QLabel:
     """状态徽章：圆角胶囊、语义色文字、同色半透明底。

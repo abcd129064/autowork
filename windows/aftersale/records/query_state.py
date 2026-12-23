@@ -59,6 +59,24 @@ def pager_text(page_no: int, total: int, page_size: int) -> str:
     return "%d / %d" % (page_no, pages_of(total, page_size))
 
 
+def format_rate_pct(count: int, total: int) -> str:
+    """占比文案：小样本保留 1 位小数、大样本半进位取整，避免 round(12.5)=12。
+
+    Python round 对 .5 取偶数，8 条里 1 条（12.5%）会被显示成 12%，人工核对
+    对不上账；小样本直接显示 12.5% 最直观，大样本用 +0.5 半进位四舍五入。
+    """
+    total = int(total or 0)
+    count = int(count or 0)
+    if total <= 0 or count <= 0:
+        return "0%"
+    if count >= total:
+        return "100%"
+    exact = count * 100.0 / total
+    if total < 20:
+        return "%.1f%%" % exact
+    return "%d%%" % int(exact + 0.5)
+
+
 def col_key(col: int, table_columns, check_col: int = 0):
     """表格逻辑列号 → TABLE_COLUMNS 数据键；勾选列与越界列返回 None。
 

@@ -1681,7 +1681,7 @@ def _write_stats_sheet(wb, rows, compare=None):
 def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
                 issue_type: str = "", resolved: str = "",
                 is_initiative: str = "", is_our_problem: str = "",
-                *, progress=None, is_cancelled=None):
+                *, progress=None, is_cancelled=None, extra: dict = None):
     """按筛选条件导出全部记录（不分页）为 xlsx，返回条数；取消时返回 None。
 
     表头与 售后问题汇总8月.xlsx 对齐，附加 填写时间/填写人/周期 三列。
@@ -1713,6 +1713,11 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     # 周期筛选拼进 WHERE，与列表/统计共用同一段 SQL 谓词；
     # 若改回取全量再在 Python 里过滤，导出和分页列表会算出不同结果
     where, params = _append_cycle_where(where, params, cycle_start)
+    # 外部精确条件（排行明细跳转等）同步作用于主数据导出，保证「所见即所得」；
+    # 上一周期对比查询不带当期 start/end 区间，避免环比口径错位。
+    if extra:
+        from database.aftersale_queries import _append_external_where
+        where, params = _append_external_where(where, params, extra)
     cur = conn.execute(
         f"SELECT {', '.join(_adb().RECORD_FIELDS)} FROM aftersale_records"
         f"{where} ORDER BY id DESC", params)

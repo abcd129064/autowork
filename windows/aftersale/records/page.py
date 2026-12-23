@@ -13,14 +13,17 @@ _apply_smooth_mode/_load_cycles_then_data 等）保持不变。
 """
 
 import os
+import time
+import weakref
 import subprocess
 from datetime import datetime, timedelta
 
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
     QListWidgetItem, QFileDialog, QApplication, QStackedWidget,
-    QDialog, QPushButton as _QPushButton, QGridLayout)
-from PySide6.QtCore import (Qt, QTimer, QPointF, QDate, Signal, QEvent, QUrl)
+    QDialog, QPushButton as _QPushButton, QGridLayout, QStyle)
+from PySide6.QtCore import (Qt, QTimer, QPoint, QPointF, QDate, Signal, QEvent,
+                            QUrl, QRectF, QRect)
 from PySide6.QtGui import QColor, QPainter, QPen, QFont, QDesktopServices
 from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
     PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
@@ -30,6 +33,8 @@ from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
     setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
     SpinBox, SegmentedWidget, ProgressBar, FlowLayout, ComboBox,
     EditableComboBox)
+from qfluentwidgets.components.widgets.menu import (
+    CheckableMenu, CheckIndicatorMenuItemDelegate, MenuIndicatorType)
 
 import json
 
@@ -37,7 +42,8 @@ from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC, lighten, darken
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
-from core.perf import is_acrylic_enabled, apply_table_smooth_mode
+from core.perf import (is_acrylic_enabled, apply_table_smooth_mode,
+                       stop_table_smooth_animation, is_table_smooth_animating)
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
@@ -88,7 +94,7 @@ def _web_link_html():
     url = _web_entry_url().rstrip("/")
     host = url.split("//", 1)[-1]
     return (f'<a href="{url}" style="color: {current_accent_hex()}; '
-            f'text-decoration: none;">{host}</a>')
+            f'text-decoration: none;">网页 {host}</a>')
 
 # ==================== 板块二：记录与统计页 ====================
 
@@ -156,6 +162,154 @@ class _RecordsStatePanel(QWidget):
         self._set_actions_visible(primary, secondary)
 
 
+class _ColumnCheckDelegate(CheckIndicatorMenuItemDelegate):
+    """列开关对勾绘制：继承父类勾选判断，把对勾改为强调青并固定几何。
+
+    父类 CheckIndicatorMenuItemDelegate 只在 action.isChecked() 时调用
+    _drawIndicator，未勾选行不画任何占位图标，文字左缘依赖菜单 QSS 的
+    padding-left 缩进保持严格对齐，因此这里绝不改 item 文本或塞 icon。
+    """
+
+    def _drawIndicator(self, painter, option, index):
+        rect = option.rect
+        s = 12
+        x = rect.x() + 19
+        y = rect.center().y() - s / 2.0
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing
+            | QPainter.RenderHint.SmoothPixmapTransform)
+        # 非悬停略降透明度避免满屏高亮刺眼，悬停行恢复 1.0 强化反馈
+        if not option.state & QStyle.StateFlag.State_MouseOver:
+            painter.setOpacity(0.85)
+        # 浅色底用深青保证对比度，深色底用亮青；通过 SVG fill 属性着色
+        color = "#00BCD4" if isDarkTheme() else "#007F8C"
+        FluentIcon.ACCEPT.render(painter, QRectF(x, y, s, s), fill=color)
+
+
+class _ColumnSettingsMenu(CheckableMenu):
+    """支持连续勾选的列显示设置菜单（勾选列不关闭，底部命令执行后关闭）。
+
+    原生 RoundMenu._onItemClicked 会先 _hideMenu 再 trigger action，导致每勾
+    一列都要重新打开菜单；本类改为 checkable 项只 trigger 不关闭，并统一在
+    refresh_states() 内同步勾选态与「至少保留一列」的防呆禁用。
+    """
+
+    def __init__(self, page, parent=None):
+        super().__init__("列显示设置", parent if parent is not None else page,
+                         indicatorType=MenuIndicatorType.CHECK)
+        self._page_ref = weakref.ref(page)
+        self._key_actions = {}
+        self._act_all = None
+        self._act_default = None
+        # 显式使用 CHECK 类型后再替换为自定义 delegate，保留 view 对象名
+        # checkableListWidget 让 qfw MENU QSS 的 padding-left:36px 生效
+        self.view.setObjectName("checkableListWidget")
+        self.view.setItemDelegate(_ColumnCheckDelegate(self.view))
+        self.setItemHeight(32)
+        self.setMinimumWidth(220)
+        # MenuActionListWidget.adjustSize 只读自身 minimumWidth，需同步下限
+        # 撑到菜单 220px 最小宽，避免窗口宽度缩水
+        self.view.setMinimumWidth(210)
+        self.setAccessibleName("列显示设置")
+        # 不添加顶部标题头，第一行直接就是列开关勾选行
+        self.view.installEventFilter(self)
+
+    def bind_column_actions(self, key_actions, act_all, act_default):
+        """绑定列开关 Action 字典与底部两个命令 Action，随后刷新可用态。"""
+        self._key_actions = dict(key_actions)
+        self._act_all = act_all
+        self._act_default = act_default
+        self.refresh_states()
+
+    def item_for_action(self, action):
+        """取 Action 对应的 QListWidgetItem（优先用 qfw 写入的 item 属性）。"""
+        item = action.property("item")
+        if item is not None:
+            return item
+        for i in range(self.view.count()):
+            it = self.view.item(i)
+            if it is not None and it.data(Qt.ItemDataRole.UserRole) is action:
+                return it
+        return None
+
+    def focus_first_column(self):
+        """把键盘焦点行定位到第一个可勾选的列开关，跳过禁用项。"""
+        for act in self._key_actions.values():
+            if not act.isEnabled():
+                continue
+            item = self.item_for_action(act)
+            if item is not None and (item.flags() & Qt.ItemFlag.ItemIsEnabled):
+                self.view.setCurrentItem(item)
+                return
+
+    def refresh_states(self):
+        """从表格实际显隐同步勾选态、防呆禁用与底部命令可用态，不重建行。"""
+        page = self._page_ref()
+        if page is None:
+            return
+        idx_map = page._column_index_map()
+        hidden_keys = set()
+        for key, act in self._key_actions.items():
+            col = idx_map.get(key)
+            if col is not None:
+                # 以表格真实 isColumnHidden 为准，外部「显示全部」后也不会漂移
+                hidden = bool(page._table.isColumnHidden(col))
+                act.blockSignals(True)
+                act.setChecked(not hidden)
+                act.blockSignals(False)
+            elif not act.isChecked():
+                hidden = True
+            if hidden:
+                hidden_keys.add(key)
+        checked_count = len(self._key_actions) - len(hidden_keys)
+        for act in self._key_actions.values():
+            # 仅剩最后一个勾选列时禁用它自身，其余列（含已隐藏列）始终可切
+            enabled = not (checked_count <= 1 and act.isChecked())
+            act.setEnabled(enabled)
+        if self._act_all is not None:
+            self._act_all.setEnabled(len(hidden_keys) > 0)
+        if self._act_default is not None:
+            try:
+                default_hidden = set(aftersale_db.default_hidden_table_columns())
+            except Exception:
+                default_hidden = {"problem", "response_time"}
+            self._act_default.setEnabled(hidden_keys != default_hidden)
+        # 只刷按钮文案而不回调本方法，避免 refresh_states 之间互相递归
+        page._update_columns_tooltip_text(len(hidden_keys))
+
+    def _onItemClicked(self, item):
+        """列开关只触发并留在原菜单；命令项触发后走 qfw 标准关闭流程。"""
+        action = item.data(Qt.ItemDataRole.UserRole)
+        if action not in self._actions or not action.isEnabled():
+            return
+        # 双保险：NoItemFlags 或 disabled item 一律不响应
+        if not (item.flags() & Qt.ItemFlag.ItemIsEnabled):
+            return
+        if self.view.itemWidget(item) and not action.property("selectable"):
+            return
+        if action.isCheckable():
+            # QAction.trigger 对 checkable 自动翻转 checked 并发 triggered(checked)，
+            # 已有 _on_column_action 负责 setColumnHidden 与持久化；绝不重建 item
+            action.trigger()
+            self.refresh_states()
+            return
+        action.trigger()
+        self.refresh_states()
+        self._hideMenu(False)
+
+    def eventFilter(self, watched, event):
+        """接管列表的 Enter/Space：避免 Space 原生改选中态而不触发 Action。"""
+        if watched is self.view and event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                item = self.view.currentItem()
+                if item is not None and (item.flags() & Qt.ItemFlag.ItemIsEnabled):
+                    self._onItemClicked(item)
+                # 即使落在禁用项也吞掉按键，阻止 Space 默认行为或回车冒泡
+                return True
+            # Esc 不在此拦截，交给原生 QMenu 关闭流程
+        return super().eventFilter(watched, event)
+
+
 class RecordsPage(QWidget):
     """记录与统计页：周期概览指标卡 + 筛选/分页/批量操作/一键解决/编辑/删除/导出/导入
 
@@ -171,7 +325,19 @@ class RecordsPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._page_no = 1
-        self._page_size = 60
+        try:
+            self._page_size = int(aftersale_db.load_page_size() or 60)
+        except Exception:
+            self._page_size = 60
+        # 外部精确筛选（排行明细跳转、统计弹窗地区联动、录入后定位）：
+        # 走 SQL TRIM 等值与日期区间，不走 8 字段 LIKE，避免串数据
+        self._external_filters = {}
+        self._forced_cycle_start = None
+        # 滚动活跃度与概览统计缓存：滚动中推迟静默重查；纯翻页/排序复用概览免重算 SUM
+        self._last_wheel_ts = 0.0
+        self._last_stats = None
+        self._stats_dirty = True
+        self._light_load_once = False
         self._total = 0
         self._rows = []
         # 行 id → 记录：表格行被排序/重建后，仍按锚定位原记录
@@ -183,6 +349,9 @@ class RecordsPage(QWidget):
         self._cycles_loaded = False
         self._manual_refresh = False  # 手动刷新标志：完成/失败时弹 infobar 反馈
         self._stats_dialog = None  # 售后统计弹窗（非模态，复用实例）
+        # 当前打开的列设置菜单弱引用：供页面列变化回调刷新菜单可用态，
+        # 菜单关闭后释放引用，避免页面强持有弹窗导致内存泄漏
+        self._column_menu_ref = None
         # 工具栏异步任务反馈的上下文：导出成功后要定位刚写入的文件，
         # 导入预览确认后要继续用同一路径提交，统计成功要回报分析行数
         self._export_path = ""
@@ -195,6 +364,12 @@ class RecordsPage(QWidget):
         self._auto_timer = QTimer(self)
         self._auto_timer.setTimerType(Qt.TimerType.CoarseTimer)
         self._auto_timer.timeout.connect(self._auto_refresh_tick)
+        # 滚动中延后执行的自动刷新定时器（单次，停止滚动后再真正重查）
+        self._refresh_defer_timer = QTimer(self)
+        self._refresh_defer_timer.setSingleShot(True)
+        self._refresh_defer_timer.setInterval(300)
+        self._refresh_defer_timer.timeout.connect(
+            self._run_deferred_fingerprint_load)
         self._last_fingerprint = None   # 上次全表指纹快照（None=需重建基线）
         self._preserve_view = None      # 静默重查待恢复的 (滚动偏移, 勾选id集)
         # 表格三态：加载中 / 失败 / 空结果。_last_success_ts 用于失败时
@@ -296,6 +471,7 @@ class RecordsPage(QWidget):
                 duration = 8000
         show_info_bar(text, "success", title=title, parent=self,
                       duration=duration, action=action)
+        self._stats_dirty = True
         self._load()
 
     def _undo_resolve(self, backup):
@@ -345,8 +521,11 @@ class RecordsPage(QWidget):
         self._btn_web.setTextFormat(Qt.TextFormat.RichText)
         self._btn_web.setOpenExternalLinks(True)
         self._btn_web.setText(_web_link_html())
-        self._btn_web.setToolTip("在浏览器中打开售后面板网页")
+        self._btn_web.setToolTip("在浏览器中打开售后面板网页（与下方表格数据源无关）")
         ov_head.addWidget(self._btn_web)
+        sep_lbl = CaptionLabel("|", self)
+        sep_lbl.setStyleSheet("background: transparent;")
+        ov_head.addWidget(sep_lbl)
         # 数据源指示：MySQL / 本地 SQLite / 降级兜底
         self._lbl_source = CaptionLabel("", self)
         ov_head.addWidget(self._lbl_source)
@@ -409,9 +588,17 @@ class RecordsPage(QWidget):
         self._btn_clear_filter.clicked.connect(self._clear_filters)
         self._btn_clear_filter.setVisible(False)
         toolbar.addWidget(self._btn_clear_filter)
+        # 外部明细条件胶囊（排行/弹窗跳转带来时可见，点击即单独清除该条件）
+        self._btn_ext_filter = PushButton("", self)
+        self._btn_ext_filter.setToolTip("点击清除外部带入的明细筛选条件")
+        self._btn_ext_filter.clicked.connect(self._clear_external_filters)
+        self._btn_ext_filter.setVisible(False)
+        toolbar.addWidget(self._btn_ext_filter)
 
         self._btn_add = PrimaryPushButton(FluentIcon.ADD, "新增", self)
-        self._btn_add.setToolTip("新增一条售后记录")
+        self._btn_add.setToolTip(
+            "弹窗快速新增（连续录入，离开有未保存确认）；"
+            "顶部「填写录入」页支持草稿自动保存")
         self._btn_add.clicked.connect(self._on_add)
         toolbar.addWidget(self._btn_add)
 
@@ -522,15 +709,15 @@ class RecordsPage(QWidget):
 
         # --- 表格 ---
         self._table = TableWidget(self)
+        self._table.viewport().installEventFilter(self)
         # 操作列文字链接委托（2026-09-19）：单元格内自绘「已解决/编辑/删除」+ 矩形
         # 命中，取代原 cellWidget（60 行一页 = 210 个 QWidget，刷新填充实测
         # 31ms → 8ms）。必须装为视图级委托：qfluentwidgets 的 hover/selected 行
         # 状态是视图推给视图级委托实例的，用 setItemDelegateForColumn 会丢整行高亮。
         install_ops_links(self._table, self._on_ops_link)
-        # 性能（2026-08-26）：默认关闭 qfluentwidgets 平滑滚动动画——滚轮触发
-        # 动画引擎逐帧 moveScrollBar，50 行 + 行内控件逐帧重绘导致滚动卡顿；
-        # NO_SMOOTH 走原生滚动。按 本面板覆盖→全局 生效，
-        # 设置页开关可即时切换（见 _apply_smooth_mode）。
+        # 平滑滚动模式按「aftersale 面板覆盖 → 全局开关」读取生效值（未开启时
+        # NO_SMOOTH 原生滚动，开启时按当前平滑引擎动画滚动）；设置开关变更时
+        # 由 _apply_smooth_mode 即时刷新，不在初始化里写死某一种模式。
         self._apply_smooth_mode()
         # 勾选列 + 数据列（列号：勾选=0，数据列 1..N，注意不要少算勾选列）
         self._table.setColumnCount(_COL_CHECK + 1 + len(TABLE_COLUMNS))
@@ -556,6 +743,10 @@ class RecordsPage(QWidget):
         self._table.setColumnWidth(_COL_CHECK, 36)
         for i, (_k, _h, w) in enumerate(TABLE_COLUMNS):
             self._table.setColumnWidth(_COL_CHECK + 1 + i, w)
+        # 列显隐：默认紧凑列减少横向滚动，用户可经表头右键或底部列按钮调整
+        self._apply_column_visibility()
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._open_column_menu)
         # 列排序：点击表头升/降序切换，排序键下推到 SQL 才能跨页一致
         self._sort_col = -1        # 当前排序逻辑列号，-1 表示按 id 倒序
         self._sort_asc = True
@@ -586,6 +777,12 @@ class RecordsPage(QWidget):
         bottom.setSpacing(4)
         self._lbl_stats = CaptionLabel("正在查询…", self)
         bottom.addWidget(self._lbl_stats)
+        self._btn_columns = ToolButton(FluentIcon.VIEW, self)
+        self._btn_columns.setToolTip("设置表格显示哪些列（也可在表头上点击右键）")
+        self._btn_columns.clicked.connect(self._open_column_menu_from_button)
+        bottom.addWidget(self._btn_columns)
+        # 初始 tooltip 按当前隐藏列数动态生成（_apply_column_visibility 早于本按钮创建）
+        self._refresh_columns_button_state()
         bottom.addStretch(1)
         self._lbl_cycle = CaptionLabel("", self)
         bottom.addWidget(self._lbl_cycle)
@@ -600,6 +797,24 @@ class RecordsPage(QWidget):
         self._btn_next.setToolTip("下一页")
         self._btn_next.clicked.connect(lambda _=False: self._step_page(1))
         bottom.addWidget(self._btn_next)
+        # 跳页输入与每页条数选择：长列表不必逐页点箭头
+        self._page_jump_edit = LineEdit(self)
+        self._page_jump_edit.setFixedWidth(64)
+        self._page_jump_edit.setPlaceholderText("跳页")
+        self._page_jump_edit.setToolTip("输入目标页码后按回车跳转")
+        self._page_jump_edit.returnPressed.connect(self._on_jump_page)
+        bottom.addWidget(self._page_jump_edit)
+        self._page_size_combo = ComboBox(self)
+        self._page_size_combo.setFixedWidth(92)
+        for size in (30, 60, 100, 200):
+            self._page_size_combo.addItem(f"{size} 条/页", userData=size)
+        cur_idx = self._page_size_combo.findData(self._page_size)
+        self._page_size_combo.setCurrentIndex(cur_idx if cur_idx >= 0 else 1)
+        self._page_size_combo.setToolTip("每页显示的记录条数")
+        # 用 activated（仅用户主动从下拉菜单选择时发射）而非 currentIndexChanged，
+        # 避免 show/布局/程序化 setCurrentIndex 误改页大小并写盘。
+        self._page_size_combo.activated.connect(self._on_page_size_activated)
+        bottom.addWidget(self._page_size_combo)
         root.addLayout(bottom)
         self._update_filter_badge()
 
@@ -700,10 +915,15 @@ class RecordsPage(QWidget):
                     self._initiative_seg):
             if seg.value():
                 return True
+        if self._external_filters or self._forced_cycle_start:
+            return True
         return bool(self._cycle_combo.currentData())
 
     def _clear_filters(self):
-        """空态主操作：清空关键词/类型/三组判定，并把周期切回全部周期"""
+        """空态主操作：清空关键词/类型/三组判定与外部明细条件，并把周期切回全部周期"""
+        self._external_filters = {}
+        self._forced_cycle_start = None
+        self._stats_dirty = True
         self._search_edit.blockSignals(True)
         self._search_edit.setText("")
         self._search_edit.blockSignals(False)
@@ -816,6 +1036,7 @@ class RecordsPage(QWidget):
         查回来是空表，用户会以为筛选把数据筛没了。
         """
         self._page_no = 1
+        self._stats_dirty = True
         self._update_filter_badge()
         self._load()
 
@@ -827,8 +1048,10 @@ class RecordsPage(QWidget):
         """工具栏「清除筛选」是否该出现：不含默认的当前周期。
 
         默认停在当前周期是常态，若把它也算进去，按钮几乎常驻显示；
-        只有关键词/类型/三组判定生效，或周期被切到「全部/历史」时才显示。
+        只有关键词/类型/三组判定/外部明细条件生效，或周期被切到「全部/历史」时才显示。
         """
+        if self._external_filters or self._forced_cycle_start:
+            return True
         if self._search_edit.text().strip():
             return True
         if self._type_combo.currentText().strip() not in ("", qs.ALL_TYPES_LABEL):
@@ -859,6 +1082,154 @@ class RecordsPage(QWidget):
             f"已生效 {n} 项高级筛选，点击展开/收起" if n
             else "展开/收起类型、已解决、我方问题、主动发起筛选")
         self._btn_clear_filter.setVisible(self._has_narrowing_filters())
+        self._sync_ext_filter_chip()
+        self._sync_unresolved_card_state()
+
+    def _sync_ext_filter_chip(self):
+        """把外部精确筛选条件浓缩显示在工具栏胶囊上（可见性自解释）"""
+        btn = getattr(self, "_btn_ext_filter", None)
+        if btn is None:
+            return
+        ext = self._external_filters or {}
+        parts = []
+        if ext.get("room_name_eq"):
+            parts.append(str(ext["room_name_eq"]))
+        if ext.get("table_no_eq"):
+            parts.append("桌号 %s" % ext["table_no_eq"])
+        if ext.get("region_eq"):
+            parts.append("地区:%s" % ext["region_eq"])
+        if ext.get("start") or ext.get("end"):
+            rng = "%s~%s" % (str(ext.get("start") or "")[5:],
+                             str(ext.get("end") or "")[5:])
+            parts.append(rng.strip("~") or "指定日期")
+        if self._forced_cycle_start:
+            parts.append("周期 %s" % self._forced_cycle_start)
+        if not parts:
+            btn.setVisible(False)
+            return
+        full = "  ".join(parts)
+        short = full if len(full) <= 26 else full[:25] + "…"
+        btn.setText("%s ×" % short)
+        btn.setToolTip("外部带入的筛选条件：%s\n点击仅清除这些外部条件" % full)
+        btn.setVisible(True)
+
+    def _sync_unresolved_card_state(self):
+        """「未解决」筛选激活时在未解决卡副标题写明状态，防止用户忘清筛选"""
+        card_info = getattr(self, "_card_unresolved", None)
+        if not card_info:
+            return
+        sub = card_info[3]
+        if self._resolved_seg.value() == "否":
+            sub.setText("筛选中 · 点击卡片恢复全部")
+            sub.setStyleSheet("color: %s;" % current_accent_hex())
+        else:
+            sub.setText("")
+            sub.setStyleSheet("")
+
+    def apply_external_filter(self, payload: dict):
+        """外部结构化筛选入口（排行明细跳转 / 录入后定位 / 统计弹窗联动）。
+
+        支持键：room_name_eq / table_no_eq / region_eq / start / end（进 SQL extra
+        精确条件），cycle_start（优先切周期下拉，不在下拉时用 _forced_cycle_start），
+        以及可选的 keyword / issue_type / resolved / is_initiative / is_our_problem。
+        搜索框只放关键词本身，精确条件由工具栏胶囊呈现，所见即所查。
+        """
+        p = payload or {}
+        ext = {}
+        for k in ("room_name_eq", "table_no_eq", "region_eq", "start", "end"):
+            v = str(p.get(k) or "").strip()
+            if v:
+                ext[k] = v
+        self._external_filters = ext
+        self._forced_cycle_start = None
+
+        cyc = str(p.get("cycle_start") or "").strip()
+        widgets = [(self._search_edit, None), (self._cycle_combo, None)]
+        self._search_edit.blockSignals(True)
+        self._cycle_combo.blockSignals(True)
+        self._type_combo.blockSignals(True)
+        try:
+            if cyc:
+                cidx = self._cycle_combo.findData(cyc)
+                if cidx >= 0:
+                    self._cycle_combo.setCurrentIndex(cidx)
+                else:
+                    fidx = self._cycle_combo.findData("")
+                    if fidx >= 0:
+                        self._cycle_combo.setCurrentIndex(fidx)
+                    self._forced_cycle_start = cyc
+            elif ext.get("start") or ext.get("end"):
+                # 日期区间条件与周期等值互斥：清到「全部周期」避免双重过滤
+                fidx = self._cycle_combo.findData("")
+                if fidx >= 0:
+                    self._cycle_combo.setCurrentIndex(fidx)
+            if "keyword" in p:
+                self._search_edit.setText(str(p.get("keyword") or ""))
+            if "issue_type" in p:
+                t = str(p.get("issue_type") or "").strip() or qs.ALL_TYPES_LABEL
+                tidx = self._type_combo.findText(t)
+                if tidx >= 0:
+                    self._type_combo.setCurrentIndex(tidx)
+                else:
+                    try:
+                        self._type_combo.setEditText(t)
+                    except Exception:
+                        pass
+        finally:
+            self._search_edit.blockSignals(False)
+            self._cycle_combo.blockSignals(False)
+            self._type_combo.blockSignals(False)
+        for seg, k in ((self._resolved_seg, "resolved"),
+                       (self._our_problem_seg, "is_our_problem"),
+                       (self._initiative_seg, "is_initiative")):
+            seg.blockSignals(True)
+            seg.setValue(str(p.get(k) or ""))
+            seg.blockSignals(False)
+        self._page_no = 1
+        self._stats_dirty = True
+        self._update_filter_badge()
+        self._load()
+
+    def _clear_external_filters(self):
+        """仅清除外部带入的精确条件与强制周期，保留用户手输的关键词等"""
+        self._external_filters = {}
+        self._forced_cycle_start = None
+        self._page_no = 1
+        self._stats_dirty = True
+        self._update_filter_badge()
+        self._load()
+
+    def _on_jump_page(self):
+        """跳页输入框回车：合法页码夹取到 [1, pages] 后查询"""
+        txt = self._page_jump_edit.text().strip()
+        if not txt.isdigit():
+            self._page_jump_edit.clear()
+            return
+        pages = qs.pages_of(self._total, self._page_size)
+        target = max(1, min(pages, int(txt)))
+        self._page_jump_edit.clear()
+        if target != self._page_no:
+            self._page_no = target
+            self._request_light_load()
+
+    def _on_page_size_activated(self, idx):
+        """用户主动从下拉选择每页条数时触发（按信号携带的激活项索引取数据）"""
+        try:
+            data = self._page_size_combo.itemData(int(idx))
+        except Exception:
+            data = self._page_size_combo.currentData()
+        if not data:
+            return
+        size = int(data)
+        if size == self._page_size:
+            return
+        self._page_size = size
+        self._page_no = 1
+        try:
+            aftersale_db.save_page_size(size)
+        except Exception:
+            pass
+        self._load()
 
     def _update_source_label(self):
         """刷新数据源指示标签（读取时调用，反映最新后端状态）
@@ -906,14 +1277,24 @@ class RecordsPage(QWidget):
         self._stats_dialog.activateWindow()
 
     def _on_stats_filter(self, overrides: dict):
-        """统计弹窗点击联动：按条件筛选记录列表并切回本页
+        """统计弹窗点击联动：按弹窗统计同口径筛选记录列表并切回本页
 
-        overrides 支持 {"issue_type": str} 与 {"keyword": str}（地区走关键词，
-        关键词搜索覆盖 region 字段）。
+        弹窗统计口径（query_stats_detail）只含 周期/类型/关键词（地区行额外按
+        region_eq 精确收窄），不含 resolved/is_*。因此联动时把三组判定重置为
+        「全部」、周期对齐弹窗范围，保证跳过来的条数与弹窗上看到的数字一致。
+        overrides 支持 issue_type / keyword / region_eq。
         """
         f = overrides or {}
         self._type_combo.blockSignals(True)
         self._search_edit.blockSignals(True)
+        self._cycle_combo.blockSignals(True)
+        for seg in (self._resolved_seg, self._our_problem_seg,
+                    self._initiative_seg):
+            seg.blockSignals(True)
+            try:
+                seg.setValue("")
+            finally:
+                seg.blockSignals(False)
         try:
             if "issue_type" in f:
                 t = str(f.get("issue_type") or "").strip()
@@ -927,26 +1308,27 @@ class RecordsPage(QWidget):
                         pass  # 非常规可编辑实现，忽略
             if "keyword" in f:
                 self._search_edit.setText(str(f.get("keyword") or ""))
+            if "region_eq" in f:
+                reg = str(f.get("region_eq") or "").strip()
+                if reg:
+                    self._external_filters["region_eq"] = reg
+                else:
+                    self._external_filters.pop("region_eq", None)
+            dlg = self._stats_dialog
+            dlg_cyc = str((getattr(dlg, "_filters", None) or {}).get("cycle_start") or "")
+            if dlg_cyc:
+                cidx = self._cycle_combo.findData(dlg_cyc)
+                if cidx >= 0:
+                    self._cycle_combo.setCurrentIndex(cidx)
         finally:
             self._type_combo.blockSignals(False)
             self._search_edit.blockSignals(False)
+            self._cycle_combo.blockSignals(False)
         self._on_filter_changed()
-        # 确保记录页可见（弹窗为非模态，期间可能已切到其他页）。
-        # 宿主兼容：主窗口单窗口导航走 switch_to_page 路由（本页在
-        # AftersaleHub 的 Pivot 内）；独立面板走 FluentWindow.switchTo
-        win = self.window()
-        router = getattr(win, "switch_to_page", None) if win is not None else None
-        if router is not None:
-            try:
-                router(self)
-            except Exception:
-                pass
-        elif win is not None and hasattr(win, "switchTo"):
-            try:
-                win.switchTo(self)
-            except Exception:
-                pass
-        show_info_bar("已按统计条件筛选记录列表", "success",
+        # 确保记录页可见（弹窗为非模态，期间可能已切到其他页）；
+        # 宿主路由统一走 switch_host_to_page 兼容主窗口/弹出窗/独立窗
+        switch_host_to_page(self.window(), self)
+        show_info_bar("已按统计范围筛选记录列表（含全部解决状态）", "success",
                       title="统计联动", parent=self, duration=2000)
 
     def _on_open_stats_chart(self):
@@ -1064,11 +1446,32 @@ class RecordsPage(QWidget):
         if fp == self._last_fingerprint:
             return  # 无远端变化：保留滚动/勾选/展开，零重绘
         self._last_fingerprint = fp
-        # 先捕获阅读位置再重查；_load 自增 seq 后记录本轮期望值，
-        # _on_loaded 只有拿到本次结果（seq 匹配）才还原，避免误消费
+        self._stats_dirty = True
+        # 用户正在滚动（滚轮 600ms 内活动或平滑动画在跑）时延后到停手再重查，
+        # 避免阅读途中整表重建并与残余动画互相拉扯位置
+        if self._is_scroll_active():
+            self._refresh_defer_timer.start()
+            return
+        self._do_fingerprint_reload()
+
+    def _is_scroll_active(self) -> bool:
+        """当前是否处于滚动活跃期（刚滚过 600ms 内，或平滑动画尚未结束）"""
+        recent = (time.monotonic() - self._last_wheel_ts) < 0.6
+        return recent or is_table_smooth_animating(self._table)
+
+    def _do_fingerprint_reload(self):
+        """真正执行指纹触发的静默重查（先捕获阅读位置与勾选，结果回来后还原）"""
+        self._refresh_defer_timer.stop()
         cap = self._capture_view()
         self._load()
-        self._preserve_view = cap + (self._query_seq,)
+        self._preserve_view = cap + (getattr(self, "_query_seq", 0),)
+
+    def _run_deferred_fingerprint_load(self):
+        """延后定时器回调：若用户还在滚动则继续顺延 300ms，停手后再重查"""
+        if self._is_scroll_active():
+            self._refresh_defer_timer.start()
+            return
+        self._do_fingerprint_reload()
 
     def _capture_view(self):
         """记下当前阅读位置：垂直滚动偏移加已勾选记录 id 集合。
@@ -1108,6 +1511,7 @@ class RecordsPage(QWidget):
         # maximum，同步 setValue 会被陈旧上限夹小（实测停在 0 附近）
         def _apply_scroll():
             try:
+                stop_table_smooth_animation(self._table)
                 sb = self._table.verticalScrollBar()
                 if sb is not None:
                     sb.setValue(min(offset, sb.maximum()))
@@ -1141,6 +1545,7 @@ class RecordsPage(QWidget):
             self._cycle_combo.setCurrentIndex(idx)
             self._cycle_combo.blockSignals(False)
         self._page_no = 1
+        self._stats_dirty = True
         self._update_filter_badge()
         self._load()
 
@@ -1158,9 +1563,10 @@ class RecordsPage(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        # 页面隐藏（切页/弹窗口关闭）：停轮询省查询；开关与基线保留，
-        # 下次 showEvent 恢复
+        # 页面隐藏（切页/弹窗口关闭）：停轮询与挂起的延后刷新省查询；
+        # 开关与基线保留，下次 showEvent 恢复
         self._auto_timer.stop()
+        self._refresh_defer_timer.stop()
 
     def _load_cycles_then_data(self):
         """先异步拉周期选项填充下拉，再加载数据
@@ -1230,22 +1636,42 @@ class RecordsPage(QWidget):
         self._cycle_combo.blockSignals(False)
         self._load()
 
-    def _load(self):
-        """按当前筛选异步查询（分页数据 + 统计一次返回）
+    def _can_reuse_stats(self) -> bool:
+        """概览统计缓存是否可直接复用（同筛选口径下翻页/排序无需重算 SUM）"""
+        return self._last_stats is not None and not self._stats_dirty
 
-        查询代数守卫保留在页面侧：即便旧查询结果已排队，回调时按 seq
-        丢弃过期帧（2026-09-08 搜索中新增竞态修复）。发起即置加载态：
-        页脚立刻显示「正在查询…」，表格无行时骨架灰行延迟 150ms 承接。
+    def _request_light_load(self):
+        """翻页/跳页/排序入口：设一次性免重算统计标记后调用无参 _load()
+
+        保持 _load 无参调用形态，兼容外部将 page._load 替换为无参桩函数的场景。
         """
+        self._light_load_once = True
+        self._load()
+
+    def _load(self):
+        """按当前筛选异步查询（分页数据 + 按需统计聚合）
+
+        纯翻页/跳页/排序（_light_load_once）且已有可复用概览缓存时只查分页数据，
+        省掉 SUM 全表聚合；手动刷新、筛选变化、自动刷新仍照常重算四张概览卡。
+        """
+        stop_table_smooth_animation(self._table)
+        light = self._light_load_once
+        self._light_load_once = False
+        use_stats = not (light and self._can_reuse_stats())
         self._query_seq = getattr(self, "_query_seq", 0) + 1
         self._loading = True
         self._load_failed = False
         self._lbl_stats.setText("正在查询…")
         self._refresh_table_state()
-        # 排序状态下推到 SQL：翻页/筛选后仍是全量数据的顺序，而非当前 60 行
+        f = self._current_filters()
+        if self._forced_cycle_start:
+            f["cycle_start"] = self._forced_cycle_start
+        q_kw = dict(extra=self._external_filters)
+        if not use_stats:
+            q_kw["include_stats"] = False
         self._controller.query(
-            self._current_filters(), self._page_no, self._page_size,
-            self._query_seq, self._sort_key(), self._sort_order())
+            f, self._page_no, self._page_size,
+            self._query_seq, self._sort_key(), self._sort_order(), **q_kw)
 
     def _on_loaded(self, result, seq=None):
         """查询结果落地：填表、刷分页与数据源、更新概览，再做两种延迟反馈。
@@ -1265,7 +1691,10 @@ class RecordsPage(QWidget):
         self._populate(rows)
         self._update_pager()
         self._update_source_label()
-        self._update_overview(stats)
+        if stats is not None:
+            self._last_stats = stats
+        self._stats_dirty = False
+        self._update_overview(stats if stats is not None else (self._last_stats or {}))
         cycle = self._current_filters().get("cycle_start") or ""
         if cycle:
             self._lbl_cycle.setText(f"周期: {aftersale_db.cycle_label(cycle)}")
@@ -1337,22 +1766,27 @@ class RecordsPage(QWidget):
         color = SEMANTIC["danger"] if unresolved > 0 else ""
         num.setStyleSheet(base + (f" color: {color};" if color else ""))
         sub.setText("")
+        self._sync_unresolved_card_state()
 
         _card, _lbl, num, sub = self._card_initiative
         _lbl.setText("主动发起")
-        init_rate = int(round(initiative * 100 / total)) if total else 0
-        num.setText(f"{init_rate}%")
+        num.setText(qs.format_rate_pct(initiative, total))
         num.setStyleSheet(base)
-        sub.setText("")
+        sub.setText(f"{initiative} / {total} 条" if total else "—")
 
         _card, _lbl, num, sub = self._card_our_problem
         _lbl.setText("我方问题")
-        our_rate = int(round(our_problem * 100 / total)) if total else 0
-        num.setText(f"{our_rate}%")
+        num.setText(qs.format_rate_pct(our_problem, total))
         num.setStyleSheet(base)
-        sub.setText("")
+        sub.setText(f"{our_problem} / {total} 条" if total else "—")
 
-        self._lbl_stats.setText(f"共 {total} 条")
+        # 概览卡统计口径刻意不含 resolved/is_*（否则未解决计数会退化），
+        # 用 tooltip 明示，避免用户把卡片当成「当前列表筛选后」的占比。
+        tip = ("概览口径：按当前周期/类型/关键词统计全部记录，"
+               "不随「已解决/我方问题/主动发起」筛选收窄。")
+        self._lbl_overview.setToolTip(tip)
+        _card, _lbl, _n, _s = self._card_unresolved
+        _card.setToolTip("点击查看未解决条目（再次点击恢复全部）。\n" + tip)
 
     # ---------- 表格渲染 ----------
 
@@ -1476,8 +1910,10 @@ class RecordsPage(QWidget):
         bar.setGeometry(margin, max(0, stack.height() - h - margin), w, h)
 
     def eventFilter(self, obj, event):
-        """表格区尺寸变化时重新贴齐悬浮批量条"""
-        if (obj is getattr(self, "_table_stack", None)
+        """表格区尺寸变化时贴齐悬浮批量条；记录滚轮时间供静默刷新避让"""
+        if obj is self._table.viewport() and event.type() == QEvent.Type.Wheel:
+            self._last_wheel_ts = time.monotonic()
+        elif (obj is getattr(self, "_table_stack", None)
                 and event.type() == QEvent.Type.Resize):
             self._position_batch_bar()
         return super().eventFilter(obj, event)
@@ -1611,7 +2047,8 @@ class RecordsPage(QWidget):
             else Qt.SortOrder.DescendingOrder)
         # 排序变化后旧页号没有意义，从第一页重新取
         self._page_no = 1
-        self._load()
+        # 排序只改变顺序不改变各分组统计，概览缓存可直接复用免 SUM 聚合
+        self._request_light_load()
 
     # ---------- 行内快捷操作 ----------
 
@@ -1646,12 +2083,238 @@ class RecordsPage(QWidget):
         self._page_no = min(self._page_no, pages)
         self._lbl_page.setText(
             qs.pager_text(self._page_no, self._total, self._page_size))
+        # 跳页框 placeholder 保持简短「跳页」，不与左侧「当前页 / 总页数」重复显示
+        if hasattr(self, "_page_jump_edit") and not self._page_jump_edit.text():
+            self._page_jump_edit.setPlaceholderText("跳页")
         self._btn_prev.setEnabled(self._page_no > 1)
         self._btn_next.setEnabled(self._page_no < pages)
+        if hasattr(self, "_page_size_combo") and self._page_size_combo.currentData() != self._page_size:
+            self._page_size_combo.blockSignals(True)
+            idx = self._page_size_combo.findData(self._page_size)
+            if idx >= 0:
+                self._page_size_combo.setCurrentIndex(idx)
+            self._page_size_combo.blockSignals(False)
+        # 页脚条数必须等于列表真实筛选总数 self._total，与页码分母一致；
+        # 不写 stats["total"]（概览口径刻意忽略状态筛选，直接写会自相矛盾）。
+        self._lbl_stats.setText(f"共 {self._total} 条")
+        self._lbl_stats.setToolTip("当前筛选条件下的记录总数（与右侧分页范围一致）")
+
+    # ---------- 列显隐 ----------
+
+    def _column_index_map(self) -> dict:
+        """数据 key → 表格逻辑列号（隐藏列不改变逻辑列号，行数据锚定不受影响）"""
+        return {key: _COL_CHECK + 1 + i for i, (key, _h, _w) in enumerate(TABLE_COLUMNS)}
+
+    def _apply_column_visibility(self):
+        """按配置（未配置时为默认紧凑集）应用各列显隐"""
+        try:
+            hidden = set(aftersale_db.load_hidden_table_columns() or [])
+        except Exception:
+            hidden = {"problem", "response_time"}
+        idx_map = self._column_index_map()
+        for key, col in idx_map.items():
+            self._table.setColumnHidden(col, key in hidden)
+        self._refresh_columns_button_state()
+
+    def _save_column_visibility(self):
+        """把当前隐藏的列持久化，失败只降级为本次会话有效"""
+        hidden_keys = [key for key, col in self._column_index_map().items()
+                       if self._table.isColumnHidden(col)]
+        try:
+            aftersale_db.save_hidden_table_columns(hidden_keys)
+        except Exception:
+            pass
+
+    def _hidden_column_count(self) -> int:
+        """当前被隐藏的数据列数量（勾选框列不参与统计）"""
+        return sum(1 for col in self._column_index_map().values()
+                   if self._table.isColumnHidden(col))
+
+    def _update_columns_tooltip_text(self, hidden_count=None):
+        """按隐藏列数刷新列设置按钮的 tooltip 与无障碍名称（不回触菜单刷新）"""
+        btn = getattr(self, "_btn_columns", None)
+        if btn is None:
+            # __init__ 早期 _apply_column_visibility 先于 _btn_columns 创建
+            return
+        if hidden_count is None:
+            hidden_count = self._hidden_column_count()
+        tip = (f"设置表格显示列（当前隐藏 {hidden_count} 列，也可右键表头）"
+               if hidden_count > 0
+               else "设置表格显示列（当前全部显示，也可右键表头）")
+        btn.setToolTip(tip)
+        btn.setAccessibleName(tip)
+
+    def _refresh_columns_button_state(self):
+        """同步按钮提示，并在列设置菜单打开时同步其勾选与可用状态。"""
+        self._update_columns_tooltip_text()
+        ref = getattr(self, "_column_menu_ref", None)
+        menu = ref() if ref is not None else None
+        if menu is not None:
+            try:
+                menu.refresh_states()
+            except RuntimeError:
+                # C++ 菜单已销毁但弱引用尚未清掉时直接丢弃引用
+                self._column_menu_ref = None
+
+    def _open_column_menu_from_button(self, _checked=False):
+        """底部列设置按钮点击：在按钮上方弹出列菜单并限制在主窗口内"""
+        btn = self._btn_columns
+        return self._popup_column_menu(
+            btn.mapToGlobal(btn.rect().topLeft()), from_button=True)
+
+    def _open_column_menu(self, pos):
+        """表头右键入口：pos 为表头局部坐标，换算为全局屏幕坐标"""
+        gp = self._table.horizontalHeader().mapToGlobal(QPoint(pos))
+        self._popup_column_menu(gp)
+
+    def _build_column_menu(self):
+        """构建列显示设置菜单但不 exec，便于单测直接驱动交互与状态。"""
+        menu = _ColumnSettingsMenu(self, parent=self)
+        idx_map = self._column_index_map()
+        key_actions = {}
+        for key, label_text, _w in TABLE_COLUMNS:
+            col = idx_map[key]
+            act = Action(label_text, menu)
+            act.setCheckable(True)
+            act.setChecked(not self._table.isColumnHidden(col))
+            act.triggered.connect(
+                lambda checked, k=key: self._on_column_action(k, checked))
+            menu.addAction(act)
+            key_actions[key] = act
+        menu.addSeparator()
+        act_all = Action("显示全部列", menu)
+        act_all.triggered.connect(self._show_all_columns)
+        menu.addAction(act_all)
+        act_default = Action("恢复默认紧凑列", menu)
+        act_default.triggered.connect(self._reset_default_columns)
+        menu.addAction(act_default)
+        menu.bind_column_actions(key_actions, act_all, act_default)
+        menu.focus_first_column()
+        # 弱引用 + 关闭时清理：页面不反向持有已关闭弹窗，也不形成强引用环
+        self_ref = weakref.ref(self)
+        menu_ref = weakref.ref(menu)
+
+        def _clear_open_ref():
+            owner = self_ref()
+            if owner is not None and owner._column_menu_ref is not None:
+                if owner._column_menu_ref() is menu_ref():
+                    owner._column_menu_ref = None
+
+        menu.closedSignal.connect(_clear_open_ref)
+        self._column_menu_ref = menu_ref
+        return menu
+
+    def _column_menu_safe_rect(self) -> QRect:
+        """主窗口在屏幕上的可视矩形内缩 8px 的安全区，列菜单必须完整落在其中。"""
+        host = self.window()
+        host_rect = QRect(host.mapToGlobal(host.rect().topLeft()),
+                          host.rect().size())
+        return host_rect.adjusted(8, 8, -8, -8)
+
+    def _fit_column_menu_size(self, menu, safe_rect: QRect):
+        """在菜单高度/宽度超出宿主安全区时收缩菜单尺寸，内部列表改为滚动。"""
+        if safe_rect.width() < 60 or safe_rect.height() < 60:
+            return
+        # RoundMenu 最小宽 220；宿主安全区比它还窄时同步收 view 宽度防越界
+        max_view_w = max(40, safe_rect.width() - 28)
+        if menu.view.minimumWidth() > max_view_w:
+            menu.view.setMinimumWidth(max_view_w)
+        menu.view.adjustSize()
+        menu.adjustSize()
+        if menu.width() > safe_rect.width():
+            menu.view.setFixedWidth(max_view_w)
+            menu.adjustSize()
+        # qfw setMaxVisibleItems 通过 view 固定高度限制可见行数，超出部分滚轮滚动
+        if menu.height() > safe_rect.height():
+            max_n = max(1, (safe_rect.height() - 46) // 32)
+            menu.setMaxVisibleItems(max_n)
+            if menu.height() > safe_rect.height():
+                # 极端矮窗口兜底：直接限制 view 视口高度，菜单总高不越安全区
+                max_vh = max(24, safe_rect.height() - 34)
+                menu.view.setFixedHeight(max_vh)
+                menu.adjustSize()
+
+    def _calc_column_menu_top_left(self, menu, anchor_global_pos=None,
+                                  from_button=False) -> QPoint:
+        """计算列菜单左上角全局坐标：按钮触发向上弹，表头右键按空间选向并夹取进主窗口。
+
+        anchor_global_pos：from_button 时取按钮左上角（缺省回读 _btn_columns），
+        否则为表头右键的全局鼠标位置。
+        """
+        safe = self._column_menu_safe_rect()
+        self._fit_column_menu_size(menu, safe)
+        menu_w, menu_h = menu.width(), menu.height()
+        if from_button:
+            btn = getattr(self, "_btn_columns", None)
+            if btn is not None:
+                btn_tl = btn.mapToGlobal(QPoint(0, 0))
+            else:
+                btn_tl = anchor_global_pos if anchor_global_pos is not None else QPoint(0, 0)
+            # 菜单底边贴在按钮顶边上方 6px，左缘与按钮左缘对齐
+            x = btn_tl.x()
+            y = btn_tl.y() - menu_h - 6
+        else:
+            pos = anchor_global_pos if anchor_global_pos is not None else QPoint(0, 0)
+            # 默认在右键点下方展开；下方安全区放不下时向上展开
+            x = pos.x()
+            y = pos.y() - 4
+            if y + menu_h - 1 > safe.bottom():
+                y = pos.y() - menu_h + 4
+        # 统一把菜单矩形完整平移夹取进内缩 8px 的宿主安全区
+        x = max(safe.left(), min(x, safe.right() - menu_w + 1))
+        y = max(safe.top(), min(y, safe.bottom() - menu_h + 1))
+        return QPoint(x, y)
+
+    def _popup_column_menu(self, global_pos, from_button=False):
+        """弹出列显隐菜单：无动画 exec 后立即精确 move 到主窗口安全区内坐标。"""
+        old_ref = getattr(self, "_column_menu_ref", None)
+        old_menu = old_ref() if old_ref is not None else None
+        if old_menu is not None:
+            try:
+                if old_menu.isVisible():
+                    old_menu.close()
+            except RuntimeError:
+                pass
+        menu = self._build_column_menu()
+        menu.focus_first_column()
+        top_left = self._calc_column_menu_top_left(
+            menu, global_pos, from_button=from_button)
+        # DROP_DOWN 动画与 _endPosition 都按屏幕边缘摆位，必须用 NONE 关闭动画；
+        # Python 子类实例的 .exec 会被 shiboken 解析成 C++ QMenu.exec，显式走 RoundMenu.exec
+        RoundMenu.exec(menu, top_left, ani=False, aniType=MenuAnimationType.NONE)
+        # show 后布局/尺寸可能微调，重新夹取高度与坐标后再精确落位
+        top_left = self._calc_column_menu_top_left(
+            menu, global_pos, from_button=from_button)
+        menu.move(top_left)
+        return menu
+
+    def _on_column_action(self, key: str, checked: bool):
+        col = self._column_index_map().get(key)
+        if col is not None:
+            self._table.setColumnHidden(col, not checked)
+            self._save_column_visibility()
+            self._refresh_columns_button_state()
+
+    def _show_all_columns(self):
+        for col in self._column_index_map().values():
+            self._table.setColumnHidden(col, False)
+        self._save_column_visibility()
+        self._refresh_columns_button_state()
+
+    def _reset_default_columns(self):
+        try:
+            hidden = set(aftersale_db.default_hidden_table_columns())
+        except Exception:
+            hidden = {"problem", "response_time"}
+        idx_map = self._column_index_map()
+        for key, col in idx_map.items():
+            self._table.setColumnHidden(col, key in hidden)
+        self._save_column_visibility()
+        self._refresh_columns_button_state()
 
     def _step_page(self, delta):
         self._page_no = max(1, self._page_no + delta)
-        self._load()
+        self._request_light_load()
 
     # ---------- 右键菜单与编辑 ----------
 
@@ -1706,10 +2369,14 @@ class RecordsPage(QWidget):
         # 每条成功经 on_saved 回调实时刷新列表（记住发生日期由弹窗内部处理）
         dlg = EditRecordDialog({}, self, title="新增售后记录",
                                continuous=True, on_saved=self._load)
-        # 新增弹窗也需动态候选
-        self._controller.candidates_ready.connect(dlg.form.load_candidates)
-        self._controller.fetch_candidates()
-        dlg.exec()
+        try:
+            # bind_candidates 随弹窗关闭自动解绑，finally 里销毁控件释放内存
+            dlg.bind_candidates(self._controller.candidates_ready)
+            self._controller.fetch_candidates()
+            dlg.exec()
+        finally:
+            dlg.setParent(None)
+            dlg.deleteLater()
         # 关窗后兜底刷新一次（连续录入期间每条已实时刷新）
         self._load()
 
@@ -1747,11 +2414,17 @@ class RecordsPage(QWidget):
             return
         rec = dict(rec)
         dlg = EditRecordDialog(rec, self)
-        # 编辑弹窗也需动态候选
-        self._controller.candidates_ready.connect(dlg.form.load_candidates)
-        self._controller.fetch_candidates()
-        if dlg.exec() and getattr(dlg, "collected", None):
-            collected = dlg.collected
+        collected = None
+        try:
+            dlg.bind_candidates(self._controller.candidates_ready)
+            self._controller.fetch_candidates()
+            if dlg.exec() and getattr(dlg, "collected", None):
+                # 先拷出 dict 到局部变量，finally 销毁弹窗后再发更新
+                collected = dict(dlg.collected)
+        finally:
+            dlg.setParent(None)
+            dlg.deleteLater()
+        if collected:
             collected["id"] = rec.get("id")
             collected["created_at"] = rec.get("created_at")  # 保留原填写时间
             self._run_update(collected)
@@ -1824,6 +2497,10 @@ class RecordsPage(QWidget):
         if not path:
             return
         self._btn_export.setEnabled(False)
+        if self._external_filters:
+            f = dict(f, extra=dict(self._external_filters))
+        if self._forced_cycle_start:
+            f["cycle_start"] = self._forced_cycle_start
         if not self._controller.export_xlsx(path, f):
             self._btn_export.setEnabled(True)
             return

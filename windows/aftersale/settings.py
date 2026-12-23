@@ -5,35 +5,18 @@
 它们单独演进；本模块只负责收集与回显配置，周期归属与重算逻辑都在 aftersale_db。
 """
 
-import os
-from datetime import datetime, timedelta
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+from PySide6.QtCore import QDate, Signal
+from qfluentwidgets import (PrimaryPushButton, FluentIcon, BodyLabel, CaptionLabel,
+    ScrollArea, CardWidget, ZhDatePicker, RadioButton, SwitchButton)
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
-    QListWidgetItem, QFileDialog, QComboBox as _QComboBox, QApplication,
-    QDialog, QPushButton as _QPushButton, QGridLayout)
-from PySide6.QtCore import Qt, QTimer, QThread, QPointF, QDate, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QFont
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
-    LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
-    ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
-    FluentWindow, NavigationItemPosition, MenuAnimationType,
-    setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
-    SegmentedWidget, ProgressBar, FlowLayout, SwitchButton)
-
-from core.design_tokens import SEMANTIC, lighten, darken
-from core.flow_widgets import FlowToolbarScrollArea
-from core.perf import (is_acrylic_enabled, get_table_smooth, set_table_smooth,
-                       get_animation, set_animation)
+from core.perf import (get_table_smooth, set_table_smooth, get_animation,
+                       set_animation)
 from core.spin_fit_patch import FittedSpinBox
-from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
-from database import aftersale_db, table_db
+from database import aftersale_db
 from workers.aftersale_worker import AftersaleDBWorker
 from windows.mysql_sync_card import MysqlSyncCard
-
-from windows.aftersale.common import *  # noqa: F401,F403
 
 # ==================== 周期设置页 ====================
 

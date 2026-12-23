@@ -96,7 +96,9 @@ _TEXT_PM_CACHE_MAX = 2000
 # 整格 QPixmap 缓存上限（S5）。整格 ≈ 120x34x4B ≈ 16KB；滚动帧恒为 base
 # 变体，hover/选中/按压变体只对状态行各渲一次，活跃条目 ≈ 可见格数 + 少量
 # 状态行；2000 项 ≈ 32MB（dpr=2 极端上界 ~128MB，超限整体清空自愈）
-_CELL_PM_CACHE_MAX = 2000
+# 2000 项在 60 行 × 13 列且叠加选中/hover 变体时容易触顶全清；徽章去底色后
+# 全部走缓存，余量放宽到 3600 以减少触发整体 clear 后的重建尖刺（内存上界仍可控）。
+_CELL_PM_CACHE_MAX = 3600
 
 
 class LeanTableDelegate(TableItemDelegate):

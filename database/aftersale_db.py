@@ -647,22 +647,22 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
                cycle_start: str = "", issue_type: str = "",
                resolved: str = "", is_initiative: str = "",
                is_our_problem: str = "", sort_key: str = "",
-               sort_order: str = "desc") -> tuple:
+               sort_order: str = "desc", extra: dict = None) -> tuple:
     """分页查询（实现见 database.aftersale_queries）。"""
     return aftersale_queries.query_page(
         page_no, page_size, keyword, cycle_start, issue_type, resolved,
-        is_initiative, is_our_problem, sort_key, sort_order)
+        is_initiative, is_our_problem, sort_key, sort_order, extra=extra)
 
 
 def query_with_stats(page_no: int, page_size: int, keyword: str = "",
                      cycle_start: str = "", issue_type: str = "",
                      resolved: str = "", is_initiative: str = "",
                      is_our_problem: str = "", sort_key: str = "",
-                     sort_order: str = "desc") -> tuple:
+                     sort_order: str = "desc", extra: dict = None) -> tuple:
     """分页 + 同口径统计（实现见 database.aftersale_queries）。"""
     return aftersale_queries.query_with_stats(
         page_no, page_size, keyword, cycle_start, issue_type, resolved,
-        is_initiative, is_our_problem, sort_key, sort_order)
+        is_initiative, is_our_problem, sort_key, sort_order, extra=extra)
 
 
 def query_stats_detail(keyword: str = "", cycle_start: str = "",
@@ -751,6 +751,31 @@ def set_auto_refresh(enabled: bool) -> None:
 def set_auto_refresh_interval(seconds: int) -> None:
     """写自动刷新间隔秒数（<5 秒的入参按 5 秒下限钳制）。"""
     return aftersale_settings.set_auto_refresh_interval(seconds)
+
+
+def load_hidden_table_columns() -> list:
+    """记录表隐藏列 key 列表（None 未设置时返回默认紧凑集）。"""
+    return aftersale_settings.load_hidden_table_columns()
+
+
+def save_hidden_table_columns(keys) -> None:
+    """持久化记录表隐藏列 key 列表（空列表代表全部显示）。"""
+    return aftersale_settings.save_hidden_table_columns(keys)
+
+
+def default_hidden_table_columns() -> list:
+    """出厂默认紧凑隐藏列 key 列表。"""
+    return aftersale_settings.default_hidden_table_columns()
+
+
+def load_page_size() -> int:
+    """记录表每页条数（默认 60，可选 30/60/100/200）。"""
+    return aftersale_settings.load_page_size()
+
+
+def save_page_size(size: int) -> None:
+    """持久化记录表每页条数。"""
+    return aftersale_settings.save_page_size(size)
 
 
 def load_entry_draft() -> dict:
@@ -861,12 +886,15 @@ def _write_stats_sheet(wb, rows):
 def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
                 issue_type: str = "", resolved: str = "",
                 is_initiative: str = "", is_our_problem: str = "",
-                *, progress=None, is_cancelled=None):
+                *, progress=None, is_cancelled=None, extra: dict = None):
     """按筛选条件导出 xlsx（实现见 database.aftersale_excel）。"""
+    kw = {}
+    if extra:
+        kw["extra"] = extra
     return aftersale_excel.export_xlsx(
         path, keyword, cycle_start, issue_type, resolved,
         is_initiative, is_our_problem, progress=progress,
-        is_cancelled=is_cancelled)
+        is_cancelled=is_cancelled, **kw)
 
 
 def parse_excel_rows(xlsx_path: str, **kwargs):

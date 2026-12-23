@@ -93,6 +93,18 @@ class HubPopoutWindow(FluentWindow):
         self.hub.hide()
         self.switchTo(entries[0][0])
 
+    def _apply_table_smooth_all(self):
+        """弹出窗口内嵌 Hub 的表格平滑滚动刷新转发（主窗口广播到顶层窗口时命中）"""
+        hub = getattr(self, "hub", None)
+        for name in ("_apply_table_smooth_all", "refresh_smooth"):
+            fn = getattr(hub, name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+                return
+
     # ---------- 宿主代理（与主窗口 settings_mixin / ui 接口同签名） ----------
 
     def _show_info_bar(self, message, message_type="info", title=None,

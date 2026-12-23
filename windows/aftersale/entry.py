@@ -35,6 +35,7 @@ from workers.aftersale_worker import AftersaleDBWorker
 from windows.mysql_sync_card import MysqlSyncCard
 
 from windows.aftersale.common import *  # noqa: F401,F403
+from windows.aftersale.common import switch_host_to_page
 from windows.aftersale.form import AftersaleForm
 
 # ==================== 板块一：填写录入页 ====================
@@ -64,6 +65,7 @@ class EntryPage(QWidget):
         # 与默认态的差异，不把预设值当作用户输入
         self._draft_baseline = self.form.collect(remember_people=False)
         self._wire_draft_autosave()
+        self._refresh_cycle_chip()
 
     def _init_ui(self):
         # 外边距与记录页一致（左右 20），标题不贴边
@@ -149,11 +151,18 @@ class EntryPage(QWidget):
                     f.region_combo.textChanged,
                     f.region_combo.currentIndexChanged,
                     f.problem_combo.textChanged,
-                    f.problem_combo.currentIndexChanged):
+                    f.problem_combo.currentIndexChanged,
+                    f.solution_edit.textChanged,
+                    f.resolved_combo.currentItemChanged):
             try:
                 sig.connect(self._update_required_progress)
             except Exception:
                 pass
+        # 发生时间变动 → 底部归属周期芯片实时重算（一次性接线，不随 show 叠加）
+        try:
+            self.form.occurred_picker.dateChanged.connect(self._refresh_cycle_chip)
+        except Exception:
+            pass
 
     def showEvent(self, event):
         """每次进入页面都刷新候选与周期芯片，首次进入时恢复本地草稿。
@@ -261,22 +270,42 @@ class EntryPage(QWidget):
             self._draft_loading = False
         self._draft_timer.stop()
         self._update_required_progress()
+        self._refresh_cycle_chip()
 
-    def _refresh_cycle_chip(self):
-        """刷新本周期起止日期，周期设置改动后由 showEvent 重算。
+    def _refresh_cycle_chip(self, *_a):
+        """按「发生时间」实时计算归属周期起止；非本周期时用琥珀色明示。
 
-        数据库未初始化或周期设置缺失时保留「按发生时间自动归属」的
-        兜底文案，录入页不应因为读不到周期就显示空白。
+        旧实现只看今天所属周期，与「记住上次发生日期」叠加时会出现发生日期
+        是上月、底部却写本周的误导，导致补录后用户在默认本周列表里找不到单。
+        周期起止统一走 aftersale_db 的周期规则源，不自行拼日期。
         """
         try:
-            start = datetime.strptime(
-                aftersale_db.current_cycle_start(), "%Y/%m/%d")
-            end = start + timedelta(
-                days=aftersale_db.cycle_span_days() - 1)
-            self._cycle_chip.setText("本周期 %s - %s" % (
-                start.strftime("%m/%d"), end.strftime("%m/%d")))
+            d = self.form.occurred_picker.date
+            if callable(d):
+                d = d()
+            cs = aftersale_db.cycle_start_of(
+                datetime(int(d.year()), int(d.month()), int(d.day())))
+            start, end = aftersale_db.cycle_date_range(cs)
+            is_current = (str(cs) == str(aftersale_db.current_cycle_start()))
+            prefix = "本周期" if is_current else "归属"
+            color_key = "info" if is_current else "warning"
+            self._cycle_chip.setText("%s %s - %s" % (
+                prefix, start.strftime("%m/%d"), end.strftime("%m/%d")))
+            self._cycle_chip.setStyleSheet(
+                "background: %s; color: %s; border-radius: %dpx;"
+                " padding: %dpx %dpx; %s" % (
+                    _hex_rgba(SEMANTIC[color_key], 20), SEMANTIC[color_key],
+                    UI["size"]["chip"] // 2, UI["space"]["2xs"],
+                    UI["space"]["sm"], ui_qss("caption")))
+            if is_current:
+                self._cycle_chip.setToolTip("按发生时间归属当前统计周期")
+            else:
+                self._cycle_chip.setToolTip(
+                    "发生时间不在本周内，记录将计入「%s - %s」周期；"
+                    "提交后需切到对应周期才能在列表看到。" % (
+                        start.strftime("%m/%d"), end.strftime("%m/%d")))
         except Exception:
-            self._cycle_chip.setText("周期未设置")
+            self._cycle_chip.setText("按发生时间自动归属")
 
     def _update_required_progress(self, *_a):
         """实时刷新必填进度；填齐转绿，缺项用琥珀色逐个点名。
@@ -290,7 +319,10 @@ class EntryPage(QWidget):
         done = total - len(bad)
         self._prog.setValue(done)
         # chunk 颜色必须整段重设样式表，只改文字颜色不会影响填充色
-        if not bad:
+        need_sol_hint = (
+            not bad and self.form.resolved_combo.value() == "是"
+            and not self.form.solution_edit.toPlainText().strip())
+        if not bad and not need_sol_hint:
             self._prog_text.setText("必填项 %d/%d 已填齐" % (total, total))
             self._prog_text.setStyleSheet("color: %s;" % SEMANTIC["success"])
             self._prog.setStyleSheet(
@@ -299,6 +331,18 @@ class EntryPage(QWidget):
                 " background: %s; border-radius: %dpx; }" % (
                     _hex_rgba(SEMANTIC["success"], 18),
                     UI["radius"]["control"], SEMANTIC["success"],
+                    UI["radius"]["control"]))
+        elif need_sol_hint:
+            # 必填已齐但已解决缺方案：不打断快速录单（与一键已解决口径一致），
+            # 用琥珀色轻提示引导补方案；填入方案后立即转绿。
+            self._prog_text.setText("必填已齐 · 建议补解决方案")
+            self._prog_text.setStyleSheet("color: %s;" % SEMANTIC["warning"])
+            self._prog.setStyleSheet(
+                "QProgressBar { background: %s; border: none;"
+                " border-radius: %dpx; } QProgressBar::chunk {"
+                " background: %s; border-radius: %dpx; }" % (
+                    _hex_rgba(SEMANTIC["warning"], 18),
+                    UI["radius"]["control"], SEMANTIC["warning"],
                     UI["radius"]["control"]))
         else:
             self._prog_text.setText("还差 %d 项：%s" % (
@@ -336,6 +380,9 @@ class EntryPage(QWidget):
             self._draft_loading = False
         aftersale_db.clear_entry_draft()
         self._update_required_progress()
+        refresh_chip = getattr(self, "_refresh_cycle_chip", None)
+        if callable(refresh_chip):
+            refresh_chip()
 
     def _refresh_candidates(self):
         """刷新问题/解决人/地区候选值，进页面时后台拉取。
@@ -371,20 +418,29 @@ class EntryPage(QWidget):
         # 「点了没反应」，容易重复操作或直接关窗
         self._btn_submit.setText("提交中…")
         record = self.form.collect()
+        # 已解决但解决人漏选：沿用上次解决人补齐，避免列表「响应」列出现无名人
+        if record.get("resolved") == "是" and not record.get("resolver"):
+            last_r = aftersale_db.load_last_resolver()
+            if last_r:
+                record["resolver"] = last_r
+                self.form.resolver_combo.setText(last_r)
         self._save_worker = AftersaleDBWorker(aftersale_db.insert_record, record)
         # 提交成功才记住本次发生日期（「记住上次发生日期」开关控制，
-        # 2026-09-16 需求：下一条默认沿用上一条的发生日期而非当日）
+        # 2026-09-16 需求：下一条默认沿用上一条的发生日期而非当日）；
+        # 快照用默认参数固化，防止 clear_form 后闭包读到空表单。
         self._save_worker.result_ready.connect(
-            lambda _rid, occ=record.get("occurred_at"): self._on_saved(
-                _rid, occ))
+            lambda _rid, snap=dict(record): self._on_saved(
+                _rid, snap.get("occurred_at"), snap))
         self._save_worker.error.connect(self._on_save_error)
         self._save_worker.start()
 
-    def _on_saved(self, rec_id, occurred_at=None):
+    def _on_saved(self, rec_id, occurred_at=None, rec_snapshot=None):
         """写库成功回调：恢复按钮、记住发生日期、清表单并通知记录页。
 
         发生日期只在开关打开时由表单带出；没有值就不覆盖上次记录，
-        否则「沿用上一条日期」的默认值会被一次空值抹掉。
+        否则「沿用上一条日期」的默认值会被一次空值抹掉。成功提示条附
+        「查看」按钮：一键按该记录精确球房/桌号与发生日期定位，解决补录
+        历史单后留在当前周期找不到刚录记录的问题。
         """
         self._btn_submit.setEnabled(True)
         self._btn_submit.setText("提交记录")
@@ -403,13 +459,44 @@ class EntryPage(QWidget):
         except Exception:
             pass
         self._update_required_progress()
+        # 测试/轻量宿主可能只挂必要属性直接调 _on_saved，按可选方法安全调用
+        refresh_chip = getattr(self, "_refresh_cycle_chip", None)
+        if callable(refresh_chip):
+            refresh_chip()
+        snap = dict(rec_snapshot or {})
+        action = (("查看", lambda s=snap: self._view_saved_record(s))
+                  if snap else None)
         show_info_bar(f"售后记录已提交（编号 {rec_id}），可继续录入", "success",
-                      title="提交成功", parent=self, duration=2500)
+                      title="提交成功", parent=self,
+                      duration=6000 if action else 2500, action=action)
         # 通知窗口刷新记录页（若已构建）
         win = self.window()
         page = getattr(win, "records_page", None)
         if page is not None:
             page.refresh_async()
+
+    def _view_saved_record(self, snap: dict):
+        """切到记录页并精确筛出刚提交这条记录所在球房/桌的当日记录（最新一条置顶）"""
+        win = self.window()
+        page = getattr(win, "records_page", None)
+        if page is None or not hasattr(page, "apply_external_filter"):
+            return
+        day = str(snap.get("occurred_at") or "").strip()[:10]
+        payload = {
+            "room_name_eq": str(snap.get("room_name") or "").strip(),
+            "table_no_eq": str(snap.get("table_no") or "").strip(),
+            "start": day, "end": day, "cycle_start": "",
+            "resolved": "", "is_initiative": "", "is_our_problem": "",
+        }
+        # 若记录归属本周期，直接落到该周期下拉项，后续手工清除外部日期也可继续看
+        try:
+            cs = aftersale_db.cycle_start_of(datetime.strptime(day, "%Y-%m-%d"))
+            payload["cycle_start"] = cs
+            # 同时保留日期区间也无妨：与 cycle_start 是同一集合的子集且完全相等
+        except Exception:
+            pass
+        page.apply_external_filter(payload)
+        switch_host_to_page(win, page)
 
     def _on_save_error(self, msg):
         """写库失败回调：恢复提交按钮并保留表单内容。

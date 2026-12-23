@@ -11,6 +11,55 @@ aftersale_db 保留同名包装函数，外部调用与配置键不变。
 
 from core import app_settings
 
+# ==================== 记录表列显隐 ====================
+
+_HIDDEN_COLUMNS_KEY = "aftersale_hidden_columns"
+# 默认紧凑集：问题列常见值单一、响应时间在 tooltip/编辑详情完整保留，
+# 默认收起后「解决/我方问题/主动发起/操作」可在常规窗口一屏显示；用户显式
+# 全显后保存空列表 []，下次不再被默认值覆盖。
+_DEFAULT_HIDDEN_TABLE_COLUMNS = ("problem", "response_time")
+
+
+def default_hidden_table_columns() -> list:
+    """返回出厂默认紧凑隐藏列（不受用户当前保存值影响）。"""
+    return list(_DEFAULT_HIDDEN_TABLE_COLUMNS)
+
+
+def load_hidden_table_columns() -> list:
+    """返回记录表隐藏列的数据键列表；从未设置时返回默认紧凑集。"""
+    v = app_settings.get(_HIDDEN_COLUMNS_KEY)
+    if isinstance(v, list):
+        return [str(x) for x in v if str(x).strip()]
+    return list(_DEFAULT_HIDDEN_TABLE_COLUMNS)
+
+
+def save_hidden_table_columns(keys) -> None:
+    """持久化隐藏列 key 列表（显式空列表表示全部显示）。"""
+    clean = [str(k) for k in (keys or []) if str(k).strip()]
+    app_settings.set(_HIDDEN_COLUMNS_KEY, clean)
+
+
+# ==================== 记录表每页条数 ====================
+
+_PAGE_SIZE_KEY = "aftersale_page_size"
+ALLOWED_PAGE_SIZES = (30, 60, 100, 200)
+
+
+def load_page_size() -> int:
+    """每页条数：默认 60，仅接受白名单档位（防手改配置塞进异常值）。"""
+    try:
+        v = int(app_settings.get(_PAGE_SIZE_KEY) or 60)
+    except (TypeError, ValueError):
+        v = 60
+    return v if v in ALLOWED_PAGE_SIZES else 60
+
+
+def save_page_size(size: int) -> None:
+    """保存每页条数（非法档位忽略）。"""
+    v = int(size or 60)
+    if v in ALLOWED_PAGE_SIZES:
+        app_settings.set(_PAGE_SIZE_KEY, v)
+
 # ==================== 常用句 ====================
 
 _QPC_KEY = "aftersale_quick_phrases"

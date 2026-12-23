@@ -79,6 +79,8 @@ KEY_DOMAIN = {
     "aftersale_auto_refresh_interval": "aftersale",
     # 录入页未提交草稿（切换页签/关窗后恢复，提交成功即清）
     "aftersale_entry_draft": "aftersale",
+    "aftersale_hidden_columns": "aftersale",
+    "aftersale_page_size": "aftersale",
     # ---- perf ----
     "perf_acrylic": "perf",
     "perf_animation": "perf",
@@ -90,6 +92,15 @@ KEY_DOMAIN = {
     "perf_table_smooth_video": "perf",
     "perf_table_smooth_management": "perf",
     "perf_table_smooth_remote": "perf",
+    # 以下键由 core.perf 的 _persist（app_settings.set）持久化，必须与 get_domain("perf")
+    # 的读取域一致；此前漏登记导致 set 写入 misc.json 而读 perf.json，重启后开关失效。
+    # 读取保持只认 perf 域（不回退 misc），避免 misc 历史误写值污染运行时表现。
+    "perf_table_scroll_blit": "perf",
+    "perf_table_scroll_blit_v2": "perf",
+    "perf_bigscreen_mode": "perf",
+    "perf_lean_delegate": "perf",
+    "perf_dpi_degrade_pixels": "perf",
+    "perf_dpi_degrade_adaptive": "perf",
     # ---- database ----
     "mysql_sync": "database",
     "data_retention": "database",

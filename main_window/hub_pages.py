@@ -140,18 +140,25 @@ class AftersaleHub(PivotPage):
         self.addPage(self.entry_page, "填写录入", FluentIcon.EDIT)
         self.addPage(self.records_page, "记录与统计", FluentIcon.LIBRARY)
         self.addPage(self.rank_page, "售后排行", FluentIcon.CERTIFICATE)
-        # 排行页只发关键词、不碰记录页实例：两页可以各自替换，
-        # 也不需要把记录页的刷新接口暴露给排行页
+        # 明细跳转走结构化精确筛选（TRIM 球房/桌号等值 + 排行上下文口径），
+        # 避免纯桌号在 8 字段 LIKE 里跨球房串数据；字符串入口保留兼容旧调用。
+        self.rank_page.use_structured_jump = True
+        self.rank_page.jump_to_records_filtered.connect(self._on_rank_jump_records)
         self.rank_page.jump_to_records.connect(self._on_rank_jump_records)
         self.lock_pivot_width()
 
-    def _on_rank_jump_records(self, keyword: str):
-        """排行页「明细」跳转：本 Pivot 内切记录页并按关键词预筛选。
+    def _on_rank_jump_records(self, payload):
+        """排行页「明细」跳转：支持结构化 dict（精确筛选）与旧字符串关键词。
 
-        先写关键词再切页：切页会触发记录页的首次查询，顺序反了会先用旧
-        关键词查一遍再查新关键词，表格白闪一次全量数据。
+        先写条件再切页：切页会触发记录页的首次查询，顺序反了会先用旧条件
+        查一遍再查新条件，表格白闪一次全量数据。apply_external_filter 内部
+        已发起一次 _load，dict 分支不再重复 refresh_async。
         """
-        self.records_page.set_keyword(keyword)
+        if isinstance(payload, dict):
+            self.records_page.apply_external_filter(payload)
+            self.switchTo(self.records_page)
+            return
+        self.records_page.set_keyword(str(payload or ""))
         self.switchTo(self.records_page)
         self.records_page.refresh_async()
 
@@ -177,14 +184,16 @@ class AftersaleHub(PivotPage):
             pass
 
     def refresh_smooth(self):
-        """表格平滑滚动开关变更后刷新记录页表格。
+        """表格平滑滚动开关变更后刷新记录页与排行页表格（此前漏刷排行表）。"""
+        for page in (self.records_page, self.rank_page):
+            try:
+                page._apply_smooth_mode()
+            except Exception:
+                pass
 
-        与自动刷新同理：记录页尚未构建时刷新失败，不能连累设置保存。
-        """
-        try:
-            self.records_page._apply_smooth_mode()
-        except Exception:
-            pass
+    def _apply_table_smooth_all(self):
+        """主窗口平滑开关广播协议同名入口（与 LedgerHub / ManagementHub 对齐）。"""
+        self.refresh_smooth()
 
     def open_records_for_table(self, table_no: str):
         """球桌管理右键入口：跳转记录页并按桌号预筛选。

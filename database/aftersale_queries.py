@@ -61,11 +61,46 @@ def _append_cycle_where(where: str, params: list, cycle_start: str) -> tuple:
 
 
 
+def _append_external_where(where: str, params: list, extra: dict) -> tuple:
+    """拼接排行明细/统计联动等外部精确筛选条件（全部可选，空值跳过）。
+
+    - room_name_eq / table_no_eq：TRIM 精确相等，与 query_rank 的 TRIM 分组键
+      完全同口径；球桌明细同时给 room_name_eq + table_no_eq 即锁定「某球房的
+      某号桌」，不会像 8 字段 LIKE '%1%' 那样跨球房串数据。
+    - region_eq：TRIM(region) = ? 精确地区，替代统计弹窗原先塞关键词 LIKE。
+    - start / end：按 _RECORD_DATE_EXPR（YYYY-MM-DD 前 10 位）区间过滤，
+      与 query_rank 的 start/end 完全同一表达式，保证「排行数字 = 明细条数」。
+    """
+    if not extra:
+        return where, params
+    conds = []
+    new_params = list(params)
+    for key, col in (("room_name_eq", "TRIM(room_name)"),
+                     ("table_no_eq", "TRIM(table_no)"),
+                     ("region_eq", "TRIM(region)")):
+        val = str(extra.get(key) or "").strip()
+        if val:
+            conds.append(f"{col} = ?")
+            new_params.append(val)
+    start = str(extra.get("start") or "").strip()
+    end = str(extra.get("end") or "").strip()
+    if start:
+        conds.append(f"{_RECORD_DATE_EXPR} >= ?")
+        new_params.append(start)
+    if end:
+        conds.append(f"{_RECORD_DATE_EXPR} <= ?")
+        new_params.append(end)
+    if not conds:
+        return where, new_params
+    where += (" AND " if where else " WHERE ") + " AND ".join(conds)
+    return where, new_params
+
+
 def query_page(page_no: int, page_size: int, keyword: str = "",
                cycle_start: str = "", issue_type: str = "",
                resolved: str = "", is_initiative: str = "",
                is_our_problem: str = "", sort_key: str = "",
-               sort_order: str = "desc") -> tuple:
+               sort_order: str = "desc", extra: dict = None) -> tuple:
     """分页查询售后记录，返回 (total, rows)
 
     周期筛选走 cycle_start 物化列等值过滤，COUNT + LIMIT/OFFSET 在
@@ -78,6 +113,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
     where, params = _append_cycle_where(where, params, cycle_start)
+    where, params = _append_external_where(where, params, extra)
     # P2-9：COUNT 按筛选哈希短 TTL 缓存（写操作经 _invalidate_field_cands_cache 失效）；
     # 翻页只重跑当前页 SELECT，不重复全表 COUNT，也不使用更慢的 COUNT(*) OVER()。
     from database.query_cache import count_cache, make_filter_hash
@@ -100,21 +136,24 @@ def query_with_stats(page_no: int, page_size: int, keyword: str = "",
                      cycle_start: str = "", issue_type: str = "",
                      resolved: str = "", is_initiative: str = "",
                      is_our_problem: str = "", sort_key: str = "",
-                     sort_order: str = "desc") -> tuple:
+                     sort_order: str = "desc", extra: dict = None) -> tuple:
     """分页查询 + 同口径统计，返回 (total, rows, stats)
 
     列表与统计共用筛选口径；排序参数只影响列表，统计恒为全量聚合。
-    统计不带 resolved/is_* 筛选，否则已解决/未解决计数会退化。
+    统计不带 resolved/is_* 筛选，否则已解决/未解决计数会退化；外部精确
+    条件（extra 的球房/桌号/地区/日期区间）同时作用于列表与概览统计，
+    保证从排行/弹窗跳转后四张概览卡也跟着目标范围走。
     """
     total, rows = query_page(page_no, page_size, keyword, cycle_start,
                              issue_type, resolved, is_initiative,
-                             is_our_problem, sort_key, sort_order)
+                             is_our_problem, sort_key, sort_order, extra=extra)
     conn = _conn()
-    # 统计与列表同口径（keyword/issue_type/周期；不带 resolved/initiative/
+    # 统计与列表同口径（keyword/issue_type/周期/extra；不带 resolved/initiative/
     # our_problem 筛选）。单次 SQL 聚合替代旧实现的「二次全表取回 + Python
     # 逐条 sum」——压测 100k 下该路径 439.5ms → 毫秒级。
     where, params = _build_where(keyword, issue_type, "")
     where, params = _append_cycle_where(where, params, cycle_start)
+    where, params = _append_external_where(where, params, extra)
     row = conn.execute(
         "SELECT COUNT(*), SUM(resolved = '是'), SUM(is_initiative = '是'), "
         "SUM(is_our_problem = '是') FROM aftersale_records" + where,

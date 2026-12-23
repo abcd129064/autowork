@@ -33,6 +33,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, FluentIcon,
     PushButton, SegmentedWidget, TableWidget, isDarkTheme)
 
 from core.design_tokens import SEMANTIC, darken
+from core.perf import apply_table_smooth_mode
 from core.theme_qss import apply_window_qss, current_accent_hex
 from database import aftersale_db
 from workers.aftersale_worker import AftersaleDBWorker
@@ -293,6 +294,10 @@ class _StackedBarDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.scale_max = max(1, int(scale_max or 1))
 
+    def set_scale_max(self, scale_max=1):
+        """原地更新条长基准，复用同一 delegate 实例而不必每次刷新新建。"""
+        self.scale_max = max(1, int(scale_max or 1))
+
     def paint(self, painter, option, index):
         """自绘构成条；选中背景要手动补，否则委托会盖掉整行高亮。
 
@@ -347,7 +352,7 @@ class AfterSaleStatsDialog(QDialog):
         self._filters = dict(filters or {})
         # 只保留最新一个 Worker 的引用：不持有时它可能被 GC，回调永远不来
         self._worker = None
-        # 保留 delegate 引用：表格按列设置后并不持有它，被回收会退回默认绘制
+        # 构造期占位，_init_ui 中创建单实例 delegate 并在刷新时复用
         self._type_delegate = None
         self.setWindowTitle("售后统计")
         # 非模态是有意的：统计窗开着时仍要能回去改记录，否则联动筛选很别扭
@@ -483,6 +488,8 @@ class AfterSaleStatsDialog(QDialog):
         t2head.addWidget(t2hint)
         t2lay.addLayout(t2head)
         self._type_table = TableWidget(type_card)
+        # 与记录/排行表共用「售后」平滑滚动开关，不再一直保持库默认 LINEAR
+        self._apply_table_smooth_all()
         # 5 列固定：前 4 列是文本/数字，第 5 列整列交给 delegate 画构成条
         self._type_table.setColumnCount(5)
         self._type_table.setHorizontalHeaderLabels(
@@ -503,11 +510,26 @@ class AfterSaleStatsDialog(QDialog):
             header.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
             self._type_table.setColumnWidth(c, 64)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        # 构成条 delegate 单实例复用：旧写法每次刷新新建且 parent 挂本表，
+        # Qt 不会删除旧列 delegate，导致非模态弹窗每刷新一次就泄漏一个对象。
+        self._type_delegate = _StackedBarDelegate(1, self._type_table)
+        self._type_table.setItemDelegateForColumn(4, self._type_delegate)
         self._type_table.itemClicked.connect(self._on_type_cell_clicked)
         t2lay.addWidget(self._type_table, 1)
         cols.addWidget(type_card, 1)
 
         root.addLayout(cols, 4)
+
+    def _apply_table_smooth_all(self):
+        """平滑滚动统一刷新入口：供自身开关变化与主窗口全局广播调用"""
+        tbl = getattr(self, "_type_table", None)
+        if tbl is not None:
+            apply_table_smooth_mode(tbl, panel="aftersale")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 非模态复用实例：每次显示按最新「售后」平滑滚动开关同步一次
+        self._apply_table_smooth_all()
 
     def _make_kpi(self, key, label):
         """KPI 卡片：标签 + 大数字 + 副说明（返回 (card, num_label, sub_label)）。
@@ -615,14 +637,15 @@ class AfterSaleStatsDialog(QDialog):
     # ---------- 点击联动 ----------
 
     def _on_region_clicked(self, label: str):
-        """点击地区行：按地区关键词联动筛选（未填地区无真实值，不参与）。
+        """点击地区行：按精确地区字段联动筛选（未填地区无真实值，不参与）。
 
-        走 keyword 而不是新增过滤参数：地区在库里就是关键词命中的文本，
-        单独加参数会与搜索框语义打架。弹窗保持打开，仅通知记录页筛选。
+        改走 region_eq 精确条件而非 keyword LIKE：否则地区名若同时出现在球房名
+        或故障原因文本里，跳回列表的条数会多于弹窗统计出的条数。关键词与周期
+        等其余口径由记录页在联动时保持与弹窗一致，弹窗保持打开。
         """
         if label == "未填地区":
             return
-        self.apply_filter.emit({"keyword": label})
+        self.apply_filter.emit({"region_eq": label})
 
     def _on_type_cell_clicked(self, item):
         """点击类型行：按类型联动筛选（未分类无真实值，不参与）。
@@ -721,13 +744,18 @@ class AfterSaleStatsDialog(QDialog):
         self._type_table.blockSignals(True)
         try:
             self._type_table.setRowCount(len(types))
-            # 基准取本次最大数量而不是全表，保证小样本下条长依旧可读
+            # 基准取本次最大数量而不是全表，保证小样本下条长依旧可读；
+            # 复用 _init_ui 已挂好的 delegate，只更新基准数值（条长由 paint 现算）
             max_count = max((int(t.get("count") or 0) for t in types),
                             default=0)
-            # 每次重建 delegate：基准随本次最大数量变化，复用旧对象会画错条长
-            self._type_delegate = _StackedBarDelegate(
-                max_count, self._type_table)
-            self._type_table.setItemDelegateForColumn(4, self._type_delegate)
+            if self._type_delegate is None:
+                self._type_delegate = _StackedBarDelegate(
+                    max_count, self._type_table)
+                self._type_table.setItemDelegateForColumn(
+                    4, self._type_delegate)
+            else:
+                self._type_delegate.set_scale_max(max_count)
+            self._type_table.viewport().update()
             for r, t in enumerate(types):
                 c = int(t.get("count") or 0)
                 rd = int(t.get("resolved") or 0)

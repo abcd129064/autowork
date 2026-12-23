@@ -274,6 +274,8 @@ class AftersaleForm(QWidget):
         col_sol.addWidget(_field_label("解决方案（选填）", False, self))
         # 与发生原因同高、1:1 拉伸；超长内容各自滚动，不撑高整块卡片
         self.solution_edit = PlainTextEdit(self)
+        self.solution_edit.setToolTip(
+            "处理办法与结论；已解决时建议填写，便于复盘沉淀处理经验")
         self.solution_edit.setFixedHeight(UI["size"]["textarea"])
         self.solution_edit.setPlaceholderText("")
         col_sol.addWidget(self.solution_edit)
@@ -318,6 +320,8 @@ class AftersaleForm(QWidget):
         col_resp.setSpacing(UI["space"]["2xs"])
         col_resp.addWidget(_field_label("解决时间", False, self))
         self.response_combo = EditableComboBox(self)  # 需求13：QFluentWidgets 组件
+        self.response_combo.setToolTip(
+            "对应列表「响应」列：可填响应耗时（如 30分钟）或处理时间，也可手输")
         self.response_combo.addItems(aftersale_db.RESPONSE_TIME_PRESET)
         self.response_combo.setFixedWidth(UI["size"]["resolver"])
         col_resp.addWidget(self.response_combo)
@@ -604,8 +608,11 @@ class AftersaleForm(QWidget):
         补录历史工单时常见「今天录前几天的售后」，连点步进比反复拨日历
         快；取值统一走 picker.date，不需要额外维护内部状态。
         """
-        self.occurred_picker.setDate(
-            self.occurred_picker.date.addDays(delta_days))
+        new_d = self.occurred_picker.date.addDays(delta_days)
+        self.occurred_picker.setDate(new_d)
+        # qfw ZhDatePicker 只在面板点「确认」时发 dateChanged，setDate 不发；
+        # 步进按钮属于用户主动改期，补发信号让草稿防抖与归属周期芯片同步刷新。
+        self.occurred_picker.dateChanged.emit(new_d)
 
     @staticmethod
     def _default_occurred_date() -> QDate:
