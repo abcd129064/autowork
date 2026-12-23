@@ -91,23 +91,27 @@ def _load_records(conn):
 
 
 def _seed(conn):
-    """4 条可见 + 1 条软删除；resolved 覆盖 是/否/空三种取值。"""
+    """4 条可见 + 1 条软删除；resolved 覆盖 是/否（空串值域由 CHECK 约束单测覆盖）。"""
     conn.executescript(schema.to_sqlite_ddl("aftersale_records"))
     rows = (
         # created_at, problem, resolved, is_initiative, is_our_problem, deleted
         ("2026-12-22 10:00:00", "开机失败", "是", "是", "否", 0),
         ("2026-12-22 11:00:00", "识别漂移", "否", "否", "是", 0),
         ("2026-12-23 09:00:00", "扫码异常", "否", "是", "是", 0),
-        ("2026-12-23 15:00:00", "待查问题", "", "否", "否", 0),
+        ("2026-12-23 15:00:00", "待查问题", "否", "否", "否", 0),
         ("2026-12-23 16:00:00", "回收站行", "是", "是", "是", 1),
     )
+    # 墓碑配对约束 chk_aftersale_deleted_at_state：deleted=1 必须带 deleted_at，deleted=0 为 NULL
+    params = [(f"uuid-{i}", *r[:5], r[5],
+               "2026-12-23 16:05:00" if r[5] else None)
+              for i, r in enumerate(rows)]
     conn.executemany(
         "INSERT INTO aftersale_records "
         "(record_uuid, created_at, creator, issue_type, room_name, table_no, "
-        "problem, resolved, is_initiative, is_our_problem, deleted, cycle_start) "
-        "VALUES (?, ?, 'tester', '硬件问题', '球房A', '1', ?, ?, ?, ?, ?, "
+        "problem, resolved, is_initiative, is_our_problem, deleted, deleted_at, cycle_start) "
+        "VALUES (?, ?, 'tester', '硬件问题', '球房A', '1', ?, ?, ?, ?, ?, ?, "
         "'2026/12/22')",
-        [(f"uuid-{i}", *r) for i, r in enumerate(rows)])
+        params)
     conn.commit()
 
 
@@ -140,7 +144,7 @@ def _mk_rows(tmp_path, rows, billiard=False):
 
 
 def test_stats_baseline_no_filter(tmp_path):
-    """无筛选：stats 与列表同总数；空 resolved 计入未解决（桌面同口径）"""
+    """无筛选：stats 与列表同总数；未解决（resolved='否'）计入 unresolved"""
     records, _conn = _mk(tmp_path)
     out = records(page=1, page_size=50)
     assert out["total"] == 4
@@ -162,7 +166,7 @@ def test_stats_ignore_status_filters(tmp_path):
             "our_problem": 2}, flt
     # 列表本身仍按状态筛选收窄
     assert records(page=1, page_size=50, resolved="是")["total"] == 1
-    assert records(page=1, page_size=50, resolved="否")["total"] == 2
+    assert records(page=1, page_size=50, resolved="否")["total"] == 3
 
 
 def test_stats_follow_scope_filters(tmp_path):
@@ -245,20 +249,33 @@ def test_keyword_covers_region_and_resolver(tmp_path):
 
 
 def test_yes_no_sort_uses_case_mapping(tmp_path):
-    """是/否列排序按 CASE 数值（是1 否0 空-1），与桌面 _yes_no_rank 一致"""
+    """是/否列排序按 CASE 数值（是1 否0 空-1），与桌面 _yes_no_rank 一致。
+
+    chk_aftersale_flags 禁止新写入 resolved=''，故空串分支用该 CASE 表达式直接对
+    字面量求值验证（ELSE -1 仍兼容历史遗留空串），不往带 CHECK 的表插非法值。
+    """
+    app_src = _APP_PATH.read_text(encoding="utf-8")
+    assert "CASE {s_by} WHEN '是' THEN 1 WHEN '否' THEN 0 ELSE -1 END" in app_src
+    case_expr = "CASE resolved WHEN '是' THEN 1 WHEN '否' THEN 0 ELSE -1 END"
     rows = [
         {"created_at": "2026-12-22 10:00:00", "problem": "已解决",
          "resolved": "是"},
         {"created_at": "2026-12-22 11:00:00", "problem": "未解决",
          "resolved": "否"},
-        {"created_at": "2026-12-22 12:00:00", "problem": "空值",
-         "resolved": ""},
     ]
-    records, _ns, _conn = _mk_rows(tmp_path, rows)
+    records, _ns, conn = _mk_rows(tmp_path, rows)
     out = records(page=1, page_size=50, sort_by="resolved", sort_order="asc")
-    assert [r["problem"] for r in out["rows"]] == ["空值", "未解决", "已解决"]
+    assert [r["problem"] for r in out["rows"]] == ["未解决", "已解决"]
     out = records(page=1, page_size=50, sort_by="resolved", sort_order="desc")
-    assert [r["problem"] for r in out["rows"]] == ["已解决", "未解决", "空值"]
+    assert [r["problem"] for r in out["rows"]] == ["已解决", "未解决"]
+
+    labels = {"是": "已解决", "否": "未解决", "": "空值"}
+    for direction, expected in (("ASC", ["空值", "未解决", "已解决"]),
+                                ("DESC", ["已解决", "未解决", "空值"])):
+        got = [labels[r[0]] for r in conn.execute(
+            f"SELECT resolved FROM (SELECT '是' AS resolved UNION ALL SELECT '否' "
+            f"UNION ALL SELECT '') ORDER BY {case_expr} {direction}").fetchall()]
+        assert got == expected
 
 
 def test_tables_search_excludes_all_test_rooms(tmp_path):

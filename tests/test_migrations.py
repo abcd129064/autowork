@@ -130,6 +130,8 @@ class _FakeMysqlConn:
         if s.startswith("SHOW COLUMNS FROM"):
             table = sql.split("FROM", 1)[1].strip().strip("`")
             return _IterRows([[c] for c in self._old_cols.get(table, set())])
+        if s.startswith("SELECT COUNT(*)"):
+            return _IterRows([[0]])  # fake 库无脏行，模拟约束预检 0 违规
         if s.startswith("ALTER TABLE") and "ADD COLUMN" in s:
             self.alters.append(sql)
         return _IterRows([])
@@ -255,7 +257,7 @@ def test_aftersale_soft_delete_columns_available_after_legacy_migration():
     assert table_db._migrate_sqlite_add_columns(conn, "aftersale_records") is True
     cols = {r[1]: r for r in conn.execute("PRAGMA table_info(aftersale_records)")}
     assert cols["deleted"][4] == "0"
-    assert cols["deleted_at"][4] == "''"
+    assert cols["deleted_at"][4] is None  # 未删除记录默认 NULL，符合墓碑配对约束
     assert conn.execute(
         "SELECT COUNT(*) FROM aftersale_records WHERE deleted = 0").fetchone()[0] == 1
     assert table_db._migrate_sqlite_add_columns(conn, "aftersale_records") is False

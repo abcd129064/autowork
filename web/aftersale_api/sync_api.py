@@ -163,13 +163,14 @@ def batch_upsert(table: str, payload: dict = Body(default={}),
                  device: str = Depends(require_sync_table_write)):
     """批量行级写入，冲突语义由 TABLE_SPECS.strategy 逐表决定。
 
-    lww        —— 复刻 merge_back：先 SELECT，仅当 updated_at 严格更新才覆盖
+    lww        —— 实写走单条原子 upsert，远端 updated_at 严格更旧才覆盖；dry_run 走 SELECT 裁决
     overwrite  —— 无时间戳的快照表，按主键覆盖（最新快照优先）
     append     —— 追加日志，只 INSERT IGNORE 新增，永不覆盖
     upsert_kd  —— 按 (file_path,device_uid) 增量 upsert，占位码拒绝，绝不 DELETE 整日数据
     破坏性整表替换（SaveKd / sync_health_alerts）刻意不提供端点：3 个清库
-    入口留在客户端评审后再迁移。整批一个事务，成功后用 upsert 语义写
-    sync_meta 水位（避开 MySQL 1062）。dry_run 只裁决不落库，供灰度比对。
+    入口留在客户端评审后再迁移。实写消除先 SELECT 后 UPDATE 的并发窗口；
+    整批一个事务，成功后用 upsert 语义写 sync_meta 水位（避开 MySQL 1062）。
+    dry_run 只裁决不落库，供灰度比对。
     """
     if not core.is_supported_table(table):
         raise HTTPException(404, "unsupported table")
@@ -186,8 +187,7 @@ def batch_upsert(table: str, payload: dict = Body(default={}),
     # 列顺序只认 core 返回的 cols/update_cols，路由层不另算一份
     idx = {c: i for i, c in enumerate(sql["cols"])}
     key_idx = [idx[c] for c in sql["key"]]
-    update_idx = [idx[c] for c in sql["update_cols"]]
-    ts_idx = idx.get("updated_at")  # 只有 lww 表的列清单带 updated_at
+    ts_idx = idx.get("updated_at")  # dry-run 的 lww 只读裁决需要版本位置
     counts = {"insert": 0, "update": 0, "skip": 0}
     watermark = None
 
@@ -195,23 +195,30 @@ def batch_upsert(table: str, payload: dict = Body(default={}),
         conn.begin()  # DB 配置 autocommit=True，批量写必须显式圈事务
         try:
             for row in rows:
-                keys = [row[i] for i in key_idx]
-                cur.execute(sql["select"], keys)
-                exist = cur.fetchone()
+                if dry_run:
+                    # dry-run 只读裁决：不加行锁、不写库，也不动水位。
+                    keys = [row[i] for i in key_idx]
+                    cur.execute(sql["select"], keys)
+                    exist = cur.fetchone()
+                    if strategy == "append":
+                        decision = "skip" if exist else "insert"
+                    elif strategy == "lww":
+                        remote_ts = (exist.get("updated_at") if isinstance(exist, dict)
+                                     else exist[0] if exist else None)
+                        decision = core.lww_decision(row[ts_idx], remote_ts)
+                    else:
+                        decision = "update" if exist else "insert"
+                    counts[decision] += 1
+                    continue
+
+                # 实写：单条原子 upsert 交给 InnoDB 在行锁下比较并写，消除先 SELECT 后写的竞态。
                 if strategy == "append":
-                    decision = "skip" if exist else "insert"
-                elif strategy == "lww":
-                    remote_ts = (exist.get("updated_at") if isinstance(exist, dict)
-                                 else exist[0] if exist else None)
-                    decision = core.lww_decision(row[ts_idx], remote_ts)
-                else:  # overwrite / upsert_kd：快照或增量行以本批为准
-                    decision = "update" if exist else "insert"
-                if not dry_run:
-                    if decision == "insert":
-                        cur.execute(sql["insert"], row)
-                    elif decision == "update":
-                        cur.execute(sql["update"],
-                                    [row[i] for i in update_idx] + keys)
+                    cur.execute(sql["insert"], row)
+                    decision = "insert" if cur.rowcount else "skip"
+                else:
+                    cur.execute(sql["atomic_upsert"], row)
+                    # 未开启 CLIENT_FOUND_ROWS：insert=1，实际改变行的 update=2，跳过/无变化=0。
+                    decision = {1: "insert", 2: "update"}.get(cur.rowcount, "skip")
                 counts[decision] += 1
             if not dry_run:
                 watermark = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

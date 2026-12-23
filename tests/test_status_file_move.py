@@ -249,14 +249,17 @@ def test_query_xqzg_by_device_deserializes_files(monkeypatch):
 
 def test_query_by_device_is_source_isolated(monkeypatch):
     """xqzg 与 kd 分表：同名设备的 kd 行不得串进 xqzg 面板（回归：固定查 kd）"""
+    from datetime import datetime
     _isolate(monkeypatch)
+    # save_kd 末尾按 _KD_KEEP_DAYS 清理旧分区，写死历史日期会随日历推进被立即清理
+    day = datetime.now().strftime("%Y/%m/%d")
     table_db.save_xqzg([{"device_code": "D1", "except_count": "3"}],
-                       file_path="2026/10/03")
+                       file_path=day)
     table_db.save_kd([{"device_code": "D1", "except_count": "9"}],
-                     file_path="2026/10/03")
+                     file_path=day)
 
-    assert table_db.query_xqzg_by_device("D1", "2026/10/03")["except_count"] == "3"
-    assert table_db.query_kd_by_device("D1", "2026/10/03")["except_count"] == "9"
+    assert table_db.query_xqzg_by_device("D1", day)["except_count"] == "3"
+    assert table_db.query_kd_by_device("D1", day)["except_count"] == "9"
 
 
 # ==================== 面板链路源码级不变式（不 import Qt） ====================

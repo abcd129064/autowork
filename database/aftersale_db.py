@@ -333,33 +333,28 @@ def insert_record(record: dict) -> int:
 
 
 def update_record(record: dict) -> int:
-    """按 id 更新记录（created_at/cycle_start 保留原值），返回受影响行数
+    """按 id 更新记录（created_at 保留，cycle_start 按发生/填写时间重算）
 
     多人场景：MySQL autocommit 提交后其他用户刷新即可见。
     """
     rec_id = record.get("id")
     if not rec_id:
         return 0
-    # 编辑不改动填写时间；cycle_start 若缺失优先按发生时间重算，
-    # 发生时间也缺失时回退填写时间，保证改发生时间后周期跟随
+    # cycle_start 是派生列，服务端始终重算：即使调用方带了非空旧值也不能覆盖新发生时间。
+    conn = _conn()
     occurred = str(record.get("occurred_at") or "").strip()
     created_at = str(record.get("created_at") or "")
-    cycle = str(record.get("cycle_start") or "")
-    if not cycle:
-        occ_dt = _parse_occurred(occurred)
-        if occ_dt:
-            cycle = cycle_start_of(occ_dt)
-        elif created_at:
-            try:
-                cycle = cycle_start_of(
-                    datetime.strptime(created_at, "%Y-%m-%d %H:%M:%S"))
-            except ValueError:
-                cycle = ""
+    if not created_at:
+        row = conn.execute(
+            "SELECT created_at FROM aftersale_records WHERE id=? AND deleted=0",
+            (rec_id,)).fetchone()
+        if row:
+            created_at = str(row[0] or "")
+    cycle = _record_cycle(occurred, created_at) or cycle_start_of(datetime.now())
     snk = str(record.get("snk_code") or "").strip()
     device = str(record.get("device_code") or "").strip()
     if not snk:
         snk, device = _lookup_table_binding(record.get("table_no"))
-    conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with table_db._batch_transaction(conn):
         cur = conn.execute(

@@ -14,6 +14,7 @@
 """
 
 import gc
+import hashlib
 import os
 import random
 import sqlite3
@@ -115,8 +116,14 @@ def build_memory_db(n: int, batch: int = 5000, verbose: bool = True) -> sqlite3.
 
     t0 = time.perf_counter()
     buf, loaded = [], 0
-    for rec in iter_aftersale_records(n):
+    for idx, rec in enumerate(iter_aftersale_records(n)):
         rec["cycle_start"] = aftersale_cycle_start(rec["occurred_at"])
+        # 只在批量直插这里补身份与墓碑列（不进生成器字典，避免 insert_record 重复复用同一 record_uuid 撞 UNIQUE）；
+        # NOT NULL / CHECK 约束下 rec.get(c) 对这些列不能返回 None。
+        rec["record_uuid"] = hashlib.sha256(
+            f"aftersale-bulk-{idx}".encode("ascii")).hexdigest()
+        rec["deleted"] = 0
+        rec["deleted_at"] = None
         buf.append(tuple(rec.get(c) for c in cols))
         if len(buf) >= batch:
             conn.executemany(sql, buf)

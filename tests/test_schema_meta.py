@@ -158,7 +158,7 @@ CREATE TABLE IF NOT EXISTS health_alerts (
     "aftersale_records": """
 CREATE TABLE IF NOT EXISTS aftersale_records (
     id            INTEGER PRIMARY KEY,
-    record_uuid   TEXT DEFAULT '',
+    record_uuid   TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     created_at    TEXT DEFAULT '',
     occurred_at   TEXT DEFAULT '',
     creator       TEXT DEFAULT '',
@@ -178,9 +178,13 @@ CREATE TABLE IF NOT EXISTS aftersale_records (
     device_code   TEXT DEFAULT '',
     cycle_start   TEXT DEFAULT '',
     updated_at    TEXT DEFAULT '',
-    is_important INTEGER DEFAULT 0,
-    deleted INTEGER DEFAULT 0,
-    deleted_at TEXT DEFAULT ''
+    is_important INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT,
+    CONSTRAINT chk_aftersale_record_uuid CHECK (length(record_uuid) > 0),
+    CONSTRAINT chk_aftersale_flags CHECK (resolved IS NOT NULL AND resolved IN ('是','否') AND is_initiative IS NOT NULL AND is_initiative IN ('是','否') AND is_our_problem IS NOT NULL AND is_our_problem IN ('是','否')),
+    CONSTRAINT chk_aftersale_deleted_flags CHECK (deleted IS NOT NULL AND is_important IS NOT NULL AND deleted IN (0,1) AND is_important IN (0,1)),
+    CONSTRAINT chk_aftersale_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_aftersale_cycle
     ON aftersale_records(cycle_start, id);
@@ -192,7 +196,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_aftersale_record_uuid ON aftersale_records(
     "ledger_records": """
 CREATE TABLE IF NOT EXISTS ledger_records (
     id INTEGER PRIMARY KEY,
-    record_uuid TEXT DEFAULT '',
+    record_uuid TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     category TEXT DEFAULT '',
     kind TEXT DEFAULT '',
     room_name TEXT DEFAULT '',
@@ -207,7 +211,10 @@ CREATE TABLE IF NOT EXISTS ledger_records (
     created_at TEXT DEFAULT '',
     updated_at TEXT DEFAULT '',
     deleted INTEGER NOT NULL DEFAULT 0,
-    deleted_at TEXT
+    deleted_at TEXT,
+    CONSTRAINT chk_ledger_record_uuid CHECK (length(record_uuid) > 0),
+    CONSTRAINT chk_ledger_deleted_flags CHECK (deleted IS NOT NULL AND deleted IN (0,1)),
+    CONSTRAINT chk_ledger_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_records(category, id);
 CREATE INDEX IF NOT EXISTS idx_ledger_signer ON ledger_records(signer);
@@ -229,7 +236,10 @@ CREATE TABLE IF NOT EXISTS worklog_records (
     note TEXT DEFAULT '',
     created_at TEXT DEFAULT '',
     updated_at TEXT DEFAULT '',
-    deleted INTEGER DEFAULT 0
+    deleted INTEGER NOT NULL DEFAULT 0,
+    CONSTRAINT chk_worklog_deleted CHECK (deleted IS NOT NULL AND deleted IN (0,1)),
+    CONSTRAINT chk_worklog_progress CHECK (progress IS NOT NULL AND progress BETWEEN 0 AND 100),
+    CONSTRAINT chk_worklog_hours CHECK (hours IS NOT NULL AND hours >= 0 AND hours <= 24)
 );
 CREATE INDEX IF NOT EXISTS idx_worklog_date_deleted ON worklog_records(work_date, deleted);
 CREATE INDEX IF NOT EXISTS idx_worklog_member_date ON worklog_records(member_id, work_date);
@@ -274,10 +284,12 @@ CREATE TABLE IF NOT EXISTS chat_archive_tags (
     matched_rule TEXT DEFAULT '',
     confidence REAL DEFAULT 0,
     tagged_by TEXT DEFAULT '',
-    created_at TEXT DEFAULT ''
+    created_at TEXT DEFAULT '',
+    CONSTRAINT fk_chat_tags_message FOREIGN KEY (msg_id) REFERENCES chat_archive_messages (msg_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_chat_tags_msg ON chat_archive_tags(msg_id);
 CREATE INDEX IF NOT EXISTS idx_chat_tags_category ON chat_archive_tags(category, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_chat_tags_msg_category_by ON chat_archive_tags(msg_id, category, tagged_by);
 """,
     "chat_archive_cursor": """
 CREATE TABLE IF NOT EXISTS chat_archive_cursor (
@@ -430,7 +442,7 @@ GOLDEN_MYSQL_DDL = {
     "aftersale_records": """
         CREATE TABLE IF NOT EXISTS aftersale_records (
             id            INT AUTO_INCREMENT PRIMARY KEY,
-            record_uuid   CHAR(64) DEFAULT (UUID()),
+            record_uuid   CHAR(64) NOT NULL DEFAULT (UUID()),
             created_at    VARCHAR(32) DEFAULT '',
             occurred_at   VARCHAR(32) DEFAULT '',
             creator       VARCHAR(255) DEFAULT '',
@@ -450,8 +462,8 @@ GOLDEN_MYSQL_DDL = {
             device_code   VARCHAR(255) DEFAULT '',
             cycle_start   VARCHAR(32) DEFAULT '',
             updated_at    VARCHAR(32) DEFAULT '',
-            is_important TINYINT DEFAULT 0,
-            deleted TINYINT DEFAULT 0,
+            is_important TINYINT NOT NULL DEFAULT 0,
+            deleted TINYINT NOT NULL DEFAULT 0,
             deleted_at DATETIME,
             INDEX idx_aftersale_cycle (cycle_start),
             INDEX idx_aftersale_table_no (table_no),
@@ -460,13 +472,17 @@ GOLDEN_MYSQL_DDL = {
             INDEX idx_aftersale_region (region),
             INDEX idx_aftersale_issue_type (issue_type),
             INDEX idx_aftersale_record_date ((substr(CASE WHEN occurred_at LIKE '____-__-__%' THEN occurred_at ELSE created_at END, 1, 10))),
-            UNIQUE INDEX uk_aftersale_record_uuid (record_uuid)
+            UNIQUE INDEX uk_aftersale_record_uuid (record_uuid),
+            CONSTRAINT chk_aftersale_record_uuid CHECK (length(record_uuid) > 0),
+            CONSTRAINT chk_aftersale_flags CHECK (resolved IS NOT NULL AND resolved IN ('是','否') AND is_initiative IS NOT NULL AND is_initiative IN ('是','否') AND is_our_problem IS NOT NULL AND is_our_problem IN ('是','否')),
+            CONSTRAINT chk_aftersale_deleted_flags CHECK (deleted IS NOT NULL AND is_important IS NOT NULL AND deleted IN (0,1) AND is_important IN (0,1)),
+            CONSTRAINT chk_aftersale_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "ledger_records": """
         CREATE TABLE IF NOT EXISTS ledger_records (
             id INT AUTO_INCREMENT PRIMARY KEY,
-            record_uuid CHAR(64) DEFAULT (UUID()),
+            record_uuid CHAR(64) NOT NULL DEFAULT (UUID()),
             category VARCHAR(32) DEFAULT '',
             kind VARCHAR(255) DEFAULT '',
             room_name VARCHAR(255) DEFAULT '',
@@ -485,7 +501,10 @@ GOLDEN_MYSQL_DDL = {
             INDEX idx_ledger_category (category),
             INDEX idx_ledger_signer (signer),
             INDEX idx_ledger_updated_id (updated_at, id),
-            UNIQUE INDEX uk_ledger_record_uuid (record_uuid)
+            UNIQUE INDEX uk_ledger_record_uuid (record_uuid),
+            CONSTRAINT chk_ledger_record_uuid CHECK (length(record_uuid) > 0),
+            CONSTRAINT chk_ledger_deleted_flags CHECK (deleted IS NOT NULL AND deleted IN (0,1)),
+            CONSTRAINT chk_ledger_deleted_at_state CHECK ((deleted = 0 AND deleted_at IS NULL) OR (deleted = 1 AND deleted_at IS NOT NULL))
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     # ---- 工作留痕（2026-11-06 新增） ----
@@ -503,9 +522,12 @@ GOLDEN_MYSQL_DDL = {
             note TEXT,
             created_at VARCHAR(32) DEFAULT '',
             updated_at VARCHAR(32) DEFAULT '',
-            deleted TINYINT DEFAULT 0,
+            deleted TINYINT NOT NULL DEFAULT 0,
             INDEX idx_worklog_date_deleted (work_date, deleted),
-            INDEX idx_worklog_member_date (member_id, work_date)
+            INDEX idx_worklog_member_date (member_id, work_date),
+            CONSTRAINT chk_worklog_deleted CHECK (deleted IS NOT NULL AND deleted IN (0,1)),
+            CONSTRAINT chk_worklog_progress CHECK (progress IS NOT NULL AND progress BETWEEN 0 AND 100),
+            CONSTRAINT chk_worklog_hours CHECK (hours IS NOT NULL AND hours >= 0 AND hours <= 24)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "worklog_members": """
@@ -550,7 +572,9 @@ GOLDEN_MYSQL_DDL = {
             tagged_by VARCHAR(32) DEFAULT '',
             created_at VARCHAR(32) DEFAULT '',
             INDEX idx_chat_tags_msg (msg_id),
-            INDEX idx_chat_tags_category (category)
+            INDEX idx_chat_tags_category (category),
+            UNIQUE INDEX uk_chat_tags_msg_category_by (msg_id, category, tagged_by),
+            CONSTRAINT fk_chat_tags_message FOREIGN KEY (msg_id) REFERENCES chat_archive_messages (msg_id) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "chat_archive_cursor": """

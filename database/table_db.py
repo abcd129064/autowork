@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from database import backend
+from database import constraints
 from database import device_keys
 from database import record_identity
 from database import schema
@@ -407,16 +408,12 @@ def _ensure_initialized(conn):
         # 迁移检查直接跳过（MySQL DDL 中已包含全部列）
         _initialized = True
         return
-    conn.executescript(_CREATE_SQL)
-    conn.executescript(_CREATE_STATUS_SQL)
-    conn.executescript(_CREATE_SUBMISSION_SQL)
-    conn.executescript(_CREATE_MAPPING_SQL)
-    conn.executescript(_CREATE_HEALTH_ALERT_SQL)
-    conn.executescript(_CREATE_AFTERSALE_SQL)
-    conn.executescript(_CREATE_LEDGER_SQL)
-    conn.executescript(_CREATE_WORKLOG_SQL)
-    conn.executescript(_CREATE_CHAT_ARCHIVE_SQL)
-    conn.executescript(_CREATE_OUTBOX_SQL)
+    # 老库建表阶段不能带引用新列的索引（如 kd.device_uid、submission.log_uuid）：
+    # 先只建表，完成补列/回填/约束后统一创建全部 TABLE_INDEXES。
+    for table in schema.TABLE_NAMES:
+        conn.executescript(schema.to_sqlite_ddl(table, include_indexes=False))
+    for table in schema.LOCAL_ONLY_TABLES:
+        conn.executescript(schema.to_sqlite_ddl(table, include_indexes=False))
     # 迁移：旧库按 schema.MIGRATIONS 注册表补列（列级元数据单一来源）。
     # 简单补列表（aftersale_records / kd_status / xqzg_status）统一走
     # _migrate_sqlite_add_columns；billiard_tables 因带回填/FTS 副作用
@@ -427,6 +424,7 @@ def _ensure_initialized(conn):
     _migrate_sqlite_add_columns(conn, "kd_status")
     _migrate_sqlite_add_columns(conn, "xqzg_status")
     _migrate_sqlite_add_columns(conn, "submission_log")
+    constraints.ensure_sqlite_constraints(conn)
     _ensure_record_identities(conn)
     _backfill_kd_device_uids(conn)
     record_identity.backfill_record_uuids(conn, "submission_log", "log_uuid")
@@ -499,6 +497,12 @@ def _ensure_initialized(conn):
             conn.commit()
     except sqlite3.Error:
         pass  # FTS 表尚不存在，由 _setup_fts 正常创建
+    # 全部补列、身份回填与约束迁移完成后再建普通/唯一索引，避免老库缺列先建索引失败。
+    for table in list(schema.TABLE_NAMES) + list(schema.LOCAL_ONLY_TABLES):
+        for idx in schema.TABLE_INDEXES.get(table, []):
+            if idx.sqlite_name and idx.sqlite_cols:
+                conn.execute(schema.sqlite_create_index_sql(table, idx))
+    conn.commit()
     # FTS5 全文索引（放在迁移补列之后，确保 xqzg/kd 全部列就绪）
     _setup_fts(conn)
     _initialized = True
@@ -626,6 +630,8 @@ def _get_sqlite_conn():
         conn.execute("PRAGMA journal_mode=WAL")
         # 抢锁失败时最多等 3 秒而不是立刻报 database is locked
         conn.execute("PRAGMA busy_timeout=3000")
+        # 外键必须在事务外开启；归档标签的 CASCADE 与级联约束依赖它。
+        conn.execute("PRAGMA foreign_keys=ON")
         _ensure_initialized(conn)
         _sqlite_local.conn = conn
         _sqlite_local.db_path = DB_PATH
@@ -753,6 +759,7 @@ def _ensure_mysql_tables(conn):
     record_identity.backfill_record_uuids(
         conn, "submission_log", "log_uuid")
     _ensure_mysql_uuid_default(conn, "submission_log", "log_uuid")
+    constraints.ensure_mysql_constraints(conn)
     for table in schema.TABLE_INDEXES:
         _ensure_mysql_indexes(conn, table)
     conn.commit()
@@ -799,12 +806,10 @@ def _upsert_sync_meta(conn, key: str, value: str):
     语义等价于 SQLite 的 INSERT OR REPLACE / MySQL 的 ON DUPLICATE KEY UPDATE。
     供 save_all / save_xqzg / save_kd / upsert_kd 等刷新接口统一复用。
     """
-    try:
-        conn.execute(
-            "INSERT INTO sync_meta (key, value) VALUES (?, ?)", (key, value))
-    except Exception:
-        conn.execute(
-            "UPDATE sync_meta SET value = ? WHERE key = ?", (value, key))
+    # 单语句原子 upsert：避免“先 INSERT 撞 1062 再 UPDATE”的双往返与 broad except。
+    conn.execute(
+        "INSERT INTO sync_meta (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
 
 @contextmanager
@@ -1846,23 +1851,34 @@ def _apply_sales_transfer(conn, rows: list) -> int:
     仅回填**非空**值——宁缺勿回退：浏览历史分区快照同步时，旧数据不会
     把新转移记录冲掉；撤销转移由下一次实时行（file_path=''）同步生效。
     """
-    data = []
+    raw_data, desired = [], {}
     for item in rows or []:
         tid = str(item.get("table_id") or "").strip()
         val = str(item.get("sales_transfer") or "").strip()
         if tid and val:
-            data.append((val, tid))
-    if not data:
+            raw_data.append((val, tid))
+            desired[tid] = val  # 同批多次提及同一桌号时按最后一次值收敛
+    if not desired:
         return 0
     try:
+        conn.execute("SELECT sales_transfer FROM billiard_tables LIMIT 0")
+    except Exception as exc:
+        # 只有“确实未建列”才保留旧兼容跳过；锁超时/断线/权限错误必须上抛回滚。
+        msg = str(exc).lower()
+        if "no such column" in msg or ("unknown column" in msg and "sales_transfer" in msg):
+            return 0
+        raise
+    current = {str(n or "").strip(): str(v or "").strip() for n, v in conn.execute(
+        "SELECT name, sales_transfer FROM billiard_tables")}
+    # PyMySQL executemany 只合并 INSERT，不合并 UPDATE；先剔除未变化值减少网络往返。
+    changes = [(val, tid) for tid, val in desired.items()
+               if tid in current and current[tid] != val]
+    if changes:
         conn.executemany(
             "UPDATE billiard_tables SET sales_transfer = ? "
-            "WHERE TRIM(name) = ?", data)
-    except Exception:
-        # 旧库尚未补列等异常：不阻断 xqzg 主数据落库（billiard_tables
-        # 迁移在 _ensure_initialized，正常链路不会走到这里）
-        return 0
-    return len(data)
+            "WHERE TRIM(name) = ?", changes)
+    # 返回值保持历史“本次有效非空输入条数”口径，供既有调用方兼容。
+    return len(raw_data)
 
 
 def update_sales_transfer_from_xqzg(rows: list) -> int:

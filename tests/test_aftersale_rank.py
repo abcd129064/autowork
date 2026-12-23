@@ -50,10 +50,14 @@ def _insert(db, rows):
     from database.record_identity import new_record_uuid
     sl = sqlite3.connect(db)
     for r in rows:
+        deleted = int(r.get("deleted", 0))
+        # 墓碑状态约束 chk_aftersale_deleted_at_state：deleted=1 必须带删除时间，deleted=0 必须为 NULL。
+        deleted_at = (r.get("deleted_at") or "2026-08-20 12:00:00") if deleted else None
         cols = ("record_uuid", "created_at", "occurred_at", "creator", "issue_type",
                 "table_no", "room_name", "region", "problem", "cause", "resolved",
                 "is_initiative", "is_our_problem", "solution", "resolver",
-                "response_time", "snk_code", "device_code", "cycle_start", "deleted")
+                "response_time", "snk_code", "device_code", "cycle_start", "deleted",
+                "deleted_at")
         vals = (
             new_record_uuid(), r.get("created_at")
             or (r.get("occurred_at") or "2026-08-20") + " 10:00:00",
@@ -62,7 +66,7 @@ def _insert(db, rows):
             "tester", "硬件问题", r.get("table_no", ""), r.get("room_name", ""),
             r.get("region", ""), "问题X", "", r.get("resolved", "否"),
             r.get("is_initiative", "否"), r.get("is_our_problem", "否"),
-            "", "", "", "", "", "", int(r.get("deleted", 0)))
+            "", "", "", "", "", "", deleted, deleted_at)
         sl.execute(
             f"INSERT INTO aftersale_records ({', '.join(cols)}) "
             f"VALUES ({', '.join(['?'] * len(cols))})", vals)

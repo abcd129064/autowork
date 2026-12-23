@@ -32,10 +32,21 @@ def test_new_records_with_same_business_content_get_distinct_uuid():
     assert first != second and len(first) == len(second) == 32
 
 
+def _legacy_ddl_without_checks(table):
+    """模拟 CHECK 上线前的旧表，保留完整列供后续索引重建验证。"""
+    ddl = schema.to_sqlite_ddl(table, include_indexes=False)
+    lines = [line for line in ddl.splitlines() if "CONSTRAINT " not in line]
+    close_idx = next(i for i, line in enumerate(lines)
+                     if line.strip().startswith(")"))
+    last_col = close_idx - 1
+    lines[last_col] = lines[last_col].rstrip(",")
+    return "\n".join(lines)
+
+
 def test_backfill_is_idempotent_and_unique_index_rejects_duplicate_identity():
     conn = sqlite3.connect(":memory:")
-    conn.executescript(schema.to_sqlite_ddl("aftersale_records", include_indexes=False))
-    conn.executescript(schema.to_sqlite_ddl("ledger_records", include_indexes=False))
+    conn.executescript(_legacy_ddl_without_checks("aftersale_records"))
+    conn.executescript(_legacy_ddl_without_checks("ledger_records"))
     values = ("2026-11-18 09:00:00", "u", "1", "p")
     conn.execute("INSERT INTO aftersale_records(record_uuid,created_at,creator,table_no,problem) "
                  "VALUES('',?,?,?,?)", values)
@@ -49,7 +60,7 @@ def test_backfill_is_idempotent_and_unique_index_rejects_duplicate_identity():
 
 def test_backfill_duplicate_legacy_keys_fails_before_writing():
     conn = sqlite3.connect(":memory:")
-    conn.executescript(schema.to_sqlite_ddl("aftersale_records", include_indexes=False))
+    conn.executescript(_legacy_ddl_without_checks("aftersale_records"))
     for _ in range(2):
         conn.execute("INSERT INTO aftersale_records(record_uuid,created_at,creator,table_no,problem) "
                      "VALUES('','2026-11-18 09:00:00','u','1','p')")

@@ -377,7 +377,7 @@ def query_pivot(room_id: str = "", date_from: str = "", date_to: str = "",
     """
     sql = ("SELECT m.room_id AS room_id, MAX(m.room_name) AS room_name, "
            "COALESCE(NULLIF(t.category, ''), ?) AS category, "
-           "COUNT(*) AS msg_count, MIN(m.msg_ts) AS first_ts, "
+           "COUNT(DISTINCT m.msg_id) AS msg_count, MIN(m.msg_ts) AS first_ts, "
            "MAX(m.msg_ts) AS last_ts "
            "FROM chat_archive_messages m "
            "LEFT JOIN chat_archive_tags t ON t.msg_id = m.msg_id")
@@ -431,21 +431,28 @@ def delete_room(room_id: str) -> int:
 
 def add_tag(msg_id: str, category: str, matched_rule: str = "",
             confidence: float = 0.0, tagged_by: str = "rule") -> int:
-    """给消息打一个标签（同一 msg_id 可多标签），返回新标签 id
+    """给消息打一个标签并返回标签 id。
 
-    不做去重：规则标签与人工改判要能并存，读取侧按 id 取第一条作准，
-    重复打同一条规则标签只是多一行，不影响结论。
+    同一消息可有多个不同分类标签，规则与人工(tagged_by 不同)也可并存；
+    完全相同的 (msg_id, category, tagged_by) 原子 upsert 更新证据而不重复堆行。
     """
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
-    cur = conn.execute(
-        "INSERT INTO chat_archive_tags "
-        "(msg_id, category, matched_rule, confidence, tagged_by, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (_clean(msg_id), _clean(category), _clean(matched_rule),
-         float(confidence or 0), _clean(tagged_by), _now_str()))
-    conn.commit()
-    return int(cur.lastrowid or 0)
+    msg_id, category, tagged_by = _clean(msg_id), _clean(category), _clean(tagged_by)
+    with table_db._batch_transaction(conn):
+        conn.execute(
+            "INSERT INTO chat_archive_tags "
+            "(msg_id, category, matched_rule, confidence, tagged_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(msg_id, category, tagged_by) DO UPDATE SET "
+            "matched_rule=excluded.matched_rule, confidence=excluded.confidence, "
+            "created_at=excluded.created_at",
+            (msg_id, category, _clean(matched_rule), float(confidence or 0),
+             tagged_by, _now_str()))
+        row = conn.execute(
+            "SELECT id FROM chat_archive_tags WHERE msg_id=? AND category=? "
+            "AND tagged_by=? LIMIT 1", (msg_id, category, tagged_by)).fetchone()
+    return int(row[0] or 0) if row else 0
 
 
 def tags_for(msg_id: str) -> list:

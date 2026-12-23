@@ -247,8 +247,8 @@ from fastapi import Header, HTTPException, Body
 # 可写字段白名单（与 DESC 表对齐；id/created_at/updated_at 由系统控制）
 _WRITABLE = {"creator","issue_type","table_no","room_name","region","problem",
              "cause","resolved","solution","resolver","response_time","snk_code",
-             "device_code","cycle_start","is_initiative","is_our_problem",
-             "occurred_at","is_important"}
+             "device_code","is_initiative","is_our_problem",
+             "occurred_at","is_important"}  # cycle_start 为派生列，禁止客户端直接写
 
 def _write_enabled() -> bool: return os.getenv("WRITE_ENABLED", "false").lower() == "true"
 def _auth_enabled() -> bool: return os.getenv("AUTH_ENABLED", "false").lower() == "true"
@@ -406,6 +406,10 @@ def update_record(rid: int, rec: dict = Body(...), user = Depends(require_auth))
     for k in _WRITABLE:
         if k in rec and rec[k] is not None:
             sets.append(f"{k}=%s"); values.append(rec[k])
+    # 改发生时间必须同步重算派生周期；不信任请求体中的 cycle_start。
+    if "occurred_at" in rec and rec["occurred_at"] is not None:
+        occ = str(rec["occurred_at"]).strip()[:10]
+        sets.append("cycle_start=%s"); values.append(_cycle_start_of(occ))
     if not sets: raise HTTPException(400, "no fields")
     values += [rid]
     client_updated_at = rec.get("updated_at")  # 乐观锁：客户端传读取时的时间戳
@@ -909,20 +913,28 @@ def put_prefs(payload: dict = Body(...), user = Depends(require_auth)):
     patch = payload.get("prefs") or {}
     if not isinstance(patch, dict): raise HTTPException(400, "prefs must be object")
     with _db() as c, c.cursor() as cur:
-        cur.execute("SELECT prefs FROM aftersale_user_prefs WHERE username=%s", [user])
-        row = cur.fetchone()
-        cur_prefs = {}
-        if row and row.get("prefs"):
-            try: cur_prefs = _json.loads(row["prefs"])
-            except Exception: cur_prefs = {}
-        cur_prefs.update(patch)
-        raw = _json.dumps(cur_prefs, ensure_ascii=False)
-        if len(raw.encode("utf-8")) > 128 * 1024:
-            raise HTTPException(400, "prefs too large")
-        cur.execute(
-            "INSERT INTO aftersale_user_prefs (username, prefs, updated_at) "
-            "VALUES (%s, %s, NOW()) ON DUPLICATE KEY UPDATE prefs=%s, updated_at=NOW()",
-            [user, raw, raw])
+        # autocommit=True 下必须显式 begin；FOR UPDATE 锁住该用户行直到合并写入完成，
+        # 防止两个客户端同时读到旧 JSON 后互相覆盖对方新增的 key。
+        c.begin()
+        try:
+            cur.execute("SELECT prefs FROM aftersale_user_prefs WHERE username=%s FOR UPDATE", [user])
+            row = cur.fetchone()
+            cur_prefs = {}
+            if row and row.get("prefs"):
+                try: cur_prefs = _json.loads(row["prefs"])
+                except Exception: cur_prefs = {}
+            cur_prefs.update(patch)
+            raw = _json.dumps(cur_prefs, ensure_ascii=False)
+            if len(raw.encode("utf-8")) > 128 * 1024:
+                raise HTTPException(400, "prefs too large")
+            cur.execute(
+                "INSERT INTO aftersale_user_prefs (username, prefs, updated_at) "
+                "VALUES (%s, %s, NOW()) ON DUPLICATE KEY UPDATE prefs=%s, updated_at=NOW()",
+                [user, raw, raw])
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
     return {"ok": True}
 
 

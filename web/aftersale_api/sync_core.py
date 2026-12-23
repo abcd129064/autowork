@@ -363,7 +363,7 @@ def lww_decision(client_updated_at, server_updated_at) -> str:
 def normalize_upsert_rows(rows, table: str = "aftersale_records") -> tuple:
     """把客户端行归一到该表白名单列顺序，返回 (合法行, 错误列表)。
 
-    只取 TABLE_SPECS 里的列；None 归一为空串。业务键全空无法定位则丢弃。
+    只取 TABLE_SPECS 里的列；None 默认归为空串（deleted_at 保持 NULL，墓碑标志列归 0）。业务键全空无法定位则丢弃。
     kd_status 必须同时带 file_path/device_code，否则部分拉取会误伤其他设备。
     """
     spec = TABLE_SPECS.get(table)
@@ -441,11 +441,33 @@ def build_upsert_sql(table: str = "aftersale_records") -> dict:
     key_where = " AND ".join(f"`{c}` = %s" for c in key_cols)
     select_col = "updated_at" if strategy == "lww" else "1"
     insert_verb = "INSERT IGNORE INTO" if strategy == "append" else "INSERT INTO"
+    base_insert = f"{insert_verb} `{table}` ({cols_str}) VALUES ({ph})"
+    if strategy == "lww":
+        # updated_at 必须最后赋值：MySQL 从左到右执行 SET，若先改它后续 IF 会读到新值。
+        ordered = [c for c in update_cols if c != "updated_at"] + (
+            ["updated_at"] if "updated_at" in update_cols else [])
+        assigns = []
+        for c in ordered:
+            # 当前表列显式限定表名，避免加行别名后未限定 updated_at 触发 1052 歧义。
+            cond = f"`{table}`.`updated_at` < aw_new.`updated_at`"
+            if c == "updated_at":
+                assigns.append(f"`updated_at` = IF({cond}, aw_new.`updated_at`, "
+                               f"`{table}`.`updated_at`)")
+            else:
+                assigns.append(f"`{c}` = IF({cond}, aw_new.`{c}`, `{table}`.`{c}`)")
+        atomic_upsert = (base_insert + " AS aw_new ON DUPLICATE KEY UPDATE " +
+                         ", ".join(assigns))
+    elif strategy == "append":
+        atomic_upsert = base_insert
+    else:
+        assignments = ", ".join(f"`{c}` = VALUES(`{c}`)" for c in update_cols)
+        atomic_upsert = base_insert + " ON DUPLICATE KEY UPDATE " + assignments
     return {
         "select": f"SELECT {select_col} FROM `{table}` WHERE {key_where} LIMIT 1",
         "update": (None if strategy == "append" else
                    f"UPDATE `{table}` SET {set_str} WHERE {key_where}"),
-        "insert": f"{insert_verb} `{table}` ({cols_str}) VALUES ({ph})",
+        "insert": base_insert,
+        "atomic_upsert": atomic_upsert,
         "watermark": ("INSERT INTO `sync_meta` (`key`, `value`) VALUES (%s, %s) "
                       "ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)"),
         "watermark_key": spec["watermark"],

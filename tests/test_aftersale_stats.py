@@ -54,13 +54,16 @@ def _insert(db, rows):
             "room_name, region, problem, cause, resolved, is_initiative, "
             "is_our_problem, solution, resolver, response_time, snk_code, "
             "device_code, cycle_start) "
-            "VALUES (?, ?, 'tester', ?, '', '', ?, '问题X', '', ?, '', '', "
+            "VALUES (?, ?, 'tester', ?, '', '', ?, '问题X', '', ?, ?, ?, "
             "'', '', '', '', '', '')",
             (r.get("created_at") or (r.get("occurred_at") or "2026-08-20") + " 10:00:00",
              r.get("occurred_at") or r.get("created_at")[:10],
              r.get("issue_type", "硬件问题"),
              r.get("region") or "",
-             r.get("resolved") or "否"))
+             r.get("resolved") or "否",
+             # chk_aftersale_flags 值域限定 是/否；未指定时给 否，保持不计入对应 是 统计的原语义
+             r.get("is_initiative") or "否",
+             r.get("is_our_problem") or "否"))
     sl.commit()
     sl.close()
 

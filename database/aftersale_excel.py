@@ -2000,7 +2000,10 @@ def import_excel_rows(xlsx_path: str, *, progress=None,
     if cancelled():
         return None
     report(75, 100)
-    data = parsed.rows
+    # 周期是派生列：导入文件中的历史 cycle_start 可能跨模式失效，按发生/填写时间重算。
+    data = [dict(rec, cycle_start=(_adb()._record_cycle(
+        rec.get("occurred_at"), rec.get("created_at")) or ""))
+        for rec in parsed.rows]
     if not data:
         if cancelled():
             return None

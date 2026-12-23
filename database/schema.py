@@ -298,7 +298,9 @@ TABLE_COLUMNS = {
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
                   mysql_extra="AUTO_INCREMENT PRIMARY KEY"),
         # 同步身份：存量按旧业务键确定性回填，新记录随机 UUID；两端不再靠 id 撞车。
-        ColumnDef("record_uuid", "TEXT", "CHAR(64)", "''", "(UUID())"),
+        # 建表默认生成 32 位非空 hex，避免裸 INSERT 省略身份列时撞上 length>0 CHECK；
+        # 老库 ADD COLUMN 迁移仍走 MIGRATIONS 的常量 '' 再统一回填。
+        ColumnDef("record_uuid", "TEXT", "CHAR(64)", "(lower(hex(randomblob(16))))", "(UUID())", not_null=True),
         ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("occurred_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("creator", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -321,10 +323,10 @@ TABLE_COLUMNS = {
         ColumnDef("cycle_start", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("updated_at", "TEXT", "VARCHAR(32)", "''", "''"),
         # 重要标记（需求：勾选「重要」后在记录与统计列表该条显示淡黄色底色）
-        ColumnDef("is_important", "INTEGER", "TINYINT", "0", "0"),
+        ColumnDef("is_important", "INTEGER", "TINYINT", "0", "0", not_null=True),
         # 软删除回收站（Web 端删除先进回收站，deleted=1；桌面端仅读取过滤）
-        ColumnDef("deleted", "INTEGER", "TINYINT", "0", "0"),
-        ColumnDef("deleted_at", "TEXT", "DATETIME", "''", None),
+        ColumnDef("deleted", "INTEGER", "TINYINT", "0", "0", not_null=True),
+        ColumnDef("deleted_at", "TEXT", "DATETIME", None, None),
     ],
     # 跑视频记录（跑视频面板，双后端）：字段来源 在线模板.xlsx 的
     # 问题/未复现/精度/使用 四个数据 sheet（sheet 名即 category 分类；
@@ -333,7 +335,9 @@ TABLE_COLUMNS = {
     "ledger_records": [
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
                   mysql_extra="AUTO_INCREMENT PRIMARY KEY"),
-        ColumnDef("record_uuid", "TEXT", "CHAR(64)", "''", "(UUID())"),
+        # 建表默认生成 32 位非空 hex，避免裸 INSERT 省略身份列时撞上 length>0 CHECK；
+        # 老库 ADD COLUMN 迁移仍走 MIGRATIONS 的常量 '' 再统一回填。
+        ColumnDef("record_uuid", "TEXT", "CHAR(64)", "(lower(hex(randomblob(16))))", "(UUID())", not_null=True),
         ColumnDef("category", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("kind", "TEXT", "VARCHAR(255)", "''", "''"),
         ColumnDef("room_name", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -376,7 +380,7 @@ TABLE_COLUMNS = {
         ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("updated_at", "TEXT", "VARCHAR(32)", "''", "''"),
         # 软删除（稿 §4.1）：列表与统计一律带 deleted = 0，删错可从库里捞回
-        ColumnDef("deleted", "INTEGER", "TINYINT", "0", "0"),
+        ColumnDef("deleted", "INTEGER", "TINYINT", "0", "0", not_null=True),
     ],
     "worklog_members": [
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
@@ -468,6 +472,44 @@ TABLE_COLUMNS = {
 # 只存在于本地 SQLite，不参与生产 MySQL 建表。
 LOCAL_ONLY_TABLES = ("sync_outbox",)
 
+# 第二批统一业务约束：(约束名, 双方言 CHECK 表达式)。表达式显式含 IS NOT NULL，
+# 防止 SQL CHECK 对 NULL 默认放行；MySQL 8.0.43 与 SQLite 都会强制执行。
+TABLE_CHECKS = {
+    "aftersale_records": [
+        ("chk_aftersale_record_uuid", "length(record_uuid) > 0"),
+        ("chk_aftersale_flags",
+         "resolved IS NOT NULL AND resolved IN ('是','否') AND "
+         "is_initiative IS NOT NULL AND is_initiative IN ('是','否') AND "
+         "is_our_problem IS NOT NULL AND is_our_problem IN ('是','否')"),
+        ("chk_aftersale_deleted_flags",
+         "deleted IS NOT NULL AND is_important IS NOT NULL AND "
+         "deleted IN (0,1) AND is_important IN (0,1)"),
+        ("chk_aftersale_deleted_at_state",
+         "(deleted = 0 AND deleted_at IS NULL) OR "
+         "(deleted = 1 AND deleted_at IS NOT NULL)"),
+    ],
+    "ledger_records": [
+        ("chk_ledger_record_uuid", "length(record_uuid) > 0"),
+        ("chk_ledger_deleted_flags", "deleted IS NOT NULL AND deleted IN (0,1)"),
+        ("chk_ledger_deleted_at_state",
+         "(deleted = 0 AND deleted_at IS NULL) OR "
+         "(deleted = 1 AND deleted_at IS NOT NULL)"),
+    ],
+    "worklog_records": [
+        ("chk_worklog_deleted", "deleted IS NOT NULL AND deleted IN (0,1)"),
+        ("chk_worklog_progress", "progress IS NOT NULL AND progress BETWEEN 0 AND 100"),
+        ("chk_worklog_hours", "hours IS NOT NULL AND hours >= 0 AND hours <= 24"),
+    ],
+}
+
+# (约束名, 子表列, 父表, 父表列, 引用动作)：仅限明确父子关系的归档标签。
+TABLE_FOREIGN_KEYS = {
+    "chat_archive_tags": [
+        ("fk_chat_tags_message", "msg_id", "chat_archive_messages", "msg_id",
+         "ON DELETE CASCADE"),
+    ],
+}
+
 # ==================== 索引元数据（单一来源） ====================
 
 TABLE_INDEXES = {
@@ -551,6 +593,9 @@ TABLE_INDEXES = {
                  "idx_chat_tags_msg", ("msg_id",)),
         IndexDef("idx_chat_tags_category", ("category", "id"),
                  "idx_chat_tags_category", ("category",)),
+        IndexDef("uk_chat_tags_msg_category_by", ("msg_id", "category", "tagged_by"),
+                 "uk_chat_tags_msg_category_by", ("msg_id", "category", "tagged_by"),
+                 sqlite_unique=True, mysql_unique=True),
     ],
     "sync_outbox": [
         IndexDef("idx_sync_outbox_status_seq", ("status", "seq")),
@@ -645,15 +690,15 @@ MIGRATIONS: dict = {
                         "VARCHAR(32)", "''"),
         # 重要标记列（SQLite 自动补列；MySQL 上线时人工 ALTER，此处登记幂等兜底）
         ColumnMigration("aftersale_records", "is_important", "INTEGER", "0",
-                        "TINYINT", "0"),
+                        "TINYINT", "0", not_null=True),
         # 软删除列也必须进入老库迁移：查询层固定过滤 deleted=0，缺列会让
         # SQLite 兜底直接报 no such column；类型与 TABLE_COLUMNS 保持一致。
         ColumnMigration("aftersale_records", "deleted", "INTEGER", "0",
-                        "TINYINT", "0"),
-        ColumnMigration("aftersale_records", "deleted_at", "TEXT", "''",
+                        "TINYINT", "0", not_null=True),
+        ColumnMigration("aftersale_records", "deleted_at", "TEXT", None,
                         "DATETIME", None),
         ColumnMigration("aftersale_records", "record_uuid", "TEXT", "''",
-                        "CHAR(64)", "''"),
+                        "CHAR(64)", "''", not_null=True),
     ],
     "xqzg_status": [
         ColumnMigration("xqzg_status", "device_code", "TEXT", "''",
@@ -721,7 +766,7 @@ MIGRATIONS: dict = {
         ColumnMigration("ledger_records", "occurred_at", "TEXT", "''",
                         "VARCHAR(32)", "''"),
         ColumnMigration("ledger_records", "record_uuid", "TEXT", "''",
-                        "CHAR(64)", "''"),
+                        "CHAR(64)", "''", not_null=True),
         ColumnMigration("ledger_records", "deleted", "INTEGER", "0",
                         "TINYINT", "0", not_null=True),
         ColumnMigration("ledger_records", "deleted_at", "TEXT", None,
@@ -812,6 +857,22 @@ def sqlite_create_index_sql(table: str, idx: IndexDef) -> str:
             f"ON {table}({', '.join(idx.sqlite_cols)})")
 
 
+def mysql_column_ddl(col: ColumnDef) -> str:
+    """公开完整 MySQL 列定义（供历史列 NOT NULL/DEFAULT 幂等迁移复用）。"""
+    return _render_mysql_column(col)
+
+
+def _table_constraint_lines(table: str) -> List[str]:
+    lines = []
+    for name, expr in TABLE_CHECKS.get(table, []):
+        lines.append(f"    CONSTRAINT {name} CHECK ({expr})")
+    for name, col, ref_table, ref_col, action in TABLE_FOREIGN_KEYS.get(table, []):
+        lines.append(
+            f"    CONSTRAINT {name} FOREIGN KEY ({col}) "
+            f"REFERENCES {ref_table} ({ref_col}) {action}")
+    return lines
+
+
 def to_sqlite_ddl(table: str, include_indexes: bool = True) -> str:
     """生成指定表的 SQLite 方言 DDL
 
@@ -822,7 +883,8 @@ def to_sqlite_ddl(table: str, include_indexes: bool = True) -> str:
     if table not in TABLE_COLUMNS:
         raise KeyError(f"未知表名: {table}")
     cols = [_render_sqlite_column(c) for c in TABLE_COLUMNS[table]]
-    col_block = ",\n".join(f"    {c}" for c in cols)
+    extra = [line.strip() for line in _table_constraint_lines(table)]
+    col_block = ",\n".join(f"    {c}" for c in (cols + extra))
     ddl = f"CREATE TABLE IF NOT EXISTS {table} (\n{col_block}\n);"
     if include_indexes:
         for idx in TABLE_INDEXES.get(table, []):
@@ -868,6 +930,7 @@ def to_mysql_ddl(table: str) -> str:
             if idx.mysql_expression:
                 target = f"({target})"
             lines.append(f"    {unique}INDEX {idx.mysql_name} ({target})")
+    lines.extend(_table_constraint_lines(table))
     col_block = ",\n".join(lines)
     return (f"CREATE TABLE IF NOT EXISTS {table} (\n{col_block}\n) "
             f"{_MYSQL_TABLE_OPTIONS}")

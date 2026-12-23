@@ -241,9 +241,9 @@ def _load_category_cfg() -> dict:
     return cfg
 
 
-def _save_category_cfg(cfg: dict) -> None:
-    app_settings.set(_CATEGORIES_KEY,
-                     [{"name": k, "active": v} for k, v in cfg.items()])
+def _save_category_cfg(cfg: dict) -> bool:
+    return bool(app_settings.set(
+        _CATEGORIES_KEY, [{"name": k, "active": v} for k, v in cfg.items()]))
 
 
 def list_categories(active_only: bool = False) -> list:
@@ -304,11 +304,19 @@ def rename_category(old: str, new: str) -> bool:
     if old not in cfg or new in cfg:
         return False
     table_db.require_online_for_unsynced_writes()
-    _save_category_cfg({new if k == old else k: v for k, v in cfg.items()})
+    next_cfg = {new if k == old else k: v for k, v in cfg.items()}
+    if not _save_category_cfg(next_cfg):
+        return False
     conn = table_db.get_conn()
-    conn.execute("UPDATE worklog_records SET category = ? WHERE category = ?",
-                 (new, old))
-    conn.commit()
+    try:
+        with table_db._batch_transaction(conn):
+            conn.execute("UPDATE worklog_records SET category = ? WHERE category = ?",
+                         (new, old))
+    except Exception:
+        # JSON 与 SQLite/MySQL 无跨介质原子事务；DB 回滚后补偿恢复旧配置，保持两边同名。
+        if not _save_category_cfg(cfg):
+            raise RuntimeError("分类改名数据库更新失败，且旧配置补偿回滚失败")
+        return False
     return True
 
 
