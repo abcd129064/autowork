@@ -20,6 +20,7 @@ from datetime import datetime
 
 from core import app_settings
 from database import record_identity, table_db
+from database import sync_outbox
 
 # ==================== 字段枚举（来源：在线模板.xlsx 解析） ====================
 
@@ -119,11 +120,12 @@ def insert_record(record: dict) -> int:
     # 缺省取当天（需求7，按天统计据此过滤）
     if not vals[cols.index("occurred_at")].strip():
         vals[cols.index("occurred_at")] = now[:10]
-    # 占位符按列数生成，列名只来自 RECORD_FIELDS 白名单，没有注入面
-    cur = conn.execute(
-        f"INSERT INTO ledger_records ({', '.join(cols)}) "
-        f"VALUES ({', '.join(['?'] * len(cols))})", vals)
-    conn.commit()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            f"INSERT INTO ledger_records ({', '.join(cols)}) "
+            f"VALUES ({', '.join(['?'] * len(cols))})", vals)
+        sync_outbox.record_row_by_id(
+            conn, "ledger_records", cur.lastrowid, "insert")
     return int(cur.lastrowid or 0)
 
 
@@ -150,23 +152,27 @@ def update_record(record_id: int, record: dict) -> bool:
     sets.append("updated_at = ?")
     vals.append(_now_str())
     vals.append(int(record_id))
-    cur = conn.execute(
-        f"UPDATE ledger_records SET {', '.join(sets)} WHERE id = ?", vals)
-    conn.commit()
+    vals.append(0)  # 已软删除记录不可再编辑
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            f"UPDATE ledger_records SET {', '.join(sets)} WHERE id = ? AND deleted = ?",
+            vals)
+        if cur.rowcount:
+            sync_outbox.record_row_by_id(conn, "ledger_records", int(record_id), "update")
     return cur.rowcount > 0
 
 
 def delete_record(record_id: int) -> bool:
-    """删除跑视频记录（物理删除，rowcount 为 0 表示记录已不存在）。
-
-    本层不做二次确认：确认属于界面职责，数据层只保证按主键精确定位，
-    误删会直接丢数据，没有回收站可退。
-    """
+    """软删除跑视频记录：保留墓碑供离线回写传播，列表/统计不可见。"""
     conn = table_db.get_conn()
-    # 按主键删除，rowcount 为 0 说明记录已被别人删掉，按失败回报
-    cur = conn.execute("DELETE FROM ledger_records WHERE id = ?",
-                       (int(record_id),))
-    conn.commit()
+    now = _now_str()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            "UPDATE ledger_records SET deleted=1, deleted_at=?, updated_at=? "
+            "WHERE id = ? AND deleted = 0", (now, now, int(record_id)))
+        if cur.rowcount:
+            sync_outbox.record_row_by_id(
+                conn, "ledger_records", int(record_id), "delete")
     return cur.rowcount > 0
 
 
@@ -184,8 +190,8 @@ def _build_where(keyword: str = "", category: str = "",
     created_at 存完整时间两种格式均兼容；date_from/date_to 传纯日期。
     repro：是否复现精确过滤（"是"/"否"；空串不过滤，需求6）。
     """
-    # 条件逐个追加、空串即不过滤：前端把「全部」换成空串传下来，后端不需要单独枚举
-    where, params = [], []
+    # 软删除墓碑恒隔离；其余条件空串即不过滤。
+    where, params = ["deleted = 0"], []
     if category:
         where.append("category = ?")
         params.append(category)
@@ -257,7 +263,7 @@ def get_kind_candidates(category: str) -> list:
     try:
         conn = table_db.get_conn()
         rows = conn.execute(
-            "SELECT DISTINCT kind FROM ledger_records WHERE category = ?",
+            "SELECT DISTINCT kind FROM ledger_records WHERE category = ? AND deleted = 0",
             (category,)).fetchall()
     # 读库失败按「只有预置项」处理：类别下拉拿不到历史值也必须能继续录入
     except Exception:
@@ -280,7 +286,7 @@ def stats_by_signer() -> list:
     conn = table_db.get_conn()
     rows = conn.execute(
         "SELECT signer, category, COUNT(*) FROM ledger_records "
-        "GROUP BY signer, category").fetchall()
+        "WHERE deleted = 0 GROUP BY signer, category").fetchall()
     stat: dict = {}
     for signer, category, count in rows:
         signer = str(signer or "").strip() or "未署名"
@@ -323,7 +329,7 @@ def export_xlsx(path: str, category: str = "") -> int:
         ws.append([h for _, h in _EXPORT_HEADERS])
         cur = conn.execute(
             "SELECT " + ", ".join(c for c, _ in _EXPORT_HEADERS) +
-            " FROM ledger_records WHERE category = ? ORDER BY id",
+            " FROM ledger_records WHERE category = ? AND deleted = 0 ORDER BY id",
             (cat,))
         for r in cur.fetchall():
             ws.append([_clean(v) for v in r])
@@ -428,6 +434,6 @@ def change_fingerprint() -> tuple:
     """
     conn = table_db.get_conn()
     row = conn.execute(
-        "SELECT COUNT(*), MAX(updated_at), MAX(id) "
+        "SELECT SUM(deleted=0), MAX(updated_at), MAX(id) "
         "FROM ledger_records").fetchone()
     return (int(row[0] or 0), str(row[1] or ""), int(row[2] or 0))

@@ -59,7 +59,7 @@ def test_contract_exposes_table_specs():
     c = core.contract()
     assert c["table_specs"]["ledger_records"]["key"] == list(core.LEDGER_KEY_COLS)
     assert c["table_specs"]["aftersale_records"]["has_deleted"] is True
-    assert c["table_specs"]["ledger_records"]["has_deleted"] is False
+    assert c["table_specs"]["ledger_records"]["has_deleted"] is True
 
 
 class FakeTransport:

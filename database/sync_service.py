@@ -25,7 +25,7 @@ TABLE_SPECS = {
     "ledger_records": {
         "key": ("record_uuid",),
         "watermark": "last_sync_api_ledger_records",
-        "has_deleted": False, "strategy": "lww",
+        "has_deleted": True, "strategy": "lww",
     },
     "device_mapping": {
         "key": ("device_code",),
@@ -48,12 +48,12 @@ TABLE_SPECS = {
         "has_deleted": False, "strategy": "overwrite",
     },
     "submission_log": {
-        "key": ("id",),
+        "key": ("log_uuid",),
         "watermark": "last_sync_api_submission_log",
         "has_deleted": False, "strategy": "append",
     },
     "kd_status": {
-        "key": ("file_path", "device_code"),
+        "key": ("file_path", "device_uid"),
         "watermark": "last_sync_api_kd_status",
         "has_deleted": False, "strategy": "upsert_kd",
     },
@@ -173,6 +173,11 @@ class SyncService:
             self.conn.execute("SAVEPOINT sync_pull")
             try:
                 for raw in rows:
+                    # KD 局部同步键 device_uid 可为 NULL（占位行）；NULL 不能用
+                    # “= ?”定位，跳过而不把快照行误插成重复记录。
+                    if strategy == "upsert_kd" and raw.get("device_uid") in (None, ""):
+                        skipped += 1
+                        continue
                     keys = [raw.get(c, "") for c in key_cols]
                     exist = self.conn.execute(select_sql, keys).fetchone()
                     if lww:

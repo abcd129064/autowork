@@ -69,17 +69,18 @@ def reset_caches():
 
 def _insert_raw(db, rows):
     """直写库插入（cycle_start 不维护，模拟早期导入/外部写入的存量行）"""
+    from database.record_identity import new_record_uuid
     sl = sqlite3.connect(db)
     for occ, cre in rows:
         sl.execute(
             "INSERT INTO aftersale_records "
-            "(created_at, occurred_at, creator, issue_type, table_no, "
+            "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, "
             "room_name, region, problem, cause, resolved, is_initiative, "
             "is_our_problem, solution, resolver, response_time, snk_code, "
             "device_code, cycle_start) "
-            "VALUES (?, ?, 'tester', '硬件问题', 'T1', 'room', '', '问题X', "
+            "VALUES (?, ?, ?, 'tester', '硬件问题', 'T1', 'room', '', '问题X', "
             "'', '否', '否', '否', '', '', '', '', '', '')",
-            (cre, occ))
+            (new_record_uuid(), cre, occ))
     sl.commit()
     sl.close()
 

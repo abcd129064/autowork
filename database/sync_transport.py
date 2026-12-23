@@ -11,7 +11,7 @@ import urllib.request
 
 # 与服务端 sync_core.CONTRACT_VERSION 对齐；服务端升级语义时两处同步改，
 # 客户端启动时先 check_contract()，版本不一致拒绝同步而不是猜字段。
-CLIENT_CONTRACT_VERSION = "1.0.0-alpha.2"
+CLIENT_CONTRACT_VERSION = "1.0.0-alpha.3"
 
 try:
     from core import app_settings

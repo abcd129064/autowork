@@ -65,7 +65,12 @@ def test_migrations_dialect_column_sets_match():
             assert m.sqlite_type and m.mysql_type
             # TEXT/LONGTEXT 不允许字面量 DEFAULT；DATETIME 采用 NULL 语义，
             # 其余列应有默认值（与 ColumnDef/schema 口径一致）。
-            if m.mysql_type in ("TEXT", "LONGTEXT", "DATETIME"):
+            if m.col == "device_uid":
+                assert m.mysql_default is None and m.sqlite_default is None
+                assert not m.not_null
+            elif m.mysql_type == "DATETIME" and m.mysql_default is None:
+                assert not m.not_null
+            elif m.mysql_type in ("TEXT", "LONGTEXT"):
                 assert m.mysql_default is None
             else:
                 assert m.mysql_default is not None
@@ -163,7 +168,12 @@ _OLD_SCHEMA = {
     "ledger_records": {
         "id", "category", "kind", "room_name", "video_name", "frame",
         "description", "repro", "new_program", "remark", "signer",
-        "created_at", "updated_at",  # 缺 occurred_at（需求7 待补列）
+        "created_at", "updated_at",  # 缺 occurred_at/deleted/deleted_at/record_uuid
+    },
+    "submission_log": {
+        "id", "created_at", "device_code", "table_id", "club_name",
+        "category", "file_name", "file_path_date", "collect_ok",
+        "upload_zip", "upload_ok",
     },
 }
 

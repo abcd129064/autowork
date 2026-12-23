@@ -85,6 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_xqzg_device_path_id ON xqzg_status(device_code, f
     "kd_status": """
 CREATE TABLE IF NOT EXISTS kd_status (
     id              INTEGER PRIMARY KEY,
+    device_uid      TEXT,
     file_path       TEXT DEFAULT '',
     table_id        TEXT DEFAULT '',
     club_name       TEXT DEFAULT '',
@@ -112,10 +113,12 @@ CREATE TABLE IF NOT EXISTS kd_status (
     version_files   TEXT DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_kd_status_path_id ON kd_status(file_path, id);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_kd_file_device_uid ON kd_status(file_path, device_uid);
 """,
     "submission_log": """
 CREATE TABLE IF NOT EXISTS submission_log (
     id             INTEGER PRIMARY KEY,
+    log_uuid       TEXT DEFAULT '',
     created_at     TEXT DEFAULT '',
     device_code    TEXT DEFAULT '',
     table_id       TEXT DEFAULT '',
@@ -129,6 +132,7 @@ CREATE TABLE IF NOT EXISTS submission_log (
 );
 CREATE INDEX IF NOT EXISTS idx_submission_device_time
     ON submission_log(device_code, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_submission_log_uuid ON submission_log(log_uuid);
 """,
     "device_mapping": """
 CREATE TABLE IF NOT EXISTS device_mapping (
@@ -201,7 +205,9 @@ CREATE TABLE IF NOT EXISTS ledger_records (
     signer TEXT DEFAULT '',
     occurred_at TEXT DEFAULT '',
     created_at TEXT DEFAULT '',
-    updated_at TEXT DEFAULT ''
+    updated_at TEXT DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_records(category, id);
 CREATE INDEX IF NOT EXISTS idx_ledger_signer ON ledger_records(signer);
@@ -350,7 +356,8 @@ GOLDEN_MYSQL_DDL = {
     """,
     "kd_status": """
         CREATE TABLE IF NOT EXISTS kd_status (
-            id               INT PRIMARY KEY,
+            id               INT AUTO_INCREMENT PRIMARY KEY,
+            device_uid       VARCHAR(255),
             file_path        VARCHAR(64) DEFAULT '',
             table_id         VARCHAR(255) DEFAULT '',
             club_name        VARCHAR(255) DEFAULT '',
@@ -377,12 +384,14 @@ GOLDEN_MYSQL_DDL = {
             rubbish_files    LONGTEXT,
             version_files    LONGTEXT,
             INDEX idx_kd_file_path (file_path),
-            INDEX idx_kd_device_code (device_code)
+            INDEX idx_kd_device_code (device_code),
+            UNIQUE INDEX uk_kd_file_device_uid (file_path, device_uid)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "submission_log": """
         CREATE TABLE IF NOT EXISTS submission_log (
             id             INT AUTO_INCREMENT PRIMARY KEY,
+            log_uuid       CHAR(64) DEFAULT (UUID()),
             created_at     VARCHAR(32) DEFAULT '',
             device_code    VARCHAR(255) DEFAULT '',
             table_id       VARCHAR(255) DEFAULT '',
@@ -393,7 +402,8 @@ GOLDEN_MYSQL_DDL = {
             collect_ok     TINYINT DEFAULT 0,
             upload_zip     VARCHAR(512),
             upload_ok      TINYINT,
-            INDEX idx_sub_device_time (device_code, created_at)
+            INDEX idx_sub_device_time (device_code, created_at),
+            UNIQUE INDEX uk_submission_log_uuid (log_uuid)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     """,
     "device_mapping": """
@@ -470,6 +480,8 @@ GOLDEN_MYSQL_DDL = {
             occurred_at VARCHAR(32) DEFAULT '',
             created_at VARCHAR(32) DEFAULT '',
             updated_at VARCHAR(32) DEFAULT '',
+            deleted TINYINT NOT NULL DEFAULT 0,
+            deleted_at DATETIME,
             INDEX idx_ledger_category (category),
             INDEX idx_ledger_signer (signer),
             INDEX idx_ledger_updated_id (updated_at, id),

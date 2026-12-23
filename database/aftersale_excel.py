@@ -2020,17 +2020,20 @@ def import_excel_rows(xlsx_path: str, *, progress=None,
     # 同步身份要求每条新记录拥有独立 record_uuid，不能依赖历史空串默认值；
     # 相同业务内容的导入行也各自保留，避免唯一索引把批量写入中断在第一行之后。
     from database.record_identity import new_record_uuid
-    conn.executemany(
-        "INSERT INTO aftersale_records "
-        "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, room_name, "
-        "region, problem, cause, resolved, solution, resolver, response_time, "
-        "snk_code, device_code, cycle_start) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        # 17 个占位符 = record_uuid + order 的 14 个业务字段 + snk_code/device_code
-        # 两个空串；历史表格没有球桌绑定与身份列，由导入时补齐
-        [(new_record_uuid(),) + tuple(rec[k] for k in order) + ("", "")
-         for rec in data])
-    conn.commit()
+    from database import sync_outbox, table_db
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    rows = [(new_record_uuid(),) + tuple(rec[k] for k in order) + ("", "", now_str)
+            for rec in data]
+    with table_db._batch_transaction(conn):
+        conn.executemany(
+            "INSERT INTO aftersale_records "
+            "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, room_name, "
+            "region, problem, cause, resolved, solution, resolver, response_time, "
+            "snk_code, device_code, cycle_start, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+        for row in rows:
+            sync_outbox.record_row_by_key(
+                conn, "aftersale_records", row[0], "insert")
     # 筛选候选值来自全表扫描缓存，导入后不失效就看不到这批新出现的值
     _adb()._invalidate_field_cands_cache()
     report(100, 100)

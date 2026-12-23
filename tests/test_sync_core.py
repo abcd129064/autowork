@@ -177,8 +177,11 @@ def test_contract_declares_eight_tables_and_four_strategies():
 
 
 def test_effective_cols_keeps_business_id_but_drops_server_id():
-    for t in ("billiard_tables", "xqzg_status", "submission_log"):
+    for t in ("billiard_tables", "xqzg_status"):
         assert "id" in sc.effective_cols(t)
+    # submission 追加按跨端 log_uuid，禁止把两端不同的 id 写进 INSERT。
+    assert "id" not in sc.effective_cols("submission_log")
+    assert "log_uuid" in sc.effective_cols("submission_log")
     assert "id" not in sc.effective_cols("kd_status")
     assert sc.effective_cols("kd_status") == tuple(
         c for c in sc.KD_COLS if c != "id")
@@ -242,7 +245,7 @@ def test_upsert_sql_matches_strategy(table, verb, has_update):
 def test_kd_upsert_never_touches_server_id():
     sql = sc.build_upsert_sql("kd_status")
     assert "`file_path` = %s" in sql["select"]
-    assert "`device_code` = %s" in sql["select"]
+    assert "`device_uid` = %s" in sql["select"]
     assert "`id`" not in sql["insert"]
     assert "`id` = %s" not in sql["update"]
     assert "DELETE" not in sql["insert"] + sql["update"]

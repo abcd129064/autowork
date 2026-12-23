@@ -106,8 +106,11 @@ def test_size_cleanup_removes_oldest_buckets_keeps_protected(db, monkeypatch):
         check_interval_days=60, max_size_gb=3, min_size_gb=2,
         min_keep_days=30))
     old, recent = _d(60), _d(10)
-    db.execute(f"INSERT INTO aftersale_records (created_at) VALUES ('{old}')")
-    db.execute(f"INSERT INTO aftersale_records (created_at) VALUES ('{old}')")
+    from database.record_identity import new_record_uuid
+    db.execute("INSERT INTO aftersale_records (record_uuid, created_at) VALUES (?, ?)",
+               (new_record_uuid(), old))
+    db.execute("INSERT INTO aftersale_records (record_uuid, created_at) VALUES (?, ?)",
+               (new_record_uuid(), old))
     db.execute(f"INSERT INTO aftersale_records (created_at) VALUES ('{recent}')")
     db.commit()
 
@@ -147,8 +150,11 @@ def test_size_below_max_never_deletes(db, monkeypatch):
 def test_size_cleanup_uses_occurred_at_first(db, monkeypatch):
     """日期桶提取：occurred_at 优先，空则回退 created_at"""
     monkeypatch.setattr(dr, "_load_config", lambda: _cfg())
-    db.execute(f"INSERT INTO ledger_records (created_at) VALUES ('{_d(90)}')")
-    db.execute(f"INSERT INTO ledger_records (occurred_at) VALUES ('{_d(80)}')")
+    from database.record_identity import new_record_uuid
+    db.execute("INSERT INTO ledger_records (record_uuid, created_at) VALUES (?, ?)",
+               (new_record_uuid(), _d(90)))
+    db.execute("INSERT INTO ledger_records (record_uuid, occurred_at) VALUES (?, ?)",
+               (new_record_uuid(), _d(80)))
     db.commit()
     monkeypatch.setattr(dr, "_table_size_bytes", lambda conn, t: 4 * 1024 ** 3)
 

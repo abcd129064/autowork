@@ -13,7 +13,7 @@ from datetime import datetime
 
 # 契约版本由服务端声明，客户端必须先校验一致再同步；升级语义时递增。
 # 步骤 4 加表属向后兼容增量，版本保持不变以免本地与生产错配。
-CONTRACT_VERSION = "1.0.0-alpha.2"
+CONTRACT_VERSION = "1.0.0-alpha.3"
 
 # 售后 LWW 字段与业务键：与 database/merge_back.py 的 _AFTERSALE_COLS /
 # aftersale_db.RECORD_KEY_COLS 同口径，服务端不得各维护一份而错配。
@@ -22,6 +22,7 @@ AFTERSALE_COLS = (
     "room_name", "region", "problem", "cause", "resolved",
     "is_initiative", "is_our_problem", "solution", "resolver",
     "response_time", "snk_code", "device_code", "cycle_start", "updated_at",
+    "is_important", "deleted", "deleted_at",
 )
 RECORD_KEY_COLS = ("record_uuid",)
 
@@ -31,7 +32,7 @@ RECORD_KEY_COLS = ("record_uuid",)
 LEDGER_COLS = (
     "record_uuid", "category", "kind", "room_name", "video_name", "frame",
     "description", "repro", "new_program", "remark", "signer",
-    "occurred_at", "created_at", "updated_at",
+    "occurred_at", "created_at", "updated_at", "deleted", "deleted_at",
 )
 LEDGER_KEY_COLS = ("record_uuid",)
 
@@ -40,6 +41,8 @@ LEDGER_KEY_COLS = ("record_uuid",)
 LEGACY_BUSINESS_KEYS = {
     "aftersale_records": ("created_at", "creator", "table_no", "problem"),
     "ledger_records": ("created_at", "signer", "category", "kind", "video_name"),
+    "submission_log": ("created_at", "device_code", "category",
+                       "file_name", "file_path_date", "upload_zip"),
 }
 
 
@@ -68,7 +71,7 @@ XQZG_COLS = (
     "rubbish_files", "version_files",
 )
 KD_COLS = (
-    "id", "file_path", "table_id", "club_name", "pic_total", "normal_count",
+    "file_path", "device_uid", "table_id", "club_name", "pic_total", "normal_count",
     "normal_total", "except_count", "operation_rate", "untreated_count",
     "operation_count", "accuracy_count", "already_count", "rubbish_count",
     "error_rate", "device_code", "target_directory", "status", "normal_files",
@@ -76,7 +79,7 @@ KD_COLS = (
     "already_files", "rubbish_files", "version_files",
 )
 SUBMISSION_COLS = (
-    "id", "created_at", "device_code", "table_id", "club_name", "category",
+    "log_uuid", "created_at", "device_code", "table_id", "club_name", "category",
     "file_name", "file_path_date", "collect_ok", "upload_zip", "upload_ok",
 )
 MAPPING_COLS = ("device_code", "local_dir", "source", "created_at", "updated_at")
@@ -91,7 +94,7 @@ MAX_UPSERT_ROWS = 500
 #   lww        —— 有 updated_at，业务键匹配、时间戳严格更新才覆盖
 #   overwrite —— 无时间戳，按主键覆盖（最新快照优先，列取交集）
 #   append    —— INSERT IGNORE，只补新增，永不覆盖（submission_log 追加语义）
-#   upsert_kd —— 按 (file_path,device_code) 增量 upsert，绝不 DELETE 整日数据
+#   upsert_kd —— 按 (file_path,device_uid) 增量 upsert，占位码拒绝，绝不 DELETE 整日数据
 # 破坏性整表替换（SaveKd / sync_health_alerts）刻意不暴露端点：3 个清库
 # 入口的语义留在客户端评审后再迁移，服务端先只提供安全的行级操作。
 TABLE_SPECS = {
@@ -102,7 +105,7 @@ TABLE_SPECS = {
     },
     "ledger_records": {
         "cols": LEDGER_COLS, "key": LEDGER_KEY_COLS, "strategy": "lww",
-        "watermark": "last_sync_api_ledger_records", "has_deleted": False,
+        "watermark": "last_sync_api_ledger_records", "has_deleted": True,
         "order_col": "updated_at", "tie_col": "id", "tie_numeric": True,
     },
     "device_mapping": {
@@ -126,12 +129,12 @@ TABLE_SPECS = {
         "order_col": "id", "tie_col": "id", "tie_numeric": True,
     },
     "submission_log": {
-        "cols": SUBMISSION_COLS, "key": ("id",), "strategy": "append",
+        "cols": SUBMISSION_COLS, "key": ("log_uuid",), "strategy": "append",
         "watermark": "last_sync_api_submission_log", "has_deleted": False,
         "order_col": "id", "tie_col": "id", "tie_numeric": True,
     },
     "kd_status": {
-        "cols": KD_COLS, "key": ("file_path", "device_code"),
+        "cols": KD_COLS, "key": ("file_path", "device_uid"),
         "strategy": "upsert_kd",
         "watermark": "last_sync_api_kd_status", "has_deleted": False,
         "order_col": "id", "tie_col": "id", "tie_numeric": True,
@@ -377,23 +380,45 @@ def normalize_upsert_rows(rows, table: str = "aftersale_records") -> tuple:
             errors.append(f"row {i}: not an object")
             continue
         raw_with_id = dict(raw)
-        if table in LEGACY_BUSINESS_KEYS and not str(
-                raw_with_id.get("record_uuid") or "").strip():
-            legacy_cols = LEGACY_BUSINESS_KEYS[table]
-            # 兼容旧客户端不等于给全空行伪造身份；沿用旧版的空键拒绝语义。
-            if not any(str(raw_with_id.get(c) or "").strip()
-                       for c in legacy_cols):
-                errors.append(f"row {i}: empty business key")
-                continue
-            raw_with_id["record_uuid"] = legacy_record_uuid(table, raw_with_id)
-        row = ["" if raw_with_id.get(c) is None else raw_with_id.get(c) for c in cols]
+        if table in LEGACY_BUSINESS_KEYS:
+            id_col = spec["key"][0]
+            if not str(raw_with_id.get(id_col) or "").strip():
+                legacy_cols = LEGACY_BUSINESS_KEYS[table]
+                if not any(str(raw_with_id.get(c) or "").strip()
+                           for c in legacy_cols):
+                    errors.append(f"row {i}: empty business key")
+                    continue
+                raw_with_id[id_col] = legacy_record_uuid(table, raw_with_id)
+        if spec["strategy"] == "upsert_kd":
+            device_code = str(raw_with_id.get("device_code") or "").strip()
+            non_unique = {"TUIDANSHEBEI", "退单"}
+            if device_code.upper() in {c.upper() for c in non_unique}:
+                uid = None
+            else:
+                # 兼容 alpha.2 客户端；显式 device_uid 与 device_code 同口径。
+                uid = str(raw_with_id.get("device_uid") or "").strip() or device_code or None
+            raw_with_id["device_code"] = device_code
+            raw_with_id["device_uid"] = uid
+        row = []
+        for c in cols:
+            default = None if c == "deleted_at" else (0 if c in ("deleted", "is_important") else "")
+            value = raw_with_id.get(c, default)
+            if c == "deleted_at":
+                if value in (None, ""):
+                    value = (raw_with_id.get("updated_at")
+                             if str(raw_with_id.get("deleted")) in ("1", "True") else None)
+                    if not value and raw_with_id.get("deleted"):
+                        value = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            elif c in ("deleted", "is_important") and value in (None, ""):
+                value = 0
+            row.append(value)
         d = dict(zip(cols, row))
-        if not any(str(d[c]).strip() for c in key_cols):
+        if not any(str(d[c] or "").strip() for c in key_cols):
             errors.append(f"row {i}: empty business key")
             continue
-        if spec["strategy"] == "upsert_kd" and any(
-                not str(d[c]).strip() for c in ("file_path", "device_code")):
-            errors.append(f"row {i}: missing kd key")
+        if spec["strategy"] == "upsert_kd" and (
+                not str(d.get("file_path") or "").strip() or not d.get("device_uid")):
+            errors.append(f"row {i}: missing kd key (placeholder or empty device)")
             continue
         good.append(row)
     return good, errors

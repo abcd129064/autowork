@@ -39,17 +39,18 @@ def db(monkeypatch, tmp_path):
 
 def _seed(db, n=3, resolved_prefix=1, initiative_prefix=0):
     """插入 n 条记录：前 resolved_prefix 条已解决，前 initiative_prefix 条主动发起"""
+    from database.record_identity import new_record_uuid
     sl = sqlite3.connect(db)
     for i in range(n):
         sl.execute(
             "INSERT INTO aftersale_records "
-            "(created_at, occurred_at, creator, issue_type, table_no, "
+            "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, "
             "room_name, region, problem, cause, resolved, is_initiative, "
             "is_our_problem, solution, resolver, response_time, snk_code, "
             "device_code, cycle_start) "
-            "VALUES (?, ?, 'tester', '硬件问题', ?, ?, '', '问题X', '', "
+            "VALUES (?, ?, ?, 'tester', '硬件问题', ?, ?, '', '问题X', '', "
             "?, ?, '是', '', '', '', '', '', '')",
-            ("2026-08-20 10:00:00", "2026-08-20", f"T{i}", f"room{i}",
+            (new_record_uuid(), "2026-08-20 10:00:00", "2026-08-20", f"T{i}", f"room{i}",
              "是" if i < resolved_prefix else "否",
              "是" if i < initiative_prefix else "否"))
     sl.commit()
@@ -89,9 +90,12 @@ def test_delete_records_batch(db):
     assert adb.delete_records(ids[1:3]) == 2
     sl = sqlite3.connect(db)
     left = [r[0] for r in sl.execute(
-        "SELECT id FROM aftersale_records ORDER BY id")]
+        "SELECT id FROM aftersale_records WHERE deleted=0 ORDER BY id")]
+    tombstones = [r[0] for r in sl.execute(
+        "SELECT id FROM aftersale_records WHERE deleted=1 AND deleted_at IS NOT NULL ORDER BY id")]
     sl.close()
     assert left == [ids[0], ids[3]]
+    assert tombstones == list(ids[1:3])  # 保留墓碑供多端同步，不物理抹掉
 
 
 def test_delete_records_empty_ids(db):

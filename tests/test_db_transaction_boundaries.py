@@ -79,8 +79,8 @@ def test_upsert_kd_failure_rolls_back_rows_and_watermark(monkeypatch, tmp_path):
     conn = _conn(tmp_path, "kd.db", ("kd_status", "sync_meta"))
     monkeypatch.setattr(table_db, "_get_conn", lambda: conn)
     now = "2026/12/20"
-    conn.execute("INSERT INTO kd_status(id,file_path,device_code,except_count) VALUES(1,?,'good','1')", (now,))
-    conn.execute("INSERT INTO kd_status(id,file_path,device_code,except_count) VALUES(2,?,'bad','1')", (now,))
+    conn.execute("INSERT INTO kd_status(id,file_path,device_uid,device_code,except_count) VALUES(1,?,'good','good','1')", (now,))
+    conn.execute("INSERT INTO kd_status(id,file_path,device_uid,device_code,except_count) VALUES(2,?,'bad','bad','1')", (now,))
     conn.commit()
     conn.execute("CREATE TRIGGER fail_kd BEFORE UPDATE ON kd_status "
                  "WHEN OLD.device_code='bad' BEGIN SELECT RAISE(ABORT, 'boom'); END")

@@ -20,8 +20,10 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from database import backend
+from database import device_keys
 from database import record_identity
 from database import schema
+from database import sync_outbox
 
 # 数据库文件路径：database/tables.db（随项目目录）
 _DB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database")
@@ -324,6 +326,8 @@ _CREATE_WORKLOG_SQL = "\n".join(
 # 表名取自 schema.CHAT_ARCHIVE_TABLES（单一来源，避免建表脚本与 DDL 漂移）
 _CREATE_CHAT_ARCHIVE_SQL = "\n".join(
     schema.to_sqlite_ddl(t) for t in schema.CHAT_ARCHIVE_TABLES)
+_CREATE_OUTBOX_SQL = "\n".join(
+    schema.to_sqlite_ddl(t) for t in schema.LOCAL_ONLY_TABLES)
 
 # 列表页轻量字段（不含 8 类文件 JSON）：分页列表只展示状态/计数等，
 # 文件清单仅在点开某一行时按 id 懒加载（get_kd_row_full），避免每页
@@ -363,6 +367,26 @@ def _migrate_sqlite_add_columns(conn, table: str) -> bool:
     return changed
 
 
+def _backfill_kd_device_uids(conn):
+    """为存量真实设备行补 device_uid；占位行保持 NULL 并存。"""
+    placeholders = ",".join("?" * len(device_keys.NON_UNIQUE_DEVICE_CODES))
+    non_unique = sorted(device_keys.NON_UNIQUE_DEVICE_CODES)
+    rows = conn.execute(
+        f"SELECT id, device_code FROM kd_status "
+        f"WHERE device_uid IS NULL AND TRIM(device_code) <> '' "
+        f"AND TRIM(device_code) NOT IN ({placeholders})",
+        non_unique).fetchall()
+    updates = []
+    for row_id, code in rows:
+        uid = device_keys.device_uid_for(code)
+        if uid is not None:
+            updates.append((uid, row_id))
+    if updates:
+        conn.executemany(
+            "UPDATE kd_status SET device_uid = ? WHERE id = ?", updates)
+    return len(updates)
+
+
 def _ensure_record_identities(conn):
     """补身份并最后建索引，防止老库空 UUID 先撞唯一约束。"""
     for table in ("aftersale_records", "ledger_records"):
@@ -392,6 +416,7 @@ def _ensure_initialized(conn):
     conn.executescript(_CREATE_LEDGER_SQL)
     conn.executescript(_CREATE_WORKLOG_SQL)
     conn.executescript(_CREATE_CHAT_ARCHIVE_SQL)
+    conn.executescript(_CREATE_OUTBOX_SQL)
     # 迁移：旧库按 schema.MIGRATIONS 注册表补列（列级元数据单一来源）。
     # 简单补列表（aftersale_records / kd_status / xqzg_status）统一走
     # _migrate_sqlite_add_columns；billiard_tables 因带回填/FTS 副作用
@@ -401,7 +426,14 @@ def _ensure_initialized(conn):
     _migrate_sqlite_add_columns(conn, "health_alerts")
     _migrate_sqlite_add_columns(conn, "kd_status")
     _migrate_sqlite_add_columns(conn, "xqzg_status")
+    _migrate_sqlite_add_columns(conn, "submission_log")
     _ensure_record_identities(conn)
+    _backfill_kd_device_uids(conn)
+    record_identity.backfill_record_uuids(conn, "submission_log", "log_uuid")
+    for idx in schema.TABLE_INDEXES["submission_log"]:
+        if idx.sqlite_name:
+            conn.execute(schema.sqlite_create_index_sql("submission_log", idx))
+    conn.commit()
     # 迁移修复：若 billiard_tables 被误改为新字段（缺少 name 列），DROP 重建
     cols = {r[1] for r in conn.execute(
         "PRAGMA table_info(billiard_tables)").fetchall()}
@@ -658,18 +690,32 @@ def _ensure_mysql_indexes(conn, table: str):
                 raise
 
 
-def _ensure_mysql_uuid_default(conn, table: str):
+def _ensure_mysql_uuid_default(conn, table: str, column: str = "record_uuid"):
     """回填完成后才启用 UUID 默认值，规避 MySQL 1674 复制安全限制。"""
+    if column not in ("record_uuid", "log_uuid"):
+        raise ValueError(f"非法 UUID 列: {column}")
     row = conn.execute(
         "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
-        "AND COLUMN_NAME = 'record_uuid'", (table,)).fetchone()
+        "AND COLUMN_NAME = ?", (table, column)).fetchone()
     current = str(row[0] if row else "").lower()
     if "uuid" in current:
         return
     conn.execute(
-        f"ALTER TABLE {table} MODIFY COLUMN record_uuid "
+        f"ALTER TABLE {table} MODIFY COLUMN `{column}` "
         "CHAR(64) DEFAULT (UUID())")
+
+
+def _ensure_kd_auto_increment_id(conn):
+    """KD 行 id 只是存储行号：交数据库自增，杜绝离线/在线 MAX+1 撞号。"""
+    row = conn.execute(
+        "SELECT EXTRA FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kd_status' "
+        "AND COLUMN_NAME = 'id'").fetchone()
+    extra = str(row[0] if row else "").lower()
+    if "auto_increment" not in extra:
+        conn.execute(
+            "ALTER TABLE kd_status MODIFY COLUMN id INT NOT NULL AUTO_INCREMENT")
 
 
 def _ensure_mysql_tables(conn):
@@ -684,7 +730,7 @@ def _ensure_mysql_tables(conn):
     # 跳过该表由 DDL 兜底（与历史行为一致）。
     for table in ("billiard_tables", "aftersale_records",
                   "xqzg_status", "kd_status", "health_alerts",
-                  "ledger_records"):
+                  "ledger_records", "submission_log"):
         try:
             exist = {r[0] for r in conn.execute(f"SHOW COLUMNS FROM {table}")}
         except Exception:
@@ -698,10 +744,15 @@ def _ensure_mysql_tables(conn):
             changed = True
         if changed:
             conn.commit()
+    _ensure_kd_auto_increment_id(conn)
+    _backfill_kd_device_uids(conn)
     # 唯一身份必须先回填再建索引；其余缺失索引也按同一元数据幂等补齐。
     for table in ("aftersale_records", "ledger_records"):
         record_identity.backfill_record_uuids(conn, table)
         _ensure_mysql_uuid_default(conn, table)
+    record_identity.backfill_record_uuids(
+        conn, "submission_log", "log_uuid")
+    _ensure_mysql_uuid_default(conn, "submission_log", "log_uuid")
     for table in schema.TABLE_INDEXES:
         _ensure_mysql_indexes(conn, table)
     conn.commit()
@@ -1844,98 +1895,75 @@ def query_xqzg_page(page_no: int, page_size: int, keyword: str = "",
 
 # ==================== 接口2 kd_status 表操作 ====================
 
-def save_kd(rows: list, file_path: str = "") -> int:
-    """按日期替换接口2数据（含扩展字段），返回写入条数
+def _kd_insert_values(item: dict, file_path: str) -> tuple:
+    """生成不含本地行 id 的 KD 写入值（id 交由数据库自增）。"""
+    code = device_keys.normalize_device_code(item.get("device_code"))
+    vals = [file_path, device_keys.device_uid_for(code)]
+    for f in STATUS_FIELDS:
+        vals.append(str(item.get(f) if item.get(f) is not None else ""))
+    for f in KD_EXTRA_FIELDS:
+        val = item.get(f)
+        if f == "device_code":
+            vals.append(code)
+        elif f in KD_FILE_FIELDS:
+            vals.append(json.dumps(val if isinstance(val, list) else [], ensure_ascii=False))
+        else:
+            vals.append(str(val if val is not None else ""))
+    return tuple(vals)
 
-    Args:
-        rows: API 返回的记录列表
-        file_path: 日期路径，如 "2026/08/02"；仅替换该日期的数据
-    """
+
+def save_kd(rows: list, file_path: str = "") -> int:
+    """按日期替换接口2数据（整日正式快照可含 device_uid=NULL 的占位行）。"""
     conn = _get_conn()
+    all_fields = STATUS_FIELDS + KD_EXTRA_FIELDS
+    placeholders = ", ".join(["?"] * (len(all_fields) + 2))
+    col_names = "file_path, device_uid, " + ", ".join(all_fields)
+    data = [_kd_insert_values(item, file_path) for item in rows]
     with _batch_transaction(conn):
         _probe_status_ext_cols(conn, "kd_status")
-        # 只删除该日期的数据，保留其他日期
         conn.execute("DELETE FROM kd_status WHERE file_path = ?", (file_path,))
-        all_fields = STATUS_FIELDS + KD_EXTRA_FIELDS
-        placeholders = ", ".join(["?"] * (len(all_fields) + 2))  # id + file_path + fields
-        col_names = "id, file_path, " + ", ".join(all_fields)
-        # 获取当前最大 id，续接编号
-        max_id = conn.execute("SELECT MAX(id) FROM kd_status").fetchone()[0] or 0
-        data = []
-        for idx, item in enumerate(rows, max_id + 1):
-            row_vals = [idx, file_path]
-            for f in STATUS_FIELDS:
-                row_vals.append(str(item.get(f) if item.get(f) is not None else ""))
-            for f in KD_EXTRA_FIELDS:
-                val = item.get(f)
-                if f in KD_FILE_FIELDS:
-                    row_vals.append(json.dumps(val if isinstance(val, list) else [], ensure_ascii=False))
-                else:
-                    row_vals.append(str(val if val is not None else ""))
-            data.append(tuple(row_vals))
-        conn.executemany(
-            f"INSERT OR REPLACE INTO kd_status ({col_names}) VALUES ({placeholders})", data)
+        if data:
+            conn.executemany(
+                f"INSERT OR REPLACE INTO kd_status ({col_names}) VALUES ({placeholders})",
+                data)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         meta_key = f"last_sync_kd_{file_path.replace('/', '')}"
-        # 同步时间戳：双后端兼容 upsert（MySQL 下重复刷新同日期会 1062）
         _upsert_sync_meta(conn, meta_key, now)
-    inserted = len(data)
-    # 保存后顺手清理 60 天前的历史分区，避免数据库随天数无限膨胀
     prune_kd_history(_KD_KEEP_DAYS)
-    return inserted
+    return len(data)
 
 
 def upsert_kd(rows: list, file_path: str = "") -> int:
-    """按 (file_path, device_code) 增量更新/插入（keyword 搜索拉取专用），返回处理条数
+    """按 (file_path, device_uid) 原子增量 upsert；占位/空设备码不参与局部更新。
 
-    save_kd 是按日期全量替换，若直接保存带 keyword 拉取的部分数据，
-    会删除同日期下未匹配的其他设备，造成数据丢失。
-    本函数只处理返回范围内的记录：已存在则更新，不存在则插入，
-    不动其他记录，保证本地全量数据完整。
-    无 device_code 的记录无法定位唯一性，跳过不写入。
+    局部接口拉取可能含 TUIDANSHEBEI / 退单，这类值在同一天对应多台设备，
+    绝不能拿来 UPDATE。返回实际处理的唯一设备记录条数；跳过数写日志可见。
     """
     conn = _get_conn()
     all_fields = STATUS_FIELDS + KD_EXTRA_FIELDS
-    set_clause = ", ".join(f"{f} = ?" for f in all_fields)
-    # 更新、插入和同步水位必须同生共死；MySQL autocommit 下逐条 UPDATE
-    # 若中途失败，不能让调用方误以为整批已同步而跳过下轮重试。
+    data, skipped = [], 0
+    for item in rows or []:
+        uid = device_keys.device_uid_for(item.get("device_code"))
+        if uid is None:
+            skipped += 1
+            continue
+        data.append(_kd_insert_values(item, file_path))
+    if skipped:
+        import logging
+        logging.getLogger(__name__).warning(
+            "upsert_kd 跳过 %d 条占位/空设备码局部记录，避免串改同分区其他设备", skipped)
+    placeholders = ", ".join(["?"] * (len(all_fields) + 2))
+    col_names = "file_path, device_uid, " + ", ".join(all_fields)
+    update_sql = ", ".join(f"{f}=excluded.{f}" for f in all_fields)
+    sql = (f"INSERT INTO kd_status ({col_names}) VALUES ({placeholders}) "
+           f"ON CONFLICT(file_path, device_uid) DO UPDATE SET {update_sql}")
     with _batch_transaction(conn):
-        max_id = conn.execute("SELECT MAX(id) FROM kd_status").fetchone()[0] or 0
-        next_id = max_id + 1
-        updated = 0
-        inserts = []
-        for item in rows:
-            device_code = str(item.get("device_code") or "").strip()
-            if not device_code:
-                continue
-            vals = []
-            for f in STATUS_FIELDS:
-                vals.append(str(item.get(f) if item.get(f) is not None else ""))
-            for f in KD_EXTRA_FIELDS:
-                val = item.get(f)
-                if f in KD_FILE_FIELDS:
-                    vals.append(json.dumps(val if isinstance(val, list) else [], ensure_ascii=False))
-                else:
-                    vals.append(str(val if val is not None else ""))
-            cur = conn.execute(
-                f"UPDATE kd_status SET {set_clause} "
-                f"WHERE file_path = ? AND device_code = ?",
-                vals + [file_path, device_code])
-            if cur.rowcount:
-                updated += cur.rowcount
-                continue
-            inserts.append(tuple([next_id, file_path] + vals))
-            next_id += 1
-        if inserts:
-            placeholders = ", ".join(["?"] * (len(all_fields) + 2))
-            col_names = "id, file_path, " + ", ".join(all_fields)
-            conn.executemany(
-                f"INSERT OR REPLACE INTO kd_status ({col_names}) VALUES ({placeholders})",
-                inserts)
+        if data:
+            conn.executemany(sql, data)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         meta_key = f"last_sync_kd_{file_path.replace('/', '')}"
         _upsert_sync_meta(conn, meta_key, now)
-    return updated + len(inserts)
+    return len(data)
 
 
 def prune_kd_history(keep_days: int = 60) -> int:
@@ -2581,15 +2609,17 @@ def log_submission(device_code: str = "", table_id: str = "", club_name: str = "
         collect_ok: 收集结果；迁移成功写入时通常未知，先 False 待收集完成后回填
     """
     conn = _get_conn()
-    cur = conn.execute(
-        "INSERT INTO submission_log "
-        "(created_at, device_code, table_id, club_name, category, file_name, "
-        "file_path_date, collect_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-         str(device_code or ""), str(table_id or ""), str(club_name or ""),
-         str(category or ""), str(file_name or ""), str(file_path_date or ""),
-         1 if collect_ok else 0))
-    conn.commit()
+    log_uuid = record_identity.new_record_uuid()
+    with _batch_transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO submission_log "
+            "(log_uuid, created_at, device_code, table_id, club_name, category, file_name, "
+            "file_path_date, collect_ok) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (log_uuid, datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+             str(device_code or ""), str(table_id or ""), str(club_name or ""),
+             str(category or ""), str(file_name or ""), str(file_path_date or ""),
+             1 if collect_ok else 0))
+        sync_outbox.record_row_by_id(conn, "submission_log", cur.lastrowid, "insert")
     return cur.lastrowid
 
 
@@ -2598,10 +2628,12 @@ def update_submission_collect(log_id: int, ok: bool) -> int:
     if not log_id:
         return 0
     conn = _get_conn()
-    cur = conn.execute(
-        "UPDATE submission_log SET collect_ok = ? WHERE id = ?",
-        (1 if ok else 0, log_id))
-    conn.commit()
+    with _batch_transaction(conn):
+        cur = conn.execute(
+            "UPDATE submission_log SET collect_ok = ? WHERE id = ?",
+            (1 if ok else 0, log_id))
+        if cur.rowcount:
+            sync_outbox.record_row_by_id(conn, "submission_log", log_id, "update")
     return cur.rowcount
 
 
@@ -2615,16 +2647,27 @@ def update_submission_upload(upload_zip: str, ok: bool, within_hours: int = 24) 
     conn = _get_conn()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     cutoff = (datetime.now() - timedelta(hours=within_hours)).strftime("%Y-%m-%d %H:%M:%S")
-    cur = conn.execute(
-        "UPDATE submission_log SET upload_zip = ?, upload_ok = ? "
-        "WHERE collect_ok = 1 AND upload_ok IS NULL AND created_at >= ?",
-        (str(upload_zip or ""), 1 if ok else 0, cutoff))
-    if cur.rowcount == 0:
-        conn.execute(
-            "INSERT INTO submission_log (created_at, upload_zip, upload_ok) "
-            "VALUES (?, ?, ?)",
-            (now, str(upload_zip or ""), 1 if ok else 0))
-    conn.commit()
+    with _batch_transaction(conn):
+        touched = []
+        if sync_outbox.is_offline_connection(conn):
+            touched = [r[0] for r in conn.execute(
+                "SELECT id FROM submission_log "
+                "WHERE collect_ok = 1 AND upload_ok IS NULL AND created_at >= ?",
+                (cutoff,)).fetchall()]
+        cur = conn.execute(
+            "UPDATE submission_log SET upload_zip = ?, upload_ok = ? "
+            "WHERE collect_ok = 1 AND upload_ok IS NULL AND created_at >= ?",
+            (str(upload_zip or ""), 1 if ok else 0, cutoff))
+        if cur.rowcount == 0:
+            upload_uuid = record_identity.new_record_uuid()
+            insert_cur = conn.execute(
+                "INSERT INTO submission_log (log_uuid, created_at, upload_zip, upload_ok) "
+                "VALUES (?, ?, ?, ?)",
+                (upload_uuid, now, str(upload_zip or ""), 1 if ok else 0))
+            sync_outbox.record_row_by_id(
+                conn, "submission_log", insert_cur.lastrowid, "insert")
+        for row_id in touched:
+            sync_outbox.record_row_by_id(conn, "submission_log", row_id, "update")
     return cur.rowcount
 
 
@@ -2697,14 +2740,15 @@ def set_device_mapping(device_code: str, local_dir: str, source: str = "auto") -
         source = "auto"
     conn = _get_conn()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    conn.execute(
-        "INSERT INTO device_mapping (device_code, local_dir, source, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?) "
-        "ON CONFLICT(device_code) DO UPDATE SET "
-        "local_dir = excluded.local_dir, source = excluded.source, "
-        "updated_at = excluded.updated_at",
-        (code, local_dir, source, now, now))
-    conn.commit()
+    with _batch_transaction(conn):
+        conn.execute(
+            "INSERT INTO device_mapping (device_code, local_dir, source, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(device_code) DO UPDATE SET "
+            "local_dir = excluded.local_dir, source = excluded.source, "
+            "updated_at = excluded.updated_at",
+            (code, local_dir, source, now, now))
+        sync_outbox.record_row_by_key(conn, "device_mapping", code, "update")
     return True
 
 
@@ -2721,9 +2765,12 @@ def delete_device_mapping(device_code: str) -> int:
     if not code:
         return 0
     conn = _get_conn()
-    cur = conn.execute(
-        "DELETE FROM device_mapping WHERE device_code = ?", (code,))
-    conn.commit()
+    with _batch_transaction(conn):
+        cur = conn.execute(
+            "DELETE FROM device_mapping WHERE device_code = ?", (code,))
+        if cur.rowcount:
+            sync_outbox.record_change(
+                conn, "device_mapping", {"device_code": code}, "delete")
     return cur.rowcount
 
 

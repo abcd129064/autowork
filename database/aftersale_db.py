@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 
 from core import app_settings
 from database import aftersale_cycle, aftersale_settings, record_identity, table_db
+from database import sync_outbox
 from database import aftersale_queries
 from database.aftersale_query_sql import (
     LIST_SORT_KEYS, _LIST_SORT, _RECORD_DATE_EXPR, _SEARCH_FIELDS,
@@ -299,31 +300,34 @@ def insert_record(record: dict) -> int:
         snk, device = _lookup_table_binding(record.get("table_no"))
     conn = _conn()
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
-    cur = conn.execute(
-        "INSERT INTO aftersale_records "
-        "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, room_name, "
-        "region, problem, cause, resolved, is_initiative, is_our_problem, "
-        "solution, resolver, response_time, snk_code, device_code, "
-        "cycle_start, updated_at, is_important) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (record_identity.ensure_new_uuid("aftersale_records", record),
-         created_at, occurred,
-         str(record.get("creator") or ""),
-         str(record.get("issue_type") or ""),
-         str(record.get("table_no") or ""),
-         str(record.get("room_name") or ""),
-         str(record.get("region") or ""),
-         str(record.get("problem") or ""),
-         str(record.get("cause") or ""),
-         str(record.get("resolved") or "否"),
-         str(record.get("is_initiative") or "否"),
-         str(record.get("is_our_problem") or "是"),
-         str(record.get("solution") or ""),
-         str(record.get("resolver") or ""),
-         str(record.get("response_time") or ""),
-         snk, device, cycle, now_str,
-         int(bool(record.get("is_important"))) ))
-    conn.commit()
+    record_uuid = record_identity.ensure_new_uuid("aftersale_records", record)
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO aftersale_records "
+            "(record_uuid, created_at, occurred_at, creator, issue_type, table_no, room_name, "
+            "region, problem, cause, resolved, is_initiative, is_our_problem, "
+            "solution, resolver, response_time, snk_code, device_code, "
+            "cycle_start, updated_at, is_important) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (record_uuid, created_at, occurred,
+             str(record.get("creator") or ""),
+             str(record.get("issue_type") or ""),
+             str(record.get("table_no") or ""),
+             str(record.get("room_name") or ""),
+             str(record.get("region") or ""),
+             str(record.get("problem") or ""),
+             str(record.get("cause") or ""),
+             str(record.get("resolved") or "否"),
+             str(record.get("is_initiative") or "否"),
+             str(record.get("is_our_problem") or "是"),
+             str(record.get("solution") or ""),
+             str(record.get("resolver") or ""),
+             str(record.get("response_time") or ""),
+             snk, device, cycle, now_str,
+             int(bool(record.get("is_important")))))
+        # 离线时读回刚写行与队列一起提交，避免 outbox 写失败留下未排队业务数据。
+        sync_outbox.record_row_by_id(
+            conn, "aftersale_records", cur.lastrowid, "insert")
     _invalidate_field_cands_cache()
     return cur.lastrowid
 
@@ -357,71 +361,75 @@ def update_record(record: dict) -> int:
         snk, device = _lookup_table_binding(record.get("table_no"))
     conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cur = conn.execute(
-        "UPDATE aftersale_records SET occurred_at=?, creator=?, issue_type=?, "
-        "table_no=?, room_name=?, region=?, problem=?, cause=?, resolved=?, "
-        "is_initiative=?, is_our_problem=?, solution=?, "
-        "resolver=?, response_time=?, snk_code=?, device_code=?, cycle_start=?, "
-        "updated_at=?, is_important=? "
-        "WHERE id=?",
-        (occurred,
-         str(record.get("creator") or ""),
-         str(record.get("issue_type") or ""),
-         str(record.get("table_no") or ""),
-         str(record.get("room_name") or ""),
-         str(record.get("region") or ""),
-         str(record.get("problem") or ""),
-         str(record.get("cause") or ""),
-         str(record.get("resolved") or "否"),
-         str(record.get("is_initiative") or "否"),
-         str(record.get("is_our_problem") or "是"),
-         str(record.get("solution") or ""),
-         str(record.get("resolver") or ""),
-         str(record.get("response_time") or ""),
-         snk, device, cycle, now_str,
-         int(bool(record.get("is_important"))), rec_id))
-    conn.commit()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            "UPDATE aftersale_records SET occurred_at=?, creator=?, issue_type=?, "
+            "table_no=?, room_name=?, region=?, problem=?, cause=?, resolved=?, "
+            "is_initiative=?, is_our_problem=?, solution=?, "
+            "resolver=?, response_time=?, snk_code=?, device_code=?, cycle_start=?, "
+            "updated_at=?, is_important=? "
+            "WHERE id=? AND deleted=0",
+            (occurred,
+             str(record.get("creator") or ""),
+             str(record.get("issue_type") or ""),
+             str(record.get("table_no") or ""),
+             str(record.get("room_name") or ""),
+             str(record.get("region") or ""),
+             str(record.get("problem") or ""),
+             str(record.get("cause") or ""),
+             str(record.get("resolved") or "否"),
+             str(record.get("is_initiative") or "否"),
+             str(record.get("is_our_problem") or "是"),
+             str(record.get("solution") or ""),
+             str(record.get("resolver") or ""),
+             str(record.get("response_time") or ""),
+             snk, device, cycle, now_str,
+             int(bool(record.get("is_important"))), rec_id))
+        if cur.rowcount:
+            sync_outbox.record_row_by_id(
+                conn, "aftersale_records", rec_id, "update")
     _invalidate_field_cands_cache()
     return cur.rowcount
 
 
 def delete_record(rec_id) -> int:
-    """按 id 删除记录，返回受影响行数"""
+    """软删除：写墓碑并刷新版本，使删除可经回写/同步传播而不复活。"""
     if not rec_id:
         return 0
     conn = _conn()
-    cur = conn.execute("DELETE FROM aftersale_records WHERE id = ?", (rec_id,))
-    conn.commit()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            "UPDATE aftersale_records SET deleted=1, deleted_at=?, updated_at=? "
+            "WHERE id=? AND deleted=0", (now_str, now_str, rec_id))
+        if cur.rowcount:
+            sync_outbox.record_row_by_id(
+                conn, "aftersale_records", rec_id, "delete")
     _invalidate_field_cands_cache()
     return cur.rowcount
 
 
 def mark_resolved_batch(rec_ids) -> int:
-    """批量标记已解决，返回受影响行数
-
-    供列表「一键标记已解决 / 批量标记」使用：区别于 update_record 的全字段
-    回写，不依赖 UI 提供其余字段原值，不会误改其他字段。
-    """
+    """批量标记已解决，返回受影响行数（离线写与 outbox 同事务）。"""
     ids = [i for i in rec_ids if i]
     if not ids:
         return 0
     conn = _conn()
     qs = ", ".join(["?"] * len(ids))
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cur = conn.execute(
-        f"UPDATE aftersale_records SET resolved = '是', updated_at = ? "
-        f"WHERE id IN ({qs})", [now_str] + list(ids))
-    conn.commit()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            f"UPDATE aftersale_records SET resolved = '是', updated_at = ? "
+            f"WHERE deleted=0 AND id IN ({qs})", [now_str] + list(ids))
+        for rec_id in ids:
+            sync_outbox.record_row_by_id(
+                conn, "aftersale_records", rec_id, "update")
     _invalidate_field_cands_cache()
     return cur.rowcount
 
 
 def restore_resolved(previous: dict) -> int:
-    """撤销「标记已解决」：按 {记录id: 原 resolved 值} 恢复该字段。
-
-    只改 resolved 与 updated_at，不整行回写，避免覆盖期间他人对其它字段
-    的修改；原值为「是」的分一组、其余（含空值）按「否」恢复。
-    """
+    """撤销「标记已解决」：按 {记录id: 原 resolved 值} 恢复该字段。"""
     items = [(i, v) for i, v in (previous or {}).items() if i]
     if not items:
         return 0
@@ -430,28 +438,37 @@ def restore_resolved(previous: dict) -> int:
     conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     total = 0
-    for ids, val in ((yes_ids, "是"), (no_ids, "否")):
-        if not ids:
-            continue
-        qs = ", ".join(["?"] * len(ids))
-        cur = conn.execute(
-            f"UPDATE aftersale_records SET resolved = ?, updated_at = ? "
-            f"WHERE id IN ({qs})", [val, now_str] + ids)
-        total += cur.rowcount
-    conn.commit()
+    with table_db._batch_transaction(conn):
+        for ids, val in ((yes_ids, "是"), (no_ids, "否")):
+            if not ids:
+                continue
+            qs = ", ".join(["?"] * len(ids))
+            cur = conn.execute(
+                f"UPDATE aftersale_records SET resolved = ?, updated_at = ? "
+                f"WHERE deleted=0 AND id IN ({qs})", [val, now_str] + ids)
+            total += cur.rowcount
+        for rec_id, _old in items:
+            sync_outbox.record_row_by_id(
+                conn, "aftersale_records", rec_id, "update")
     _invalidate_field_cands_cache()
     return total
 
 
 def delete_records(rec_ids) -> int:
-    """按 id 批量删除记录，返回受影响行数"""
+    """批量软删除并保留墓碑，返回本次首次删除行数。"""
     ids = [i for i in rec_ids if i]
     if not ids:
         return 0
     conn = _conn()
     qs = ", ".join(["?"] * len(ids))
-    cur = conn.execute(f"DELETE FROM aftersale_records WHERE id IN ({qs})", ids)
-    conn.commit()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            f"UPDATE aftersale_records SET deleted=1, deleted_at=?, updated_at=? "
+            f"WHERE deleted=0 AND id IN ({qs})", [now_str, now_str] + list(ids))
+        for rec_id in ids:
+            sync_outbox.record_row_by_id(
+                conn, "aftersale_records", rec_id, "delete")
     _invalidate_field_cands_cache()
     return cur.rowcount
 
@@ -720,7 +737,7 @@ def change_fingerprint() -> tuple:
     """
     conn = _conn()
     row = conn.execute(
-        "SELECT COUNT(*), MAX(updated_at), MAX(id) "
+        "SELECT SUM(deleted=0), MAX(updated_at), MAX(id) "
         "FROM aftersale_records").fetchone()
     return (int(row[0] or 0), str(row[1] or ""), int(row[2] or 0))
 
@@ -754,7 +771,7 @@ def get_field_candidates() -> dict:
                        ("creators", "creator")):
         cur = conn.execute(
             f"SELECT {field}, COUNT(*) FROM aftersale_records "
-            f"WHERE {field} != '' GROUP BY {field} "
+            f"WHERE deleted=0 AND {field} != '' GROUP BY {field} "
             f"ORDER BY COUNT(*) DESC LIMIT 60")
         out[key] = [r[0] for r in cur.fetchall()]
     # 问题候选合并预置常见项（新库无历史数据时下拉不为空）

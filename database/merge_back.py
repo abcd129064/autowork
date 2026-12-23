@@ -1,26 +1,9 @@
 # -*- coding: utf-8 -*-
-"""兜底增量合并回写 MySQL（恢复后 LWW 合并）
+"""离线恢复回写入口（outbox 增量重放）。
 
-MySQL 从 DEGRADED 恢复为 ONLINE 时，把降级期间写入本地 SQLite 的增量
-按「时间戳 LWW（last-write-wins）」合并回 MySQL：
-- aftersale_records：有 updated_at，按业务键 (created_at,creator,table_no,problem)
-  匹配；MySQL 已有且 updated_at 更新 → 跳过；MySQL 不存在或较旧 → 写入。
-- device_mapping：有 updated_at，按 device_code 主键 LWW。
-- 运维表（billiard_tables/xqzg_status/kd_status/submission_log）：无 updated_at，
-  退化为 SQLite 优先（最新 API 快照覆盖，可接受）。
-
-与 push_*（镜像推送，P0 守卫已拦主模式）的区别：合并是恢复后显式回写兜底增量，
-非镜像推送，不受守卫影响。
-
-合并只认时间戳，不比对内容：两端可能各自改过同一行，逐字段合并的规则比重写
-冲突更难解释，也无法用简单 SQL 表达。代价是时钟不同步时会误判，但降级窗口
-很短，按「较新者胜」处理足够安全。
-
-对外 API：
-- merge_back(progress_cb) -> (ok, msg, count)
-- merge_aftersale(mysql_conn, progress_cb) -> int
-- merge_device_mapping(mysql_conn, progress_cb) -> int
-- merge_ops_tables(mysql_conn, progress_cb) -> int
+生产入口 merge_back() 只调用 database/sync_outbox.py 重放降级期间明确登记的
+离线变更，不再扫描整张本地基线，也不按两端不一致的本地 id 回放运维快照。
+下方 merge_* 函数仅保留给既有私有调用/单测兼容，不进入恢复路径。
 """
 
 import sqlite3
@@ -29,6 +12,7 @@ from datetime import datetime
 from database import aftersale_db
 from database import backend
 from database import ledger_db
+from database import sync_outbox
 from database.sqlite_io import read_sqlite_table
 from database.table_db import DB_PATH
 
@@ -280,33 +264,48 @@ def merge_ops_tables(mysql_conn, progress_cb=None) -> int:
 
 
 def merge_back(progress_cb=None) -> tuple:
-    """MySQL 恢复后合并兜底增量回写（入口）。
+    """只重放本地 outbox 增量（入口），绝不回放整张基线或按本地 id 合并快照。
 
-    只在 ONLINE 时执行：DEGRADED 说明连接还不稳定，此时合并可能中途失败，
-    留下半批已提交的数据，重试反而更难判断进度。连接失败立即 mark_degraded，
-    让上层回到降级写入，而不是继续把新数据写进本地 SQLite 造成二次分叉。
-    Returns: (ok, msg, count)，count 是四张表合并条数之和。
+    本地离线写与 outbox 同事务提交；远端每条操作事务成功后才标记本地完成。
+    运维快照不在恢复时按本地 id 合并，恢复在线后由权威接口快照自然覆盖。
     """
     if backend.get_state() != backend.STATE_ONLINE:
         return False, "MySQL 非在线，跳过合并", 0
-    # 连接由 backend 统一创建，这里不关心 MySQL 配置来自文件还是环境变量
+    # 先检查本地队列：无离线增量时连远端连接都不建立，基线永不触发回写。
+    sl = sqlite3.connect(DB_PATH)
+    try:
+        sync_outbox.ensure_outbox_schema(sl)
+        pending = sl.execute(
+            "SELECT COUNT(*) FROM sync_outbox WHERE status='pending'").fetchone()[0]
+    finally:
+        sl.close()
+    if not pending:
+        msg = "无离线增量需要回写（基线与运维快照不回放）"
+        if progress_cb:
+            progress_cb(msg)
+        return True, msg, 0
+
     try:
         mysql_conn = backend.create_mysql_connection()
     except Exception as e:
         backend.mark_degraded()
         return False, f"MySQL 连接失败，跳过合并：{e}", 0
     try:
-        # 各表按自己的业务键独立合并，顺序无关；任一表抛错都会让整次合并
-        # 报错，由 finally 统一关连接，不会留下未关闭的游标
-        n = 0
-        n += merge_aftersale(mysql_conn, progress_cb)
-        n += merge_ledger(mysql_conn, progress_cb)
-        n += merge_device_mapping(mysql_conn, progress_cb)
-        n += merge_ops_tables(mysql_conn, progress_cb)
-        return True, f"合并完成，共 {n} 条", n
+        sl = sqlite3.connect(DB_PATH)
+        try:
+            r = sync_outbox.replay_pending(sl, mysql_conn)
+        finally:
+            sl.close()
+        applied = int(r["applied"] + r["skipped"])
+        msg = (f"离线增量处理 {applied} 条（应用 {r['applied']}，"
+               f"远端较新/已存在跳过 {r['skipped']}），剩余 {r['remaining']} 条")
+        if progress_cb:
+            progress_cb(msg)
+        if not r["ok"]:
+            return False, f"回写未完成：{r['error']}；{msg}", applied
+        return True, msg, int(r["applied"])
     except Exception as e:
         return False, f"合并失败：{type(e).__name__}: {e}", 0
-    # 无论成功还是中途异常都要关闭连接，否则恢复流程反复重试会耗尽连接数
     finally:
         try:
             mysql_conn.close()

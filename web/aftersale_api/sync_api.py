@@ -166,7 +166,7 @@ def batch_upsert(table: str, payload: dict = Body(default={}),
     lww        —— 复刻 merge_back：先 SELECT，仅当 updated_at 严格更新才覆盖
     overwrite  —— 无时间戳的快照表，按主键覆盖（最新快照优先）
     append     —— 追加日志，只 INSERT IGNORE 新增，永不覆盖
-    upsert_kd  —— 按 (file_path,device_code) 增量 upsert，绝不 DELETE 整日数据
+    upsert_kd  —— 按 (file_path,device_uid) 增量 upsert，占位码拒绝，绝不 DELETE 整日数据
     破坏性整表替换（SaveKd / sync_health_alerts）刻意不提供端点：3 个清库
     入口留在客户端评审后再迁移。整批一个事务，成功后用 upsert 语义写
     sync_meta 水位（避开 MySQL 1062）。dry_run 只裁决不落库，供灰度比对。

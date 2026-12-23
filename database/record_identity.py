@@ -7,6 +7,8 @@ import uuid
 LEGACY_KEY_COLS = {
     "aftersale_records": ("created_at", "creator", "table_no", "problem"),
     "ledger_records": ("created_at", "signer", "category", "kind", "video_name"),
+    "submission_log": ("created_at", "device_code", "category",
+                       "file_name", "file_path_date", "upload_zip"),
 }
 
 
@@ -42,27 +44,29 @@ def ensure_new_uuid(table: str, record: dict) -> str:
     return value or new_record_uuid()
 
 
-def backfill_record_uuids(conn, table: str) -> int:
-    """为空 record_uuid 的存量行做幂等回填；重复旧键 fail fast。
+def backfill_record_uuids(conn, table: str, column: str = "record_uuid") -> int:
+    """为空身份列的存量行做幂等回填；重复旧键在写任何行前 fail fast。
 
-    同一旧键在 SQLite/MySQL 会得到同一哈希。若历史库本身有重复旧键，
-    直接建唯一索引会失败且可能误合并记录，因此在写任何行前明确报错。
+    同一旧键在 SQLite/MySQL 会得到同一哈希。`column` 仅允许本模块登记过
+    身份表的固定列名（record_uuid / log_uuid），防止拼接受外部输入影响。
     """
+    if column not in ("record_uuid", "log_uuid"):
+        raise ValueError(f"非法身份列: {column}")
     key_cols = LEGACY_KEY_COLS[table]
-    select_cols = ", ".join(("id",) + key_cols + ("record_uuid",))
+    select_cols = ", ".join(("id",) + key_cols + (column,))
     rows = conn.execute(
         f"SELECT {select_cols} FROM {table} "
-        "WHERE record_uuid IS NULL OR TRIM(record_uuid) = '' ORDER BY id").fetchall()
+        f"WHERE {column} IS NULL OR TRIM({column}) = '' ORDER BY id").fetchall()
     seen = set()
     updates = []
     for row in rows:
         record_id, values = row[0], row[1:-1]
         rid = legacy_record_uuid(table, values)
         if rid in seen:
-            raise RuntimeError(f"{table} 存在重复旧业务键，不能自动回填唯一身份")
+            raise RuntimeError(f"{table} 存在重复旧业务键，不能自动回填 {column}")
         seen.add(rid)
         updates.append((rid, record_id))
     if updates:
         conn.executemany(
-            f"UPDATE {table} SET record_uuid = ? WHERE id = ?", updates)
+            f"UPDATE {table} SET {column} = ? WHERE id = ?", updates)
     return len(updates)

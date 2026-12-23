@@ -125,12 +125,12 @@ def convert_placeholders(sql: str) -> str:
 
 
 def convert_on_conflict(sql: str) -> str:
-    """SQLite ON CONFLICT(col) DO UPDATE SET ... = excluded.xxx → MySQL ON DUPLICATE KEY UPDATE
+    """SQLite ON CONFLICT(cols) DO UPDATE SET ... = excluded.xxx → MySQL ON DUPLICATE KEY UPDATE
 
-    仅处理 table_db.set_device_mapping 使用的一种形态。
+    支持单列或多列冲突键；MySQL 由已有 PRIMARY/UNIQUE 索引定位冲突，目标列列表不写入结果。
     """
     pattern = re.compile(
-        r"ON CONFLICT\((\w+)\) DO UPDATE SET (.+)",
+        r"ON CONFLICT\(([^()]+)\)\s+DO UPDATE SET\s+(.+)",
         re.IGNORECASE | re.DOTALL)
     m = pattern.search(sql)
     if not m:

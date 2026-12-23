@@ -118,6 +118,8 @@ class ColumnDef:
     mysql_default: str | None = None
     sqlite_extra: str = ""
     mysql_extra: str = ""
+    # 第一批新墓碑列自身需要 NOT NULL；历史列不在本批统一加约束。
+    not_null: bool = False
 
 
 @dataclass(frozen=True)
@@ -223,7 +225,9 @@ TABLE_COLUMNS = {
     ],
     "kd_status": [
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
-                  mysql_extra="PRIMARY KEY"),
+                  mysql_extra="AUTO_INCREMENT PRIMARY KEY"),
+        # 只有非占位、归一后的真实设备码才填；NULL 允许同分区多行占位并存。
+        ColumnDef("device_uid", "TEXT", "VARCHAR(255)", None, None),
         ColumnDef("file_path", "TEXT", "VARCHAR(64)", "''", "''"),
         ColumnDef("table_id", "TEXT", "VARCHAR(255)", "''", "''"),
         ColumnDef("club_name", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -253,6 +257,8 @@ TABLE_COLUMNS = {
     "submission_log": [
         ColumnDef("id", "INTEGER", "INT", sqlite_extra="PRIMARY KEY",
                   mysql_extra="AUTO_INCREMENT PRIMARY KEY"),
+        # 跨端日志身份：回写按 log_uuid 幂等追加，不再拿两端不同的 id 做 INSERT IGNORE。
+        ColumnDef("log_uuid", "TEXT", "CHAR(64)", "''", "(UUID())"),
         ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("device_code", "TEXT", "VARCHAR(255)", "''", "''"),
         ColumnDef("table_id", "TEXT", "VARCHAR(255)", "''", "''"),
@@ -343,6 +349,9 @@ TABLE_COLUMNS = {
         ColumnDef("occurred_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("updated_at", "TEXT", "VARCHAR(32)", "''", "''"),
+        # 墓碑删除：离线删除可随回写传播，避免恢复后物理删除记录复活。
+        ColumnDef("deleted", "INTEGER", "TINYINT", "0", "0", not_null=True),
+        ColumnDef("deleted_at", "TEXT", "DATETIME", None, None),
     ],
     # ==================== 工作留痕（量化记录，2026-11-06） ====================
     # 设计稿 design/worklog_hub_v1.html。work_date 定长 'YYYY-MM-DD' 字符串：
@@ -440,7 +449,24 @@ TABLE_COLUMNS = {
         ColumnDef("last_success_ts", "TEXT", "VARCHAR(32)", "''", "''"),
         ColumnDef("updated_at", "TEXT", "VARCHAR(32)", "''", "''"),
     ],
+    # 仅本地 SQLite 的离线写队列：不进 TABLE_NAMES，绝不在生产 MySQL 建表。
+    "sync_outbox": [
+        ColumnDef("seq", "INTEGER", "INT", sqlite_extra="PRIMARY KEY AUTOINCREMENT"),
+        ColumnDef("op_uuid", "TEXT", "CHAR(64)", "''"),
+        ColumnDef("table_name", "TEXT", "VARCHAR(32)", "''"),
+        ColumnDef("row_key", "TEXT", "VARCHAR(64)", "''"),
+        ColumnDef("op_type", "TEXT", "VARCHAR(16)", "''"),
+        ColumnDef("payload_json", "TEXT", "TEXT", "''"),
+        ColumnDef("status", "TEXT", "VARCHAR(16)", "'pending'"),
+        ColumnDef("retry_count", "INTEGER", "INT", "0"),
+        ColumnDef("last_error", "TEXT", "TEXT", "''"),
+        ColumnDef("created_at", "TEXT", "VARCHAR(32)", "''"),
+        ColumnDef("applied_at", "TEXT", "VARCHAR(32)", None),
+    ],
 }
+
+# 只存在于本地 SQLite，不参与生产 MySQL 建表。
+LOCAL_ONLY_TABLES = ("sync_outbox",)
 
 # ==================== 索引元数据（单一来源） ====================
 
@@ -459,10 +485,17 @@ TABLE_INDEXES = {
                  "idx_kd_file_path", ("file_path",)),
         # MySQL 侧额外的 device_code 索引；SQLite 无此索引
         IndexDef("", (), "idx_kd_device_code", ("device_code",)),
+        # device_uid 为 NULL 的占位行可并存；真实设备在日期分区唯一。
+        IndexDef("uk_kd_file_device_uid", ("file_path", "device_uid"),
+                 "uk_kd_file_device_uid", ("file_path", "device_uid"),
+                 sqlite_unique=True, mysql_unique=True),
     ],
     "submission_log": [
         IndexDef("idx_submission_device_time", ("device_code", "created_at"),
                  "idx_sub_device_time", ("device_code", "created_at")),
+        IndexDef("uk_submission_log_uuid", ("log_uuid",),
+                 "uk_submission_log_uuid", ("log_uuid",),
+                 sqlite_unique=True, mysql_unique=True),
     ],
     "aftersale_records": [
         # SQLite 覆盖索引含 id；MySQL 侧仅为 cycle_start（历史 DDL 保持一致）
@@ -519,6 +552,9 @@ TABLE_INDEXES = {
         IndexDef("idx_chat_tags_category", ("category", "id"),
                  "idx_chat_tags_category", ("category",)),
     ],
+    "sync_outbox": [
+        IndexDef("idx_sync_outbox_status_seq", ("status", "seq")),
+    ],
 }
 
 
@@ -557,6 +593,7 @@ class ColumnMigration:
     sqlite_default: str | None
     mysql_type: str
     mysql_default: str | None
+    not_null: bool = False
 
 
 # 按表登记：列顺序与历史迁移执行顺序一致（KD_EXTRA_FIELDS 在前、
@@ -652,6 +689,8 @@ MIGRATIONS: dict = {
                         "VARCHAR(8)", "''"),
     ],
     "kd_status": [
+        ColumnMigration("kd_status", "device_uid", "TEXT", None,
+                        "VARCHAR(255)", None),
         ColumnMigration("kd_status", "device_code", "TEXT", "''",
                         "VARCHAR(255)", "''"),
         ColumnMigration("kd_status", "target_directory", "TEXT", "''",
@@ -683,6 +722,14 @@ MIGRATIONS: dict = {
                         "VARCHAR(32)", "''"),
         ColumnMigration("ledger_records", "record_uuid", "TEXT", "''",
                         "CHAR(64)", "''"),
+        ColumnMigration("ledger_records", "deleted", "INTEGER", "0",
+                        "TINYINT", "0", not_null=True),
+        ColumnMigration("ledger_records", "deleted_at", "TEXT", None,
+                        "DATETIME", None),
+    ],
+    "submission_log": [
+        ColumnMigration("submission_log", "log_uuid", "TEXT", "''",
+                        "CHAR(64)", "''"),
     ],
 }
 
@@ -690,6 +737,8 @@ MIGRATIONS: dict = {
 def sqlite_alter_sql(m: ColumnMigration) -> str:
     """生成 SQLite 方言 ALTER TABLE ADD COLUMN"""
     ddl = f"ALTER TABLE {m.table} ADD COLUMN {m.col} {m.sqlite_type}"
+    if m.not_null:
+        ddl += " NOT NULL"
     if m.sqlite_default is not None:
         ddl += f" DEFAULT {m.sqlite_default}"
     return ddl
@@ -698,6 +747,8 @@ def sqlite_alter_sql(m: ColumnMigration) -> str:
 def mysql_alter_sql(m: ColumnMigration) -> str:
     """生成 MySQL 方言 ALTER TABLE ADD COLUMN"""
     ddl = f"ALTER TABLE {m.table} ADD COLUMN {_quote_mysql_name(m.col)} {m.mysql_type}"
+    if m.not_null:
+        ddl += " NOT NULL"
     if m.mysql_default is not None:
         ddl += f" DEFAULT {m.mysql_default}"
     return ddl
@@ -729,6 +780,8 @@ def _quote_mysql_name(name: str) -> str:
 def _render_sqlite_column(col: ColumnDef) -> str:
     """渲染 SQLite 单列定义"""
     parts = [col.name, col.sqlite_type]
+    if col.not_null:
+        parts.append("NOT NULL")
     if col.sqlite_default is not None:
         parts.append(f"DEFAULT {col.sqlite_default}")
     if col.sqlite_extra:
@@ -739,6 +792,8 @@ def _render_sqlite_column(col: ColumnDef) -> str:
 def _render_mysql_column(col: ColumnDef) -> str:
     """渲染 MySQL 单列定义"""
     parts = [_quote_mysql_name(col.name), col.mysql_type]
+    if col.not_null:
+        parts.append("NOT NULL")
     if col.mysql_default is not None:
         parts.append(f"DEFAULT {col.mysql_default}")
     if col.mysql_extra:
