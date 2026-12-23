@@ -37,6 +37,20 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QStackedWidget, QWidget
 
 import core.perf as perf
+
+
+def _theme_snapshot():
+    from PySide6.QtGui import QColor
+    from qfluentwidgets import qconfig
+
+    return qconfig.get(qconfig.themeMode), QColor(qconfig.get(qconfig.themeColor))
+
+
+def _restore_theme_snapshot(snap):
+    from qfluentwidgets import setTheme, setThemeColor
+
+    setTheme(snap[0], save=False)
+    setThemeColor(snap[1], save=False, lazy=False)
 from core.nav_transition import (
     COALESCE_WINDOW_MS,
     PageStackTransition,
@@ -54,7 +68,12 @@ def _ensure_qapp():
 
 @pytest.fixture(scope="module")
 def qapp():
-    return _ensure_qapp()
+    snap = _theme_snapshot()
+    try:
+        yield _ensure_qapp()
+    finally:
+        _restore_theme_snapshot(snap)
+        _ensure_qapp().processEvents()
 
 
 @pytest.fixture(autouse=True)
@@ -368,6 +387,7 @@ def isolated_main_window(tmp_path_factory):
     orig_db_path = table_db.DB_PATH
     orig_mysql_flag = backend.is_mysql_test_mode
     cache_backup = dict(app_settings._cache)
+    theme_snap = _theme_snapshot()
 
     app_paths.get_app_dir = lambda: tmp
     table_db.DB_PATH = os.path.join(tmp, "tables.db")
@@ -388,42 +408,45 @@ def isolated_main_window(tmp_path_factory):
         w.switchTo(w.homeInterface)
         _pump(app, 100)
 
-    yield w
-
-    # 清理：先停预热与全局周期源，再停所有子页 worker 与 QThread，最后关窗
-    stop = getattr(w, "_hub_warmup_stop", None)
-    if stop is not None:
-        stop.set()
     try:
-        from core.frps_admin import get_frps_client
-        get_frps_client().stop()
-    except Exception:
-        pass
-    for hub in list(getattr(w, "_hub_built", {}).values()):
-        if hub is not None:
-            try:
-                hub.detach_workers()
-            except Exception:
-                pass
-    for t in w.findChildren(QThread):
-        t.requestInterruption()
-    for t in w.findChildren(QThread):
-        t.wait(1200)
-    # 走完整 closeEvent -> shutdown_main_window：补停 visitor_probe 等独立全局
-    # 周期源，并销毁窗口释放 Qt 对象，避免解释器退出阶段析构触发 0xC0000409
-    try:
-        w.close()
-        app.processEvents()
-        w.deleteLater()
-        app.processEvents()
-    except Exception:
-        pass
+        yield w
+    finally:
+            # 清理：先停预热与全局周期源，再停所有子页 worker 与 QThread，最后关窗
+        stop = getattr(w, "_hub_warmup_stop", None)
+        if stop is not None:
+            stop.set()
+        try:
+            from core.frps_admin import get_frps_client
+            get_frps_client().stop()
+        except Exception:
+            pass
+        for hub in list(getattr(w, "_hub_built", {}).values()):
+            if hub is not None:
+                try:
+                    hub.detach_workers()
+                except Exception:
+                    pass
+        for t in w.findChildren(QThread):
+            t.requestInterruption()
+        for t in w.findChildren(QThread):
+            t.wait(1200)
+        # 走完整 closeEvent -> shutdown_main_window：补停 visitor_probe 等独立全局
+        # 周期源，并销毁窗口释放 Qt 对象，避免解释器退出阶段析构触发 0xC0000409
+        try:
+            w.close()
+            app.processEvents()
+            w.deleteLater()
+            app.processEvents()
+        except Exception:
+            pass
 
-    app_paths.get_app_dir = orig_app_dir
-    table_db.DB_PATH = orig_db_path
-    backend.is_mysql_test_mode = orig_mysql_flag
-    app_settings._cache.clear()
-    app_settings._cache.update(cache_backup)
+        app_paths.get_app_dir = orig_app_dir
+        table_db.DB_PATH = orig_db_path
+        backend.is_mysql_test_mode = orig_mysql_flag
+        app_settings._cache.clear()
+        app_settings._cache.update(cache_backup)
+        _restore_theme_snapshot(theme_snap)
+        app.processEvents()
 
 
 def _click_nav(win, route_key: str) -> None:
@@ -627,8 +650,9 @@ def test_lazy_hub_coalesces_rapid_clicks_and_skips_intermediate(qapp):
     host.resize(800, 600)
     host.show()
     try:
+        # 同一同步回合内连切 A→B（中间不 qWait）：Qt 定时器只在事件循环里触发，
+        # 同步语句执行期间 A 的 60ms 构建定时器不可能抢跑；不依赖墙钟睡眠，高负载下不抖动
         host.stackedWidget.setCurrentWidget(host.a)
-        QTest.qWait(10)
         host.stackedWidget.setCurrentWidget(host.b)  # A 在合并窗内被切走隐藏
         QTest.qWait(200)
         assert host.calls == ["bHub"]
@@ -668,3 +692,108 @@ def test_lazy_hub_switch_immediate_then_deferred_build(qapp, isolated_main_windo
     while time.perf_counter() < end and key not in w._hub_built:
         QTest.qWait(30)
     assert key in w._hub_built and container.layout().count() == 1
+
+
+# ==================== 代码审查补充回归 ====================
+
+def test_switch_patch_controller_lives_on_stack_and_is_released(qapp):
+    """控制器挂在 stack 实例上复用，栈销毁后控制器与 Python 包装一并释放。"""
+    import gc
+    import weakref
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication, QLabel
+    from core import perf_patch_switch
+    from qfluentwidgets.components.widgets.stacked_widget import PopUpAniStackedWidget
+
+    assert not hasattr(perf_patch_switch, "_CONTROLLERS"), "不应再用模块级全局控制器字典"
+    perf_patch_switch.apply_switch_animation_patch(lambda w: False)
+    assert getattr(PopUpAniStackedWidget, "_perf_switch_patched", False)
+
+    def _run_lifecycle(app):
+        # 独立函数作用域隔离局部引用（避免 pytest assert 中间值在当前栈帧里保活）
+        st = PopUpAniStackedWidget()
+        p1 = QLabel("A", st)
+        p2 = QLabel("B", st)
+        st.addWidget(p1)
+        st.addWidget(p2)
+        st.setCurrentWidget(p2)
+        ctrl = getattr(st, perf_patch_switch._CTRL_ATTR, None)
+        assert ctrl is not None
+        st.setCurrentWidget(p1)
+        assert getattr(st, perf_patch_switch._CTRL_ATTR) is ctrl, "同栈切换须复用同一控制器"
+        cr = weakref.ref(ctrl)
+        sr = weakref.ref(st)
+        st.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        return cr, sr
+
+    app = QApplication.instance()
+    ctrl_ref, stack_ref = _run_lifecycle(app)
+    for _ in range(3):
+        gc.collect()
+    assert ctrl_ref() is None, "栈销毁后控制器仍被引用（泄漏未修复）"
+    assert stack_ref() is None, "stack Python 包装仍被外部引用"
+
+
+def test_cold_lazy_skeleton_skips_slide_until_built(qapp):
+    """未填入真 Hub 的骨架直切不起滑入动画；填入后恢复 150ms 滑入。"""
+    from PySide6.QtWidgets import QLabel, QStackedWidget
+    from core.nav_transition import PageStackTransition
+    from main_window.main_window import _LazyHubContainer
+
+    host = QStackedWidget()
+    p0 = QWidget(host)
+    c = _LazyHubContainer("coldHub")
+    host.addWidget(p0)
+    host.addWidget(c)
+
+    t = PageStackTransition(
+        host, over_degrade=lambda w: False, anim_enabled=lambda panel: True)
+    try:
+        assert c._skip_switch_transition is True
+        t._last_switch_ts = -1e9
+        t.switch(1)
+        assert host.currentIndex() == 1
+        assert not t.is_running()
+        t.stop_and_reset()
+
+        c.layout().addWidget(QLabel("hub-body", c))
+        assert c._skip_switch_transition is False
+        t._last_switch_ts = -1e9
+        t.switch(0)
+        assert host.currentIndex() == 0
+        assert t.is_running(), "已构建的普通子页切回应播放滑入动画"
+    finally:
+        t.stop_and_reset()
+        host.close()
+        host.deleteLater()
+
+
+def test_popout_window_panel_key_matches_inner_pivot(qapp):
+    """HubPopoutWindow 外层导航与内层 Pivot 解析到同一面板动画覆盖键。"""
+    from types import SimpleNamespace
+    from core.perf import _window_panel_key
+
+    class HubPopoutWindow(QWidget):
+        pass
+
+    class PlainWindow(QWidget):
+        pass
+
+    win = HubPopoutWindow()
+    child = QWidget(win)
+    try:
+        for hub_name, expected in (("aftersaleHub", "aftersale"),
+                                   ("ledgerHub", "video"),
+                                   ("managementHub", "management")):
+            win.hub = SimpleNamespace(objectName=lambda n=hub_name: n)
+            assert _window_panel_key(win) == expected
+            assert _window_panel_key(child) == expected, "子控件沿父链应找到弹出窗面板键"
+
+        win.hub = None
+        assert _window_panel_key(win) is None
+        assert _window_panel_key(PlainWindow()) is None
+    finally:
+        win.close()
+        win.deleteLater()

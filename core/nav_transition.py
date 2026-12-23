@@ -17,6 +17,8 @@
   中间跳并落稳最终页，不叠动画、不留残余偏移。
 - 全栈只持有一个持久 QPropertyAnimation，finish 槽只连一次；外部 finished
   监听永不被断开；直切/降级/关动画开关时不启动动画且清掉 stack._ani。
+- 目标控件带 `_skip_switch_transition=True` 时直切（懒 Hub 未构建骨架用），
+  避免滑入动画中段触发重型构建并触发布局把动画页拉回终点。
 """
 from __future__ import annotations
 
@@ -166,7 +168,8 @@ class PageStackTransition:
         # 最终页会停在 start_pos 偏移处且动画永远追不上点击速度
         if (rapid
                 or not self._animation_allowed(stack)
-                or (duration is not None and duration <= 0)):
+                or (duration is not None and duration <= 0)
+                or bool(getattr(target, "_skip_switch_transition", False))):
             if target.pos() != end_pos:
                 target.move(end_pos)
             return

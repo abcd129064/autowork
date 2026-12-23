@@ -67,10 +67,12 @@ class _AutoHeightLabel(CaptionLabel):
         # 只走基础 overload (parent)：避免 qfw singledispatch 回调 self.__init__(parent)
         super().__init__(parent)
         self._wrap_line_h = UI_V2["type"]["caption"]["line"]
+        self._measure_cache = {}
         self.setText(text)
 
     def set_wrapped(self, line_h: int):
         self._wrap_line_h = line_h
+        self._measure_cache.clear()
         self.setWordWrap(True)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.setMinimumHeight(line_h)
@@ -79,13 +81,28 @@ class _AutoHeightLabel(CaptionLabel):
         self.updateGeometry()
 
     def _measured_height(self, width: int) -> int:
+        # 同一布局轮次会按相近宽度反复询问 sizeHint/heightForWidth，按 (宽,文,字体) 缓存去重
+        w = max(1, int(width))
+        font = self.font()
+        key = (w, self.text(), font.family(), font.pixelSize(), int(font.weight()))
+        cache = getattr(self, "_measure_cache", None)
+        if cache is None:
+            cache = self._measure_cache = {}
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
         probe = QLabel()
         probe.setWordWrap(True)
-        probe.setFont(self.font())
-        probe.setText(self.text())
-        measured = probe.heightForWidth(max(1, int(width)))
-        probe.deleteLater()
-        return max(self._wrap_line_h, measured)
+        probe.setFont(font)
+        probe.setText(key[1])
+        measured = probe.heightForWidth(w)
+        # 无父临时控件随引用计数立即析构；不走 deleteLater，避免模态拖拽缩放期堆积事件
+        del probe
+        result = max(self._wrap_line_h, measured)
+        if len(cache) >= 16:
+            cache.clear()
+        cache[key] = result
+        return result
 
     def heightForWidth(self, width: int) -> int:
         if not self.wordWrap():
@@ -104,10 +121,16 @@ class _AutoHeightLabel(CaptionLabel):
             self.updateGeometry()
 
     def setText(self, text):
+        cache = getattr(self, "_measure_cache", None)
+        if cache is not None:
+            cache.clear()
         super().setText(text)
         self.updateGeometry()
 
     def setFont(self, font):
+        cache = getattr(self, "_measure_cache", None)
+        if cache is not None:
+            cache.clear()
         super().setFont(font)
         self.updateGeometry()
 
@@ -166,6 +189,13 @@ QPushButton[aboutLink="true"]:disabled {{
 """
 
 
+class _LinkStyleMixin:
+    """链接自身订阅主题/强调色变化，脱离 AboutView 单独实例化也能正确换色。"""
+
+    def _refresh_link_style(self, *_args):
+        self.setStyleSheet(_grid_link_qss(self._link_compact, isDarkTheme()))
+
+
 def _init_grid_link(widget, compact: bool = False):
     widget.setProperty("aboutLink", "true")
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -180,10 +210,13 @@ def _init_grid_link(widget, compact: bool = False):
     font.setWeight(QFont.Weight(body_spec["weight"]))
     widget.setFont(font)
     widget._link_compact = compact
-    widget.setStyleSheet(_grid_link_qss(compact, isDarkTheme()))
+    widget._refresh_link_style()
+    # 绑定到 widget 自身方法：C++ 控件析构时 Qt 自动断开，不残留全局信号槽
+    qconfig.themeChanged.connect(widget._refresh_link_style)
+    qconfig.themeColorChanged.connect(widget._refresh_link_style)
 
 
-class AboutUrlLink(PushButton):
+class AboutUrlLink(_LinkStyleMixin, PushButton):
     """打开外部 URL 的文本链接按钮（与 HyperlinkButton 同语义，样式对齐本页 R4 链接）。"""
 
     def __init__(self, url: str, text: str, parent=None, compact: bool = False):
@@ -208,7 +241,7 @@ class AboutUrlLink(PushButton):
             QDesktopServices.openUrl(self._url)
 
 
-class AboutActionLink(PushButton):
+class AboutActionLink(_LinkStyleMixin, PushButton):
     """链接区里的本地动作项（样式与 URL 链接一致，不跳转浏览器）。"""
 
     def __init__(self, text: str, callback, parent=None, feedback_text: str = ""):
@@ -362,7 +395,6 @@ class AboutView(QWidget):
         self._version_text = self._read_version()
         self._py_ver, self._qt_ver, self._qfw_ver = _runtime_component_texts()
         self._dividers = []
-        self._grid_links = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -565,7 +597,6 @@ class AboutView(QWidget):
         self.btn_license.setObjectName("aboutLicenseLink")
         self.btn_license.setToolTip("查看 GPLv3 许可证全文")
         band_row.addWidget(self.btn_license, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._grid_links.append(self.btn_license)
 
         powered_box = QWidget(band)
         powered_box.setAutoFillBackground(False)
@@ -612,7 +643,6 @@ class AboutView(QWidget):
             btn = AboutUrlLink(url, title, card)
             url_items.append(btn)
             self.url_link_buttons.append(btn)
-            self._grid_links.append(btn)
 
         self.btn_license_dir = AboutActionLink(
             "许可证目录", self._open_local_licenses, card)
@@ -621,7 +651,6 @@ class AboutView(QWidget):
             "复制版本信息", self.copy_version_info, card, feedback_text="已复制")
         self.btn_copy_version.setToolTip("复制版本与运行库版本")
         self.link_buttons = url_items + [self.btn_license_dir, self.btn_copy_version]
-        self._grid_links.extend([self.btn_license_dir, self.btn_copy_version])
 
         self.links_grid = _ResponsiveGrid(
             self.link_buttons, max_cols=4,
@@ -649,7 +678,6 @@ class AboutView(QWidget):
             btn = AboutUrlLink(url, title, oss_card)
             btn.setToolTip(f"许可证：{ABOUT_OSS_LICENSES[title]}")
             self.oss_buttons.append(btn)
-            self._grid_links.append(btn)
         self.oss_grid = _ResponsiveGrid(
             self.oss_buttons, max_cols=3,
             min_col_width=UI_V2["size"]["date"], parent=oss_card)
@@ -676,9 +704,6 @@ class AboutView(QWidget):
         for divider in self._dividers:
             divider.setStyleSheet(
                 f"QFrame {{ background-color: {ui_color('line', dark)}; border: none; }}")
-        for widget in self._grid_links:
-            compact = bool(getattr(widget, "_link_compact", False))
-            widget.setStyleSheet(_grid_link_qss(compact, dark))
 
     def showEvent(self, event):
         self._reflow_license_band()

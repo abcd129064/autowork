@@ -46,11 +46,12 @@ class AboutDialog(MessageBoxBase):
 
         # MessageBoxBase 铺满 parent，内容卡是其中的 self.widget；限制卡片不超出宿主
         target_w, target_h = DIALOG_SIZE["M"]
-        min_w, min_h = DIALOG_SIZE["S"]
         avail_w, avail_h = target_w, target_h
         if self.parent() is not None:
-            avail_w = min(target_w, max(min_w, self.parent().width() - 2 * s["lg"]))
-            avail_h = min(target_h, max(min_h, self.parent().height() - 2 * s["lg"]))
+            # 下限只防非正尺寸：不能把最小档尺寸当 max 下限，否则小宿主里卡片反而超出宿主
+            floor = UI_V2["size"]["control"]
+            avail_w = min(target_w, max(floor, self.parent().width() - 2 * s["lg"]))
+            avail_h = min(target_h, max(floor, self.parent().height() - 2 * s["lg"]))
         self.widget.setFixedSize(avail_w, avail_h)
 
     @staticmethod

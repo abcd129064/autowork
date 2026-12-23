@@ -32,7 +32,7 @@ _OSS_SOURCE = [
      "https://github.com/zhiyiYo/PyQt-Fluent-Widgets", "GPL-3.0"),
     ("paramiko", "https://github.com/paramiko/paramiko", "LGPL-2.1"),
     ("darkdetect", "https://github.com/albertosottile/darkdetect", "BSD-3-Clause"),
-    ("PyInstaller", "https://github.com/pyinstaller/pyinstaller", "GPL-2.0+ 例外"),
+    ("PyInstaller", "https://github.com/pyinstaller/pyinstaller", "GPL-2.0+ 例外（打包期）"),
     ("requests", "https://github.com/psf/requests", "Apache-2.0"),
     ("urllib3", "https://github.com/urllib3/urllib3", "MIT"),
     ("openpyxl", "https://foss.heptapod.net/openpyxl/openpyxl", "MIT"),

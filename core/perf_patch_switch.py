@@ -3,13 +3,13 @@
 
 从 core/perf.py 下沉：PopUpAniStackedWidget.setCurrentIndex 统一交给
 core.nav_transition.PageStackTransition 处理。单实例平滑滑入 / 快切合并直切，
-同时保留大屏超阈值降级直切与动画开关语义。
+同时保留大屏超阈值降级直切与动画开关语义。控制器挂 stack 实例属性，随栈销毁释放。
 """
 
-from weakref import WeakKeyDictionary
-
+# 挂实例属性而不放全局 WeakKeyDictionary：字典 value 若强引用 stack 会反向续命 key，
+# 关窗后留下一批指向已销毁 C++ 对象的死条目；实例属性随 QObject 析构自然回收。
 # 模块顶层不 import PySide6 / qfluentwidgets：未装 qfw 的解释器也要能 import core.perf
-_CONTROLLERS = WeakKeyDictionary()
+_CTRL_ATTR = "_page_stack_transition_ctrl"
 
 
 def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
@@ -45,7 +45,7 @@ def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
         # index == currentIndex 时引擎内部直接返回，不重复切页。
         if index < 0 or index >= self.count():
             raise ValueError(f"The index `{index}` is illegal")
-        controller = _CONTROLLERS.get(self)
+        controller = getattr(self, _CTRL_ATTR, None)
         if controller is None:
             controller = PageStackTransition(
                 self,
@@ -53,7 +53,7 @@ def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
                 anim_enabled=(anim_enabled if anim_enabled is not None else None),
                 panel_getter=lambda s=self: _panel_of(s),
             )
-            _CONTROLLERS[self] = controller
+            setattr(self, _CTRL_ATTR, controller)
         controller.switch(
             index,
             duration=duration,

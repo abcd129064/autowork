@@ -129,6 +129,11 @@ class _LazyHubContainer(QWidget):
         vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(0)
 
+    @property
+    def _skip_switch_transition(self) -> bool:
+        """骨架未填入真 Hub 时直切：避免 60ms 构建撞进 150ms 滑入动画中段引发卡顿/拉回。"""
+        return self.layout().count() == 0
+
     def showEvent(self, event):
         super().showEvent(event)
         # 首次可见才排构建：普通宿主仍 singleShot(0) 下一轮构建；主窗口导航场景

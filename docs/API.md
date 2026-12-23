@@ -2416,7 +2416,7 @@ UI 辅助（状态栏、菜单栏 Action、右键菜单、主题切换、布局�
 |------|------|
 | `main_window/ui/about_dialog.py` | `AboutDialog`（紧凑复用 AboutView 的关于弹窗，保留 `_links_html` / `APP_VERSION` 兼容入口）、re-export `ABOUT_LINKS` / `ABOUT_OSS_LIBS` / `GITHUB_REPO` |
 | `main_window/ui/about_data.py` | 关于页/弹窗共用数据：`GITHUB_REPO` / `GPLV3_URL`、`ABOUT_LINKS`、`ABOUT_OSS_LIBS`（二元组列表）、`ABOUT_OSS_LICENSES`（许可证标识映射）、`links_html`（HTML 转义富文本） |
-| `main_window/ui/about_view.py` | `AboutView`（与设置页同款 TitleLabel/CaptionLabel 头部 + SettingGroup 式外置分组标题：概要/版本/检查更新卡、许可证与 Powered by 带、链接与开放源代码库自适应多列网格卡片、`set_checking` / `show_check_result` / `version_text`）、`AboutUrlLink` / `AboutActionLink` |
+| `main_window/ui/about_view.py` | `AboutView`（与设置页同款 TitleLabel/CaptionLabel 头部 + SettingGroup 式外置分组标题：概要/版本/检查更新卡、许可证与 Powered by 带、链接与开放源代码库自适应多列网格卡片、`set_checking` / `show_check_result` / `version_text`）、`AboutUrlLink` / `AboutActionLink`（自身订阅主题与强调色变化，脱离 AboutView 亦可换色） |
 | `main_window/ui/newlog_dialog.py` | `NewLogDialog`（视频/日志批量整理对话框：`append_line` 输出、enter_running/enter_organized/enter_uploading/enter_failed 状态机、上传字节进度 `set_upload_percent`、运行中拦截 closeEvent） |
 | `main_window/ui/acrylic_menu.py` | `VisibleAcrylicMenu` / `_VisibleAcrylicView` / `_create_menu` / `_patch_acrylic_exec` / `_patch_dropdown_button` / `_exec_menu` / `_ensure_menu_fit`（增强可见度亚克力菜单与几何兜底） |
 | `main_window/ui/shortcut_edit.py` | `_ShortcutKeyEdit`（Fluent 风格快捷键录入框——点击聚焦后按下目标组合键即记录，`keySequence()` 取当前序列） |

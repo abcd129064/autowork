@@ -58,6 +58,14 @@ _PANEL_WINDOW_CLASSES = {
     "ConnDiagPanel": "remote",
 }
 
+# HubPopoutWindow 一个窗口类可承载不同 Hub，不能静态写死在 _PANEL_WINDOW_CLASSES；
+# 按其 self.hub.objectName() 映射，保证弹出窗外层导航与内嵌 Pivot 读同一面板动画开关。
+_HUB_POPOUT_PANEL_KEYS = {
+    "aftersaleHub": "aftersale",
+    "ledgerHub": "video",
+    "managementHub": "management",
+}
+
 
 def _load_perf_settings():
     """从配置门面 perf 域加载性能选项（首次调用时执行，含旧字段迁移）
@@ -272,9 +280,17 @@ def _window_panel_key(widget) -> str | None:
     """
     w = widget
     while w is not None:
-        panel = _PANEL_WINDOW_CLASSES.get(type(w).__name__)
+        cls_name = type(w).__name__
+        panel = _PANEL_WINDOW_CLASSES.get(cls_name)
         if panel:
             return panel
+        if cls_name == "HubPopoutWindow":
+            hub = getattr(w, "hub", None)
+            name_fn = getattr(hub, "objectName", None)
+            hub_name = name_fn() if callable(name_fn) else ""
+            panel = _HUB_POPOUT_PANEL_KEYS.get(hub_name)
+            if panel:
+                return panel
         w = w.parentWidget() if hasattr(w, "parentWidget") else None
     return None
 

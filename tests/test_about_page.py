@@ -15,9 +15,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QWidget
-from qfluentwidgets import (CaptionLabel, Theme, TitleLabel, isDarkTheme,
+from qfluentwidgets import (CaptionLabel, Theme, TitleLabel, qconfig,
                             setTheme, setThemeColor)
 
 from core import app_paths
@@ -35,9 +35,18 @@ _FORBIDDEN_SEPARATORS = ("·", "・", "•", "∙")
 @pytest.fixture(scope="module")
 def qapp():
     app = QApplication.instance() or QApplication(["autowork-about-test"])
-    setTheme(Theme.DARK)
-    setThemeColor(ACCENT_FALLBACK, lazy=True)
-    return app
+    # 模块级改的是进程全局 qconfig：退出时必须还原主题模式与强调色，避免后续测试文件
+    # 假定默认浅色（如 test_lean_cell_cache）而被污染。
+    orig_mode = qconfig.get(qconfig.themeMode)
+    orig_color = QColor(qconfig.get(qconfig.themeColor))
+    setTheme(Theme.DARK, save=False)
+    setThemeColor(ACCENT_FALLBACK, save=False, lazy=False)
+    try:
+        yield app
+    finally:
+        setTheme(orig_mode, save=False)
+        setThemeColor(orig_color, save=False, lazy=False)
+        app.processEvents()
 
 
 @pytest.fixture
@@ -278,6 +287,7 @@ def test_local_license_dir_and_repo_fallback(page, monkeypatch, tmp_path):
 
 def test_copy_version_info_feedback_and_signal(page, qapp):
     emitted = []
+    prev_clipboard = QApplication.clipboard().text()
     page.versionInfoCopied.connect(emitted.append)
     try:
         returned = page.copy_version_info()
@@ -300,6 +310,7 @@ def test_copy_version_info_feedback_and_signal(page, qapp):
         assert page.btn_copy_version.text() == "已复制"
     finally:
         page.copy_timer.stop()
+        QApplication.clipboard().setText(prev_clipboard)
 
 
 # ==================== 折叠与响应式布局 ====================
@@ -367,17 +378,17 @@ def test_narrow_widths_reflow_without_clipping_or_overflow(page, qapp):
 # ==================== 深浅主题切换与源码规范 ====================
 
 def test_theme_switch_updates_cards_and_links(page, qapp):
-    origin_dark = isDarkTheme()
+    orig_mode = qconfig.get(qconfig.themeMode)
+    orig_color = QColor(qconfig.get(qconfig.themeColor))
     try:
-        setTheme(Theme.DARK)
+        setTheme(Theme.DARK, save=False)
         qapp.processEvents()
-        from PySide6.QtGui import QColor
 
         # qfw CardWidget 深浅底同为白色但 alpha 不同（13 vs 170），必须比较含 alpha 的 HexArgb
         dark_card = page.summary_card.backgroundColor.name(QColor.NameFormat.HexArgb)
         dark_link_qss = page.url_link_buttons[0].styleSheet()
 
-        setTheme(Theme.LIGHT)
+        setTheme(Theme.LIGHT, save=False)
         for _ in range(6):
             qapp.processEvents()
         light_card = page.summary_card.backgroundColor.name(QColor.NameFormat.HexArgb)
@@ -389,7 +400,8 @@ def test_theme_switch_updates_cards_and_links(page, qapp):
         assert page.oss_card.borderRadius == UI_V2["radius"]["card"]
         _assert_no_clipping_and_no_overflow(page)
     finally:
-        setTheme(Theme.DARK if origin_dark else Theme.LIGHT)
+        setTheme(orig_mode, save=False)
+        setThemeColor(orig_color, save=False, lazy=False)
         qapp.processEvents()
 
 
@@ -423,27 +435,94 @@ def test_legacy_reexports_and_links_html_escaping():
 
 
 def test_about_dialog_uses_compact_view_and_fits_host(qapp):
-    host = QWidget()
-    host.resize(800, 600)
-    host.show()
-    dlg = AboutDialog(host)
-    try:
-        assert not dlg.about_view.header_widget.isHidden()
-        assert dlg.about_view.update_widget.isHidden()
-        assert dlg.yesButton.text() == "关闭"
-        assert dlg.cancelButton.isHidden()
-        assert dlg.titleLabel is dlg.about_view.title_label
-        assert dlg.widget.width() <= host.width()
-        assert dlg.widget.height() <= host.height()
+    for host_w, host_h in ((800, 600), (400, 300)):
+        host = QWidget()
+        host.resize(host_w, host_h)
+        host.show()
+        dlg = AboutDialog(host)
+        try:
+            assert not dlg.about_view.header_widget.isHidden()
+            assert dlg.about_view.update_widget.isHidden()
+            assert dlg.yesButton.text() == "关闭"
+            assert dlg.cancelButton.isHidden()
+            assert dlg.titleLabel is dlg.about_view.title_label
+            assert dlg.widget.width() <= host.width()
+            assert dlg.widget.height() <= host.height()
 
-        blob = " ".join(l.text() for l in dlg.findChildren(QLabel))
-        for key in ("GPL", "licenses/", "石睿轩"):
-            assert key in blob
-        assert isinstance(dlg.about_view, AboutPage.__mro__[1])
+            blob = " ".join(l.text() for l in dlg.findChildren(QLabel))
+            for key in ("GPL", "licenses/", "石睿轩"):
+                assert key in blob
+            assert isinstance(dlg.about_view, AboutPage.__mro__[1])
+        finally:
+            dlg.about_view.copy_timer.stop()
+            dlg.close()
+            dlg.deleteLater()
+            host.close()
+            host.deleteLater()
+            qapp.processEvents()
+
+
+# ==================== 性能与封装边界补充回归 ====================
+
+def test_auto_height_label_caches_repeated_measurements(qapp, monkeypatch):
+    constructions = []
+    real_probe_label = av.QLabel
+
+    class _CountingProbeLabel(real_probe_label):
+        def __init__(self, *args, **kwargs):
+            constructions.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(av, "QLabel", _CountingProbeLabel)
+    lbl = av._AutoHeightLabel(
+        "AutoWork 依据 GNU GPL v3 许可证授权分发，完整对应源码见 GitHub 仓库。")
+    try:
+        lbl.resize(400, 30)
+        lbl.set_wrapped(UI_V2["type"]["body"]["line"])
+        constructions.clear()
+        # 同一宽度被 heightForWidth 与 sizeHint 反复询问：只允许首趟创建 1 个测量探针
+        first = lbl.heightForWidth(400)
+        for _ in range(10):
+            assert lbl.heightForWidth(400) == first
+            _ = lbl.sizeHint()
+        assert len(constructions) == 1
+
+        lbl.heightForWidth(250)
+        assert len(constructions) == 2, "宽度变化时应重新实测"
+
+        # 文本改变后缓存失效；临时探针不依赖 DeferredDelete 也会及时释放
+        lbl.setText(lbl.text() + "新增一段需要换行的补充说明文字")
+        lbl.heightForWidth(400)
+        assert len(constructions) == 3
+        qapp.processEvents()
     finally:
-        dlg.about_view.copy_timer.stop()
-        dlg.close()
-        dlg.deleteLater()
-        host.close()
-        host.deleteLater()
+        lbl.deleteLater()
+        qapp.processEvents()
+
+
+def test_standalone_link_buttons_follow_theme_and_pyi_note(qapp):
+    assert "打包期" in ABOUT_OSS_LICENSES["PyInstaller"]
+    tip_pyi = f"许可证：{ABOUT_OSS_LICENSES['PyInstaller']}"
+    assert len(tip_pyi) <= 20
+
+    orig_mode = qconfig.get(qconfig.themeMode)
+    orig_color = QColor(qconfig.get(qconfig.themeColor))
+    link = av.AboutUrlLink("https://example.com", "独立链接")
+    action = av.AboutActionLink("动作", lambda: None)
+    try:
+        setTheme(Theme.DARK, save=False)
+        qapp.processEvents()
+        dark_qss = (link.styleSheet(), action.styleSheet())
+        setTheme(Theme.LIGHT, save=False)
+        qapp.processEvents()
+        light_qss = (link.styleSheet(), action.styleSheet())
+        assert dark_qss[0] != light_qss[0], "独立 AboutUrlLink 未随主题换色"
+        assert dark_qss[1] != light_qss[1], "独立 AboutActionLink 未随主题换色"
+    finally:
+        setTheme(orig_mode, save=False)
+        setThemeColor(orig_color, save=False, lazy=False)
+        link.close()
+        link.deleteLater()
+        action.close()
+        action.deleteLater()
         qapp.processEvents()
