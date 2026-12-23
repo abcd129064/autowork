@@ -111,11 +111,14 @@ class _LogLoadWorker(QThread):
 class _LazyHubContainer(QWidget):
     """Hub 懒构建占位容器：objectName 即导航 routeKey，与真 Hub 同名。
 
-    启动期只注册本容器（轻量 QWidget），真 Hub 在首次可见或首次属性
-    访问时构建并填进布局。导航选中态按 objectName 匹配、路由历史按
+    启动期只注册本容器（轻量 QWidget），真 Hub 在首次停留可见（60ms 合并窗后）
+    或首次属性访问时构建并填进布局。导航选中态按 objectName 匹配、路由历史按
     routeKey 记录，容器与真 Hub 同名保证替换前后语义不变。
-    构建前画几条灰带占位（骨架），避免导航空白页。
+    构建前画几条灰带占位（骨架），连点快速划走的中间容器不构建真 Hub。
     """
+
+    # 主窗口内的构建合并窗口：短于它的连续多级连点只构建最终停留的 Hub
+    COALESCE_MS = 60
 
     def __init__(self, key, parent=None):
         super().__init__(parent)
@@ -128,14 +131,30 @@ class _LazyHubContainer(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        # 首次可见才触发构建；singleShot(0) 让占位骨架先画一帧，
-        # 构建阻塞落在下一轮事件循环，用户先看到反馈再看到内容
+        # 首次可见才排构建：普通宿主仍 singleShot(0) 下一轮构建；主窗口导航场景
+        # 给 60ms 合并窗口，连点时划走的中间容器先返回骨架，真 Hub 不白建。
         if not self._requested:
             self._requested = True
-            QTimer.singleShot(0, self._build)
+            win = self.window()
+            delay = self.COALESCE_MS if (win is not None and hasattr(win, "stackedWidget")) else 0
+            QTimer.singleShot(delay, self._build)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        # 还没填入真 Hub 就切走：撤销待构建标记，下次真正停留可见时再排构建
+        if self.layout().count() == 0:
+            self._requested = False
 
     def _build(self):
+        # 已填入真 Hub 不重复构建；已不可见或外层当前容器已不是自己时放弃本次
+        # 延迟构建，避免用户快切走后后台还在建一个用不上的重型 Hub
+        if self.layout().count() > 0:
+            return
         win = self.window()
+        stack = getattr(win, "stackedWidget", None)
+        if not self.isVisible() or (stack is not None and stack.currentWidget() is not self):
+            self._requested = False
+            return
         if win is not None and hasattr(win, "_ensure_hub"):
             win._ensure_hub(self._key)
 
@@ -323,6 +342,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 启动默认页面（设置 → 应用配置 → 启动，2026-09-19）：
         # singleShot(0) 等事件循环起来再切，避开构造期副作用
         QTimer.singleShot(0, self._apply_startup_default_page)
+        # 子页模块后台预热：1.5s 后避开首帧与启动任务高峰，消掉首次进 Hub 时 ~150ms 的模块冷导入阻塞
+        QTimer.singleShot(1500, self._warmup_hub_modules)
 
     # ---------- Hub 懒构建：属性访问即按需构建 ----------
     # 测试/设置连线/跳转代码按旧名字取 Hub 的语义不变，只是把构建成本
@@ -429,7 +450,51 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         container = getattr(interface, "_lazy_container", None)
         if container is not None:
             interface = container
+        # 切到懒占位容器立即完成（毫秒级）：真 Hub 由 _LazyHubContainer 延后合并
+        # 构建并填入容器，动画目标是容器自身 pos 不受子控件填入影响；导航选中态
+        # 与 qrouter 历史由 qfw currentChanged 槽 _onCurrentInterfaceChanged 同步。
         super().switchTo(interface)
+
+    def _warmup_hub_modules(self):
+        """后台预导入核心 Hub 的子页模块（只 import 模块，不实例化任何控件）
+
+        Thread Safety: 仅做 importlib 纯模块导入，不触碰 Qt 对象；模块间 sleep
+        50ms 主动让出 GIL，避免与主线程首屏交互争用。
+        """
+        import importlib
+        import threading
+
+        modules = (
+            "main_window.hub_pages",
+            "windows.management.table_page",
+            "windows.management.install_page",
+            "windows.management.device_page",
+            "windows.management.health_page",
+            "windows.management.moyu_page",
+            "windows.management.widget_page",
+            "windows.aftersale.entry",
+            "windows.aftersale.records",
+            "windows.aftersale.rank",
+            "windows.run_video.entry",
+            "windows.run_video.records",
+        )
+        stop_event = threading.Event()
+        self._hub_warmup_stop = stop_event
+
+        def _job():
+            for mod in modules:
+                if stop_event.is_set():
+                    return
+                try:
+                    importlib.import_module(mod)
+                except Exception as exc:  # noqa: BLE001
+                    import logging
+                    logging.getLogger(__name__).debug(
+                        "子页模块预热跳过 %s: %s", mod, exc)
+                time.sleep(0.05)
+
+        threading.Thread(target=_job, name="aw-hub-mod-warmup",
+                         daemon=True).start()
 
     def _apply_startup_default_page(self):
         """按配置 startup_default_page 切换启动展示的界面（非法值回退工作台）"""
@@ -481,17 +546,28 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 主窗口不该反过来 import 全部 Hub 类型；普通页没有该属性，直接切即可。
         hub = getattr(page, "_hub_container", None)
         if hub is not None:
-            self.switchTo(hub)
-            hub.switchTo(page)
+            outer = getattr(hub, "_lazy_container", None) or hub
+            if self.stackedWidget.currentWidget() is not outer:
+                # 先在外层未显示时把内页落位：目标子页随外层切入只 show 一次，
+                # 不会先把 Hub 默认子页激活一遍再立刻换掉（双次 showEvent/查询）
+                hub.switchTo(page)
+                self.switchTo(hub)
+            else:
+                hub.switchTo(page)
         else:
             self.switchTo(page)
 
     def open_aftersale_records_for(self, table_no: str):
         """球桌右键「查看售后记录」→ 售后 Hub 记录页按桌号预筛选"""
-        # 目标是 Hub 本身而不是子页，走 switchTo 即可；交给 switch_to_page
-        # 反而会因为 Hub 没有 _hub_container 而多绕一层。
-        self.switchTo(self.aftersale_hub)
-        self.aftersale_hub.open_records_for_table(table_no)
+        hub = self.aftersale_hub
+        if hub is None:
+            return
+        # 先写关键词再切记录页（避免首次 showEvent 用旧关键词查一遍全量再重查），
+        # 再切外层容器，最后只补一次 refresh_async，口径与原方法一致。
+        hub.records_page.set_keyword(table_no)
+        hub.switchTo(hub.records_page)
+        self.switchTo(hub)
+        hub.records_page.refresh_async()
 
     # ---------- 弹出面板（2026-09-07 需求） ----------
 
@@ -2267,6 +2343,10 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def closeEvent(self, event):
         """主窗口关闭时统一释放所有子进程和远程会话资源，防止孤儿进程"""
+        # 停止可能仍在跑的子页模块后台预热线程，避免关窗后还在 import 模块
+        stop = getattr(self, "_hub_warmup_stop", None)
+        if stop is not None:
+            stop.set()
         # 必须先释放业务资源再交给 Qt 销毁窗口：顺序反了，shutdown 里的回调
         # 可能打到已销毁的控件上，Windows 下直接是 access violation。
         shutdown_main_window(self)

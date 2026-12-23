@@ -1621,8 +1621,9 @@ def patch_menu_animation():
 
 
 def patch_switch_animation():
-    """大屏页面切换直切补丁（实现见 core.perf_patch_switch）。"""
-    perf_patch_switch.apply_switch_animation_patch(_over_dpi_degrade)
+    """统一页面切换过渡补丁（实现见 core.perf_patch_switch，含大屏降级直切）。"""
+    perf_patch_switch.apply_switch_animation_patch(_over_dpi_degrade,
+                                                   get_animation)
 
 
 def patch_acrylic_downsample():

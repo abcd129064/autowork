@@ -27,6 +27,7 @@ from qfluentwidgets import (Pivot, TitleLabel, CaptionLabel, BodyLabel,
                             ToolButton, FluentIcon)
 
 from core.theme_qss import set_transparent_bg
+from core.nav_transition import PageStackTransition
 
 
 class PivotPage(QWidget):
@@ -55,6 +56,10 @@ class PivotPage(QWidget):
         # 整页宽（各 item 被摊开）；包一层左对齐 HBox 并按内容锁定宽度。
         self.pivot = Pivot(self)
         self.stack = QStackedWidget(self)
+        # 二级子页栈与一级导航共用 PageStackTransition 参数与快切合并策略，
+        # 避免外层滑入而内层硬切两套节奏互相抢观感
+        self._stack_transition = PageStackTransition(
+            self.stack, panel_getter=self._transition_panel_key)
         pivot_row = QHBoxLayout()
         pivot_row.setContentsMargins(24, 10, 0, 0)
         pivot_row.setAlignment(Qt.AlignLeft | Qt.AlignTop)
@@ -133,12 +138,32 @@ class PivotPage(QWidget):
         if not hasattr(self, "_page_meta"):
             self._page_meta = []
         self._page_meta.append((page, text, icon))
+        if self.pivot.currentRouteKey() is None:
+            # QStackedWidget 首子页自动成为当前页，而 Pivot 初始无选中项；这里
+            # 同步选中态，保证首次进入 Hub 时下划线与当前子页一致。Pivot.showEvent
+            # 会把指示条吸附到正确位置，不会从 (0,0) 空滑一次。
+            self.pivot.setCurrentItem(page.objectName())
         return page
 
+    def _transition_panel_key(self):
+        """映射到 perf_animation_<panel> 覆盖键；无独立覆盖的 Hub 回退全局开关"""
+        name = self.objectName()
+        if name in ("aftersaleHub", "aftersale"):
+            return "aftersale"
+        if name in ("ledgerHub", "video"):
+            return "video"
+        return None
+
     def switchTo(self, page):
-        """容器内切换子页（与 FluentWindow.switchTo 同名兼容）"""
-        self.stack.setCurrentWidget(page)
+        """容器内切换子页（与 FluentWindow.switchTo 同名兼容，立即生效）"""
+        if page is None:
+            return
+        idx = self.stack.indexOf(page)
+        if idx < 0:
+            # 未注册在本容器的页面（如弹出窗左侧导航已把视图摘走）不强行切栈
+            return
         self.pivot.setCurrentItem(page.objectName())
+        self._stack_transition.switch(idx, invalid_raise=False)
 
     def pages(self):
         return list(self._pages)
@@ -207,10 +232,13 @@ class PivotPage(QWidget):
 
     @staticmethod
     def _stop(worker):
-        if worker is None:
+        # 扫描 *_worker 时可能命中同名函数/回调列表项；非 QThread 对象直接跳过，
+        # 否则首个 AttributeError 会中断整个 Hub 剩余页的 worker 清理。
+        req = getattr(worker, "requestInterruption", None)
+        if not callable(req):
             return
         try:
-            worker.requestInterruption()
+            req()
         except (RuntimeError, TypeError):
             pass
 

@@ -154,8 +154,11 @@ class HubPopoutWindow(FluentWindow):
         """
         container = getattr(page, "_hub_container", None)
         if container is not None:
-            self.switchTo(container)
-            container.switchTo(page)
+            if self.stackedWidget.currentWidget() is not container:
+                container.switchTo(page)
+                self.switchTo(container)
+            else:
+                container.switchTo(page)
         else:
             self.switchTo(page)
 
