@@ -398,3 +398,358 @@ def test_export_empty_workbook_keeps_header_only(monkeypatch, tmp_path):
     parsed_headers, data = ax.parse_excel_rows(str(path))
     assert "类型" in parsed_headers and "周期" in parsed_headers
     assert data == []
+
+
+# ==================== 上一周期数据对比（仅指定周期导出时启用） ====================
+
+
+def _cmp_rows():
+    return [
+        {"issue_type": "硬件问题", "room_name": "甲", "table_no": "T1",
+         "region": "华东", "problem": "P1", "resolved": "是",
+         "response_time": "1小时内", "resolver": "张三",
+         "occurred_at": "2026-08-19 10:00:00"},
+        {"issue_type": "硬件问题", "room_name": "甲", "table_no": "T2",
+         "region": "华东", "problem": "P2", "resolved": "否",
+         "response_time": "2小时内", "resolver": "张三",
+         "occurred_at": "2026-08-20 10:00:00"},
+        {"issue_type": "软件问题", "room_name": "乙", "table_no": "T3",
+         "region": "华南", "problem": "P3", "resolved": "是",
+         "response_time": "24小时内", "resolver": "李四",
+         "occurred_at": "2026-08-21 10:00:00"},
+        {"issue_type": "软件问题", "room_name": "乙", "table_no": "T4",
+         "region": "西南", "problem": "P4", "resolved": "否",
+         "response_time": "", "resolver": "",
+         "occurred_at": "2026-08-22 10:00:00"},
+        {"issue_type": "操作问题", "room_name": "丙", "table_no": "T5",
+         "region": "华北", "problem": "P5", "resolved": "否",
+         "response_time": "", "resolver": "",
+         "occurred_at": "2026-08-23 10:00:00"},
+    ]
+
+
+def _cmp_prev():
+    return [
+        {"issue_type": "硬件问题", "room_name": "甲", "table_no": "P1",
+         "region": "华东", "problem": "Q1", "resolved": "是",
+         "response_time": "1小时内", "resolver": "张三",
+         "occurred_at": "2026-08-12 10:00:00"},
+        {"issue_type": "软件问题", "room_name": "乙", "table_no": "P2",
+         "region": "华南", "problem": "Q2", "resolved": "否",
+         "response_time": "2小时内", "resolver": "李四",
+         "occurred_at": "2026-08-13 10:00:00"},
+    ]
+
+
+def _compare_dict(prev_rows=None, matched=True):
+    return {
+        "matched": matched,
+        "prev_rows": _cmp_prev() if prev_rows is None else prev_rows,
+        "current_label": "08/18 - 08/24",
+        "previous_label": "08/11 - 08/17" if matched else "无法匹配",
+        "empty_note": ax._COMPARE_EMPTY,
+    }
+
+
+def test_compare_metric_invariants_and_missing_states():
+    # 数值格式：差额写数值配 +0;-0;0，变化率写比值配 +0.0%;-0.0%;0.0%
+    r = ax._compare_metric(10, 8, kind="count", polarity="up_good")
+    assert (r["prev"], r["diff"], r["rate"]) == (8, 2, 0.25)
+    assert r["status"] == "上升" and r["tone"] == "success"
+    assert r["value_fmt"] == "#,##0"
+    assert r["diff_fmt"] == "+0;-0;0"
+    assert r["rate_fmt"] == "+0.0%;-0.0%;0.0%"
+    assert ax._compare_metric(5, 8, kind="count", polarity="up_good")["tone"] == "danger"
+    down_bad = ax._compare_metric(5, 8, kind="count", polarity="up_bad")
+    assert down_bad["status"] == "下降" and down_bad["tone"] == "success"
+    flat = ax._compare_metric(8, 8, kind="count")
+    assert (flat["diff"], flat["rate"], flat["status"]) == (0, 0.0, "持平")
+    assert flat["tone"] == "muted"
+    # rate / float 类型：差额与变化率分别为比值、小数
+    rr = ax._compare_metric(0.5, 0.25, kind="rate", polarity="up_good")
+    assert rr["value_fmt"] == "0.0%"
+    assert rr["diff"] == 0.25 and rr["rate"] == 1.0
+    fr = ax._compare_metric(2.0, 1.5, kind="float")
+    assert fr["value_fmt"] == "0.0" and fr["diff"] == 0.5
+    assert fr["rate"] == 0.333
+    # 基期为 0：保留上一周期 0 与差额，变化率留 None 且明确标注
+    zero = ax._compare_metric(3, 0, kind="count")
+    assert zero["prev"] == 0 and zero["diff"] == 3 and zero["rate"] is None
+    assert zero["status"] == "无法对比"
+    assert zero["note"] == ax._COMPARE_ZERO_NOTE
+    # 上周期整体无记录：三项数值全留空；无法匹配上一周期同理
+    empty = ax._compare_metric(3, 0, prev_scope_empty=True)
+    assert empty["prev"] is None and empty["diff"] is None and empty["rate"] is None
+    assert empty["status"] == "无法对比" and empty["note"] == ax._COMPARE_EMPTY
+    unmatched = ax._compare_metric(3, 0, matched=False)
+    assert unmatched["prev"] is None and unmatched["diff"] is None
+    assert unmatched["rate"] is None and unmatched["status"] == "无法对比"
+    assert unmatched["note"] == ax._COMPARE_UNMATCHED
+
+
+def test_compare_side_panel_fields_formats_and_prev_zero(monkeypatch):
+    monkeypatch.setattr(adb, "load_cycle_mode", lambda: dict(TUE))
+    rows = _cmp_rows() * 6   # 行数足够，侧栏完整展开
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "售后记录"
+    assert ax._write_export_sheet(ws, rows, compare=_compare_dict()) is True
+
+    # 字段命名与顺序固定：P..W 八列
+    assert [ws.cell(row=2, column=c).value for c in range(16, 24)] == [
+        "本表概览 · 售后记录", "本周期\n08/18 - 08/24", "占比/说明",
+        "上一周期\n08/11 - 08/17", "差额", "变化率", "对比状态", "缺失标注"]
+    assert ws.max_row == 31   # 仍不扩 max_row，回导零影响
+    # 记录总数：本周期 30，上一周期 2，差额 28，变化率 1400%
+    total_row = next(r for r in range(3, 32)
+                     if ws.cell(row=r, column=16).value == "记录总数")
+    assert [ws.cell(row=total_row, column=c).value for c in range(17, 23)] == [
+        30, "条", 2, 28, 14.0, "上升"]
+    assert ws.cell(row=total_row, column=19).number_format == "#,##0"
+    assert ws.cell(row=total_row, column=20).number_format == "+0;-0;0"
+    assert ws.cell(row=total_row, column=21).number_format == "+0.0%;-0.0%;0.0%"
+    assert ws.cell(row=total_row, column=22).font.color.rgb.endswith("0078D4")
+    # 已解决/未解决方向语义：上升分别绿/红
+    yes_row = next(r for r in range(3, 32)
+                   if ws.cell(row=r, column=16).value == "已解决")
+    no_row = next(r for r in range(3, 32)
+                  if ws.cell(row=r, column=16).value == "未解决")
+    assert ws.cell(row=yes_row, column=17).value == 12
+    assert ws.cell(row=yes_row, column=19).value == 1
+    assert ws.cell(row=yes_row, column=20).value == 11
+    assert ws.cell(row=yes_row, column=22).font.color.rgb.endswith("1A9E6C")
+    assert ws.cell(row=no_row, column=17).value == 18
+    assert ws.cell(row=no_row, column=20).value == 17
+    assert ws.cell(row=no_row, column=22).font.color.rgb.endswith("CF4452")
+    # 类型分布：上一周期为 0 的类型 → 差额=本期数量，变化率留空并标注
+    op_row = next(r for r in range(3, 32)
+                  if ws.cell(row=r, column=16).value == "操作问题")
+    assert ws.cell(row=op_row, column=17).value == 6
+    assert ws.cell(row=op_row, column=19).value == 0
+    assert ws.cell(row=op_row, column=20).value == 6
+    assert ws.cell(row=op_row, column=21).value is None
+    assert ws.cell(row=op_row, column=22).value == "无法对比"
+    assert ws.cell(row=op_row, column=23).value == "上期为 0，变化率不适用"
+    # 图表仍基于本周期本列生成：饼图+柱图
+    assert len(ws._charts) == 2
+
+
+def test_compare_side_panel_unmatched_and_empty_notes(monkeypatch):
+    monkeypatch.setattr(adb, "load_cycle_mode", lambda: dict(TUE))
+    rows = _cmp_rows() * 6
+    for compare, note in (
+            (_compare_dict(matched=False, prev_rows=[]), "无法匹配上一周期"),
+            (_compare_dict(prev_rows=[]), "上周期无记录")):
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "售后记录"
+        ax._write_export_sheet(ws, rows, compare=compare)
+        total_row = next(r for r in range(3, 32)
+                         if ws.cell(row=r, column=16).value == "记录总数")
+        assert ws.cell(row=total_row, column=17).value == 30
+        for col in (19, 20, 21):
+            assert ws.cell(row=total_row, column=col).value is None
+        assert ws.cell(row=total_row, column=22).value == "无法对比"
+        assert ws.cell(row=total_row, column=23).value == note
+
+
+def test_compare_stats_sheet_block_keeps_existing_layout(monkeypatch):
+    monkeypatch.setattr(adb, "load_cycle_mode", lambda: dict(TUE))
+    wb = Workbook()
+    wb.active.title = "售后记录"
+    ax._write_stats_sheet(wb, _cmp_rows(), compare=_compare_dict())
+    ws = wb["统计图表"]
+    # 既有类型表/合计/饼图源/关键指标位置不变
+    assert [ws.cell(row=r, column=c).value for r in (2, 3, 4) for c in (1, 2, 3, 4)] == [
+        "硬件问题", 2, 1, 1, "软件问题", 2, 1, 1, "操作问题", 1, 0, 1]
+    assert [ws.cell(row=5, column=c).value for c in range(1, 5)] == [
+        "合计", 5, 2, 3]
+    assert [ws.cell(row=8, column=c).value for r in (8,) for c in (1, 2)] == [
+        "已解决", 2]
+    assert ws.cell(row=16, column=1).value == "关键指标"
+    assert len(ws._charts) == 2
+    # 对比块在既有内容下方，字段命名与数据 sheet 侧栏一致
+    head_row = next(r for r in range(1, ws.max_row + 1)
+                    if ws.cell(row=r, column=1).value
+                    == "上一周期数据对比 · 统计图表")
+    assert head_row > 27
+    assert [ws.cell(row=head_row, column=c).value for c in range(2, 9)] == [
+        "本周期\n08/18 - 08/24", "占比/说明", "上一周期\n08/11 - 08/17",
+        "差额", "变化率", "对比状态", "缺失标注"]
+    def find(label):
+        return next(r for r in range(head_row + 1, ws.max_row + 1)
+                    if ws.cell(row=r, column=1).value == label)
+    total_row = find("记录总数")
+    assert [ws.cell(row=total_row, column=c).value for c in range(2, 8)] == [
+        5, "条", 2, 3, 1.5, "上升"]
+    assert ws.cell(row=total_row, column=4).number_format == "#,##0"
+    assert ws.cell(row=total_row, column=5).number_format == "+0;-0;0"
+    assert ws.cell(row=total_row, column=6).number_format == "+0.0%;-0.0%;0.0%"
+    # 关键指标对应的比率/均值同样有对比；格式与统计表一致
+    yes_rate = find("已解决率")
+    assert ws.cell(row=yes_rate, column=2).value == 2 / 5
+    assert ws.cell(row=yes_rate, column=4).value == 0.5
+    assert ws.cell(row=yes_rate, column=2).number_format == "0.0%"
+    assert ws.cell(row=yes_rate, column=4).number_format == "0.0%"
+    assert ws.cell(row=yes_rate, column=5).value == round(0.4 - 0.5, 4)
+    assert ws.cell(row=yes_rate, column=7).value == "下降"
+    assert ws.cell(row=find("平均每类数量"), column=2).number_format == "0.0"
+    # 类型/地区分布按同一口径：上周期为 0 留空变化率并标注
+    op_row = find("操作问题")
+    assert ws.cell(row=op_row, column=2).value == 1
+    assert ws.cell(row=op_row, column=4).value == 0
+    assert ws.cell(row=op_row, column=5).value == 1
+    assert ws.cell(row=op_row, column=6).value is None
+    assert ws.cell(row=op_row, column=7).value == "无法对比"
+    assert ws.cell(row=op_row, column=8).value == "上期为 0，变化率不适用"
+    # 最多问题类型/时间范围按文本项标注不适用
+    text_row = find("最多问题类型")
+    assert ws.cell(row=text_row, column=4).value == "硬件问题"
+    assert ws.cell(row=text_row, column=7).value == "不适用"
+    assert ws.cell(row=text_row, column=8).value == "文本项，不参与数值对比"
+
+    # 全部周期（不传 compare）不产生任何对比块
+    wb2 = Workbook()
+    wb2.active.title = "售后记录"
+    ax._write_stats_sheet(wb2, _cmp_rows())
+    ws2 = wb2["统计图表"]
+    assert all("上一周期" not in str(cell.value or "")
+               for row in ws2.iter_rows() for cell in row)
+
+
+@pytest.fixture
+def compare_db(monkeypatch, tmp_path):
+    import sqlite3
+
+    import database.backend as backend
+    import database.table_db as table_db
+    from database import schema
+
+    path = str(tmp_path / "cmp.db")
+    monkeypatch.setattr(table_db, "DB_PATH", path)
+    monkeypatch.setattr(table_db, "_conn", None)
+    monkeypatch.setattr(table_db, "_ensure_initialized", lambda c: None)
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    monkeypatch.setattr(adb, "load_cycle_mode", lambda: dict(TUE))
+    sl = sqlite3.connect(path)
+    sl.executescript(schema.to_sqlite_ddl("aftersale_records"))
+    sl.commit()
+    sl.close()
+    return path
+
+
+def _seed_compare_db(path, recs):
+    import sqlite3
+
+    sl = sqlite3.connect(path)
+    for i, rec in enumerate(recs):
+        sl.execute(
+            "INSERT INTO aftersale_records "
+            "(record_uuid, created_at, occurred_at, creator, issue_type, "
+            "table_no, room_name, region, problem, cause, resolved, "
+            "is_initiative, is_our_problem, solution, resolver, "
+            "response_time, snk_code, device_code, cycle_start, "
+            "updated_at, is_important, deleted) "
+            "VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, '否', '是', '', "
+            "?, ?, '', '', ?, '', 0, 0)",
+            (f"cmp-uuid-{i}", rec["occurred_at"], rec["occurred_at"],
+             rec["issue_type"], rec["table_no"], rec["room_name"],
+             rec["region"], rec["problem"], rec["resolved"],
+             rec["resolver"], rec["response_time"], rec["cycle_start"]))
+    sl.commit()
+    sl.close()
+
+
+def _export_compare_records():
+    cur = _cmp_rows()
+    for rec in cur:
+        rec["cycle_start"] = "2026/08/18"
+    prev = _cmp_prev()
+    for rec in prev:
+        rec["cycle_start"] = "2026/08/11"
+    return cur + prev
+
+
+def test_export_xlsx_compare_covers_every_sheet_and_all_period_skips(
+        compare_db, tmp_path):
+    _seed_compare_db(compare_db, _export_compare_records())
+    out = tmp_path / "周期导出.xlsx"
+    n = adb.export_xlsx(str(out), cycle_start="2026/08/18")
+    assert n == 5
+    wb = load_workbook(out, data_only=True)
+    try:
+        assert {"售后记录", "硬件问题", "软件问题", "操作问题", "统计图表"} <= set(
+            wb.sheetnames)
+        expect_heads = [
+            "本周期\n08/18 - 08/24", "占比/说明", "上一周期\n08/11 - 08/17",
+            "差额", "变化率", "对比状态", "缺失标注"]
+        expect = {
+            "售后记录": (5, 2, 3, 1.5, "上升"),
+            "硬件问题": (2, 1, 1, 1.0, "上升"),
+            "软件问题": (2, 1, 1, 1.0, "上升"),
+        }
+        for name in ("售后记录", "硬件问题", "软件问题", "操作问题"):
+            ws = wb[name]
+            assert ws["P2"].value == f"本表概览 · {name}"
+            assert [ws.cell(row=2, column=c).value for c in range(17, 24)] == expect_heads
+            total_row = next(r for r in range(3, ws.max_row + 1)
+                             if ws.cell(row=r, column=16).value == "记录总数")
+            if name in expect:
+                cur, prev, diff, rate, status = expect[name]
+                assert [ws.cell(row=total_row, column=c).value
+                        for c in range(17, 23)] == [cur, "条", prev, diff, rate, status]
+                assert ws.cell(row=total_row, column=19).number_format == "#,##0"
+                assert ws.cell(row=total_row, column=20).number_format == "+0;-0;0"
+                assert ws.cell(row=total_row, column=21).number_format == "+0.0%;-0.0%;0.0%"
+                assert prev + diff == cur
+            else:
+                # 操作问题上周期无记录：数值列留空，状态/标注明确
+                assert ws.cell(row=total_row, column=17).value == 1
+                assert ws.cell(row=total_row, column=19).value is None
+                assert ws.cell(row=total_row, column=20).value is None
+                assert ws.cell(row=total_row, column=21).value is None
+                assert ws.cell(row=total_row, column=22).value == "无法对比"
+                assert ws.cell(row=total_row, column=23).value == "上周期无记录"
+
+        # 统计图表 sheet：既有结构与指标保留，新增同口径对比块
+        ws = wb["统计图表"]
+        assert [ws.cell(row=5, column=c).value for c in range(1, 5)] == [
+            "合计", 5, 2, 3]
+        head_row = next(r for r in range(1, ws.max_row + 1)
+                        if ws.cell(row=r, column=1).value
+                        == "上一周期数据对比 · 统计图表")
+        assert [ws.cell(row=head_row, column=c).value for c in range(2, 9)] == expect_heads
+        def find(label):
+            return next(r for r in range(head_row + 1, ws.max_row + 1)
+                        if ws.cell(row=r, column=1).value == label)
+        tr = find("记录总数")
+        assert [ws.cell(row=tr, column=c).value for c in range(2, 8)] == [
+            5, "条", 2, 3, 1.5, "上升"]
+        op = find("操作问题")
+        assert ws.cell(row=op, column=4).value == 0
+        assert ws.cell(row=op, column=5).value == 1
+        assert ws.cell(row=op, column=6).value is None
+        assert ws.cell(row=op, column=7).value == "无法对比"
+        assert ws.cell(row=op, column=8).value == "上期为 0，变化率不适用"
+    finally:
+        wb.close()
+
+    # 导出 → 回导不变量：对比侧栏零影响
+    report = ax.parse_excel_rows(str(out), with_report=True)
+    assert len(report.rows) == 5 and report.skipped == 0 and report.errors == 0
+
+    # 全部周期导出：不输出任何对比内容，侧栏恢复原有概览版
+    out_all = tmp_path / "全部周期.xlsx"
+    assert adb.export_xlsx(str(out_all)) == 7
+    wb_all = load_workbook(out_all, data_only=True)
+    try:
+        ws = wb_all["售后记录"]
+        assert ws["P2"].value == "本表概览 · 售后记录"
+        assert ws.cell(row=2, column=22).value is None
+        for sheet in wb_all.worksheets:
+            for row in sheet.iter_rows(values_only=True):
+                for value in row:
+                    text = str(value or "")
+                    assert "上一周期" not in text and text not in ("差额", "变化率")
+    finally:
+        wb_all.close()

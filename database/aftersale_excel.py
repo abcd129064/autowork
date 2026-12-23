@@ -622,23 +622,25 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
     return meta
 
 
-_SIDEBAR_WIDTHS_COMPARE = (22, 14, 10, 14, 11, 11, 13, 24)
+_SIDEBAR_WIDTHS_COMPARE = (22, 14, 12, 14, 11, 11, 13, 24)
 
 
-def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None):
-    """上一周期对比版统计侧栏（仅当导出指定周期时启用）。
+def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
+                              avail_rows=None, first_col=None,
+                              col_widths=_SIDEBAR_WIDTHS_COMPARE, title=None):
+    """上一周期对比版统计块（仅当导出指定周期时启用）。
 
-    P=指标，Q=本周期，R=占比/说明，S=上一周期，T=差额，U=变化率，
-    V=对比状态，W=缺失标注。数值列缺失留 None（不写 0/— 占位），原因写在
-    状态/标注文本列；只占已有数据行，不扩 max_row。
+    默认 P:W = 指标 / 本周期 / 占比说明 / 上一周期 / 差额 / 变化率 /
+    对比状态 / 缺失标注；统计 sheet 复用同一布局写 A:H，字段命名与数值
+    格式完全一致。数值列缺失留 None（不写 0/— 占位），原因写在状态与
+    标注两列文本里；数据 sheet 传入 avail_rows=数据行数，保证只占已有
+    数据行、不扩 max_row（回导零影响）。
     """
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
 
     total = len(rows)
-    if total <= 0 or avail_rows is None:
-        return {}
-    limit = max(0, min(int(avail_rows), total))
-    if limit <= 0:
+    if total <= 0:
         return {}
 
     colors = _EXPORT_COLORS
@@ -670,17 +672,23 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
     def add_row(kind, **kw):
         plan.append({"kind": kind, **kw})
 
+    _TEXT_FMTS = {"value_fmt": "@", "diff_fmt": "@", "rate_fmt": "@"}
+
+    def text_cmp(prev_text):
+        """文本指标：缺失口径与数值指标一致，有值时标「不适用」。"""
+        base = {"prev": None, "diff": None, "rate": None, "tone": "muted",
+                **_TEXT_FMTS}
+        if not matched:
+            return {**base, "status": "无法对比", "note": _COMPARE_UNMATCHED}
+        if prev_empty:
+            return {**base, "status": "无法对比", "note": empty_note}
+        return {**base, "prev": prev_text, "status": "不适用",
+                "note": "文本项，不参与数值对比"}
+
     def add_kpi(label, cur_val, extra, tone, kind, polarity,
-                prev_val=None, text_value=False, ref=None):
+                prev_val=None, text_value=False, ref=None, prev_text=None):
         if text_value:
-            cmp = {
-                "prev": prev["span"] if matched and not prev_empty else None,
-                "diff": None, "rate": None,
-                "status": "不适用" if matched else "无法对比",
-                "note": ("文本项，不参与数值对比" if matched
-                         else _COMPARE_UNMATCHED),
-                "tone": "muted",
-            }
+            cmp = text_cmp(prev_text)
         else:
             cmp = metric(cur_val, prev_val, kind=kind, polarity=polarity)
         add_row("kpi", label=label, cur=cur_val, extra=extra, tone=tone,
@@ -692,12 +700,26 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
             "count", "up_good", prev["yes"] if prev else None, ref="yes_row")
     add_kpi("未解决", cur["no"], _pct_text(cur["no"], total), "warning",
             "count", "up_bad", prev["no"] if prev else None, ref="no_row")
-    add_kpi("球房数", len(cur["rooms"]), "家", "brand", "count", "neutral",
-            len(prev["rooms"]) if prev else None)
-    add_kpi("地区数", len(cur["regions"]), "个", "brand", "count", "neutral",
-            len(prev["regions"]) if prev else None)
+    add_kpi("已解决率", cur["yes_rate"], "精确=是", "success",
+            "rate", "up_good", prev["yes_rate"] if prev else None)
+    add_kpi("未解决率", cur["no_rate"], "含否/空值/其它", "warning",
+            "rate", "up_bad", prev["no_rate"] if prev else None)
+    avg = (total / len(types)) if types else 0.0
+    prev_avg = (prev["total"] / len(ptypes)) if (prev and ptypes) else 0.0
+    add_kpi("平均每类数量", avg, f"{len(types)} 个类型", "body",
+            "float", "neutral", prev_avg if prev else None)
+    add_kpi("球房数", len(cur["rooms"]), "按名称去重", "brand", "count",
+            "neutral", len(prev["rooms"]) if prev else None)
+    add_kpi("地区数", len(cur["regions"]), "按名称去重", "brand", "count",
+            "neutral", len(prev["regions"]) if prev else None)
+    top_types = types.most_common(1) if types else []
+    top_name, top_cnt = (top_types[0] if top_types else ("无", 0))
+    prev_top = ptypes.most_common(1)[0][0] if ptypes else "无"
+    add_kpi("最多问题类型", top_name,
+            f"{top_cnt} 条 · {_pct_text(top_cnt, total)}" if types else "—",
+            "body", "count", "neutral", text_value=True, prev_text=prev_top)
     add_kpi("时间范围", cur["span"], "", "muted", "count", "neutral",
-            text_value=True)
+            text_value=True, prev_text=prev["span"] if prev else None)
     if len(types) > 1:
         add_row("group", label="问题类型分布")
         top = types.most_common(5)
@@ -741,8 +763,22 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
                     extra=_pct_text(cnt, total), tone="body",
                     cmp=metric(cnt, presolvers.get(name, 0)))
     add_row("note",
-            text="注：未解决含「否」、空值及其他写法；差额=本周期-上一周期，"
-                 "变化率=(本周期-上一周期)/上一周期，上期为0时不计算")
+            text="注：已解决仅统计精确值「是」；差额=本周期-上一周期，"
+                 "变化率=(本周期-上一周期)/上一周期，上期为0时不计算；"
+                 "无法匹配、上周期无记录或上期为0时数值留空并标注")
+
+    if avail_rows is None:
+        limit = len(plan)
+    else:
+        limit = max(0, min(int(avail_rows), total))
+    if limit <= 0:
+        return {}
+
+    cur_label = compare.get("current_label") or ""
+    prev_label = compare.get("previous_label") or "无法匹配"
+    block_title = title or f"本表概览 · {ws.title}"
+    first_col = _SIDEBAR_FIRST_COL if first_col is None else int(first_col)
+    last_col = first_col + 7
 
     hair_side = Side(style="thin", color=colors["hair"])
     title_fill = PatternFill("solid", fgColor=colors["brand_900"],
@@ -797,46 +833,42 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
                              wrap_text=True)
     bottom_hair = Border(bottom=hair_side)
 
-    for col, width in zip(_SIDEBAR_COLUMNS, _SIDEBAR_WIDTHS_COMPARE):
-        ws.column_dimensions[col].width = width
+    if col_widths:
+        for offset, width in enumerate(col_widths):
+            ws.column_dimensions[
+                get_column_letter(first_col + offset)].width = width
 
     meta = {"used_rows": 0}
-    first_col = _SIDEBAR_FIRST_COL
-    last_col = _SIDEBAR_LAST_COL
     header_row = first_row
     meta["used_rows"] = 1
     for c in range(first_col, last_col + 1):
         ws.cell(row=header_row, column=c).fill = title_fill
-    p = ws.cell(row=header_row, column=first_col,
-                value=f"本表概览 · {ws.title}")
+    p = ws.cell(row=header_row, column=first_col, value=block_title)
     p.font = title_font
     p.alignment = left_align
-    heads = {
-        1: f"本周期\n{cur_label}",
-        2: "占比/说明",
-        3: f"上一周期\n{prev_label}",
-        4: "差额",
-        5: "变化率",
-        6: "对比状态",
-        7: "缺失标注",
-    }
-    for off, text in heads.items():
+    heads = (f"本周期\n{cur_label}", "占比/说明",
+             f"上一周期\n{prev_label}", "差额", "变化率",
+             "对比状态", "缺失标注")
+    for off, text in enumerate(heads, 1):
         cell = ws.cell(row=header_row, column=first_col + off, value=text)
         cell.font = head_font
         cell.alignment = center_align
     h = ws.row_dimensions[header_row].height
-    ws.row_dimensions[header_row].height = max(float(h or 24), 34.0)
+    ws.row_dimensions[header_row].height = max(float(h or 15), 34.0)
 
     for spec in plan:
         if meta["used_rows"] >= limit:
             break
         r = first_row + meta["used_rows"]
         meta["used_rows"] += 1
+        if ws.row_dimensions[r].height is None:
+            ws.row_dimensions[r].height = 22
         kind = spec["kind"]
         if kind == "note":
             cell = ws.cell(row=r, column=first_col, value=spec["text"])
             cell.font = small_font
-            cell.alignment = left_align
+            cell.alignment = Alignment(horizontal="left", vertical="center",
+                                       indent=1)
             continue
         row_fill = group_fill if kind == "group" else panel_fill
         for c in range(first_col, last_col + 1):
@@ -863,12 +895,20 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
                 q = ws.cell(row=r, column=first_col + 1, value=spec["cur"])
                 q.font = current_fonts.get(tone, current_fonts["body"])
                 q.alignment = left_align
+                if spec.get("extra"):
+                    rr = ws.cell(row=r, column=first_col + 2,
+                                 value=spec.get("extra", ""))
+                    rr.font = small_font
+                    rr.alignment = right_align
             else:
-                q = ws.cell(row=r, column=first_col + 1,
-                            value=int(spec["cur"]))
+                if cmp.get("value_fmt") == "#,##0":
+                    cur_value = int(spec["cur"])
+                else:
+                    cur_value = float(spec["cur"])
+                q = ws.cell(row=r, column=first_col + 1, value=cur_value)
                 q.font = current_fonts.get(tone, current_fonts["brand"])
                 q.alignment = right_align
-                q.number_format = "#,##0"
+                q.number_format = cmp.get("value_fmt", "#,##0")
                 rr = ws.cell(row=r, column=first_col + 2,
                              value=spec.get("extra", ""))
                 rr.font = current_fonts.get(tone, current_fonts["muted"])
@@ -911,22 +951,26 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None
             s.font = small_font
         else:
             s.font = current_fonts["body"]
-            s.number_format = cmp["value_fmt"]
+            s.number_format = cmp.get("value_fmt", "@")
         s.alignment = (left_align if spec.get("text_value") else right_align)
         t = ws.cell(row=r, column=first_col + 4, value=cmp.get("diff"))
         t.font = dtone if cmp.get("diff") is not None else small_font
         t.alignment = right_align
         if cmp.get("diff") is not None:
-            t.number_format = cmp["diff_fmt"]
+            t.number_format = cmp.get("diff_fmt", "+0;-0;0")
         u = ws.cell(row=r, column=first_col + 5, value=cmp.get("rate"))
-        u.font建设工程.font = dtone if cmp巨大的.get("rate") is not None else small_font
+        u.font = dtone if cmp.get("rate") is not None else small_font
         u.alignment = right_align
         if cmp.get("rate") is not None:
-            u.number_format = cmp["rate_fmt"]
-        v = ws.cell(row=r, column=first_col + 6,
-                    value=cmp.get("status", ""))
-        v.font = (dtone if cmp.get("status") in ("上升", "下降", "持平")
-                  else warn_small)
+            u.number_format = cmp.get("rate_fmt", "+0.0%;-0.0%;0.0%")
+        status = cmp.get("status", "")
+        v = ws.cell(row=r, column=first_col + 6, value=status)
+        if status in ("上升", "下降", "持平"):
+            v.font = dtone
+        elif status == "不适用":
+            v.font = small_font
+        else:
+            v.font = warn_small
         v.alignment = center_align
         w = ws.cell(row=r, column=first_col + 7,
                     value=cmp.get("note") or None)
@@ -1034,7 +1078,7 @@ def _add_export_side_charts(ws, meta, *, first_row=2):
 
 
 def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
-                        tab_color=None):
+                        tab_color=None, compare=None, compare_full=False):
     """写导出 sheet：可读性样式 + 数据行 + 列宽 + 冻结/筛选/打印设置
 
     视觉规范：深青表头白字 + medium 强调分隔线、隔行浅底（第 3/5/7…行）、
@@ -1044,6 +1088,9 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     按快慢分色（快=绿、中=蓝、慢=琥珀）；时间与人员元信息降权灰色。
     右侧 P:W 写本表统计侧栏（指标卡 + 类型/地区/响应/解决人分布 + 口径标注）
     并悬挂解决状态饼图与分布柱图，不占 A:N 数据区、不新增行，回导不受影响。
+    传入 compare 时改为「上一周期对比」版侧栏：每个指标补充上一周期数值、
+    差额、变化率、对比状态与缺失标注（字段名/数值格式与统计 sheet 一致）；
+    compare_full=True（类型 sheet 不参与回导）允许侧栏完整展开。
     所有数据保持字符串 + '@' 文本格式，桌号 9-8/290-00、周期、时间不会被
     Excel/WPS 改格式；表头文本/顺序、第 1 行表头第 2 行起数据与回导口径一致。
     周期列按发生时间动态归属，与列表筛选口径一致；on_row 每写完一条调用
@@ -1218,11 +1265,20 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     if rows:
         ws.auto_filter.ref = (
             f"A1:{get_column_letter(last_col)}{total_rows + 1}")
-        # 右侧统计侧栏 + 悬浮图表：只占已有数据行，不扩 max_row，回导零影响
-        for col, width in zip(_SIDEBAR_COLUMNS, _SIDEBAR_WIDTHS):
-            ws.column_dimensions[col].width = width
-        meta = _write_export_side_panel(ws, rows, first_row=2,
-                                        avail_rows=total_rows)
+        # 右侧统计侧栏 + 悬浮图表：只占已有数据行，不扩 max_row，回导零影响。
+        # 指定周期导出时改为「上一周期对比」版侧栏，全部周期不输出对比。
+        if compare is not None:
+            # 主表（worksheet[0]）有回导扫描约束，侧栏不得超出数据行；
+            # 类型 sheet 不参与回导，允许侧栏完整展开（小样本 sheet 也能
+            # 看到全部分布对比），因此按 compare_full 传入不设行数上限。
+            meta = _write_compare_side_panel(
+                ws, rows, compare=compare, first_row=2,
+                avail_rows=None if compare_full else total_rows)
+        else:
+            for col, width in zip(_SIDEBAR_COLUMNS, _SIDEBAR_WIDTHS):
+                ws.column_dimensions[col].width = width
+            meta = _write_export_side_panel(ws, rows, first_row=2,
+                                            avail_rows=total_rows)
         _add_export_side_charts(ws, meta, first_row=2)
     ws.sheet_properties.tabColor = tab_color or colors["brand_600"]
     ws.sheet_view.zoomScale = 90
@@ -1259,7 +1315,7 @@ def _chart_title(text, *, size=12, color=None, bold=True):
     return Title(tx=Text(rich=_chart_rich_text(size, color, bold)))
 
 
-def _write_stats_sheet(wb, rows):
+def _write_stats_sheet(wb, rows, compare=None):
     """统计图表 sheet：类型×状态数据表 + 类型数量柱状图 + 解决状态饼图
 
     布局：A1:D{last} 数据表（含合计行），F2 起柱状图；合计行下空一行后
@@ -1269,6 +1325,9 @@ def _write_stats_sheet(wb, rows):
     样式与主表统一：深青表头白字、斑马纹、仅横线+外框、数字右对齐，
     图表全部显式指定配色/字体，不依赖内置 style。注释下方 A:C 列追加
     「关键指标」与「地区分布」两块彩色统计（静态值，不参与图表引用）。
+    传入 compare 时在既有内容与图表区下方 A:H 追加「上一周期数据对比」块，
+    字段命名与数值格式复用数据 sheet 的对比侧栏；A1:D 类型表、合计行、
+    饼图源与图表引用位置保持不变。
     """
     # 没有数据就不建统计 sheet：空图表的坐标轴没有意义，还会让人误判统计失败
     if not rows:
@@ -1517,11 +1576,23 @@ def _write_stats_sheet(wb, rows):
             pct.alignment = num_align
             ws.row_dimensions[r].height = 22
 
-    for col, width in (("A", 22), ("B", 10), ("C", 12), ("D", 10)):
-        ws.column_dimensions[col].width = width
+    ws.column_dimensions["A"].width = 22
+    ws.column_dimensions["B"].width = 10
+    ws.column_dimensions["C"].width = 12
+    ws.column_dimensions["D"].width = 10
     ws.sheet_properties.tabColor = colors["brand_600"]
     ws.sheet_view.zoomScale = 90
     _apply_print_setup(ws)
+
+    # 上一周期对比块：放在所有既有内容与图表区下方（A:H），字段名与数据
+    # sheet 的 P:W 侧栏完全一致；不动 A1:D 类型表、合计行、饼图源与图表引用
+    if compare is not None:
+        for col, width in (("E", 10), ("F", 10), ("G", 12), ("H", 24)):
+            ws.column_dimensions[col].width = width
+        _write_compare_side_panel(
+            ws, rows, compare=compare, first_row=ws.max_row + 3,
+            avail_rows=None, first_col=1, col_widths=(),
+            title=f"上一周期数据对比 · {ws.title}")
 
     # 柱状图：各问题类型数量。min_row/max_row 刻意停在合计行之前，
     # 把「合计」排除在外，否则总数会被当成一个类型重复累加
@@ -1619,6 +1690,12 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     - 每个有数据的问题类型一个 Sheet（如「硬件问题」），便于按类型分发
     - Sheet「统计图表」：类型数量柱状图 + 解决状态饼图
 
+    指定 cycle_start 时，每个 sheet 额外输出「上一周期数据对比」：按同一套
+    筛选条件查询上一周期（tue/mon/custom 回退一个周期，month 回退上个自然
+    月），为每个指标补充上一周期数值、差额（本周期-上一周期）与变化率
+    （差额/上一周期），上期为 0 或缺失时数值留空并明确标注；选择全部周期
+    （cycle_start 为空）不输出对比内容。
+
     progress(done, total) 汇报整数百分比（0→100）；is_cancelled 可在写行、
     Excel 保存等间隙请求取消。先写同目录临时文件再原子替换，已存在的旧导出
     在取消或失败时保持原样，不会被半成品覆盖。
@@ -1648,6 +1725,47 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
         return None
     report(5, 100)
 
+    # 上一周期对比：仅当选择了具体周期时计算，全部周期（cycle_start 为空）
+    # 不输出任何对比内容。上一周期查询复用同一套筛选条件（关键词/类型/
+    # 是否解决/是否主动/是否我方问题），只把周期谓词换成上一周期起点，
+    # 保证两周期口径一致；推不出上一周期时 matched=False（标注无法匹配）。
+    compare = None
+    cyc = str(cycle_start or "").strip()
+    if cyc:
+        prev_start = _adb().previous_cycle_start(cyc)
+        prev_rows = []
+        if prev_start:
+            pwhere, pparams = _build_where(
+                keyword, issue_type, resolved, is_initiative, is_our_problem)
+            pwhere, pparams = _append_cycle_where(pwhere, pparams,
+                                                  prev_start)
+            pcur = conn.execute(
+                f"SELECT {', '.join(_adb().RECORD_FIELDS)} "
+                f"FROM aftersale_records{pwhere} ORDER BY id DESC", pparams)
+            pcols = [d[0] for d in pcur.description]
+            prev_rows = [dict(zip(pcols, r)) for r in pcur.fetchall()]
+            if cancelled():
+                return None
+        compare = {
+            "matched": bool(prev_start),
+            "prev_rows": prev_rows,
+            "current_label": _adb().cycle_label(cyc),
+            "previous_label": (_adb().cycle_label(prev_start)
+                               if prev_start else "无法匹配"),
+            "empty_note": _COMPARE_EMPTY,
+        }
+
+    prev_by_type = {}
+    for rec in (compare["prev_rows"] if compare else []):
+        prev_by_type.setdefault(str(rec.get("issue_type") or "未分类"),
+                                []).append(rec)
+
+    def _sheet_compare(type_name):
+        """类型 sheet 的对比数据：上一周期只取同类型记录，口径与当前一致。"""
+        if compare is None:
+            return None
+        return dict(compare, prev_rows=prev_by_type.get(type_name, []))
+
     wb = Workbook()
     # 主 sheet：全部记录，占总进度 5% 到 50%
     ws = wb.active
@@ -1658,7 +1776,8 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
             report(5 + (done * 45) // total, 100)
 
     if not _write_export_sheet(ws, rows, on_row=_main_written,
-                               is_cancelled=cancelled) or cancelled():
+                               is_cancelled=cancelled,
+                               compare=compare) or cancelled():
         return None
     report(50, 100)
 
@@ -1684,7 +1803,9 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
         group = by_type.pop(t)
         if not _write_export_sheet(ws_t, group, on_row=_group_written,
                                    is_cancelled=cancelled,
-                                   tab_color=_type_color(t)[0]) or cancelled():
+                                   tab_color=_type_color(t)[0],
+                                   compare=_sheet_compare(t),
+                                   compare_full=True) or cancelled():
             return None
         written[0] += len(group)
     for t, group in by_type.items():
@@ -1693,7 +1814,9 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
         ws_t = wb.create_sheet(_safe_sheet_title(t))
         if not _write_export_sheet(ws_t, group, on_row=_group_written,
                                    is_cancelled=cancelled,
-                                   tab_color=_type_color(t)[0]) or cancelled():
+                                   tab_color=_type_color(t)[0],
+                                   compare=_sheet_compare(t),
+                                   compare_full=True) or cancelled():
             return None
         written[0] += len(group)
     report(90, 100)
@@ -1702,7 +1825,7 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     if cancelled():
         return None
     report(92, 100)
-    _write_stats_sheet(wb, rows)
+    _write_stats_sheet(wb, rows, compare=compare)
     if cancelled():
         return None
 

@@ -74,3 +74,20 @@ def test_is_valid_start():
     assert ac.is_valid_start("2026/08/01", MONTH) is True
     assert ac.is_valid_start("bad", TUE) is None
     assert ac.is_valid_start("", TUE) is None
+
+
+def test_previous_start_all_modes_and_invalid():
+    # tue/mon：起点减 7 天；跨年回退到上一年
+    assert ac.previous_start("2026/08/18", TUE) == "2026/08/11"
+    assert ac.previous_start("2026/01/06", TUE) == "2025/12/30"
+    assert ac.previous_start("2026/01/05", MON) == "2025/12/29"
+    # month：上一个自然月 1 号，跨年回退到上年 12 月
+    assert ac.previous_start("2026/08/01", MONTH) == "2026/07/01"
+    assert ac.previous_start("2026/01/01", MONTH) == "2025/12/01"
+    # custom：按配置 span 步进（与 start_of 的推进网格一致）
+    assert ac.previous_start("2026/08/21", CUSTOM) == "2026/08/18"
+    # 空 / 不可解析 / 非当前模式真实起点 → None（不臆造上一周期）
+    assert ac.previous_start("", TUE) is None
+    assert ac.previous_start("garbage", TUE) is None
+    assert ac.previous_start("2026/08/19", TUE) is None
+    assert ac.previous_start("2026/08/15", MONTH) is None

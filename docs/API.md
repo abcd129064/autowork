@@ -1333,6 +1333,7 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | `record_cycle(occurred_at, created_at, mode)` | `(str, str, dict) -> str|None` | 记录归属周期：优先 occurred_at，回退 created_at |
 | `match_cycle(record, cycle_start, mode)` | `(dict, str, dict) -> bool` | 记录是否属于所选周期，空周期不过滤 |
 | `is_valid_start(cycle_start, mode)` | `(str, dict) -> bool|None` | 周期起点合法性：True/False/None（不可解析） |
+| `previous_start(cycle_start, mode)` | `(str, dict) -> str|None` | 上一周期起点 `yyyy/MM/dd`：month 回退上个自然月 1 号（跨年正确），tue/mon 减 7 天，custom 减配置 span 天；空串/不可解析/非当前模式真实起点返回 None（不臆造上一周期） |
 
 ---
 
@@ -1399,9 +1400,12 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 |------|------|------|
 | `_safe_sheet_title(title)` | `(str) -> str` | Excel sheet 名约束：≤31 字符，`: \ / ? * [ ]` 转 `-`，空串回退「未分类」 |
 | `_is_resolved_yes(rec)` | `(dict) -> bool` | 是否解决唯一判定（精确 `resolved == "是"`，不 strip），主表着色与统计表计数共用 |
-| `_write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None, tab_color=None)` | `(Worksheet, list) -> bool` | 深青表头白字 + 斑马纹 + 仅横线与外框 + 彩色编码（问题类型按枚举调色板着浅底标签色 `_type_color`、响应档位按快慢分色 `_response_tone`、是否解决：是=绿粗体浅底、否=琥珀粗体浅底、空值/脏值中性灰常规）+ 14 列表头口径批注；数据一律 `str` + `@` 文本格式（`=` 开头强制文本，桌号/时间/周期不被改写）；行高估算上限 `_ROW_MAX_LINES=6`→94pt；右侧 `P:W` 统计侧栏（`_write_export_side_panel`：指标卡 + 类型/地区/响应档位/解决人分布 + 注释，只占已有数据行、不扩 max_row）+ 悬浮饼图/柱图（`_add_export_side_charts`，不占单元格）；冻结 A2、自动筛选、打印横向 A4（打印区域仍 A1:N{last}）。周期列按发生时间动态归属；取消返回 False；0 条仅写表头 |
-| `_write_stats_sheet(wb, rows)` | `(Workbook, list) -> None` | 统计图表 sheet：类型×状态数据表 + 数量柱状图 + 解决状态饼图；0 条不建表。数据表 `A1:D{last}`（合计行静态 int，不写公式、不进柱图系列），`pr = last + 3` 空一行后放状态源（已解决=0 也保留 0 行），`A{pr+3}` 起 4 行口径注释（不合并、不参与图表引用）；`A{pr+8}` 起「关键指标」块（已/未解决率、平均每类、覆盖球房/地区、最多类型）与地区分布 TOP5（彩色标签）；未解决用琥珀色，图表显式配色/字体/数据标签（类别 > 8 关闭值标签）、不设内置 style |
-| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选导出全部记录；主 sheet + 按类型分 sheet + 统计图表，返回条数。`progress(done, total)` 汇报整数百分比（0→100）；同目录临时文件写完后原子替换，取消或失败保留旧目标并清理临时文件，取消返回 None |
+| `_sheet_metrics(rows)` | `(list) -> dict` | 汇总单个 sheet 范围指标：总数/已解决/未解决/解决率、问题类型/地区/响应档位/解决人计数（Counter）、去重球房/地区集合、时间范围；对比块两周期共用同一口径 |
+| `_compare_metric(cur, prev, *, kind="count", polarity="neutral", matched=True, prev_scope_empty=False, empty_note="上周期无记录", current_missing=False)` | `-> dict` | 单指标跨周期对比（静态值）：`prev/diff/rate/status/note/tone` 与 `value_fmt/diff_fmt/rate_fmt`。`diff = 本周期 - 上一周期`，`rate = diff / 上一周期`（`round(...,3)` 且 `abs<0.0005→0` 防 `-0.0%`）；`kind=count/float/rate` 对应格式 `#,##0 / 0.0 / 0.0%`、差额 `+0;-0;0 / +0.0;-0.0;0.0 / +0.0%;-0.0%;0.0%`、变化率 `+0.0%;-0.0%;0.0%`；上一周期为 0 时 `rate=None`、状态「无法对比」、标注「上期为 0，变化率不适用」；`prev_scope_empty`/`matched=False` 时三项数值均 None 并标注「上周期无记录」/「无法匹配上一周期」；状态分 上升/下降/持平，`polarity=up_good/up_bad/neutral` 决定语义色（绿/红/蓝） |
+| `_write_compare_side_panel(ws, rows, *, compare, first_row=2, avail_rows=None, first_col=None, col_widths=_SIDEBAR_WIDTHS_COMPARE, title=None)` | `(Worksheet, list) -> dict` | 上一周期对比统计块（仅指定周期导出时启用）：8 列 `指标 / 本周期 / 占比说明 / 上一周期 / 差额 / 变化率 / 对比状态 / 缺失标注`，默认写 `P:W`，统计 sheet 复用同一布局写 `A:H`（字段名与格式完全一致）。含 记录总数/已解决/未解决/已解决率/未解决率/平均每类数量/球房数/地区数/最多问题类型/时间范围 及 问题类型/地区/响应档位/解决人 TOP 分布；数值缺失留 `None`（不写 0/—占位），原因写状态与标注文本列；数据 sheet 传 `avail_rows=数据行数` 只占已有数据行、不扩 max_row（回导 zero 影响），`avail_rows=None` 完整展开；返回侧栏行号元数据供 `_add_export_side_charts` 复用 |
+| `_write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None, tab_color=None, compare=None, compare_full=False)` | `(Worksheet, list) -> bool` | 深青表头白字 + 斑马纹 + 仅横线与外框 + 彩色编码（问题类型按枚举调色板着浅底标签色 `_type_color`、响应档位按快慢分色 `_response_tone`、是否解决：是=绿粗体浅底、否=琥珀粗体浅底、空值/脏值中性灰常规）+ 14 列表头口径批注；数据一律 `str` + `@` 文本格式（`=` 开头强制文本，桌号/时间/周期不被改写）；行高估算上限 `_ROW_MAX_LINES=6`→94pt；右侧 `P:W` 统计侧栏（`_write_export_side_panel`：指标卡 + 类型/地区/响应档位/解决人分布 + 注释，只占已有数据行、不扩 max_row）+ 悬浮饼图/柱图（`_add_export_side_charts`，不占单元格）；传入 `compare` 时改为 `_write_compare_side_panel` 上一周期对比版（主表受回导约束侧栏不超数据行，类型 sheet 传 `compare_full=True` 完整展开）；冻结 A2、自动筛选、打印横向 A4（打印区域仍 A1:N{last}）。周期列按发生时间动态归属；取消返回 False；0 条仅写表头 |
+| `_write_stats_sheet(wb, rows, compare=None)` | `(Workbook, list) -> None` | 统计图表 sheet：类型×状态数据表 + 数量柱状图 + 解决状态饼图；0 条不建表。数据表 `A1:D{last}`（合计行静态 int，不写公式、不进柱图系列），`pr = last + 3` 空一行后放状态源（已解决=0 也保留 0 行），`A{pr+3}` 起 4 行口径注释（不合并、不参与图表引用）；`A{pr+8}` 起「关键指标」块（已/未解决率、平均每类、覆盖球房/地区、最多类型）与地区分布 TOP5（彩色标签）；未解决用琥珀色，图表显式配色/字体/数据标签（类别 > 8 关闭值标签）、不设内置 style。传入 `compare` 时在既有内容与图表区下方 `A:H` 追加「上一周期数据对比」块（复用 `_write_compare_side_panel`，字段/格式与数据 sheet 完全一致），既有的类型表、合计行、饼图源与图表 Reference 位置不变 |
+| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选导出全部记录；主 sheet + 按类型分 sheet + 统计图表，返回条数。**指定 `cycle_start` 时每个 sheet 输出「上一周期数据对比」**：用同一套筛选条件 + `previous_cycle_start` 查询上一周期记录（类型 sheet 只取同类型），各 sheet 按对应指标补上一周期数值、差额、变化率、对比状态与缺失标注；选择全部周期（`cycle_start` 为空）不输出对比。`progress(done, total)` 汇报整数百分比（0→100）；同目录临时文件写完后原子替换，取消或失败保留旧目标并清理临时文件，取消返回 None |
 | `parse_excel_rows(xlsx_path, *, progress=None, is_cancelled=None, with_report=False)` | `-> (headers, rows)` 或 `ImportParseResult \| None` | 只读解析售后汇总 Excel：中文表头定位、类型向下填充、解决只认是或否并默认「否」、缺必需列抛 ValueError。全空行计入 `skipped`；有内容但缺必需字段的行计入 `errors` 并记入 `error_rows`，不写入。`progress(done, total)` 按已扫描数据行汇报；取消返回 None；`with_report=True` 返回 `ImportParseResult(headers, rows, skipped=0, errors=0, error_rows=[])`，其中 `will_write` 属性等于 `len(rows)`，默认仍返回旧二元组 |
 | `import_excel_rows(xlsx_path, *, progress=None, is_cancelled=None)` | `-> int \| None` | 解析后批量写入，返回实际导入条数、取消返回 None。进度：扫描行映射到 0 至 70，75 准备写入，85 开始落库，100 提交完成。每条生成独立 `record_uuid`，提交不可中断；提交后取消仍按成功返回。成功后失效候选缓存 |
 
@@ -1446,6 +1450,7 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | `current_cycle_start()` | `() -> str` | 当前周期起始日 |
 | `cycle_label(cycle_start)` | `(str) -> str` | 周期展示标签：周模式 `08/18 - 08/24`；month 模式 `2026-08` |
 | `cycle_date_range(cycle_start)` | `(str) -> (date, date)` | 周期起止日期：month 模式为整月，其余为起始日 + span-1 天 |
+| `previous_cycle_start(cycle_start)` | `(str) -> str|None` | 上一周期起始日；包装 `database.aftersale_cycle.previous_start(cycle_start, load_cycle_mode())`，供导出「上一周期对比」查询上周期记录 |
 
 **周期归属 = 物化列等值过滤（2026-09-06 S3 优化，替代旧 Python 侧动态计算）**：`aftersale_records.cycle_start` 物化列在写入时按当时周期口径落库（`insert_record`/`update_record`/导入均维护），查询侧 `cycle_start = ?` 等值过滤直接走 `idx_aftersale_cycle` 覆盖索引（24.2ms → 0.9ms）。周期口径变更（`save_cycle_mode`）后触发全表重算 `recalc_cycle_starts`（分批幂等）；重算失败自愈：`aftersale_cycle_recalc_pending` 标志残留，下次面板首载 `recalc_cycle_starts_on_load` 全量追平。存量空值行由 `_ensure_cycle_materialized` 在首次周期筛选时自动兜底回填。
 
@@ -1494,7 +1499,7 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 
 | 函数 | 签名 | 说明 |
 |------|------|------|
-| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选条件导出全部记录为 xlsx（不分页），返回条数、取消返回 None。表头与售后汇总 Excel 对齐，附加填写时间/填写人/周期列；周期列取物化值。进度按百分比汇报，取消或失败不覆盖已有目标文件 |
+| `export_xlsx(path, keyword="", cycle_start="", issue_type="", resolved="", is_initiative="", is_our_problem="", *, progress=None, is_cancelled=None)` | `-> int \| None` | 按筛选条件导出全部记录为 xlsx（不分页），返回条数、取消返回 None。表头与售后汇总 Excel 对齐，附加填写时间/填写人/周期列；周期列取物化值；指定 `cycle_start` 时每个 sheet 附「上一周期数据对比」（全部周期不输出）。进度按百分比汇报，取消或失败不覆盖已有目标文件 |
 | `parse_excel_rows(xlsx_path, *, progress=None, is_cancelled=None, with_report=False)` | `-> (headers, rows)` 或 `ImportParseResult \| None` | 解析售后汇总 Excel（不写库），供导入预览与正式导入共用。表头按中文名定位，类型列分组首行向下填充，空行计入跳过，有内容但缺必需字段计入错误且不写入，是否解决只认是或否并默认「否」，缺必需列抛 ValueError。`with_report=True` 返回含写入、跳过、错误计数及错误行明细的 `ImportParseResult`；取消返回 None |
 | `import_excel_rows(xlsx_path, *, progress=None, is_cancelled=None)` | `-> int \| None` | 一次性导入历史 Excel，返回导入条数、取消返回 None（内部用 `with_report=True` 调 `parse_excel_rows` 后批量写库，cycle_start 按导入时周期口径物化，每条生成独立 record_uuid，成功后失效候选缓存）。进度覆盖扫描、准备、落库、提交；取消仅在提交前生效，提交后按成功返回 |
 
