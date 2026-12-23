@@ -25,6 +25,7 @@ from core.theme_qss import set_transparent_bg
 from windows.pivot_page import PivotPage
 from main_window.setting_cards import (SettingGroup, SettingRow, make_switch,
                                        make_combo, make_button, make_spinbox)
+from main_window.ui.about_view import AboutView
 
 
 # ==================== 运维管理 ====================
@@ -1288,100 +1289,13 @@ class SettingsHubPage(QWidget):
 
 # ==================== 关于（底部） ====================
 
-class AboutPage(QWidget):
-    """关于：应用信息卡 + 检查更新（S3）
+class AboutPage(AboutView):
+    """关于：概要卡 + 许可证带 + 链接与开放源代码库网格。
 
     「检查更新」由主窗口注入的 on_check_update 回调执行（主窗口持有 worker
-    与安装/退出能力）；本页只负责按钮状态与结果文案，避免 UI 层各持一套
-    更新逻辑。
+    与安装/退出能力）；本类继承视图提供的按钮状态与结果文案接口，不持有更新逻辑。
     """
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super().__init__(parent, compact=False, show_update=True)
         self.setObjectName("aboutPage")
-        self.on_check_update = None      # 主窗口注入：() -> None
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 20, 24, 20)
-
-        card = CardWidget(self)
-        v = QVBoxLayout(card)
-        v.setContentsMargins(24, 24, 24, 24)
-        v.setSpacing(4)
-
-        title = TitleLabel("AutoWork", card)
-        v.addWidget(title)
-
-        # 版本模块缺失不能让整页崩：关于页是报障前最常打开的一页，宁可显示
-        # 占位版本号，也要把更新检查入口留在屏上
-        try:
-            from core.version import APP_VERSION
-        except Exception:
-            APP_VERSION = "2.9"
-        self._version_text = str(APP_VERSION)
-        ver = CaptionLabel(f"版本 {APP_VERSION}　PySide6 6.11　qfluentwidgets 1.11", card)
-        v.addWidget(ver)
-
-        desc = BodyLabel(
-            "台球追踪视频控制　日志采集　球桌设备数据\n"
-            "运维管理　售后　跑视频　P2P 远程　MySQL 双后端", card)
-        desc.setWordWrap(True)
-        v.addWidget(desc)
-
-        v.addSpacing(8)
-
-        # ---------- 检查更新 ----------
-        upd_row = QHBoxLayout()
-        upd_row.setSpacing(8)
-        from qfluentwidgets import PrimaryPushButton
-        self.btn_check_update = PrimaryPushButton(FluentIcon.SYNC, "检查更新", card)
-        self.btn_check_update.setObjectName("aboutCheckUpdateButton")
-        self.btn_check_update.setFixedHeight(34)
-        self.btn_check_update.setToolTip("连接更新服务器检查是否有新版本")
-        self.btn_check_update.clicked.connect(self._on_check_update)
-        upd_row.addWidget(self.btn_check_update)
-        self.update_status = CaptionLabel("尚未检查", card)
-        self.update_status.setObjectName("aboutUpdateStatus")
-        upd_row.addWidget(self.update_status)
-        upd_row.addStretch(1)
-        v.addLayout(upd_row)
-
-        v.addSpacing(8)
-        row = QHBoxLayout()
-        repo = CaptionLabel("单窗口导航版", card)
-        row.addWidget(repo)
-        row.addStretch(1)
-        v.addLayout(row)
-
-        lay.addWidget(card)
-        lay.addStretch(1)
-
-    # ---------- 检查更新接线（由主窗口驱动状态） ----------
-
-    def _on_check_update(self):
-        """转发到主窗口注入的回调；未注入时静默无操作。
-
-        检查逻辑在 update_dialog 里，关于页只做入口转发，不自己发网络请求。
-        """
-        if self.on_check_update is not None:
-            self.on_check_update()
-
-    def set_checking(self, checking: bool):
-        """检查中：禁用按钮并写「正在检查」文案。
-
-        只禁用不换文案，用户会以为点击没生效，于是反复点、并发起多次检查。
-        """
-        self.btn_check_update.setEnabled(not checking)
-        if checking:
-            self.update_status.setText("正在检查更新…")
-
-    def show_check_result(self, text: str, kind: str = "info"):
-        """回写检查结果文案。
-
-        kind 目前只作语义标记，结果配色由调用方另行控制；这里保持纯文本，
-        避免与用户自选主题色冲突。
-        """
-        self.update_status.setText(str(text))
-
-    @property
-    def version_text(self) -> str:
-        return self._version_text
