@@ -143,16 +143,13 @@ def test_theme_color_passes_current_and_applies(qapp, monkeypatch):
 
 
 def test_apply_theme_color_set_persists_and_applies(qapp, monkeypatch):
-    theme_calls = []
-    monkeypatch.setattr(settings_dialogs, "setThemeColor",
-                        lambda color, lazy=False: theme_calls.append((color, lazy)))
-
+    # 强调色变更统一由 _apply_theme 在单次原子事务内下发，不再先单独调 setThemeColor
+    # 触发一轮额外全量 QSS 刷新。此处断言落盘、内存缓存与单次 _apply_theme 调用。
     host = _Host(theme_color="#000000")
     settings_dialogs.apply_theme_color_set(host, "#123456")
 
     assert host._theme_color == "#123456"
     assert host.saved == [{"theme_color": "#123456"}]
-    assert theme_calls == [("#123456", True)]
     assert host.applied_theme == 1
     assert "已更新主题强调色" in host.logs[-1]
     assert host.infos[-1][0] == "[配置] 已更新主题强调色: #123456"

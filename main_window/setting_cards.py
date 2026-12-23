@@ -40,6 +40,11 @@ class SubRow(QWidget):
             lay.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
 
 
+# 按 (icon 对象, 是否深色) 缓存 18x18 pixmap：FluentIcon 是枚举单例，全部设置行
+# 共享同一批图标，切主题时不必每个行各重建一次 QIcon 再 render（实测 230 行可省 ~20ms）。
+_ICON_PIXMAP_CACHE = {}
+
+
 class _IconLabel(QWidget):
     """设置行左侧线性图标（随主题切换明暗）"""
 
@@ -53,10 +58,26 @@ class _IconLabel(QWidget):
         lay.setAlignment(Qt.AlignCenter)
         lay.addWidget(self._label)
         self._repaint_icon()
+        # 原先只在 showEvent 换图标：已显示页面切主题时图标保持旧明暗色（浅色下白图标不可见）。
+        qconfig.themeChanged.connect(self._on_theme_changed)
 
     def _repaint_icon(self):
-        self._label.setPixmap(self._icon.icon(Theme.DARK if isDarkTheme()
-                                             else Theme.LIGHT).pixmap(18, 18))
+        dark = bool(isDarkTheme())
+        try:
+            key = (self._icon, dark)
+            pm = _ICON_PIXMAP_CACHE.get(key)
+            if pm is None:
+                theme = Theme.DARK if dark else Theme.LIGHT
+                pm = self._icon.icon(theme).pixmap(18, 18)
+                _ICON_PIXMAP_CACHE[key] = pm
+        except TypeError:
+            # 自定义 FluentIconBase 若不可哈希则退回现取，不影响显示
+            theme = Theme.DARK if dark else Theme.LIGHT
+            pm = self._icon.icon(theme).pixmap(18, 18)
+        self._label.setPixmap(pm)
+
+    def _on_theme_changed(self, *_args):
+        self._repaint_icon()
 
     def showEvent(self, e):  # 主题切换后再次显示时刷新明暗
         super().showEvent(e)

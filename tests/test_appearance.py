@@ -107,6 +107,55 @@ def test_set_widget_font_recursive_hits_children(qapp):
     assert child.font().pixelSize() == 17
 
 
+class _FakeSignal:
+    def __init__(self, name, log):
+        self.name = name
+        self.log = log
+
+    def emit(self, *args):
+        self.log.append(("emit", self.name, args))
+
+    def connect(self, fn):
+        pass
+
+
+class _FakeQConfig:
+    def __init__(self, log, mode=appearance.Theme.LIGHT, color="#00BCD4"):
+        from PySide6.QtGui import QColor
+        self.log = log
+        self._mode = types.SimpleNamespace(value=mode)
+        self.themeMode = self._mode
+        self.themeColor = object()
+        self.fontFamilies = object()
+        self.theme = mode
+        self._color = QColor(color)
+        self.themeChanged = _FakeSignal("themeChanged", log)
+        self.themeChangedFinished = _FakeSignal("themeChangedFinished", log)
+
+    def get(self, item):
+        if item is self.themeColor:
+            return self._color
+        if item is self.fontFamilies:
+            return ["Segoe UI"]
+        return None
+
+    def set(self, item, value, save=True, copy=True):
+        if item is self.themeMode:
+            self._mode.value = value
+            self.theme = value
+            self.log.append(("set", "themeMode", value, save))
+            self.themeChanged.emit(value)
+        elif item is self.themeColor:
+            self._color = value
+            self.log.append(("set", "themeColor", value.name(), save))
+
+
+def _patch_qconfig(monkeypatch, log, mode=appearance.Theme.LIGHT, color="#00BCD4"):
+    fake = _FakeQConfig(log, mode=mode, color=color)
+    monkeypatch.setattr(appearance, "qconfig", fake)
+    return fake
+
+
 def test_apply_theme_dark_order_and_scheduled(monkeypatch, qapp):
     calls = []
     scheduled = []
@@ -116,6 +165,10 @@ def test_apply_theme_dark_order_and_scheduled(monkeypatch, qapp):
         def styleHints():
             return _FakeHints()
 
+        @staticmethod
+        def topLevelWidgets():
+            return []
+
     class FakeTimer:
         @staticmethod
         def singleShot(delay, fn):
@@ -123,9 +176,9 @@ def test_apply_theme_dark_order_and_scheduled(monkeypatch, qapp):
 
     monkeypatch.setattr(appearance, "QApplication", FakeApp)
     monkeypatch.setattr(appearance, "QTimer", FakeTimer)
-    monkeypatch.setattr(appearance, "setTheme", lambda theme: calls.append(("theme", theme)))
-    monkeypatch.setattr(appearance, "setThemeColor",
-                        lambda color, lazy=False: calls.append(("color", color, lazy)))
+    _patch_qconfig(monkeypatch, calls, mode=appearance.Theme.LIGHT)
+    monkeypatch.setattr(appearance.qss_runtime, "apply_stylesheet_once",
+                        lambda theme=None: calls.append(("qss_once", theme)))
 
     host = types.SimpleNamespace(
         _load_settings=lambda: {"theme_mode": "dark"},
@@ -140,12 +193,119 @@ def test_apply_theme_dark_order_and_scheduled(monkeypatch, qapp):
         findChildren=lambda cls: calls.append("children") or [],
     )
     appearance.apply_theme(host)
-    assert calls[0] == ("theme", appearance.Theme.DARK)
-    assert calls[1] == ("color", "#123456", True)
-    assert calls[2:] == ["qss", "reset", "font", "radio"]
-    assert [d for d, _ in scheduled] == [0, 0]
-    assert scheduled[0][1] == host._reset_qss_compose_trees
-    assert scheduled[1][1] == host._enforce_toolbar_button_height
+    # 旧版 _reset_qss_compose_trees 同步+异步两次全量重刷已移除：
+    # 未 show 窗口（构造期）只在最后排一次按钮高度兜底，不排 reset。
+    assert ("qss_once", appearance.Theme.DARK) in calls
+    assert ("emit", "themeChangedFinished", ()) in calls
+    names = [c for c in calls if isinstance(c, str)]
+    assert names == ["qss", "font", "radio"]
+    assert [d for d, _ in scheduled] == [0]
+    assert scheduled[0][1] == host._enforce_toolbar_button_height
+
+
+def test_apply_theme_runtime_single_pass_and_sync_height(qapp, monkeypatch):
+    """运行时切换：业务 QSS → 单次 QSS 下发 → 字体 → 高度同步完成，无 singleShot 跳变。"""
+    from PySide6.QtWidgets import QWidget
+    from main_window.ui import qss_runtime
+
+    seq = []
+    scheduled = []
+
+    class FakeTimer:
+        @staticmethod
+        def singleShot(delay, fn):
+            scheduled.append((delay, fn))
+
+    monkeypatch.setattr(appearance, "QTimer", FakeTimer)
+    _patch_qconfig(monkeypatch, [], mode=appearance.Theme.LIGHT)
+    monkeypatch.setattr(qss_runtime, "apply_stylesheet_once",
+                        lambda theme=None: seq.append(("qss_once", theme)) or (0, 0))
+
+    class HostW(QWidget):
+        def _load_settings(self):
+            return {"theme_mode": "dark", "theme_color": "#00BCD4"}
+
+        def _effective_is_dark(self, s):
+            return True
+
+        @staticmethod
+        def _parse_theme_color(s):
+            return "#00BCD4"
+
+        def _apply_business_qss(self):
+            seq.append("business_qss")
+
+        def _apply_global_font(self):
+            seq.append("font")
+
+        def _enforce_toolbar_radio_height(self):
+            seq.append("radio")
+
+        def _enforce_toolbar_button_height(self):
+            seq.append("button_height")
+
+    hw = HostW()
+    hw.show()
+    qapp.processEvents()
+    try:
+        appearance.apply_theme(hw)
+        assert seq == ["business_qss", ("qss_once", appearance.Theme.DARK),
+                       "font", "radio", "button_height"]
+        # 窗口已可见时按钮高度同步压回，不排 singleShot(0) 二次跳变
+        assert scheduled == []
+    finally:
+        hw.close()
+        hw.deleteLater()
+
+
+def test_apply_theme_restores_monkeypatches_on_exception(qapp, monkeypatch):
+    """中途抛异常时，背景动画方法与 WindowsWindowEffect.setMicaEffect 都必须原样还原。"""
+    from PySide6.QtWidgets import QWidget
+    from qfluentwidgets.components.widgets.card_widget import BackgroundAnimationWidget
+    from qframelesswindow.windows.window_effect import WindowsWindowEffect
+    from main_window.ui import qss_runtime
+
+    orig_bg_update = BackgroundAnimationWidget._updateBackgroundColor
+    orig_mica_set = WindowsWindowEffect.setMicaEffect
+
+    # 避免异常测试真的改动全局主题状态，使用假 qconfig 并屏蔽样式下发
+    _patch_qconfig(monkeypatch, [], mode=appearance.Theme.LIGHT)
+    monkeypatch.setattr(qss_runtime, "apply_stylesheet_once", lambda theme=None: (0, 0))
+
+    class HostW(QWidget):
+        def _load_settings(self):
+            return {"theme_mode": "dark"}
+
+        def _effective_is_dark(self, s):
+            return True
+
+        @staticmethod
+        def _parse_theme_color(s):
+            return "#00BCD4"
+
+        def _apply_business_qss(self):
+            raise RuntimeError("injected failure")
+
+        def _apply_global_font(self):
+            pass
+
+        def _enforce_toolbar_radio_height(self):
+            pass
+
+        def _enforce_toolbar_button_height(self):
+            pass
+
+    hw = HostW()
+    hw.show()
+    qapp.processEvents()
+    try:
+        with pytest.raises(RuntimeError):
+            appearance.apply_theme(hw)
+        assert BackgroundAnimationWidget._updateBackgroundColor is orig_bg_update
+        assert WindowsWindowEffect.setMicaEffect is orig_mica_set
+    finally:
+        hw.close()
+        hw.deleteLater()
 
 
 def test_sync_theme_polling_auto_and_manual(qapp):

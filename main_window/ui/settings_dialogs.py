@@ -9,7 +9,7 @@
 """
 
 from PySide6.QtWidgets import QHBoxLayout
-from qfluentwidgets import MessageBoxBase, BodyLabel, ColorDialog, setThemeColor
+from qfluentwidgets import MessageBoxBase, BodyLabel, ColorDialog
 
 from core.theme_policy import DEFAULT_THEME_COLOR
 
@@ -92,14 +92,12 @@ def theme_color_reset(host):
 
 
 def apply_theme_color_set(host, color):
-    """应用主题强调色：持久化 + 全局即时生效 + 日志/通知（选色与还原默认共用）。"""
-    # 先更新内存值再落盘：_apply_theme 会读 host._theme_color 重新拼 QSS，
-    # 顺序反了会短暂应用旧色，日志也会与实际界面不一致
+    """应用主题强调色：持久化 + 原子全局即时生效 + 日志/通知（选色与还原默认共用）。"""
+    # 先更新内存值再落盘：_apply_theme 会读配置拼 QSS，顺序反了会应用旧色。
     host._theme_color = color
     host._save_settings({"theme_color": color})
-    setThemeColor(color, lazy=True)
-    # setThemeColor 只改 Fluent 控件的调色板；全局 QSS 里的强调色是字符串锚点，
-    # 必须再跑一次 _apply_theme 重新替换，否则已加载的样式表还是旧色
+    # 不再单独先调 setThemeColor（它会先全量刷一遍 QSS，随后 _apply_theme 再刷一遍）：
+    # _apply_theme 在一次冻结绘制事务内同时应用新强调色与当前主题模式，只刷一次。
     host._apply_theme()
     host._append_log(f"[配置] 已更新主题强调色: {color}")
     host._show_info_bar(f"[配置] 已更新主题强调色: {color}")
