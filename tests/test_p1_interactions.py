@@ -600,14 +600,16 @@ def test_table_page_ops_column_and_row_menu(qapp, workdir, monkeypatch):
         # 整行菜单包含全部显性动作（无需右键特定列）
         menu = page._build_row_menu(0, None)
         texts = [a.text() for a in menu.actions()]
-        for want in ("复制", "修改 SNK 标识", "开启 ToDesk",
+        for want in ("复制", "修改 SNK 标识", "打开 ToDesk",
                      "SSH 终端", "SFTP 文件管理", "查看售后记录"):
             assert want in texts, (want, texts)
-        # 右键 ToDesk 列仍只给开关（保持旧习惯）
+        assert "关闭 ToDesk" not in texts and "开启 ToDesk" not in texts
+        # 右键 ToDesk 列固定只给「打开 ToDesk」，不随状态切出关闭项
         td_col = [c[0] for c in TABLE_COLUMNS].index("todesk_id")
         menu_td = page._build_row_menu(0, "todesk_id")
         texts_td = [a.text() for a in menu_td.actions()]
-        assert "开启 ToDesk" in texts_td
+        assert "打开 ToDesk" in texts_td
+        assert "关闭 ToDesk" not in texts_td and "开启 ToDesk" not in texts_td
         assert "修改 SNK 标识" not in texts_td
         # 点击操作列 → 走整行菜单（菜单 exec 打桩）
         called = []

@@ -789,7 +789,7 @@ def pick_todesk_status(rows, table_id, device_code=""):
 
 
 class TodeskToggleWorker(QThread):
-    """点击 ToDesk 号开关：下发 value/ 指令 → 轮询实时状态确认
+    """ToDesk 指令 Worker：下发 value/ 指令 → 后台轮询设备上报确认
 
     全链路：Session 登录 → 补种 csrftoken → form POST value/
     （datacode=设备编码, datatype=action, datavalue=20/80，JSON 会被接口
@@ -799,15 +799,15 @@ class TodeskToggleWorker(QThread):
 
     ⚠️ 实测（2026-09-20 真机）：to_desk_status 只在设备主动上报时更新，
     指令送达（errorcode=0）后实时行可能长时间不翻转（>5 分钟观测）——
-    confirmed 仅代表设备已上报新状态；超时 unconfirmed 不代表指令失败
-    （指令大概率已生效），UI 侧应乐观显示目标状态、提示上报延迟。
+    confirmed 仅代表读到设备上报的目标状态；超时 unconfirmed 不代表指令失败。
+    UI 侧在 confirmed 后才把字体置绿，未收到回报保持原字体颜色。
 
     轮询参数可在配置 todesk_toggle 域覆盖：
     poll_interval（秒，默认 10）/ max_polls（次数，默认 12）。
 
     Signals:
-        sent_ok(): 指令已被服务端受理（errorcode=0），UI 可乐观显示目标状态
-        confirmed(str): 设备已上报新状态，参数=归一化 todesk_status（'1'/'0'）
+        sent_ok(): 指令已被服务端受理（errorcode=0），仅表示已下发，不代表设备回报
+        confirmed(str): 轮询读到设备上报的目标状态，参数=归一化 todesk_status（'1'/'0'）
         unconfirmed(str): 轮询期内设备未上报新状态（上报有延迟，非指令失败），
             参数=最后一次读到的状态（可能为空）
         error(str): 下发失败 / 登录失败等整体错误

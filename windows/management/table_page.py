@@ -102,9 +102,8 @@ _VER_SEP_QSS = "QFrame{background-color: rgba(128, 128, 128, 90); border: none;}
 def _is_todesk_on(status) -> bool:
     """该 todesk_status 是否按「开启」渲染成绿色
 
-    同一个单元格有两个渲染口：同步填充走 _populate、右键开关的即时反馈走
-    _set_todesk_cell。两处必须共用这一份判据而不是各写各的，否则一次重查
-    就会把刚关掉的设备重新画成绿色（两种颜色来回打架，看着像「关不掉」）。
+    _populate 与 _set_todesk_cell 共用这一份判据。右键下发打开指令时不在
+    受理阶段传入 '1'，只有收到设备开启回报（confirmed='1'）才置绿。
     """
     return str(status or "") == _TODESK_ON
 
@@ -130,8 +129,8 @@ def _write_table_xlsx(path, header, keys, rows):
 class TablePage(QWidget):
     """球桌管理页（复用原 TablePanelWindow 全部功能逻辑）
 
-    右键入口依赖表格里看不见的列数据：ToDesk 开关读 item 的 UserRole 存
-    todesk_status，远程会话读 snk_code（缺省时回退解析 remark）。因此填充
+    右键入口依赖表格里看不见的列数据：ToDesk 打开读 item 的 UserRole+1
+    存设备编码，远程会话读 snk_code（缺省时回退解析 remark）。因此填充
     阶段就要把这两项一起写进 item，后续动作无需按行回查数据库。
     """
 
@@ -151,10 +150,10 @@ class TablePage(QWidget):
         self._query_worker = None
         self._save_worker = None
         self._export_worker = None
-        # ToDesk 开关 Worker 池：按设备编码并发（轮询窗口最长 2 分钟，
-        # 单实例引用会把其他设备的点击全部挡住）；同设备反向指令可打断旧轮询
+        # ToDesk 打开 Worker 池：按设备编码并发（轮询窗口最长 2 分钟）；
+        # 同设备再次打开会打断旧轮询并重新下发，seq 代次防旧回调覆盖新状态
         self._todesk_workers = {}
-        self._todesk_ctx_map = {}  # device_code -> {row, old_status, turn_on}
+        self._todesk_ctx_map = {}  # device_code -> {device_code, old_status, turn_on, name, seq}
         self._xqzg_sync_worker = None  # xqzg 实时行同步 Worker（同步数据追加）
         self._hidden_cols = {2, 8}  # 在线状态/设备编码 默认隐藏（ToDesk号/向日葵 插列后设备编码 7→8），「筛选」菜单可勾选显示
         self._show_test = False    # 是否显示「公司测试」数据（默认不显示）
@@ -281,7 +280,7 @@ class TablePage(QWidget):
         # 性能（2026-08-26）：管理面板表格接入平滑滚动开关（覆盖→全局）
         apply_table_smooth_mode(self._table, panel="management")
         # 行尾「操作」列（2026-12-21）：把原先只藏在右键菜单里的整行动作
-        # （修改 SNK / ToDesk 开关 / SSH / SFTP / 查看售后记录）做成可见入口；
+        # （修改 SNK / 打开 ToDesk / SSH / SFTP / 查看售后记录）做成可见入口；
         # 列号取 len(TABLE_COLUMNS)，不进入 TABLE_COLUMNS，导出与隐藏列索引不受影响
         self._ops_col = len(TABLE_COLUMNS)
         self._table.setColumnCount(len(TABLE_COLUMNS) + 1)
@@ -301,7 +300,7 @@ class TablePage(QWidget):
         # 关闭自动换行：长文本由默认省略号截断 + tooltip 展示全文，
         # 换行会显著增加布局成本
         self._table.setWordWrap(False)
-        # 右键菜单内容取决于列类型与行数据（SNK 修改、ToDesk 开关、远程入口），
+        # 右键菜单内容取决于列类型与行数据（SNK 修改、打开 ToDesk、远程入口），
         # 统一在 _show_copy_menu 里按需拼装。
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_copy_menu)
@@ -609,16 +608,14 @@ class TablePage(QWidget):
                                 cell.setForeground(QColor(SEMANTIC["success"]))
                                 cell.setToolTip(f"{tip}\nToDesk 状态：{state_txt}")
                             else:
-                                # 开关入口只对非开启态提示：开启态再点就是关闭，
-                                # 文案里同样不写死状态，交给 _todesk_state_text
                                 cell.setToolTip(
-                                    f"{tip}\nToDesk 状态：{state_txt}（右键可开关）")
+                                    f"{tip}\nToDesk 状态：{state_txt}")
                     self._table.setItem(r, c, cell)
                 # 行尾操作入口：文字链接样式，点击与右键同一套整行菜单
                 ops = QTableWidgetItem("操作")
                 ops.setForeground(QColor(current_accent_hex()))
                 ops.setToolTip(
-                    "点击打开操作菜单：修改 SNK 标识、ToDesk 开关、"
+                    "点击打开操作菜单：修改 SNK 标识、打开 ToDesk、"
                     "SSH 终端、SFTP 文件管理、查看售后记录")
                 ops.setTextAlignment(
                     Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
@@ -903,7 +900,7 @@ class TablePage(QWidget):
         self._load_local()
 
     def _show_copy_menu(self, pos):
-        """右键菜单：按所点列拼装（SNK 列给修改、ToDesk 号列给开关，其余给整行动作）"""
+        """右键菜单：按所点列拼装（SNK 列给修改、ToDesk 号列给打开，其余给整行动作）"""
         idx = self._table.indexAt(pos)
         if not idx.isValid():
             return
@@ -929,7 +926,7 @@ class TablePage(QWidget):
         """构建指定行的操作菜单（右键与操作列共用）。
 
         col_key 为右键命中的列键：SNK / ToDesk 项沿用「点哪列出哪项」的旧习惯；
-        操作列传 None 表示整行菜单，SNK 修改与 ToDesk 开关都给出。
+        操作列传 None 表示整行菜单，SNK 修改与打开 ToDesk 都给出。
         """
         menu = RoundMenu(parent=self._table)
         act = Action(FluentIcon.COPY, "复制", self._table)
@@ -947,14 +944,12 @@ class TablePage(QWidget):
             act_snk.triggered.connect(
                 lambda _=False, n=table_name, c=current: self._edit_snk(n, c))
             menu.addAction(act_snk)
-        # ToDesk 开关：实时下发 + 轮询确认
+        # 打开 ToDesk：菜单固定只保留打开入口，不随字体颜色或历史状态变成关闭
         if col_key in (None, "todesk_id"):
             td_item = self._table.item(row, col_of.get("todesk_id", 5))
             if td_item and td_item.text().strip():
-                turn_on = str(td_item.data(Qt.ItemDataRole.UserRole) or "") != "1"
-                act_td = Action(
-                    FluentIcon.PLAY if turn_on else FluentIcon.PAUSE,
-                    "开启 ToDesk" if turn_on else "关闭 ToDesk", self._table)
+                act_td = Action(FluentIcon.PLAY, "打开 ToDesk", self._table)
+                act_td.setToolTip("下发打开指令，收到设备回报后字体变绿")
                 if not str(td_item.data(Qt.ItemDataRole.UserRole + 1) or "").strip():
                     # 无设备编码无法下发（datacode 是 value/ 指令的必填定位参数）
                     act_td.setEnabled(False)
@@ -1180,7 +1175,7 @@ class TablePage(QWidget):
         show_info_bar(f"保存失败：{str(msg).split(chr(10))[0]}", "error",
                       title="SNK 保存失败", parent=self, key=bar_key)
 
-    # ---------- ToDesk 开关（右键指令下发 + 轮询确认） ----------
+    # ---------- ToDesk 打开（右键下发 + 后台轮询回报） ----------
 
     def _todesk_col(self) -> int:
         """ToDesk 号列索引（按 TABLE_COLUMNS 动态定位，防插列漂移）
@@ -1217,10 +1212,10 @@ class TablePage(QWidget):
         return -1
 
     def _set_todesk_cell(self, target, status="", busy=False, note=""):
-        """原地刷新 ToDesk 号单元格着色与 tooltip（不重查库，保证实时反馈）
+        """原地刷新 ToDesk 号单元格着色与 tooltip（不重查库）
 
-        target 可为行号或设备编码；busy=True 表示指令已受理待设备确认（置灰）；
-        status='1' 绿色开启，其余恢复默认色并标注 关闭/未上报。
+        busy=True 只改 tooltip、保留原前景色与 UserRole：下发中、服务端受理、
+        超时未回报和失败都不改颜色；仅收到开启回报后走非 busy 分支置绿。
         """
         col = self._todesk_col()
         if col < 0:
@@ -1234,8 +1229,7 @@ class TablePage(QWidget):
         tip = item.text().strip()
         suffix = f"（{note}）" if note else ""
         if busy:
-            item.setForeground(QColor(SEMANTIC["neutral"]))
-            item.setToolTip(f"{tip}\nToDesk 指令下发中，等待设备确认…")
+            item.setToolTip(f"{tip}\n{note or 'ToDesk 指令下发中，等待设备回报…'}")
             return
         item.setData(Qt.ItemDataRole.UserRole, str(status or ""))
         # 判色与文案都走模块级同一口径（见 _is_todesk_on），不在此重写规则
@@ -1248,10 +1242,12 @@ class TablePage(QWidget):
             f"{tip}\nToDesk 状态：{_todesk_state_text(status)}{suffix}")
 
     def _toggle_todesk(self, row):
-        """右键开关 ToDesk：确认 → 受理提示 → 下发 → 轮询确认后刷新着色
+        """右键打开 ToDesk：确认 → 后台异步下发开启指令 → 收到设备回报才置绿
 
-        Worker 按设备编码并发；同设备反向指令打断旧轮询立即重发。回调不做
-        disconnect（对 Python lambda 无效），改用 seq 代次守卫丢弃 late 信号。
+        turn_on 恒为 True：无论当前是否已绿、此前是否点过打开，下一次仍下发打开。
+        旧 worker 仍在轮询时先 requestInterruption 再启新 worker，不拒绝重发；
+        回调用 seq 代次守卫丢弃旧 worker 的 late 信号，不依赖无参 disconnect。
+        登录、POST 与轮询等待全在 QThread 内执行，GUI 只 start() 并接收信号。
         """
         col = self._todesk_col()
         if col < 0:
@@ -1267,29 +1263,21 @@ class TablePage(QWidget):
         name_item = self._table.item(row, 0)
         table_name = name_item.text().strip() if name_item else ""
         old_status = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        # 非开启态（关闭/未上报）一律按「开启」下发：未上报时设备多半是关的
-        turn_on = not _is_todesk_on(old_status)
-        bar_key = self._todesk_bar_key(device_code)
-        old_worker = self._todesk_workers.get(device_code)
-        if old_worker and old_worker.isRunning():
-            if old_worker.turn_on == turn_on:
-                # 同方向重复点击：指令已受理，拒绝重复下发
-                show_info_bar(f"球桌「{table_name}」的开关指令执行中，请稍候",
-                              "warning", title="ToDesk", parent=self,
-                              key=bar_key)
-                return
-            # 反向指令：打断旧轮询即可；late 信号由 seq 守卫丢弃。
-            # disconnect(self) 对 Python lambda 连接无效，不能依赖它防串扰。
-            old_worker.requestInterruption()
-        verb = "开启" if turn_on else "关闭"
+        turn_on = True
         box = MessageBox(
-            f"确认{verb} ToDesk",
-            f"将对球桌「{table_name}」（设备 {device_code}）下发{verb}指令，"
-            f"设备确认通常需要数秒。", self)
-        box.yesButton.setText(verb)
+            "确认打开 ToDesk",
+            f"将对球桌「{table_name}」（设备 {device_code}）下发打开指令，"
+            "收到设备开启回报后字体变绿。", self)
+        box.yesButton.setText("打开")
         box.cancelButton.setText("取消")
         if not box.exec():
             return
+        bar_key = self._todesk_bar_key(device_code)
+        old_worker = self._todesk_workers.get(device_code)
+        if old_worker and old_worker.isRunning():
+            # 确认重发后才打断旧轮询，取消确认框不影响在途任务；
+            # 旧 worker 若正在 POST，也只会再发一次同为 20 的打开指令。
+            old_worker.requestInterruption()
         seq = getattr(self, '_todesk_seq', 0) + 1
         self._todesk_seq = seq
         # 上下文按设备编码存取，不存行号：下发到确认之间可能翻页
@@ -1297,9 +1285,8 @@ class TablePage(QWidget):
             "device_code": device_code, "old_status": old_status,
             "turn_on": turn_on, "name": table_name, "seq": seq}
         self._set_todesk_cell(device_code, busy=True)
-        # 受理即反馈：登录/下发最坏几十秒，此前界面只有置灰，用户会当成卡死。
-        # 后续 sent/confirmed/unconfirmed/error 都用同一 key 就地更新这一条。
-        show_info_bar(f"球桌「{table_name}」{verb}指令下发中，等待设备确认…",
+        # 下发到设备回报最长轮询窗口约 2 分钟，先给受理前提示避免用户以为没点上
+        show_info_bar(f"球桌「{table_name}」打开指令下发中，等待设备回报…",
                       "info", title="ToDesk", parent=self, duration=20000,
                       key=bar_key)
         worker = TodeskToggleWorker(device_code, table_name, turn_on)
@@ -1349,71 +1336,69 @@ class TablePage(QWidget):
         return ctx
 
     def _on_todesk_sent(self, worker=None):
-        """指令已被服务端受理（errorcode=0，WebSocket 已推送）
+        """服务端已受理打开指令（errorcode=0，WebSocket 已推送）
 
-        实测指令秒级生效，但设备状态上报有延迟——立即乐观显示目标状态
-        （tooltip 标注待上报），后续 confirmed 再补「已确认」。
+        只代表指令发出去，不代表设备已执行回报：字体颜色保持原样不变绿，
+        等 confirmed（设备状态上报）才置绿。
         """
         ctx = self._todesk_ctx_for(worker)
         if not ctx:
             return
-        target = _TODESK_ON if ctx.get("turn_on") else _TODESK_OFF
-        self._set_todesk_cell(ctx['device_code'], status=target,
-                              note="已下发，待设备上报")
-        verb = "开启" if ctx.get("turn_on") else "关闭"
-        show_info_bar(f"指令已下发（{verb}），设备状态上报可能有延迟",
-                      "success", title="ToDesk", parent=self,
+        self._set_todesk_cell(ctx['device_code'], busy=True,
+                              note="ToDesk 指令已下发，等待设备回报…")
+        show_info_bar("打开指令已下发，收到设备回报后字体变绿",
+                      "info", title="ToDesk", parent=self, duration=8000,
                       key=self._todesk_bar_key(ctx['device_code']))
 
     def _on_todesk_confirmed(self, status, worker=None):
-        """设备已上报新状态：回写本地最新分区并原地刷新着色
+        """收到设备开启回报（status='1'）：此时才置绿并后台异步回写本地库
 
-        回写失败只记日志：界面着色优先，下一次同步会以服务端数据纠正。
+        回写失败只记日志，不影响已确认的界面着色，更不能在 GUI 线程同步等 MySQL。
         """
         ctx = self._todesk_ctx_for(worker)
         if not ctx:
             return
-        # 回写只是辅助记账，失败不该影响界面；更不能在 GUI 线程同步等 MySQL。
-        # 确认往往在指令下发十几秒之后，这期间 thread-local 连接可能已被
-        # 服务端/中间设备 RST，同步查询会干等到 read_timeout(30s)，整窗转圈圈。
+        if not _is_todesk_on(status):
+            self._set_todesk_cell(ctx['device_code'], busy=True,
+                                  note="设备回报非开启状态，字体未变")
+            return
         dev = str(getattr(worker, "device_code", "") or "")
         w = _DBQueryWorker(table_db.update_todesk_status, dev, status)
-        # worker 自带模块级保活集合，无需额外强引用；两个信号都要有落点
+        # worker 自带模块级保活集合，两个信号都要有落点
         w.result_ready.connect(lambda _n: None)
         w.error.connect(
             lambda m: logger.warning("回写 todesk_status 失败: %s", m))
         w.start()
-        self._set_todesk_cell(ctx['device_code'], status=str(status or ""))
-        verb = "开启" if _is_todesk_on(status) else "关闭"
-        show_info_bar(f"球桌「{ctx.get('name', '')}」ToDesk 已确认{verb}",
+        self._set_todesk_cell(ctx['device_code'], status=_TODESK_ON,
+                              note="已收到回报")
+        show_info_bar(f"球桌「{ctx.get('name', '')}」已收到 ToDesk 开启回报",
                       "success", title="ToDesk", parent=self,
                       key=self._todesk_bar_key(ctx['device_code']))
 
     def _on_todesk_unconfirmed(self, last_status, worker=None):
-        """轮询期内设备未上报新状态（2026-09-20 真机实测：上报有延迟且
-        可能超过轮询窗口）。指令已受理且大概率生效，**不回滚**界面状态，
-        仅提示。"""
+        """轮询窗口内未收到设备开启回报：字体颜色保持不变，仅提示"""
         ctx = self._todesk_ctx_for(worker)
         if not ctx:
             return
+        self._set_todesk_cell(ctx['device_code'], busy=True,
+                              note="暂未收到设备开启回报，字体未变")
         show_info_bar(
-            "指令已生效，但设备状态上报有延迟，稍后「同步数据」后以最新上报为准",
+            "暂未收到设备开启回报，字体颜色保持不变",
             "warning", title="ToDesk", parent=self,
             key=self._todesk_bar_key(ctx['device_code']))
 
     def _on_todesk_error(self, msg, worker=None):
-        """下发失败：恢复原状态显示并提示错误
+        """下发/登录失败：字体颜色保持不变并提示错误
 
-        回滚到指令前的 old_status，而不是回滚成「未上报」：用户需要看到的是
-        操作无效，而不是数据缺失。
+        已被新指令取代的旧 worker（ctx is None）静默丢弃，不弹过期错误。
         """
         ctx = self._todesk_ctx_for(worker)
         if ctx is None:
-            return  # 已被新指令取代的旧 worker，late error 不再弹提示
+            return
         key = None
         if ctx:
-            self._set_todesk_cell(ctx['device_code'],
-                                  status=ctx.get("old_status") or "")
+            self._set_todesk_cell(ctx['device_code'], busy=True,
+                                  note="打开指令未成功，字体颜色未变")
             key = self._todesk_bar_key(ctx['device_code'])
         show_info_bar(str(msg).split("\n")[0], "error",
                       title="ToDesk 指令失败", parent=self, duration=4000,

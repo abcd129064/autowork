@@ -903,14 +903,14 @@ HealthUpdateWorker(items, username=None, password=None)
 
 #### 类 `TodeskToggleWorker`
 
-ToDesk 远程开关 Worker（球桌管理 todesk 开关列数据源）：登录 → `csrftoken` → form POST `value/`（datacode=**设备编码**）→ 轮询 `status/?keyword=桌号` 确认。权威显示口径=服务端 value/ 收到即记录的 `todesk_action`（'20' 开 / '80' 关）；`todesk_status` 依赖设备上报不可信，仅作兜底。
+ToDesk 远程指令 Worker（球桌管理「打开 ToDesk」后台执行器）：登录 → `csrftoken` → form POST `value/`（datacode=**设备编码**）→ 后台轮询 `status/?keyword=桌号` 等待设备上报状态。球桌管理右键菜单固定只保留「打开 ToDesk」（不再提供关闭项），每次都下发 `datavalue=20`（已点击过、已变绿或上一次轮询仍在运行时再次点击也会重新下发，旧轮询先 `requestInterruption` 停止）。初始列表着色沿用 `query_page` 的 `todesk_action` 富集口径；但右键下发后的**实时变绿只认 `confirmed`（设备状态回报）**，`sent_ok`（服务端受理）、轮询超时未回报或下发失败均保持原字体颜色不变。登录、POST、轮询 sleep 与 DB 回写全部在 `QThread` 工作线程执行，不阻塞 GUI。
 
 ```python
 TodeskToggleWorker(device_code, table_id, turn_on, parent=None)
-# turn_on: True（开，datavalue=20）/ False（关，datavalue=80）；凭据自动从 api1 读取
+# turn_on: True（开，datavalue=20）/ False（关，datavalue=80，仅 Worker 层保留兼容，球桌页恒传 True）；凭据自动从 api1 读取
 ```
 
-**信号**：`sent_ok`——指令已被服务端受理；`confirmed` 桌号——轮询确认开关已生效；`unconfirmed` 桌号——指令已下发但轮询未确认（以 todesk_action 口径显示）；`error` str——登录失败/网络异常。
+**信号**：`sent_ok`——指令已被服务端受理（仅表示已下发，UI 不据此置绿）；`confirmed` str——轮询读到设备上报的目标状态 `'1'`/`'0'`（球桌页收到 `'1'` 才将 ToDesk 号置绿并异步回写本地）；`unconfirmed` str——轮询窗口内未收到目标回报（UI 不改变字体颜色）；`error` str——登录失败/网络异常（UI 不改变字体颜色）。
 
 > ⚠️ `value/` 三坑：必须 form 提交（JSON 返回 415）；errorcode 嵌在 data 里；datacode 传 todesk_id 会报「设备号没找到」。
 
