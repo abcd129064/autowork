@@ -149,14 +149,17 @@ def test_full():
     except Exception:
         ok = False
     check("full: update_result.log = ok:true", ok, rj)
-    check("full: 备份目录已清理",
-          not os.path.isdir(install_dir + updater._BACKUP_SUFFIX))
+    # _old 延后清理：bat 只换位不删备份，待主程序启动消费回执确认配置在后再删
+    check("full: bat 执行后备份目录保留（防误删保护）",
+          os.path.isdir(install_dir + updater._BACKUP_SUFFIX))
     check("full: staging 已清理", not os.path.isdir(staging_dir))
     check("full: bat 自删", not os.path.isfile(bat))
 
     # 回执消费（模拟重启后 main.py 调用）
     receipt = updater.consume_update_receipt(install_dir)
     check("full: 回执消费 ok=True", bool(receipt) and receipt.get("ok") is True, str(receipt))
+    check("full: 回执消费确认配置在后备份目录已清理",
+          not os.path.isdir(install_dir + updater._BACKUP_SUFFIX))
     check("full: 回执消费后 pending 删除",
           not os.path.isfile(os.path.join(install_dir, updater.PENDING_FLAG)))
     check("full: 回执消费后 result.log 删除",

@@ -293,3 +293,99 @@ python tools/update_sim/sim_prod_update_source.py   # 21 断言：守卫/版本�
 updater 里用 `signtool verify` 校验，比整体迁移 tufup 成本低得多。
 updater.exe 化（替代 bat，彻底去黑窗）当前由 vbs 隐藏窗口达成，非必需项。
 
+---
+
+## 8. 用户反馈「每次更新后路径 / 数据库 / 接口账号密码都要重配」根因核查（2026-12-24）
+
+> 状态：**根因已定位；P0 防丢加固已于 2026-12-24 实施完成并验证通过**（验证清单与边界见 §8.5）。
+
+### 8.1 结论速览
+
+应用内自动更新的 updater bat **在一切顺利且同一 Windows 用户运行时，确实能保住 `config/` 下三个域文件**
+（已用真实批处理进程执行 `build_bat` 产物验证：`paths.json` / `credentials.json` / `database.json`
+均保留且 DPAPI 解密还原正确）。用户侧「路径 + 数据库 + 接口账号密码一起丢」来自下面几条独立链路，
+其中 **B / C 直接命中 `config/` 整体失效（含不加密的路径和接口 username）**，**A 直接命中本地数据库**：
+
+| 编号 | 场景 / 根因 | 丢什么 | 证据（文件:行号 / 实测） |
+|---|---|---|---|
+| **A** | **本地 SQLite 库放在 `_internal/database/`，full 换位不回迁，且发布 zip 又排除了它** | 本地 SQLite 主库全丢（售后、跑视频台账、工作留痕、聊天归档、`sync_outbox` 兜底增量全在这一个库），新目录连种子库都没有，启动后建全空库；`_old` 被删无法找回 | `database/table_db.py` `_DB_DIR` 用 `__file__` 上溯，onedir 冻结后为 `<exe>/_internal/database`（未像 `windows/aftersale_panel.py` 的 onefile 那样重定向到 exe 旁 `database/`）；`core/updater.py:52,379,445` 只回迁根目录 `config/logs/database`；`tools/deploy/publish_update.py:48` `EXCLUDE_DIR_NAMES` 按目录名过滤，把 `_internal/database` 一并排除（实测线上 `autowork-3.14.433-full.zip` 内 `tables.db` 条目数为 **0**）；`core/updater.py:427` 清理段 `rd /s /q` 删除 `_old` |
+| **B** | **手动下载 zip 解压到新文件夹运行（非应用内更新 / 跨目录安装）** | 路径 + 数据库配置 + 接口账号密码**全部**重置为首次运行状态；路径变成写死的 `C:\Users\shen_zhe\Desktop\...` | 更新 zip 内**无顶层目录**（直接是 `autowork.exe`、`_internal/...`）且不含 `config/`（实测 zip 条目确认）；文件名带版本号（`autowork-3.14.433-full.zip`），Windows「全部解压」默认生成 `<zip名>\` 新目录 → `get_app_dir()` = `dirname(sys.executable)`（`core/app_paths.py:16-17`）指向新目录，无 `config/` → `_load_paths` 判 `first_run`（`main_window/settings_mixin.py:122-128`）把 `DEFAULT_PATHS`（`settings_mixin.py:28-42`，硬编码 `shen_zhe` 桌面路径）写入新配置 |
+| **C** | **手动分发压缩包携带开发机 `config/` 覆盖用户目录** | 路径被改成开发机路径；接口/MySQL/SSH 密码**全部变空串**（DPAPI 解不开），一旦点保存就把空密码写回，原密文永久丢失 | `build_exe.py:128-135` 把仓库根 `config/` 原样复制进 `dist/AutoWork/config` 与 `dist/config`（实测 `dist/AutoWork/config/` 下含 `credentials.json`、`database.json`、`paths.json`、含 `remote_sessions` 的 `remote.json` 等 9 个文件）；若绕过 `publish_update.py` 直接压 `dist` 产物发给用户覆盖解压即触发。密码变空的机制：`core/secrets.py:129-144` `decrypt_secret` 在 `CryptUnprotectData` 失败时**静默返回 `""`** |
+| **D** | **bat 回迁 `config` 无错误检查 + 非原子写盘 + 坏 JSON 静默吞成 `{}` + 根目录持久文件不在保留清单** | ① 回迁 Robocopy 部分失败时配置残缺且 `_old` 被删；② 写盘中断产生半截 JSON → 整域返回 `{}` 清空（`paths.json` / `credentials.json` / `database.json` 任一损坏即整域丢）；③ full 每次必丢根目录 `frpc_xtcp_panel.toml` 等 | ① `core/updater.py:379` 回迁 Robocopy **无 `if errorlevel 8`**（对比 `:375` 新包复制有检查），`/R:1 /W:1` 后照样换位并删 `_old`；② `core/app_settings.py:245-255` `_write_domain_raw` 直接 `open(..., "w")` 截断写（非临时文件+`os.replace`），`:230-236` `_read_domain_raw` 遇 `ValueError` 返回 `{}` 且无 `.bak` 恢复；③ `frpc_xtcp_panel.toml`（`core/frp_remote.py` 唯一 frp 持久化文件）在 `app_dir` 根目录，不在 `EXCLUDE_DIRS` |
+| **E** | **DPAPI 跨 Windows 用户/上下文解密失败（UAC 换管理员凭据运行、换账户）** | 所有 `enc:` 密码（`api_credentials.*.password`、`mysql_sync.password`、`ssh_pass`、`upload_pass` 等）显示空白；在该上下文保存后密文被新用户密钥重加密，原用户也解不开 | `core/secrets.py:6`（与当前 Windows 用户绑定）、`:129-140`（失败返回 `""`）。安装到 `C:\Program Files` 等目录时用户易右键「以管理员身份运行」更新/启动触发 |
+
+### 8.2 实测记录（真机批处理进程执行生成的 bat，非 mock）
+
+- 探针脚本与沙箱：`tools/_scratch/_probes/probe_update_preserve.py`、沙箱目录 `tools/_scratch/_probes/sim_env/`。
+- 安全措施：从生成 bat 中剔除 `taskkill` 行（本机当时有真实 `frpc.exe` PID 38788 在跑，防止误杀）；主 exe 用 `hostname.exe` 替身（拉起即退）；全程只写 `tools/_scratch/` 下沙箱，真实 `config/`、`database/` 零改动（`git status --porcelain -- config database` 为空）。
+- **full 模式结果（rc=0，回执 `{"ok": true}`）**：
+  - `OK` `config/paths.json`、`config/credentials.json`（DPAPI 解密还原正确）、`config/database.json`（解密还原正确）
+  - `OK` 根目录 `database/tables.db`（对照组）
+  - **`LOST` `_internal/database/tables.db`（真实打包版库位置；`AutoWork/_internal` 整个来自 staging，旧目录内容未回迁且 `_old` 已删除）**
+  - **`LOST` `frpc_xtcp_panel.toml`、`LOST` `moyu_state.json`**
+- **incremental 模式结果（rc=0）**：上述所有文件（含 `_internal/database/tables.db`、`frpc_xtcp_panel.toml`）全部保留（因 `/E` 原地合并 + `/XD config logs database`）。
+- 线上 `latest.json` 现状：`autowork` 渠道 `version=3.14.433`、`mode=full`，`files` 清单 7938 条，不含任何 `config/` 文件。
+
+### 8.3 已确认的定性信息与第二轮收窄（2026-12-24 补充）
+
+反馈用户补充：**是在软件里点更新图标升级的，更新后路径配置显示的是 `C:\Users\shen_zhe\Desktop\...`**。
+
+由此排除/收窄：
+- 排除纯「手动下载 zip 解压到新文件夹」（用户走的是应用内自动更新 `UpdateNavButton` → `_install_update` → `updater.launch_updater`）。
+- `git diff 74b0d9e HEAD -- core/updater.py` 核实：`core/updater.py` 自 2026-09-20 引入以来**仅注释有变动，bat 模板逻辑一字未改**，因此旧版客户端生成的 updater bat 与当前代码一致；而当前代码生成的 bat 在本地隔离沙箱真跑 `full` 模式时，`config/` 三个 json 均能保留并正确解密。
+- 但 bat 保留的是**旧安装目录里当时真实存在且可读的 `config/`**。`paths.json` 显示 `C:\Users\shen_zhe\Desktop\...` 的唯一代码触发点，是 `_reload_settings_cache` 先铺 `DEFAULT_PATHS` 且 `app_settings` 读不到用户值，或 `config/` 目录不存在触发 `_load_paths` 的 `first_run` 把 `DEFAULT_PATHS` 写盘（`main_window/settings_mixin.py:85-90, 122-128`）。
+- 因此「软件内更新后丢配置」收敛为以下 **3 种物理机制**（代码中均有对应的静默吞错缺陷掩盖了现场）：
+
+| 机制 | 物理过程 | 对应静默缺陷（代码位置） |
+|---|---|---|
+| **M1 保存从未落盘** | 写 `config/*.json` 时因目录无写权限 / 文件只读 / 杀软拦截抛 `PermissionError`（OSError），写盘返回 `False`；用户长期挂机不重启，当次改接口/路径若未重读即以为成功，重启（恰好在更新时）后读回最初的默认配置 | `_write_domain_raw` `except OSError: return False` 不打一行日志（`core/app_settings.py:254-255`）；实测模拟 `PermissionError` 返回 `False` 且零日志；`SettingsMixin._save_settings`（`settings_mixin.py:106-111`）、`common._save_settings`（`windows/management/common.py`）、`MysqlSyncCard._save_settings`（`mysql_sync_card.py:29-31`）**均不检查返回值**，照样弹「保存成功」 |
+| **M2 bat 回迁复制失败** | `for %%D` 回迁 `config` 的 Robocopy 因个别文件被杀毒/OneDrive/索引进程短暂锁定，`/R:1 /W:1` 重试 1 次跳过；bat 不检查回迁 errorlevel 仍继续 `move` 换位，cleanup 再 `rd /s /q` 删掉 `_old` → 新目录无 `config` → 首启写默认路径 | `core/updater.py:379`（第 53 行）无 `if errorlevel 8`（对比 `:375` 新包复制有检查）；`core/updater.py:427`（第 101 行）无条件删 `_old` |
+| **M3 换位后权限丢失读不到** | Robocopy 默认 `/COPY:DAT` **不复制 NTFS ACL**，新建 `NEW_DIR` 及 `config` 继承父目录权限而非原 `INSTALL_DIR` 权限；若原目录单独配过「当前用户读写」ACL，换位后新 `config` 失去该权限 → 读盘抛 `PermissionError` 被当成空配置；之后用户重新填写保存也因写权限不足静默失败 → 下次更新再次丢失（闭环解释「每次都重配」） | `_read_domain_raw` 把 `PermissionError`（`OSError` 子类）与文件不存在一起 `except (OSError, ValueError): return {}` 静默吞掉（`core/app_settings.py:235`）；`core/updater.py:374,379` Robocopy 未带 `/COPYALL` 或 `/SEC` |
+
+- 另：`full` 模式 100% 丢失本地 SQLite 库 `_internal/database/tables.db`（§8.1 根因 A）与 `frpc_xtcp_panel.toml`（根因 D③）依然成立，若用户 MySQL 未启用、本地业务数据也会一并丢空。
+
+**一次更新即可一锤定音的取证法（看 `paths.json` 的修改时间与内容）**：
+1. 更新前按 `Ctrl+,` 打开 `config/` 目录，用记事本打开 `paths.json` 看内容是否是用户路径（若更新前就不是用户路径 → 直接实锤 **M1**），记下其「修改日期」。
+2. 点更新图标升级重启后（先不重填配置），再打开 `config/paths.json`：
+   - 文件不存在，或「修改日期」变成了**刚刚重启的时间** → 实锤 **M2**（bat 回迁丢失，首启重建了默认文件）。
+   - 「修改日期」仍是**更新前的旧时间**，但界面却显示 `C:\Users\shen_zhe\...` → 实锤 **M3**（文件在，但进程因权限/路径原因读不到）。
+
+### 8.4 修复方案与实施结果（P0 已于 2026-12-24 实施）
+
+本轮用户拍板实施「更新防丢 + 不再静默」P0 scope（下列 **1–4** 项已落地；原有 P1 外置 `config_dir` 方案用更轻量的外置镜像自愈替代实现同等跨目录恢复效果，不改动现有路径契约）：
+
+1. **更新前强制外置快照 + 每次写盘自动维护外置镜像**：
+   - `core/updater.py::launch_updater` 在拉起 updater 前调用 `core/app_settings.py::snapshot_for_update`，把 `config/` 与根目录 frp 配置快照到 `%LOCALAPPDATA%\AutoWork\config_backup\pre_update\<微秒时间戳>\`，保留最近 5 份。
+   - `app_settings` 每次成功写盘后自动同步一份到 `%LOCALAPPDATA%\AutoWork\config_backup\mirror\`（只读镜像，体积小、毫秒级）。
+   - **启动自愈**：`app_settings` 在任何首次读写前（含 `main.py` 显式调 `migrate_legacy()` 路径）检查：若 `config/` 缺失或无任何域 json，且非「非 frozen 无更新痕迹的开发目录」，按 `<app_dir>_old/config` → 最新 pre_update 快照 → mirror 镜像顺序自动恢复 `config/` 与根目录 `frpc_xtcp_panel.toml` 等，**先于**旧 `settings.json` 补缺迁移，避免默认路径被写入。环境变量 `AUTOWORK_CONFIG_BACKUP_DIR` 供测试/特殊部署覆盖隔离。
+2. **bat 防丢与防权限破坏**（`core/updater.py::_BAT_TEMPLATE`）：
+   - full 换位前（原 `INSTALL_DIR` 尚未 `move`）先把 `config` Robocopy 到 `NEW_DIR\config` 并检查 `errorlevel 8`，再逐文件核对 8 个域 json 源有目标必有；`database` 目录同样检查 `errorlevel 8`；任一失败走 `:fail_userdata` 写回执 `user config/db preserve failed (original install kept)` 并中止，**原安装目录与配置完全不动**（`logs` 仅日志尽力复制不阻断）。
+   - 补充回迁根目录 `frpc_xtcp_panel.toml` / `frpc_xtcp.toml` / `frpc_xtcp_meta.json` / `settings.json.bak` 与 **`_internal/database/tables.db*`**（含 `-wal`/`-shm`，只按文件名匹配不碰代码），修掉 full 更新必丢运行 SQLite 库与 frp 持久配置。
+   - bat **不再在 cleanup 删除 `_old`**；清理前一轮残留 `_old` 时先改名保留为 `_old_prev` 防止 `move` 套娃且不丢历史数据。主程序 `consume_update_receipt` 消费回执时：回执失败保留备份；回执成功但当前 `config` 缺文件而 `_old/config` 有则先抢救恢复，确认配置在位后才删除 `_old` / `_old_prev`（去只读强删）。
+   - 主程序收到 `preserve failed` 回执时弹中文说明（指引检查目录写权限/杀软占用，告知原配置已完整保留）。
+3. **配置读写原子化 + `.bak` 恢复 + 异常日志 + 防洗白**（`core/app_settings.py`）：
+   - `_write_domain_raw` 写 `.tmp`（flush+fsync）后 `os.replace`；目标只读抛 `PermissionError` 时去只读再 `os.replace`；写前仅当旧主文件为合法 JSON dict 时备份到 `.bak`（防止坏文件冲掉好备份）；`migrate_legacy` 全部域写成功才改名旧 `settings.json`。
+   - `_read_domain_raw`：主文件损坏/无备份不可读分别处理——损坏优先回退 `.bak`；权限错误（`OSError`）回退 `.bak` 展示但登记 `_read_errors` 禁止合并覆写，若连 `.bak` 也失败则返回 `{}` 并登记 `_read_errors`，后续 `update_domain`/`replace_domain`/`remove` 一律拒绝写盘返回 `False`，防止拿残缺 `{}` 覆盖原文件洗白配置。
+   - 所有读写/拒绝覆写/自愈事件以 `[CFG]` 标签追加写入 `app_dir/logs/autowork_conn.log`（安装目录 `logs` 不可写时退写到外置备份根 `logs/app_settings.log`），含异常类型与路径，绝不记录密码内容。
+4. **三处设置保存入口杜绝假保存（当场弹红条）**：
+   - `main_window/settings_mixin.py::_save_settings`：检查 `app_settings.set` 是否返回 `False`，失败记日志 + `_show_info_bar(..., "error")` 提示重启后会丢失及排查方向，返回 `False`（不抛异常给开关 lambda）。
+   - `windows/management/common.py::_save_settings` 返回 `bool`，`windows/management/settings_page.py::_on_save`（接口账号密码/数据源/上传）收到 `False` 抛 `RuntimeError`，由既有 `except` 弹「保存失败」红条，不再弹成功提示。
+   - `windows/mysql_sync_card.py::_save_settings` 返回 `bool`，`MysqlSyncCard._on_save`（MySQL 数据库配置）写失败抛错走既有 error 红条；`windows/run_video/settings.py` 署名保存同步检查返回值。
+   - 顺带修复：`tests/conftest.py` 全局隔离 `AUTOWORK_CONFIG_BACKUP_DIR`；`tests/test_remote_rdp_tab.py` 的 `hub` fixture 补 `app_dir` 隔离（原 fixture 会让 RemoteHub 子页把表格列设置写进仓库真实 `config/misc.json`）；`tools/update_sim/sim_publish_and_client.py` 修正历史遗留的 `from tools import publish_update` 断链为 `tools.deploy.publish_update`。
+
+### 8.5 实施验证证据（2026-12-24）
+
+| 验证项 | 结果 | 证据说明 |
+|---|---|---|
+| 新增 pytest 保护用例 `tests/test_config_preservation.py` | **15 passed** | 覆盖原子写/.bak 回退、只读去属性重试成功、写 PermissionError 拒写+日志、读 PermissionError 防洗白（其他域仍可写）、外置快照裁剪 5 份、mirror/`_old` 自愈、`main.py` 先 migrate 后 get 顺序下自愈先于 legacy 补缺、三处 UI 保存失败红条/返回 False、回执结算 `_old` 保留/抢救/清理 |
+| 针对性回归（配置/更新/设置/主题/远程 RDP/worklog 等 14 个测试文件） | **227 passed** | 前后 `config/`、`database/` 文件内容 SHA-256 比对**零差异** |
+| 全量 pytest（`tests/`） | **2125 passed, 2 failed, 1 skipped** | 2 个失败均为 `tests/test_stress_smoke.py` 的全量进程 RSS 累积触发内存守卫中止（`RSS~1547MB`），单独重跑 `test_nav_transition.py` + `test_stress_smoke.py` **22 passed** 全过；`test_nav_transition.py` 首轮曾现 1px 动画位置偶发失败，第二轮全量亦通过。退出码 `3221226505`（`0xC0000409`）为仓库既有 offscreen Qt 卸载期 fastfail 基线现象 |
+| 真批处理端到端仿真 `tools/update_sim/sim_update_preserve.py`（真 `cmd` 执行 bat，非 mock） | **16/16 PASS**（rc=0） | S1 含空格路径下 `config` 三域（DPAPI 解密还原正确）+ `frpc_xtcp_panel.toml` + `_internal/database/tables.db*` 全部保留、`_old` 延迟清理；S2 用 Win32 `CreateFileW` 独占锁锁死 `paths.json` 注入故障 → bat 回执 `preserve failed`、原安装目录仍为旧版本号、原 `paths.json`/`credentials.json` 完好、未产生 `_old` |
+| 仓库既有更新仿真脚本 | 全过 | `tools/update_sim/sim_updater_e2e.py`（29/29 PASS，新增 `_old` 保留/消费后清理断言）、`sim_updater_hardening.py`（21/21 PASS）、`sim_publish_and_client.py`（50/50 PASS）；仿真均剔除 bat 中的 `taskkill` 行保护本机真实 `frpc.exe`（验证全程 PID 38788 正常运行） |
+| 仓库自检 | `check_refs --all` PASS（rc=0）、`compileall` rc=0 | 未改动 `config/`、`database/` 真实业务数据；未执行 `git commit` |
+
+**上线与首次升级注意事项（务必知会现场/用户）**：
+- 软件内更新时，**负责「安装换位」的 bat 是由用户当前运行的旧版本代码生成的**。因此从旧版（无本次修复）升级到本版本的**第一次**升级，仍由旧 bat 执行（它会立即删 `_old`、无强校验）；而**从本版本之后的每一次升级**才会完整执行上述新 bat + 外置快照保护。
+- 为避免「从旧版升上来的第一次」就赶上根因 M2/M3：发版通知里建议用户**在第一次升级前手动复制一份安装目录下的 `config/` 文件夹到桌面/其他位置**留底；若第一次升级后路径仍显示 `C:\Users\shen_zhe\...` 或密码为空，把这份备份的 `config/` 拷回新版 exe 旁覆盖即可找回。本版本跑起来后，后续版本更新即全自动保护。
+- 剩余未做项（不在本次 scope，后续可选）：`build_exe.py` 仍会把仓库 `config/` 复制进 `dist/` 目录（本次已核实 `publish_update.py` 打 zip 排除 `config/`，应用内更新不受影响；但手工直接压 `dist` 目录分发仍有带出开发机配置的风险，建议手工分发只用 `out/` 下 `publish_update.py` 产物）。
+

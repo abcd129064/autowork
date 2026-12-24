@@ -463,7 +463,7 @@ class AdminSettingsPage(QWidget):
             self._edit_upload_pass.setText(str(settings.get("upload_pass", "")))
 
     def _on_save(self):
-        """保存设置：合并接口凭据/数据源/上传配置写 settings.json，即时生效"""
+        """保存设置：合并接口凭据/数据源/上传配置写 config 对应域，写失败弹红条"""
         api_credentials = {
             "api1": {
                 "username": self._user_edits["api1"].text().strip(),
@@ -494,8 +494,11 @@ class AdminSettingsPage(QWidget):
                     "upload_user": self._edit_upload_user.text().strip() or "root",
                     "upload_pass": self._edit_upload_pass.text(),
                 })
-            _save_settings(data)
-            show_info_bar("配置已写入 settings.json，即时生效", "success",
+            if _save_settings(data) is False:
+                raise RuntimeError(
+                    "配置写入磁盘失败：请检查安装目录权限、config 文件只读属性"
+                    "或杀毒软件拦截（本次修改未保存）")
+            show_info_bar("配置已写入 config 目录，即时生效", "success",
                           title="已保存", parent=self, duration=2500)
         # 写盘失败只提示不抛出：这是 GUI 回调，异常冒到 Qt 事件循环会被吞掉，
         # 用户只会看到「点了保存没反应」。

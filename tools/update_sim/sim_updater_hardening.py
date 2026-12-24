@@ -146,7 +146,10 @@ check("含空格路径：pending 标记保留",
       os.path.isfile(os.path.join(install, updater.PENDING_FLAG)))
 check("含空格路径：回执 ok:true",
       json.loads(read(os.path.join(install, updater.RESULT_LOG)) or "{}").get("ok") is True)
-check("含空格路径：_old 备份已清理",
+check("含空格路径：bat 后 _old 暂留（防误删保护）",
+      os.path.isdir(os.path.normpath(install) + updater._BACKUP_SUFFIX))
+_rc = updater.consume_update_receipt(install)
+check("含空格路径：消费回执确认配置后 _old 已清理",
       not os.path.isdir(os.path.normpath(install) + updater._BACKUP_SUFFIX))
 check("含空格路径：_new 残留已清理",
       not os.path.isdir(os.path.normpath(install) + "_new"))

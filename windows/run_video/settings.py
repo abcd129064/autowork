@@ -64,7 +64,11 @@ class SignerSettingsCard(CardWidget):
     def _on_save(self):
         # 合并写：只覆盖署名键，settings.json 里其它配置原样保留；
         # 顺手去首尾空格，署名会拼进导出文本，多余空格事后极难发现
-        _save_settings({"newlog_target_name": self.sign_edit.text().strip()})
+        ok = _save_settings({"newlog_target_name": self.sign_edit.text().strip()})
+        if ok is False:
+            show_info_bar("写入磁盘失败：请检查配置目录权限/只读属性/杀毒拦截，本次修改重启后会丢失",
+                          "error", title="保存失败", parent=self, duration=6000)
+            return
         show_info_bar("默认署名已保存，填写录入页将自动预填",
                       "success", title="默认署名", parent=self, duration=3000)
 

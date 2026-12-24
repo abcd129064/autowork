@@ -17,13 +17,16 @@ import core.app_settings as fas
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    """app_dir 隔离 + 门面缓存/迁移标志前后重置"""
+    """app_dir 与外置备份目录隔离 + 门面缓存/迁移标志前后重置"""
     monkeypatch.setattr(core.app_paths, "get_app_dir", lambda: str(tmp_path))
+    monkeypatch.setenv(fas.BACKUP_DIR_ENV, str(tmp_path / "_ext_backup"))
     fas.invalidate_cache()
     fas._migrated = False
+    fas._recover_done = False
     yield tmp_path
     fas.invalidate_cache()
     fas._migrated = False
+    fas._recover_done = False
 
 
 def _write_legacy(tmp_path, data):

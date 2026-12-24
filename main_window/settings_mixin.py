@@ -96,19 +96,37 @@ class SettingsMixin:
         return self._settings_cache
 
     def _save_settings(self, data):
-        """将配置写入配置门面（按键自动路由到所属域文件），同时更新内存缓存
+        """将配置写入配置门面并刷新内存缓存；返回是否全部写入磁盘成功。
 
-        内存缓存保存明文供各调用方直接使用；落盘时对敏感字段统一加密。
-        门面按键合并写，天然不会覆盖其他键/域的配置（旧版防覆盖问题已消除）。
+        写盘失败（权限/只读/杀毒拦截）必须当场告知用户并返回 False，绝不能
+        只更新内存让当前会话看似生效、重启后才丢失。不抛异常，避免开关 lambda
+        回调在 Qt 事件循环里冒出未捕获异常。
         """
+        failed_keys = []
         try:
             from core import app_settings
             for k, v in data.items():
-                app_settings.set(k, v)
+                if app_settings.set(k, v) is False:
+                    failed_keys.append(k)
             self._settings_cache = dict(self.DEFAULT_PATHS)
             self._settings_cache.update(app_settings.get_merged())
         except Exception as e:
-            self._append_log(f"[警告] 保存配置失败: {e}")
+            failed_keys = list(data.keys())
+            self._append_log(f"[警告] 保存配置异常: {e}")
+        if failed_keys:
+            msg = (f"配置写入磁盘失败（{', '.join(failed_keys[:3])}"
+                   f"{'等' if len(failed_keys) > 3 else ''}），重启后会丢失！"
+                   f"请检查安装目录权限、文件只读属性或杀毒软件拦截")
+            try:
+                self._append_log(f"[配置] {msg}")
+            except Exception:
+                pass
+            try:
+                self._show_info_bar(msg, "error")
+            except Exception:
+                pass
+            return False
+        return True
 
     def _load_paths(self):
         """从配置加载路径，并设置实例属性"""

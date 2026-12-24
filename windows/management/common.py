@@ -284,12 +284,15 @@ def _load_settings() -> dict:
     return app_settings.get_merged()
 
 
-def _save_settings(data: dict):
-    """按键合并写入配置门面（自动路由到所属域文件；敏感字段加密落盘）"""
+def _save_settings(data: dict) -> bool:
+    """按键合并写入配置门面；返回是否全部写入磁盘成功（不抛异常）"""
     from core import app_settings
     # 逐键写入而非整字典覆盖：各页面各写各的键，整覆盖会抹掉别人的改动
+    all_ok = True
     for k, v in data.items():
-        app_settings.set(k, v)
+        if app_settings.set(k, v) is False:
+            all_ok = False
+    return all_ok
 
 
 # ==================== MySQL 自动推送已下线 ====================

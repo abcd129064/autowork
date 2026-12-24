@@ -26,9 +26,9 @@ def _load_settings() -> dict:
     return app_settings.get_domain("database")
 
 
-def _save_settings(data: dict):
-    """合并写 database 域（门面锁内读现值合并，天然防覆盖其他键）"""
-    app_settings.update_domain("database", data)
+def _save_settings(data: dict) -> bool:
+    """合并写 database 域；返回是否真正写盘成功（供调用方拦截假保存）"""
+    return app_settings.update_domain("database", data)
 
 
 class MysqlSyncCard(CardWidget):
@@ -157,7 +157,10 @@ class MysqlSyncCard(CardWidget):
         """
         try:
             cfg = self._collect_cfg()
-            _save_settings({"mysql_sync": cfg})
+            if _save_settings({"mysql_sync": cfg}) is False:
+                raise RuntimeError(
+                    "数据库配置写入磁盘失败：请检查 config/database.json 权限、"
+                    "只读属性或杀毒软件拦截（本次修改未保存）")
             # backend 的开关/凭据走进程缓存；保存成功后让各线程在下一次
             # 数据库访问时按新配置重建连接，避免继续使用旧 host/账号。
             backend.invalidate_mysql_settings_cache()

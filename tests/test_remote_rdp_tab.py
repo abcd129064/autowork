@@ -75,12 +75,21 @@ def qapp():
 
 
 @pytest.fixture
-def hub(qapp, monkeypatch):
+def hub(qapp, monkeypatch, tmp_path):
     """真实 RemoteHub；manager / frps 感知 / 质量探测全换替身（绝不联网启停 frpc）
 
     manager 用 MagicMock：视图构造期会连接它的一堆信号（visitors_changed、
     frpc_state_changed、log_message）并读取 admin_port 等，逐个手写会一直漏。
+    app_dir 隔离到 tmp_path：RemoteHub 子页构造/析构时会把表格列设置写入 misc 域，
+    不隔离会直接写真实仓库的 config/misc.json。
     """
+    import core.app_paths as _ap
+    import core.app_settings as _fas
+    monkeypatch.setattr(_ap, "get_app_dir", lambda: str(tmp_path))
+    _fas.invalidate_cache()
+    _old_migrated, _old_recover = _fas._migrated, _fas._recover_done
+    monkeypatch.setattr(_fas, "_migrated", True)
+    monkeypatch.setattr(_fas, "_recover_done", True)
     mgr = MagicMock()
     mgr.records.return_value = [dict(r) for r in _RECORDS]
     mgr.is_running.return_value = False
@@ -110,7 +119,10 @@ def hub(qapp, monkeypatch):
     h._win = win
     for page in h.pages():
         page._win = win
-    return h
+    try:
+        yield h
+    finally:
+        _fas.invalidate_cache()
 
 
 def _row_links(work, row):

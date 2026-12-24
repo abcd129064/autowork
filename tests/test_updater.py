@@ -401,10 +401,18 @@ def test_build_bat_modes_and_excludes(tmp_path):
     full = updater.build_bat(str(tmp_path / "A"), str(tmp_path / "s"),
                              "AutoWork.exe", 1, "full")
     assert ":incremental" in full and "goto incremental" in full
-    # 用户数据排除必须同时出现在 full 回迁循环与 incremental /XD
+    # full 回迁 config/database/logs + incremental /XD 排除用户数据目录
     for d in updater.EXCLUDE_DIRS:
-        assert f'"{d}"' in full
+        assert d in full
         assert d in full.split(":incremental", 1)[1]
+    assert "/XD config logs database" in full.split(":incremental", 1)[1]
+    # config 回迁必须在 move 换位之前做强校验，失败中止且绝不删 BAK_DIR
+    assert full.index("goto fail_userdata") < full.index(
+        'move "%INSTALL_DIR%" "%BAK_DIR%"')
+    cleanup = full.split(":cleanup", 1)[1]
+    assert 'rd /s /q "%BAK_DIR%"' not in cleanup
+    assert "_internal\\database" in full and "tables.db*" in full
+    assert "frpc_xtcp_panel.toml" in full
     assert updater.PENDING_FLAG in full      # pending 需随换位保留
     assert "update_result.log" in full
 

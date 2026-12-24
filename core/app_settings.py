@@ -34,11 +34,26 @@ core/secrets.py 的键清单原样复用，调用点无需再手动加解密。
 
 线程安全：全局 RLock 保护「读盘-解密-缓存」与「读-改-写-落盘」复合操作，
 worker 线程与主线程并发写配置不再有丢更新窗口（原 P2-1 竞态随之消除）。
+
+防丢加固（2026-12-24）：
+- 写盘先写 `.tmp` 再 `os.replace` 原子替换，写前把上一份合法主文件备份为 `.bak`；
+  目标只读时去只读重试一次；写/读异常写入 `logs/autowork_conn.log`（或外置备份目录日志）。
+- 主文件损坏自动回退 `.bak`；读盘权限错误或无备份损坏记入 `_read_errors`，拒绝在空
+  字典上合并覆写洗白原文件。
+- 每次成功写盘自动向外置 `%LOCALAPPDATA%\\AutoWork\\config_backup`（环境变量
+  `AUTOWORK_CONFIG_BACKUP_DIR` 可覆盖）同步 mirror 镜像；启动首次读写前若 exe 旁
+  `config/` 缺失/为空（非 frozen 无更新痕迹除外）则按 `_old` → pre_update 快照 →
+  mirror 顺序自动恢复。
 """
 import copy
 import json
 import os
+import shutil
+import stat
+import sys
+import tempfile
 import threading
+from datetime import datetime
 
 from core import app_paths
 
@@ -206,6 +221,22 @@ KEY_DOMAIN = {
 _lock = threading.RLock()
 _cache: dict = {}          # domain -> 明文 dict（读盘解密后缓存；写后失效）
 _migrated = False          # 惰性迁移只跑一次（防异常反复尝试拖慢启动）
+# 域 -> 读失败原因：仅当「磁盘上确实有该域文件，但主文件与 .bak 都无法读出有效 dict」
+# 或主文件读取 OSError 时置位。用于阻止 update_domain 拿残缺 {} 合并写盘把原文件洗白。
+_read_errors: dict = {}
+_recover_done = False      # 启动自愈兜底每次进程只做一次
+
+# 外置配置快照根目录的环境变量覆盖键：测试与特殊部署经它隔离到指定目录，
+# 避免读写真实 %LOCALAPPDATA% 下的用户快照。
+BACKUP_DIR_ENV = "AUTOWORK_CONFIG_BACKUP_DIR"
+_MIRROR_DIRNAME = "mirror"
+_PRE_UPDATE_DIRNAME = "pre_update"
+PRE_UPDATE_KEEP = 5        # 更新前时间点快照保留最近 N 份
+# 根目录需随配置一起备份/恢复的小型持久文件（frp 持久配置等）
+ROOT_CONFIG_FILES = (
+    "frpc_xtcp_panel.toml", "frpc_xtcp.toml", "frpc_xtcp_meta.json",
+    "settings.json.bak",
+)
 
 
 # ==================== 路径 ====================
@@ -225,34 +256,364 @@ def legacy_settings_path() -> str:
     return os.path.join(app_paths.get_app_dir(), "settings.json")
 
 
+# ==================== 日志与备份工具（纯标准库，不拉 Qt） ====================
+
+def backup_root() -> str:
+    """外置配置备份根目录（在 exe 目录之外，不受整目录换位或换解压目录影响）。
+
+    默认落 %LOCALAPPDATA%\\AutoWork\\config_backup；无 LOCALAPPDATA 时退回系统
+    临时目录。环境变量 BACKUP_DIR_ENV 可显式指定（测试隔离必须走它）。
+    """
+    custom = os.environ.get(BACKUP_DIR_ENV, "").strip()
+    if custom:
+        return custom
+    base = os.environ.get("LOCALAPPDATA", "").strip() or os.path.join(
+        tempfile.gettempdir(), "AutoWork_local")
+    return os.path.join(base, "AutoWork", "config_backup")
+
+
+def _log(level: str, msg: str, error_type: str = "", detail: str = ""):
+    """写配置读写日志；优先写 app_dir/logs（与 conn_logger 同文件便于一次排查），
+    若安装目录 logs 无权限写入则退写到外置备份根目录的 logs/ 下。绝不抛异常。"""
+    try:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        etype = f" | {error_type}" if error_type else ""
+        # 正文里的换行压平成单行：事后按行 grep 时间戳/级别才不会漏判
+        msg1 = str(msg).replace("\r", " ").replace("\n", " ")
+        det1 = str(detail).replace("\r", " ").replace("\n", " ")[:500] if detail else ""
+        tail = f" | {det1}" if det1 else ""
+        line = f"{ts} | {level} | [CFG]{etype} | {msg1}{tail}\n"
+        candidates = [
+            os.path.join(app_paths.get_app_dir(), "logs", "autowork_conn.log"),
+            os.path.join(backup_root(), "logs", "app_settings.log"),
+        ]
+        for p in candidates:
+            try:
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(line)
+                return
+            except OSError:
+                continue
+    except Exception:
+        pass
+
+
+def _rmtree_force(path: str):
+    """删除目录时容忍只读文件（Robocopy 拷来的 DLL/exe 常带只读属性）。"""
+    def _onerr(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            pass
+    try:
+        shutil.rmtree(path, onexc=lambda f, p, e: _onerr(f, p, e))
+    except TypeError:
+        # Python <3.12 无 onexc 参数
+        shutil.rmtree(path, onerror=_onerr)
+
+
+def _has_any_domain_json(cdir: str) -> bool:
+    """目录内是否存在至少一个域 json 文件（判断是否为有效配置目录）。"""
+    if not os.path.isdir(cdir):
+        return False
+    for fn in DOMAIN_FILES.values():
+        if os.path.isfile(os.path.join(cdir, fn)):
+            return True
+    return False
+
+
+def _load_json_file(path: str) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("config json root is not a dict")
+    return data
+
+
+def _write_text_atomic(path: str, text: str):
+    """先写 .tmp 再 os.replace，避免写一半进程被杀留下 0 字节/半截 JSON。
+
+    Windows 下目标带只读属性时 os.replace 会抛 PermissionError：去只读后重试。
+    """
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.replace(tmp, path)
+        except PermissionError:
+            if os.path.isfile(path):
+                os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _backup_existing_if_valid(path: str):
+    """替换主文件前，把上一份「完整可解析」的磁盘文件原字节备份到 .bak。
+
+    只有确认旧文件是合法 JSON dict 才覆盖 .bak：防止把刚产生的半截坏文件
+    写进 .bak，把好备份也冲掉。
+    """
+    if not os.path.isfile(path):
+        return
+    try:
+        _load_json_file(path)
+    except Exception:
+        return
+    bak = path + ".bak"
+    tmp_bak = bak + ".tmp"
+    try:
+        with open(path, "rb") as src, open(tmp_bak, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        try:
+            os.replace(tmp_bak, bak)
+        except PermissionError:
+            if os.path.isfile(bak):
+                os.chmod(bak, stat.S_IWRITE | stat.S_IREAD)
+            os.replace(tmp_bak, bak)
+    except OSError:
+        # 备份失败不阻断主文件原子替换（主文件有 .tmp+rename 保护）
+        pass
+    finally:
+        if os.path.exists(tmp_bak):
+            try:
+                os.remove(tmp_bak)
+            except OSError:
+                pass
+
+
 # ==================== 底层读写（无锁，仅供本模块内部使用） ====================
 
-def _read_domain_raw(domain: str) -> dict:
-    """读域文件并解密（加密域返回明文 dict）；文件缺失/损坏返回 {}"""
+def _try_read_backup(domain: str) -> tuple:
+    """尝试读同域 .bak 并解密；成功返回 (data, True)，否则 ({}, False)。"""
+    bak = domain_path(domain) + ".bak"
+    if not os.path.isfile(bak):
+        return {}, False
     try:
-        with open(domain_path(domain), "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        data = _load_json_file(bak)
+        if domain in ENCRYPTED_DOMAINS:
+            from core.secrets import decrypt_settings
+            data = decrypt_settings(data)
+        return data, True
+    except Exception as e:
+        _log("WARN", f"备份配置读取失败 domain={domain}", error_type=type(e).__name__,
+             detail=str(e))
+        return {}, False
+
+
+def _read_domain_raw(domain: str) -> dict:
+    """读域文件并解密；主文件损坏/读取异常时回退 .bak，并登记 _read_errors 防覆写。
+
+    PermissionError 等权限错误不能静默等同「文件不存在」：否则设置页显示空白，
+    用户或程序一保存就会把磁盘上原本完好的配置覆盖掉。
+    """
+    path = domain_path(domain)
+    if not os.path.isfile(path):
+        _read_errors.pop(domain, None)
         return {}
-    if not isinstance(data, dict):
+    try:
+        data = _load_json_file(path)
+        if domain in ENCRYPTED_DOMAINS:
+            from core.secrets import decrypt_settings
+            data = decrypt_settings(data)
+    except (ValueError, UnicodeDecodeError) as e:
+        # JSON 解析失败或编码损坏 → 回退 .bak；找不到备份才标 fatal 禁止写覆盖
+        bak_data, ok = _try_read_backup(domain)
+        if ok:
+            _read_errors.pop(domain, None)
+            _log("WARN", f"主配置损坏，已自动回退 .bak 备份 domain={domain}",
+                 error_type=type(e).__name__, detail=str(e))
+            return bak_data
+        _read_errors[domain] = f"corrupt: {e}"
+        _log("ERROR", f"配置文件损坏且无可用 .bak 备份 domain={domain}",
+             error_type=type(e).__name__, detail=str(e))
         return {}
-    if domain in ENCRYPTED_DOMAINS:
-        from core.secrets import decrypt_settings
-        data = decrypt_settings(data)
+    except OSError as e:
+        # 权限不足/文件被独占：优先拿 .bak 展示，同时标 _read_errors 禁止合并覆写
+        bak_data, ok = _try_read_backup(domain)
+        _read_errors[domain] = f"read-error: {e}"
+        if ok:
+            _log("WARN", f"主配置读取失败，暂用 .bak 展示；恢复前禁止覆写 domain={domain}",
+                 error_type=type(e).__name__, detail=str(e))
+            return bak_data
+        _log("ERROR", f"配置读取失败且无可用备份 domain={domain}", error_type=type(e).__name__,
+             detail=str(e))
+        return {}
+    _read_errors.pop(domain, None)
     return data
 
 
 def _write_domain_raw(domain: str, data: dict) -> bool:
-    """整域落盘（加密域先加密）；返回是否成功"""
+    """整域原子落盘（加密域先加密，写前留 .bak）；写失败记日志并返回 False"""
     from core.secrets import encrypt_settings
     payload = encrypt_settings(data) if domain in ENCRYPTED_DOMAINS else data
+    path = domain_path(domain)
+    try:
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+    except (TypeError, ValueError) as e:
+        _log("ERROR", f"配置序列化失败 domain={domain}", error_type=type(e).__name__,
+             detail=str(e))
+        return False
     try:
         os.makedirs(config_dir(), exist_ok=True)
-        with open(domain_path(domain), "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+        _backup_existing_if_valid(path)
+        _write_text_atomic(path, text)
+        _read_errors.pop(domain, None)
+        # 每次成功落盘后同步一份外置镜像：下次哪怕换目录运行或旧版 bat 更新弄丢
+        # exe 旁 config/，下次启动都能从用户目录镜像自动找回（DPAPI 同用户可解）。
+        _sync_mirror_snapshot()
         return True
-    except OSError:
+    except OSError as e:
+        _log("ERROR", f"配置写盘失败 domain={domain}", error_type=type(e).__name__,
+             detail=f"{path}: {e}")
         return False
+
+
+# ==================== 外置快照与启动自愈 ====================
+
+def _sync_mirror_snapshot():
+    """把当前各域 json 镜像到外置 mirror/ 目录（逐文件原子替换，失败不影响主写）。"""
+    try:
+        src_dir = config_dir()
+        mdir = os.path.join(backup_root(), _MIRROR_DIRNAME)
+        os.makedirs(mdir, exist_ok=True)
+        for fn in DOMAIN_FILES.values():
+            src = os.path.join(src_dir, fn)
+            if not os.path.isfile(src):
+                continue
+            dst = os.path.join(mdir, fn)
+            tmp = dst + ".tmp"
+            try:
+                shutil.copyfile(src, tmp)
+                os.replace(tmp, dst)
+            except OSError:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+    except Exception as e:
+        _log("WARN", "同步外置配置镜像失败（不影响本次配置写入）",
+             error_type=type(e).__name__, detail=str(e))
+
+
+def snapshot_for_update(app_dir: str) -> str:
+    """更新安装前打一份带时间戳的配置外置快照（保留最近 PRE_UPDATE_KEEP 份）。
+
+    复制 config/ 与根目录 frp 持久配置到 %LOCALAPPDATA% 下独立目录；任何异常只记
+    日志不抛出——快照是保险，不能反过来阻断正常升级。
+    """
+    app_dir = os.path.normpath(app_dir)
+    base = os.path.join(backup_root(), _PRE_UPDATE_DIRNAME)
+    # 定长微秒时间戳：目录名字典序即时间先后顺序，裁剪最旧 N 份不会受同秒后缀干扰
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    dest = os.path.join(base, stamp)
+    idx = 1
+    while os.path.exists(dest):
+        idx += 1
+        dest = os.path.join(base, f"{stamp}_{idx}")
+    try:
+        src_cfg = os.path.join(app_dir, "config")
+        if _has_any_domain_json(src_cfg):
+            os.makedirs(dest, exist_ok=True)
+            shutil.copytree(src_cfg, os.path.join(dest, "config"),
+                            dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("*.tmp", "*.bak"))
+            for fn in ROOT_CONFIG_FILES:
+                src_f = os.path.join(app_dir, fn)
+                if os.path.isfile(src_f):
+                    shutil.copy2(src_f, os.path.join(dest, fn))
+        # 按目录名（时间戳前缀）排序裁剪最旧快照
+        if os.path.isdir(base):
+            entries = sorted(d for d in os.listdir(base)
+                             if os.path.isdir(os.path.join(base, d)))
+            for old in entries[:-PRE_UPDATE_KEEP]:
+                _rmtree_force(os.path.join(base, old))
+        _log("INFO", f"更新前配置快照已保存: {dest}")
+        return dest
+    except Exception as e:
+        _log("ERROR", f"更新前配置快照失败: {app_dir}",
+             error_type=type(e).__name__, detail=str(e))
+        return ""
+
+
+def recover_missing_config_dir() -> str:
+    """启动自愈：若 exe 旁 config/ 缺失或无任何域 json，从更新前备份自动恢复。
+
+    候选源按优先级：同级 `<app_dir>_old/config` → 外置最新 pre_update 快照 →
+    外置 mirror 镜像。恢复成功返回来源目录路径，无需恢复或失败返回空串。
+    仅在「当前没有任何域配置文件」时触发，绝不覆盖用户现有的配置文件。
+    """
+    try:
+        cdir = config_dir()
+        if _has_any_domain_json(cdir):
+            return ""
+        app_dir = os.path.normpath(app_paths.get_app_dir())
+        # 非打包环境（开发仓库）且无更新痕迹时，不用外置镜像灌入配置，防污染源码目录
+        has_update_trace = (
+            os.path.isdir(app_dir + "_old")
+            or os.path.isfile(os.path.join(app_dir, "update_result.log"))
+            or os.path.isfile(os.path.join(app_dir, ".update-pending"))
+        )
+        candidates = []
+        old_cfg = os.path.join(app_dir + "_old", "config")
+        if _has_any_domain_json(old_cfg):
+            candidates.append(old_cfg)
+        pre_base = os.path.join(backup_root(), _PRE_UPDATE_DIRNAME)
+        if os.path.isdir(pre_base):
+            snaps = sorted(d for d in os.listdir(pre_base)
+                           if os.path.isdir(os.path.join(pre_base, d)))
+            for name in reversed(snaps):
+                sc = os.path.join(pre_base, name, "config")
+                if _has_any_domain_json(sc):
+                    candidates.append(sc)
+                    break
+        mirror = os.path.join(backup_root(), _MIRROR_DIRNAME)
+        if (has_update_trace or getattr(sys, "frozen", False)) and \
+                _has_any_domain_json(mirror):
+            candidates.append(mirror)
+
+        for src in candidates:
+            try:
+                os.makedirs(cdir, exist_ok=True)
+                copied = 0
+                for fn in DOMAIN_FILES.values():
+                    sf = os.path.join(src, fn)
+                    df = os.path.join(cdir, fn)
+                    if os.path.isfile(sf) and not os.path.isfile(df):
+                        shutil.copy2(sf, df)
+                        copied += 1
+                if copied > 0 or _has_any_domain_json(cdir):
+                    # 配套恢复根目录 frp 配置：_old/config 与 pre_update/<ts>/config 的上一级
+                    # 就是旧安装根/快照根（frp toml 所在处）；mirror 无则自动跳过。
+                    base_dir = os.path.dirname(src)
+                    for fn in ROOT_CONFIG_FILES:
+                        sf = os.path.join(base_dir, fn)
+                        df = os.path.join(app_dir, fn)
+                        if os.path.isfile(sf) and not os.path.isfile(df):
+                            try:
+                                shutil.copy2(sf, df)
+                            except OSError:
+                                pass
+                    _log("WARN", f"检测到配置目录为空/缺失，已自动从备份恢复配置: {src}")
+                    return src
+            except OSError as e:
+                _log("ERROR", f"从备份 {src} 恢复配置失败",
+                     error_type=type(e).__name__, detail=str(e))
+    except Exception as e:
+        _log("ERROR", "配置自愈检查异常", error_type=type(e).__name__, detail=str(e))
+    return ""
 
 
 # ==================== 域级 API（加锁 + 缓存） ====================
@@ -267,9 +628,19 @@ def get_domain(domain: str) -> dict:
 
 
 def update_domain(domain: str, data: dict) -> bool:
-    """合并写整域：锁内 读现值 → 用 data 覆盖同键 → 落盘 → 失效缓存"""
+    """合并写整域：锁内 读现值 → 用 data 覆盖同键 → 落盘 → 失效缓存
+
+    若磁盘上确有该域文件但本次读取失败（权限/损坏且无备份），拒绝在空 dict 上
+    合并覆写，防止把原配置里未涉及的键全部冲掉。
+    """
     _ensure_migrated()
     with _lock:
+        if domain not in _cache:
+            _cache[domain] = _read_domain_raw(domain)
+        if domain in _read_errors:
+            _log("ERROR", f"拒绝合并写配置域 {domain}：读取异常未恢复"
+                 f"（{_read_errors[domain]}），防止残缺字典覆盖原配置")
+            return False
         current = get_domain(domain)
         current.update(data)
         ok = _write_domain_raw(domain, current)
@@ -282,6 +653,11 @@ def replace_domain(domain: str, data: dict) -> bool:
     """整域覆写（不与现值合并；data 应包含该域全部键）"""
     _ensure_migrated()
     with _lock:
+        if domain not in _cache:
+            _cache[domain] = _read_domain_raw(domain)
+        if domain in _read_errors and not data:
+            _log("ERROR", f"拒绝空字典覆写读取异常的域 {domain}")
+            return False
         ok = _write_domain_raw(domain, dict(data))
         if ok:
             _cache[domain] = copy.deepcopy(data)
@@ -289,9 +665,10 @@ def replace_domain(domain: str, data: dict) -> bool:
 
 
 def invalidate_cache():
-    """清空进程缓存（下次访问重读盘；外部手改配置文件后的刷新入口）"""
+    """清空进程缓存与读取失败标记（下次访问重读盘；外部手改配置文件后的刷新入口）"""
     with _lock:
         _cache.clear()
+        _read_errors.clear()
 
 
 # ==================== 键级 API（按键自动路由） ====================
@@ -319,6 +696,11 @@ def remove(key: str) -> bool:
     d = domain_of(key)
     _ensure_migrated()
     with _lock:
+        if d not in _cache:
+            _cache[d] = _read_domain_raw(d)
+        if d in _read_errors:
+            _log("ERROR", f"拒绝删除键 {key}：域 {d} 读取异常未恢复，防覆写")
+            return False
         current = get_domain(d)
         if key not in current:
             return True
@@ -356,6 +738,9 @@ def migrate_legacy() -> bool:
     """
     global _migrated
     with _lock:
+        # 注意 main.py 启动会先显式调 migrate_legacy()：必须在迁移前先跑自愈，
+        # 否则 _recover_done 置位会让随后的 _ensure_migrated 跳过自愈
+        _ensure_recovered_locked()
         if _migrated:
             return False
         _migrated = True
@@ -376,6 +761,7 @@ def migrate_legacy() -> bool:
             per_domain.setdefault(KEY_DOMAIN.get(k, "misc"), {})[k] = v
 
         os.makedirs(config_dir(), exist_ok=True)
+        all_ok = True
         for domain, section in per_domain.items():
             merged = dict(section)
             if os.path.isfile(domain_path(domain)):
@@ -385,10 +771,14 @@ def migrate_legacy() -> bool:
                     for k, v in section.items():
                         existing.setdefault(k, v)
                     merged = existing
-            _write_domain_raw(domain, merged)
+            if not _write_domain_raw(domain, merged):
+                all_ok = False
 
-        # 旧文件改名兜底（保留原值可回滚；失败则原文件留存——
-        # 域文件已是权威数据，原文件仅成为无效副本，无害）
+        # 全部域写盘成功才改名旧文件；部分失败时保留 settings.json 待下次启动重试
+        if not all_ok:
+            _log("ERROR", "旧 settings.json 分拣迁移部分失败，保留原文件待重试")
+            _cache.clear()
+            return False
         try:
             os.replace(legacy,
                        os.path.join(app_paths.get_app_dir(), "settings.json.bak"))
@@ -398,7 +788,17 @@ def migrate_legacy() -> bool:
         return True
 
 
+def _ensure_recovered_locked():
+    """锁内确保启动自愈已执行一次（每次进程一次）。"""
+    global _recover_done
+    if not _recover_done:
+        _recover_done = True
+        recover_missing_config_dir()
+
+
 def _ensure_migrated():
-    """惰性迁移入口：任何读写前确保旧 settings.json 已分拣（幂等）"""
-    if not _migrated:
-        migrate_legacy()
+    """惰性初始化入口：任何读写前先跑启动自愈（若 config 缺失），再做旧 settings.json 迁移"""
+    with _lock:
+        _ensure_recovered_locked()
+        if not _migrated:
+            migrate_legacy()

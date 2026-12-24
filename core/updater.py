@@ -321,7 +321,9 @@ def download_incremental(base_url: str, files: list, staging_dir: str,
 #      时不能把 updater 自己卷进去（事故模式：更新器替换自身失败）。
 #   2. full 模式 = 同级目录原子切换：staging → INSTALL_new → 三向 move 换位，
 #      任何一步失败都停在原状，安装目录不会被写坏。
-#   3. 用户数据（config/logs/database）在换位后从 _old 回迁到新目录。
+#   3. 换位前把用户数据 seed 进 NEW_DIR：config 与 database 强校验（失败中止换位，
+#      原目录不动），logs 尽力复制，另回迁根目录 frp 配置与 _internal/database 运行库。
+#      旧目录改名 _old 暂留，主程序下次启动确认配置在位后才清理。
 #   4. 结果一律写 INSTALL_DIR\update_result.log（JSON），主程序重启后消费。
 
 _BAT_TEMPLATE = r"""@echo off
@@ -364,8 +366,13 @@ rem ---- 2) kill child processes that hold files inside INSTALL_DIR ----
 "%SYS32%\ping.exe" -n 3 127.0.0.1 >nul
 
 rem ---- 3) clear leftovers of a previous aborted attempt ----
+rem Do NOT wipe an old backup outright: move it aside to _old_prev so a previous
+rem failed update's data stays recoverable and `move INSTALL_DIR BAK_DIR` never nests.
 if exist "%NEW_DIR%" rd /s /q "%NEW_DIR%" >nul 2>&1
-if exist "%BAK_DIR%" rd /s /q "%BAK_DIR%" >nul 2>&1
+if exist "%BAK_DIR%" (
+  if exist "%BAK_DIR%_prev" rd /s /q "%BAK_DIR%_prev" >nul 2>&1
+  move "%BAK_DIR%" "%BAK_DIR%_prev" >nul 2>&1
+)
 if exist "%RESULT_LOG%" del /f /q "%RESULT_LOG%" >nul 2>&1
 
 if /I "%MODE%"=="incremental" goto incremental
@@ -375,8 +382,37 @@ rem ================= full mode: atomic dir swap =================
 if errorlevel 8 goto fail_copy
 if not exist "%NEW_DIR%\%MAIN_EXE%" goto fail_noexe
 
-rem user data + pending flag must survive the swap, so seed them into NEW_DIR
-for %%D in (__EXCLUDE_DIRS__) do if exist "%INSTALL_DIR%\%%~D" "%SYS32%\Robocopy.exe" "%INSTALL_DIR%\%%~D" "%NEW_DIR%\%%~D" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
+rem user config MUST survive intact BEFORE any rename (Robocopy defaults do not copy ACLs;
+rem if the copy is partial/locked, abort here while INSTALL_DIR is still untouched)
+set "CFG_COPY_FAIL="
+if exist "%INSTALL_DIR%\config" (
+  "%SYS32%\Robocopy.exe" "%INSTALL_DIR%\config" "%NEW_DIR%\config" /E /NFL /NDL /NJH /NJS /R:3 /W:1 >nul
+  if errorlevel 8 set "CFG_COPY_FAIL=1"
+)
+if defined CFG_COPY_FAIL goto fail_userdata
+set "CFG_MISMATCH="
+for %%F in (paths.json credentials.json database.json misc.json ui.json perf.json remote.json aftersale.json) do (
+  if exist "%INSTALL_DIR%\config\%%F" if not exist "%NEW_DIR%\config\%%F" set "CFG_MISMATCH=%%F"
+)
+if defined CFG_MISMATCH goto fail_userdata
+
+rem local database dir (root database/) also strict-checked; logs are best-effort only
+set "DB_COPY_FAIL="
+if exist "%INSTALL_DIR%\database" (
+  "%SYS32%\Robocopy.exe" "%INSTALL_DIR%\database" "%NEW_DIR%\database" /E /NFL /NDL /NJH /NJS /R:2 /W:1 >nul
+  if errorlevel 8 set "DB_COPY_FAIL=1"
+)
+if defined DB_COPY_FAIL goto fail_userdata
+if exist "%INSTALL_DIR%\logs" "%SYS32%\Robocopy.exe" "%INSTALL_DIR%\logs" "%NEW_DIR%\logs" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
+
+rem root-level persistent files (frp visitor config etc.) + onedir runtime SQLite DB under _internal/database
+rem (table_db.DB_PATH resolves to <exe>/_internal/database when frozen onedir; copy tables.db* only, never code)
+for %%F in (frpc_xtcp_panel.toml frpc_xtcp.toml frpc_xtcp_meta.json settings.json.bak) do (
+  if exist "%INSTALL_DIR%\%%F" copy /y "%INSTALL_DIR%\%%F" "%NEW_DIR%\%%F" >nul 2>&1
+)
+if exist "%INSTALL_DIR%\_internal\database" "%SYS32%\Robocopy.exe" "%INSTALL_DIR%\_internal\database" "%NEW_DIR%\_internal\database" tables.db* /NFL /NDL /NJH /NJS /R:2 /W:1 >nul
+
+rem pending flag must survive the swap
 if exist "%INSTALL_DIR%\__PENDING_FLAG__" copy /y "%INSTALL_DIR%\__PENDING_FLAG__" "%NEW_DIR%\__PENDING_FLAG__" >nul
 
 move "%INSTALL_DIR%" "%BAK_DIR%" >nul
@@ -398,6 +434,9 @@ if not exist "%INSTALL_DIR%\%MAIN_EXE%" goto fail_noexe
 goto restart
 
 rem ================= failure paths =================
+:fail_userdata
+set "ERRMSG=user config/db preserve failed (original install kept)"
+goto fail
 :fail_copy
 set "ERRMSG=copy update package failed"
 goto fail
@@ -424,7 +463,8 @@ goto cleanup
 
 :cleanup
 rem ---- 5) cleanup (failures here never change the update result) ----
-if exist "%BAK_DIR%" rd /s /q "%BAK_DIR%" >nul 2>&1
+rem BAK_DIR is intentionally NOT deleted here: the main app removes it on next startup
+rem only after confirming user config is present and readable.
 if exist "%NEW_DIR%" rd /s /q "%NEW_DIR%" >nul 2>&1
 if exist "%STAGING_DIR%" rd /s /q "%STAGING_DIR%" >nul 2>&1
 endlocal
@@ -556,7 +596,52 @@ def consume_update_receipt(app_dir: str) -> dict | None:
     staging = os.path.join(app_dir, STAGING_DIRNAME)
     if os.path.isdir(staging):
         shutil.rmtree(staging, ignore_errors=True)
+    # 旧安装目录 _old 延后到启动确认配置就位后才清理；失败回执一律保留备份
+    _settle_bak_dirs(app_dir, receipt["ok"])
     return receipt
+
+
+def _settle_bak_dirs(app_dir: str, ok: bool):
+    """结算换位留下的旧目录 <app>_old 与历史备份 <app>_old_prev。
+
+    - ok=False：绝不删备份；
+    - ok=True 但当前 config 缺域文件而 _old/config 有：先从 _old 抢救回来，抢救不成保留 _old；
+    - 配置确认在位后清理旧程序文件（几百 MB），去只读删除失败不抛。
+    """
+    app_dir = os.path.normpath(app_dir)
+    bak = app_dir + _BACKUP_SUFFIX
+    bak_prev = bak + "_prev"
+    if not ok:
+        if os.path.isdir(bak):
+            logger.warning("更新回执失败，保留旧目录备份不删除: %s", bak)
+        return
+    cur_cfg = os.path.join(app_dir, "config")
+    old_cfg = os.path.join(bak, "config")
+
+    def _has_cfg(d):
+        try:
+            from core import app_settings
+            return app_settings._has_any_domain_json(d)
+        except Exception:
+            return os.path.isdir(d) and bool(os.listdir(d))
+
+    try:
+        if _has_cfg(old_cfg) and not _has_cfg(cur_cfg):
+            shutil.copytree(old_cfg, cur_cfg, dirs_exist_ok=True)
+            logger.warning("启动时检测到配置目录缺失，已从旧目录备份抢救恢复: %s", old_cfg)
+        if _has_cfg(old_cfg) and not _has_cfg(cur_cfg):
+            logger.error("配置抢救未成功，保留备份目录供人工恢复: %s", bak)
+            return
+    except Exception as e:
+        logger.warning("检查/恢复备份配置异常，保留旧目录备份: %s", e)
+        return
+    for d in (bak, bak_prev):
+        if os.path.isdir(d):
+            try:
+                from core import app_settings
+                app_settings._rmtree_force(d)
+            except Exception:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 def launch_updater(app_dir: str, staging_dir: str, main_exe: str,
@@ -574,6 +659,12 @@ def launch_updater(app_dir: str, staging_dir: str, main_exe: str,
     bat_path, vbs_path = write_updater_scripts(
         work_dir, app_dir, staging_dir, main_exe, pid, mode)
     mark_update_pending(app_dir, pending_info or {})
+    # 拉起 updater 前先在外置用户目录打一份带时间戳的配置快照：安装目录换位之外的保险
+    try:
+        from core import app_settings
+        app_settings.snapshot_for_update(app_dir)
+    except Exception as e:
+        logger.warning("更新前外置配置快照异常（不阻断更新）: %s", e)
     # 路径已全部内联进 bat，运行期只传 bat 自身路径一个参数
     cmd = ["wscript.exe", "//nologo", vbs_path, bat_path]
     # 独立进程 + 无控制台：主程序马上退出，子进程不能跟着被回收

@@ -31,7 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))   # tools/update_sim/ → 项目根
 sys.path.insert(0, ROOT)
 from core import updater
-from tools import publish_update as pub
+from tools.deploy import publish_update as pub
 
 RESULTS = []
 

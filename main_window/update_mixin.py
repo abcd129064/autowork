@@ -11,7 +11,8 @@
      检查/下载仍可跑（便于联调），但「安装并重启」会被拒绝并提示。
   2. 安装发起前写 .update-pending，重启后 consume_update_receipt 消费回执；
      有 pending 无回执 → 判定失败且**绝不重试**（防每次启动重试失败的死循环）。
-  3. updater 退出主程序后才动手，config/logs/database 在换位后从旧目录回迁。
+  3. updater 退出主程序后才动手；换位前把 config（强校验）/database/logs、frp 配置与
+     运行库 seed 进 NEW_DIR，失败不换位；旧目录 _old 留到主程序确认配置在后再删。
 
 为什么不把编排也挪进 core/updater：那层刻意保持无 Qt 依赖，才能被单测直接调用，
 所以对话框、InfoBar、导航图标、事件循环退出这些必须留在 UI 侧，形成本 Mixin。
@@ -461,6 +462,10 @@ class UpdateMixin:
                 duration=5000)
         else:
             err = receipt.get("error") or "未知原因"
+            # updater 在用户配置/数据库回迁失败时中止换位（原目录未动），给用户可操作的指引
+            if "preserve failed" in err:
+                err = ("旧配置/数据库回迁校验未通过，已取消更新并完整保留原配置"
+                       "（请检查安装目录写权限，或是否被杀毒/同步软件占用）")
             self._show_info_bar(
                 f"上次更新未完成：{err}（当前仍为 {self._update_env()['local_version']}）",
                 "warning", duration=8000)
