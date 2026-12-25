@@ -13,7 +13,7 @@ import subprocess
 from datetime import datetime
 
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QApplication,
+    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QApplication, QSizePolicy,
     QTextEdit, QDialog, QPushButton, QCheckBox, QTextBrowser, QTreeWidgetItem,
     QFileDialog, QToolTip, QFrame, QListWidget, QListWidgetItem, QAbstractScrollArea,
     QTabWidget)
@@ -31,7 +31,7 @@ from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
 from qfluentwidgets.components.widgets.table_view import TableItemDelegate
 
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC
+from core.design_tokens import SEMANTIC, WINDOW_MIN_W, WINDOW_MIN_H
 from core.frp_remote import get_session_manager
 from core.perf import is_acrylic_enabled, is_animation_enabled
 from core.secrets import decrypt_settings, encrypt_settings
@@ -68,7 +68,9 @@ class ManagementPanelWindow(FluentWindow):
         super().__init__(parent)
         self.setWindowTitle("运维管理面板")
         self.resize(1150, 680)
-        self.setMinimumSize(900, 520)
+        self.setMinimumSize(WINDOW_MIN_W, WINDOW_MIN_H)
+        self.stackedWidget.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                         QSizePolicy.Policy.Ignored)
 
         # 创建子页面
         self.table_page = TablePage(self)

@@ -38,6 +38,7 @@ from qfluentwidgets.components.widgets.table_view import TableItemDelegate
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
+from core.flow_widgets import make_flow_toolbar
 from core.frp_remote import get_session_manager
 from core.perf import (is_acrylic_enabled, is_animation_enabled,
                        apply_table_smooth_mode)
@@ -943,29 +944,34 @@ class HealthPage(QWidget):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
 
-        # 标题行右侧放搜索与手动同步：这两个动作都针对「当前这张告警表」，
-        # 放在别处就得先切页再操作。
-        header = QHBoxLayout()
+        # 标题独立成行常驻顶部，不再与右侧搜索框共用一行；原先搜索框最小宽
+        # 240 + 同步按钮 + 状态标签之和超 830，窗口一窄就被布局前移压住标题。
         title = TitleLabel("健康度异常告警", self)
-        header.addWidget(title)
+        layout.addWidget(title)
+
+        # 工具行改用流式布局：宽窗口一行排开，窄窗口自动折行且高度随折行撑开，
+        # 从机制上杜绝「手动同步」压进搜索框、状态摘要被挤出右边界。
+        toolbar_scroll, _toolbar_w, toolbar = make_flow_toolbar(
+            self, max_height=120)
+        toolbar.setHorizontalSpacing(10)
+        toolbar.setVerticalSpacing(6)
         # 搜索框：本地过滤已加载告警（球桌号/球房/在线状态/健康度），即时生效
-        self._search_edit = SearchLineEdit(self)
+        self._search_edit = SearchLineEdit(toolbar_scroll)
         self._search_edit.setPlaceholderText("搜索（球桌 / 球房 / 状态 / 健康度）")
         self._search_edit.setFixedWidth(240)
         self._search_edit.setToolTip("即时过滤告警列表，清空恢复全部")
         self._search_edit.textChanged.connect(self._apply_filter)
-        header.addWidget(self._search_edit)
-        header.addStretch(1)
+        toolbar.addWidget(self._search_edit)
         self._btn_sync = PushButton(FluentIcon.SYNC, "手动同步", self)
         self._btn_sync.setToolTip(
             "立即拉取最新健康度数据；MySQL 模式下可见其他用户标记的「已处理」状态")
         self._btn_sync.clicked.connect(self._on_manual_sync)
-        header.addWidget(self._btn_sync)
+        toolbar.addWidget(self._btn_sync)
         # 状态标签常驻而不是按需创建：拉取结果、搜索命中数、失败原因
         # 都复用它，避免多个提示控件抢同一行位置。
         self._lbl_sync = CaptionLabel("正在获取数据", self)
-        header.addWidget(self._lbl_sync)
-        layout.addLayout(header)
+        toolbar.addWidget(self._lbl_sync)
+        layout.addWidget(toolbar_scroll)
 
         # 口径说明常驻：阈值与 48 小时陈旧标记都只在代码里，不写出来用户
         # 只能猜「4500 健康度异常」和标黄行是什么意思（原提示被注释掉过）

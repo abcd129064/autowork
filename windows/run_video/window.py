@@ -11,8 +11,10 @@
 """
 from PySide6.QtCore import QThread
 
+from PySide6.QtWidgets import QSizePolicy
 from qfluentwidgets import FluentWindow, FluentIcon
 
+from core.design_tokens import WINDOW_MIN_W, WINDOW_MIN_H
 from core.perf import is_acrylic_enabled
 
 from windows.run_video.entry import EntryPage
@@ -31,7 +33,9 @@ class LedgerPanelWindow(FluentWindow):
         super().__init__(parent)
         self.setWindowTitle("跑视频面板")
         self.resize(1680, 900)
-        self.setMinimumSize(900, 520)
+        self.setMinimumSize(WINDOW_MIN_W, WINDOW_MIN_H)
+        self.stackedWidget.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                         QSizePolicy.Policy.Ignored)
 
         self.entry_page = EntryPage(self)
         self.entry_page.setObjectName("ledgerEntryPage")

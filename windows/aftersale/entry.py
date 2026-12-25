@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
     QListWidgetItem, QFileDialog, QComboBox as _QComboBox, QApplication,
-    QDialog, QPushButton as _QPushButton, QGridLayout)
+    QDialog, QPushButton as _QPushButton, QGridLayout, QLayout)
 from PySide6.QtCore import Qt, QTimer, QThread, QPointF, QDate, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QFont
 from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
@@ -92,18 +92,25 @@ class EntryPage(QWidget):
         # 用户明确要求删除草稿长条）
         scroll = ScrollArea(self)
         scroll.setWidgetResizable(True)
+        # 窄窗口允许横向滑动查看完整表单列，不再直接裁掉右侧地区/解决方案列
         scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }")
         view = QWidget()
         view.setStyleSheet("QWidget { background: transparent; }")
+        # 基本信息行最小内容宽约 816（320 类型 + 312 日期组 + 160 填写人 + 间距），
+        # 加卡片左右边距 32 得 848；下限取 864 留出错误提示与字体差异余量。
+        # QScrollArea 只认 widget.minimumSize 属性，必须显式设最小宽并把布局约束
+        # 设为 SetMinimumSize 同步最小高，否则窗口缩小时 view 被压成视口大小、卡片互叠。
+        view.setMinimumWidth(864)
         scroll.setWidget(view)
         layout = QVBoxLayout(view)
         layout.setContentsMargins(
             0, UI["space"]["2xs"], 0, UI["space"]["2xs"])
         layout.setSpacing(UI["space"]["sm"])
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.form = AftersaleForm(view)
         layout.addWidget(self.form)
 

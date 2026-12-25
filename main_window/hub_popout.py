@@ -26,7 +26,10 @@
   - busy 守卫属性（_single_video_worker 等）：经 __getattr__/__setattr__
     读写主窗口 —— 弹出窗口与内嵌视图共享互斥，防止双开 worker。
 """
+from PySide6.QtWidgets import QSizePolicy
 from qfluentwidgets import FluentWindow, FluentIcon
+
+from core.design_tokens import WINDOW_MIN_W, WINDOW_MIN_H
 
 # busy 守卫属性（tool_hub / video_enhance_hub 工作区经 getattr/setattr(win, ...) 读写）
 _BUSY_ATTRS = ("_single_video_worker", "_newlog_worker",
@@ -55,7 +58,9 @@ class HubPopoutWindow(FluentWindow):
         self._main = main_win
         self.setWindowTitle(title)
         self.resize(1450, 860)
-        self.setMinimumSize(900, 560)
+        self.setMinimumSize(WINDOW_MIN_W, WINDOW_MIN_H)
+        self.stackedWidget.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                         QSizePolicy.Policy.Ignored)
 
         self.hub = hub_cls(self)
         # 弹出窗口内不再提供二次弹出；提示文本同刻显式隐藏——不能等

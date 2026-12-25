@@ -7,7 +7,7 @@ import glob
 import time
 
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout,
-    QListWidgetItem, QSplitter)
+    QListWidgetItem, QSplitter, QSizePolicy)
 from PySide6.QtCore import Slot, QTimer, Qt, QDate, QDateTime, QThread, Signal
 from PySide6.QtGui import QColor, QBrush, QShortcut, QKeySequence, QTextCharFormat, QPainter
 from qfluentwidgets import (FluentTitleBar, FluentIcon,
@@ -19,7 +19,7 @@ from qfluentwidgets.window.fluent_window import FluentWindow
 
 from autowork_with_table import Ui_MainWindow
 from core.utils import natural_sort_key, show_info_bar
-from core.design_tokens import SEMANTIC
+from core.design_tokens import SEMANTIC, WINDOW_MIN_W, WINDOW_MIN_H
 from core.perf import is_acrylic_enabled
 from core.log_rules import DEFAULT_LOG_RULES, compile_log_rules
 
@@ -221,6 +221,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 构建 UI（centralwidget 挂到 home_vbox 内）
         self.ui = Ui_MainWindow()
         self.ui.setupUi(self)
+        # 统一最小窗口尺寸覆盖 setupUi 的旧值，并隔离一级页面栈的最小尺寸上传：
+        # 子页内容高度不再顶高主窗口 minimumSize，窗口高度始终随用户拖拽可逆调整。
+        self.setMinimumSize(WINDOW_MIN_W, WINDOW_MIN_H)
+        self.stackedWidget.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                         QSizePolicy.Policy.Ignored)
         # 跑视频面板单例（延迟创建，与售后面板同模式）
         self._ledger_panel = None
 

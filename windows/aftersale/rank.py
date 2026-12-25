@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from PySide6.QtCore import Qt, QEvent, QObject, QRect, QRectF, QSize, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QScrollArea, QSizePolicy,
+    QHBoxLayout, QHeaderView, QLabel, QLayout, QScrollArea, QSizePolicy,
     QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
@@ -379,8 +379,9 @@ class RankPage(QWidget):
         self._page_scroll = QScrollArea(self)
         self._page_scroll.setWidgetResizable(True)
         self._page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # 整页横向按需滚动兜底：左图右表在极窄窗口下不被硬压重叠
         self._page_scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._page_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         # 外层整页统一时间驱动平滑滚动器：左图与表格在同一个容器里一起滚动
         self._page_wheel = make_smooth_wheel_controller(
@@ -399,6 +400,8 @@ class RankPage(QWidget):
         root = QVBoxLayout(content)
         root.setContentsMargins(20, 14, 20, 12)
         root.setSpacing(8)
+        # 让 content.minimumSize 跟随布局最小宽高，QScrollArea 才会按完整内容排布
+        root.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         # --- 筛选工具栏（统一流式范式：FlowLayout 换行 + 滚动容器锁高） ---
         # 筛选条件在窄窗口下必须换行，横排只会在小屏上把后面的按钮挤到
@@ -579,6 +582,10 @@ class RankPage(QWidget):
         self._chart_scroll.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._chart = _RankHBarChart(self._chart_scroll)
+        # 名称 150 + 条形槽 + 数值区 96 的绘制起点随宽计算，宽小于 320 时数值
+        # 「20　2%」会画出控件右缘被右表裁成「2」；锁最小宽保证画布绘制区完整
+        self._chart.setMinimumWidth(320)
+        self._chart_scroll.setMinimumWidth(320)
         self._chart_scroll.setWidget(self._chart)
         self._chart_scroll.viewport().installEventFilter(self._wheel_forwarder)
         self._chart_scroll.installEventFilter(self._wheel_forwarder)
@@ -625,6 +632,9 @@ class RankPage(QWidget):
             else:
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Fixed)
                 self._table.setColumnWidth(i, w)
+        # 表格最小宽给 480：最小窗口下能看清前五列，其余列走表格自带横向滚动；
+        # 不再允许被左图压到只剩两三百像素宽
+        self._table.setMinimumWidth(480)
         body.addWidget(self._table, 3, Qt.AlignmentFlag.AlignTop)
         card_lay.addLayout(body, 1)
         # 卡片高度由内容（图表视口高度）决定，页面滚动承接超长内容

@@ -18,8 +18,8 @@ import time
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout,
-                               QLabel, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
+                               QLabel, QLayout, QListWidget, QListWidgetItem,
                                QScrollArea, QSizePolicy, QVBoxLayout,
                                QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
@@ -28,6 +28,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
                             SpinBox, ToolButton)
 
 from core import dahua_sdk
+from core.theme_qss import set_transparent_bg
 from core.dahua_sdk import DahuaClient
 from core.frps_admin import get_frps_client
 from core.utils import show_info_bar
@@ -208,9 +209,31 @@ class DahuaCameraWork(QWidget):
         self._serial = _SerialCaller(self)
         self.setObjectName("dahuaCameraWork")
 
-        root = QVBoxLayout(self)
+        # 整页套双向滚动容器并隔离最小尺寸上传：相机三列内容最小高接近 470、
+        # 最小宽接近 930，若直接挂在 Hub 栈里，窄窗口会被硬压重叠，同时 700+
+        # 的 minimumSizeHint 沿 stack 顶高主窗口最小高度，造成高度跳变缩不回。
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self._page_scroll = QScrollArea(self)
+        self._page_scroll.setWidgetResizable(True)
+        self._page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._page_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._page_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._page_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }")
+        body = QWidget(self._page_scroll)
+        self._page_scroll.setWidget(body)
+        set_transparent_bg(self._page_scroll.viewport())
+        outer.addWidget(self._page_scroll)
+
+        root = QVBoxLayout(body)
         root.setContentsMargins(12, 10, 12, 12)
         root.setSpacing(8)
+        # SetMinimumSize 同步 body.minimumSize 为内容最小宽高，滚动区据此排布
+        root.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
         # ---- 三列布局：登录卡(含 frps 隧道) | 预览 | 云台（设计稿 camera_tool_frps_v2.html）----
         cols = QHBoxLayout()
@@ -296,7 +319,9 @@ class DahuaCameraWork(QWidget):
         pv = QVBoxLayout(preview_card)
         pv.setContentsMargins(12, 10, 12, 12)
         self._preview = _PreviewCanvas(preview_card)
-        self._preview.setMinimumSize(560, 315)
+        # 最小宽从 560 降到 380（保持 16:9）：三列最小总宽压到约 980，配合整页
+        # 横/纵滚动在最小窗口下保持各卡完整尺寸不重叠；宽屏时画布仍自由放大。
+        self._preview.setMinimumSize(380, 214)
         pv.addWidget(self._preview, 1)
         self._pv_layout = pv  # 全屏时借出画布，退出时按索引还原
         self._lb_pv_hint = CaptionLabel(
@@ -470,21 +495,36 @@ class DahuaCameraWork(QWidget):
             ed.setPlaceholderText(text_hint)
             v.addWidget(ed)
             edits["text"] = ed
-        chk_row = QHBoxLayout()
+        # 勾选框用两列网格排布：原先 3 个长文案勾选框挤在一行，卡片窄时文字互相重叠；
+        # 网格折成两行后每格宽度足够，且不依赖 wordWrap 高度反算。
+        chk_row = QGridLayout()
+        chk_row.setContentsMargins(0, 0, 0, 0)
+        chk_row.setHorizontalSpacing(8)
+        chk_row.setVerticalSpacing(4)
         show_chk = CheckBox("叠加显示", card)
         show_chk.setChecked(True)
-        chk_row.addWidget(show_chk)
         week_chk = CheckBox("显示周", card) if has_week else None
-        if week_chk is not None:
-            chk_row.addWidget(week_chk)
         # 叠加码流：与设计稿一致，主码流/预览码流分别勾选（对应 emOsdBlendType 1/6）
         blend_main = CheckBox("叠加到主码流", card) if has_blends else None
         blend_pv = CheckBox("叠加到预览码流", card) if has_blends else None
         for cb in (blend_main, blend_pv):
             if cb is not None:
                 cb.setChecked(True)
-                chk_row.addWidget(cb)
-        chk_row.addStretch(1)
+        if week_chk is None:
+            chk_row.addWidget(show_chk, 0, 0, 1, 2)
+            if blend_main is not None:
+                chk_row.addWidget(blend_main, 1, 0)
+            if blend_pv is not None:
+                chk_row.addWidget(blend_pv, 1, 1)
+        else:
+            chk_row.addWidget(show_chk, 0, 0)
+            chk_row.addWidget(week_chk, 0, 1)
+            if blend_main is not None:
+                chk_row.addWidget(blend_main, 1, 0)
+            if blend_pv is not None:
+                chk_row.addWidget(blend_pv, 1, 1)
+        chk_row.setColumnStretch(0, 1)
+        chk_row.setColumnStretch(1, 1)
         v.addLayout(chk_row)
         if has_pos:
             pos_row = QHBoxLayout()

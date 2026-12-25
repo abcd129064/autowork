@@ -8,7 +8,7 @@
 import os
 from datetime import datetime, timedelta
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QSizePolicy,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
     QListWidgetItem, QFileDialog, QComboBox as _QComboBox, QApplication,
     QDialog, QPushButton as _QPushButton, QGridLayout)
@@ -22,7 +22,7 @@ from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
     setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
     SpinBox, SegmentedWidget, ProgressBar, FlowLayout)
 
-from core.design_tokens import SEMANTIC, lighten, darken
+from core.design_tokens import SEMANTIC, lighten, darken, WINDOW_MIN_W, WINDOW_MIN_H
 from core.flow_widgets import FlowToolbarScrollArea
 from core.perf import is_acrylic_enabled
 from core.theme_qss import current_accent_hex
@@ -46,8 +46,10 @@ class AftersalePanelWindow(FluentWindow):
         super().__init__(parent)
         self.setWindowTitle("售后面板")
         self.resize(1680, 900)
-        # 最小宽度按记录页表格列数定：再窄会让操作列链接互相重叠
-        self.setMinimumSize(900, 520)
+        # 最小尺寸与其它业务面板统一；超宽列由表格自身横向滚动承接
+        self.setMinimumSize(WINDOW_MIN_W, WINDOW_MIN_H)
+        self.stackedWidget.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                         QSizePolicy.Policy.Ignored)
 
         # objectName 同时是导航路由键：switchTo() 与 _on_nav_changed 都按它匹配，
         # 改名不会报错，只是页面切不过去

@@ -21,13 +21,58 @@ main_window/pivot_page.py 保留为兼容壳，导入到的是同一个类。
 """
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QStackedWidget,
-                               QHBoxLayout, QScrollArea, QFrame)
+                               QHBoxLayout, QScrollArea, QFrame,
+                               QSizePolicy)
 from qfluentwidgets import (Pivot, TitleLabel, CaptionLabel, BodyLabel,
                             CardWidget, PushButton, setCustomStyleSheet,
                             ToolButton, FluentIcon)
 
 from core.theme_qss import set_transparent_bg
 from core.nav_transition import PageStackTransition
+
+
+class _PivotScrollArea(QScrollArea):
+    """切换条的横向滚动承载层：Pivot 保持内容原宽，窄窗口可左右滑动而不裁标签。
+
+    用原生 QScrollArea 而非 qfw ScrollArea，避免平滑滚动动画搬动 Pivot 视口
+    与指示条动画抢位置。横向滚动条压成 4px 放在 Pivot 下方独立余量里，
+    不遮住底部选中下划线。
+    """
+
+    def __init__(self, pivot, parent=None):
+        super().__init__(parent)
+        self._pivot = pivot
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollBar:horizontal { height: 4px; background: transparent;"
+            " margin: 0px; }"
+            "QScrollBar::handle:horizontal { background: rgba(128,128,128,120);"
+            " border-radius: 2px; min-width: 24px; }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {"
+            " width: 0px; }")
+        set_transparent_bg(self.viewport())
+        self.setWidget(pivot)
+        self.setFixedHeight(30)
+
+    def wheelEvent(self, event):
+        """鼠标悬停切换条滚轮即左右滑动；未溢出时放行默认事件不拦截页面滚动。"""
+        hbar = self.horizontalScrollBar()
+        if hbar.maximum() > 0:
+            dy = event.angleDelta().y()
+            dx = event.angleDelta().x()
+            step = -dy if abs(dy) >= abs(dx) else dx
+            if step:
+                # 触控板 dx 小步连续、鼠标 dy 大步离散，分开换算手感才均匀
+                move = int(step * 0.5) if abs(step) >= 12 else int(step)
+                hbar.setValue(hbar.value() + move)
+                event.accept()
+                return
+        super().wheelEvent(event)
 
 
 class PivotPage(QWidget):
@@ -51,29 +96,35 @@ class PivotPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        # 二级切换条固定宽度靠左（2026-09-06 需求）：不铺满整页宽度。
-        # Pivot 自身 sizePolicy 为 Minimum，若直接 addWidget 会被布局拉伸到
-        # 整页宽（各 item 被摊开）；包一层左对齐 HBox 并按内容锁定宽度。
+        # 二级切换条由 _PivotScrollArea 承载：Pivot 自身仍按内容锁宽靠左不摊开，
+        # 外层滚动容器吃满左侧剩余宽度，窗口窄时标签横向滚动而不是溢出被裁。
         self.pivot = Pivot(self)
         self.stack = QStackedWidget(self)
         # 二级子页栈与一级导航共用 PageStackTransition 参数与快切合并策略，
         # 避免外层滑入而内层硬切两套节奏互相抢观感
         self._stack_transition = PageStackTransition(
             self.stack, panel_getter=self._transition_panel_key)
-        pivot_row = QHBoxLayout()
-        pivot_row.setContentsMargins(24, 10, 0, 0)
-        pivot_row.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        pivot_row.addWidget(self.pivot, 0, Qt.AlignLeft)
-        lay.addLayout(pivot_row)
+        self.pivot_row = QHBoxLayout()
+        self.pivot_row.setContentsMargins(24, 10, 16, 0)
+        # 只保留垂直顶对齐，让整行横向铺满；子类 VideoEnhanceHub 直接读
+        # self.layout().itemAt(0).layout() 复用本行，布局槽位顺序不可变。
+        self.pivot_row.setAlignment(Qt.AlignTop)
+        self._pivot_scroll = _PivotScrollArea(self.pivot, self)
+        self.pivot_row.addWidget(self._pivot_scroll, 1, Qt.AlignTop)
+        lay.addLayout(self.pivot_row)
+        # 垂直 Ignored 让 stack 的子页最小高度不向 Hub 顶层 layout 上传；
+        # 子页内容高度需求交给各页自己的滚动容器消化，主窗口高度约束因此恒定。
+        self.stack.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                 QSizePolicy.Policy.Ignored)
         lay.addWidget(self.stack, 1)
         self._pages = []
 
-        # ---------- 弹出为独立窗口按钮（叠放在切换条行右端） ----------
+        # ---------- 弹出为独立窗口按钮（纳入切换行右端布局，不再浮动遮挡标签） ----------
         self.btn_popout = ToolButton(FluentIcon.FIT_PAGE, self)
         self.btn_popout.setToolTip("弹出面板：在本窗口外独立打开此面板")
         self.btn_popout.setAccessibleName("弹出面板")
         self.btn_popout.clicked.connect(self._on_popout)
-        self.btn_popout.raise_()
+        self.btn_popout.setFixedSize(38, 32)
 
         # 基类不常驻提示文字：按钮 tooltip 已说明语义，文字会挤占切换条右端。
         # 属性必须保留：worklog / 工具类子类会 setText 复用这颗 label，
@@ -81,7 +132,10 @@ class PivotPage(QWidget):
         self.lbl_popout_hint = BodyLabel("", self)
         self.lbl_popout_hint.setObjectName("popoutHintLabel")
         self.lbl_popout_hint.setVisible(False)
-        self.lbl_popout_hint.raise_()
+        # 先放提示再放按钮；子类 WorkLogHub 把它们移进自建页头布局时 Qt 会
+        # 自动从本行摘除并 reparent，切换行里不会残留空占位控件。
+        self.pivot_row.addWidget(self.lbl_popout_hint, 0, Qt.AlignVCenter)
+        self.pivot_row.addWidget(self.btn_popout, 0, Qt.AlignVCenter)
 
     def _on_popout(self):
         win = self.window()
@@ -98,22 +152,14 @@ class PivotPage(QWidget):
         self._sync_popout_hint()
 
     def _sync_popout_hint(self):
-        """基类保持提示隐藏；子类 setText 后才随按钮一起显隐。"""
-        visible = self.btn_popout.isVisible()
+        """基类保持提示无文字时隐藏；有文字才随按钮显隐。位置由布局托管。"""
         if self.lbl_popout_hint.text():
-            self.lbl_popout_hint.setVisible(visible)
-        if visible:
-            self._reposition_popout_btn()
+            self.lbl_popout_hint.setVisible(self.btn_popout.isVisible())
+        else:
+            self.lbl_popout_hint.setVisible(False)
 
     def _reposition_popout_btn(self):
-        """按钮贴页面右上角；子类启用了提示时，提示紧贴按钮左侧垂直居中。"""
-        x = self.width() - self.btn_popout.width() - 16
-        self.btn_popout.move(x, 10)
-        hint = self.lbl_popout_hint
-        if hint.isVisible():
-            hint.adjustSize()
-            hint.move(x - hint.width() - 8,
-                      10 + (self.btn_popout.height() - hint.height()) // 2)
+        """兼容保留的钩子：按钮已纳入 pivot_row 布局，禁止再 move 覆盖标签。"""
 
     # ---------- 注册 ----------
 
@@ -173,6 +219,7 @@ class PivotPage(QWidget):
         self._shrink_items()
         self.pivot.setFixedWidth(max(self.pivot.sizeHint().width(),
                                      self.pivot.minimumSizeHint().width()))
+        self.pivot.setFixedHeight(24)
 
     def _shrink_items(self):
         """二级切换条整体缩小 30%（2026-09-06 一期反馈）

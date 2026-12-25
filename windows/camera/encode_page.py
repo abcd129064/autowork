@@ -260,13 +260,22 @@ def _ph_check(parent, text: str, tip: str = _TIP_NA,
 
 def _ph_checks(parent, texts, tip: str = _TIP_NA) -> QWidget:
     """同一格里并排多个禁用勾选框（设计稿「类型：电子 / 机械」）。
-    两个框共一格，最小宽必须比单框更小，否则这一格会把卡片顶宽"""
+
+    外层容器用 Ignored 不顶宽卡片、自身锁最小宽保证整行放得下；内部勾选框
+    必须用 Preferred 按文字 sizeHint 排布——qfw CheckBox 的 QSS 带
+    min-width:28px，repolish 时会把代码里的 setMinimumWidth 覆盖成约 29px，
+    若内层再设 Ignored，布局忽略文字宽度只按 29px 分格，两个框文字必重叠。
+    """
     row = QWidget(parent)
+    row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    row.setMinimumWidth(124 if len(texts) == 2 else 64)
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
     hl.setSpacing(8)
     for t in texts:
-        hl.addWidget(_ph_check(parent, t, tip, min_w=58))
+        cb = _ph_check(parent, t, tip, min_w=0)
+        cb.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        hl.addWidget(cb)
     hl.addStretch(1)
     return _ph(parent, row, tip)
 
@@ -374,15 +383,31 @@ class EncodePage(QWidget):
         root.addLayout(top)
 
         # ---- 两列主体 ----
-        blocks = QHBoxLayout()
+        # 套一层外层横向兜底滚动容器：正常最小窗口宽度足够时左右列完整并排、
+        # 各自内部纵向独立滚动；窗口异常窄时整页横向滑动，右列不会压到左列上。
+        self._body_scroll = QScrollArea(self)
+        self._body_scroll.setWidgetResizable(True)
+        self._body_scroll.setFrameShape(QFrame.NoFrame)
+        self._body_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._body_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._body_scroll.setStyleSheet(
+            "QScrollArea{border:none;background:transparent;}")
+        body_box = QWidget(self._body_scroll)
+        self._body_scroll.setWidget(body_box)
+        set_transparent_bg(self._body_scroll.viewport())
+        # 460 高度下限保护左列预览卡不被压扁；最小窗口下视口高大于它，纵向滚动
+        # 仍由左右列内部各自承担，不引入双纵向滚动条。
+        body_box.setMinimumSize(860, 460)
+        blocks = QHBoxLayout(body_box)
         blocks.setSpacing(8)
 
         # 左列：上预览（固定）/ 下码流（滚动）
-        # 设计稿左列约 480~550px：套容器限最大宽，避免被窗口拉伸后卡片过宽；
-        # 最小宽留 470 保证窄窗口下主码流卡（四列网格）不被裁
+        # 最小宽 450 对齐左列设计稿档位区间（440~540），主码流四列网格也更宽松
         left_box = QWidget(self)
         left_box.setMaximumWidth(520)
-        left_box.setMinimumWidth(470)
+        left_box.setMinimumWidth(450)
         self._left_box = left_box
         left = QVBoxLayout(left_box)
         left.setContentsMargins(0, 0, 0, 0)
@@ -410,7 +435,9 @@ class EncodePage(QWidget):
         blocks.addWidget(left_box, 0)
 
         # 右列：图像属性 + P2 / P3 卡片（独立滚动，宽屏拆 2 / 3 列）
+        # 最小宽 400 保证卡片内「标签 + 滑块/下拉」双列网格不被压挤重叠
         right_box = QWidget(self)
+        right_box.setMinimumWidth(400)
         rv = QVBoxLayout(right_box)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(4)
@@ -424,7 +451,7 @@ class EncodePage(QWidget):
         self._right_scroll.setWidget(self._right_host)
         rv.addWidget(self._right_scroll, 1)
         blocks.addWidget(right_box, 1)
-        root.addLayout(blocks, 1)
+        root.addWidget(self._body_scroll, 1)
 
         # ---- 右列卡片（顺序与设计稿一致）----
         self._grp_exposure = self._build_group_card(

@@ -226,6 +226,12 @@ NEUTRAL = {
     800: "#3F3F3F", 900: "#272727", 950: "#171717",
 }
 
+# 业务窗口统一最小尺寸（Qt 逻辑像素）。1000x600 在 1280x720（1080p@150%）与
+# 1366x768 桌面都能连同任务栏完整放下；主窗口折叠导航后 Hub 可用宽约 950，
+# 足够录入三列字段与健康度工具行直接排开，超宽内容再由各页滚动容器横向承接。
+WINDOW_MIN_W = 1000
+WINDOW_MIN_H = 600
+
 UI_V2 = {
     "base": 4,
     "space": {
@@ -247,6 +253,7 @@ UI_V2 = {
         # 构造期设更小的值会被库覆盖，令牌因此登记实际生效值
         "date": 240, "step_btn": 32, "cand_list": 132,
         "progress": 72, "resolver": 220, "quick_list": 220,
+        "window_min_w": WINDOW_MIN_W, "window_min_h": WINDOW_MIN_H,
     },
     "radius": {"dialog": 12, "card": 8, "control": 4, "pill": 9999},
     "shadow": {
