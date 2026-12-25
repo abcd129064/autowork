@@ -381,6 +381,9 @@ class EnhanceTaskPage(VePage):
 
         card, cv, right = _card(body, "任务列表",
                                "勾选的行才会被跑；「开始增强」期间参数改动不影响已启动的批次")
+        # QSplitter 只认 minimumHeight：220 表格加标题与底部按钮行需约 340，
+        # 不设下限会被压到 144 高导致表格盖住「开始增强」按钮。
+        card.setMinimumHeight(340)
         self.btn_add = PushButton(FluentIcon.FOLDER_ADD, "添加文件", card)
         self.btn_add.clicked.connect(self._on_add_files)
         right.addWidget(self.btn_add)
@@ -450,6 +453,7 @@ class EnhanceTaskPage(VePage):
         cv.addLayout(bottom)
 
         out_card = CardWidget(body)
+        out_card.setMinimumHeight(140)
         ol = QVBoxLayout(out_card)
         ol.setContentsMargins(16, 14, 16, 14)
         ol.setSpacing(8)
@@ -460,7 +464,10 @@ class EnhanceTaskPage(VePage):
 
         self.splitter = _make_vsplitter(body, card, out_card)
         bl.addWidget(self.splitter, 1)
-        self.outer.addWidget(body, 1)
+        # 与同 Hub 其它子页一致改走滚动容器：最小窗口高度装不下整页时纵向滚动，
+        # 不再硬压上方任务卡。
+        self.outer.addWidget(
+            _make_scroll(body, self, hscroll=True, fit_content=True), 1)
 
         hub.paramsChanged.connect(self.refresh)
         # stateChanged 单独接 _sync_buttons：预警文案只由 params 决定，但开始按钮

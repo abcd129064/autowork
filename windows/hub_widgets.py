@@ -7,7 +7,7 @@ windows 面板也在用，只能反向 import 主窗口层。放到 windows 层�
 """
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QSplitter
+from PySide6.QtWidgets import QFrame, QLayout, QScrollArea, QSizePolicy, QSplitter
 from qfluentwidgets import TextEdit
 
 from core.theme_qss import set_transparent_bg
@@ -78,15 +78,25 @@ def _fmt_size(n: float) -> str:
         n /= 1024
 
 
-def _make_scroll(body_widget, parent):
-    """工作区通用滚动容器（透明背景，与 SettingsHubPage._make_page 同模式）"""
+def _make_scroll(body_widget, parent, hscroll=False, fit_content=False):
+    """工作区通用滚动容器（透明背景，与 SettingsHubPage._make_page 同模式）
+
+    hscroll=True 开启横向按需滚动，窄窗口可左右滑动查看完整内容；fit_content=True
+    把内容布局约束设为 SetMinimumSize，使 body_widget.minimumSize 等于内容最小宽高。
+    QScrollArea 只按 widget.minimumSize 属性撑内容，不设这两项时高度不足会把内容
+    直接压成视口大小，导致多行固定高度输入框互相重叠。
+    """
     scroll = QScrollArea(parent)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroll.setHorizontalScrollBarPolicy(
+        Qt.ScrollBarAsNeeded if hscroll else Qt.ScrollBarAlwaysOff)
     scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     scroll.viewport().setAutoFillBackground(False)
     scroll.setStyleSheet("QScrollArea { background: transparent; }")
+    if fit_content and body_widget.layout() is not None:
+        body_widget.layout().setSizeConstraint(
+            QLayout.SizeConstraint.SetMinimumSize)
     scroll.setWidget(body_widget)
     # setWidget() 会重建视口，透明设置必须在其后补（否则深色主题下视口呈黑块）
     set_transparent_bg(scroll.viewport())

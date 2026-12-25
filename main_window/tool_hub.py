@@ -126,6 +126,9 @@ class SingleVideoWork(QWidget):
         lay.setSpacing(12)
 
         card = CardWidget(body)
+        # QSplitter 只按子控件 minimumHeight 属性分配高度（默认 0 会把表单卡压到
+        # 255 高、7 行字段全部重叠）；440 是上方标题 + 7 行 32px 表单 + 按钮行的完整高度。
+        card.setMinimumHeight(440)
         cl = QVBoxLayout(card)
         cl.setContentsMargins(16, 14, 16, 14)
         cl.setSpacing(8)
@@ -241,7 +244,9 @@ class SingleVideoWork(QWidget):
         self.edit_pending = LineEdit(card)
         self.edit_pending.setText(
             str(settings.get("single_pending_root") or _DEFAULT_PENDING_ROOT))
-        self.edit_pending.setFixedWidth(200)
+        # 目录输入框最小宽 100、弹性拉伸：不再用 200 固定宽把整列最小宽顶到 236，
+        # 宽窗口下仍由单元格拉伸填满，窄窗口下给右侧日志预览留出空间。
+        self.edit_pending.setMinimumWidth(100)
         # 目录浏览用 ToolButton：纯图标不占文字宽度，两个目录并排才不挤。
         self.btn_pending = ToolButton(FluentIcon.FOLDER_ADD, card)
         self.btn_pending.setToolTip("浏览选择待处理目录")
@@ -250,7 +255,7 @@ class SingleVideoWork(QWidget):
         self.edit_videos = LineEdit(card)
         self.edit_videos.setText(
             str(settings.get("single_videos_root") or _DEFAULT_VIDEOS_ROOT))
-        self.edit_videos.setFixedWidth(200)
+        self.edit_videos.setMinimumWidth(100)
         # 两个目录同构：一个指向日志来源，一个指向成品落点，互不覆盖。
         self.btn_videos = ToolButton(FluentIcon.FOLDER_ADD, card)
         self.btn_videos.setToolTip("浏览选择视频输出目录")
@@ -284,6 +289,7 @@ class SingleVideoWork(QWidget):
         # 2026-09-19：参数区与运行输出之间改由 QSplitter 分隔，可上下拖动改高度 ----------
         # 运行输出独立成整宽卡片：日志只读等宽，套滚动会破坏自动滚到底部的行为。
         out_card = CardWidget(self)
+        out_card.setMinimumHeight(140)
         ol = QVBoxLayout(out_card)
         ol.setContentsMargins(16, 14, 16, 14)
         ol.setSpacing(8)
@@ -295,9 +301,11 @@ class SingleVideoWork(QWidget):
         self.splitter = _make_vsplitter(body, card, out_card)
         lay.addWidget(self.splitter, 1)
         # 外层不留边距，卡片间距全部交给 body 的 contentsMargins 控制。
+        # 左表单与右日志预览的自然最小宽大于最小窗口可用宽，套横向按需滚动区：
+        # 窄窗时左右滑动查看完整两栏，避免 session_code 输入框溢出压进预览面板。
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(body)
+        root.addWidget(_make_scroll(body, self, hscroll=True, fit_content=True))
 
         self._refresh_log_preview()      # 初始为「未选择日志」提示态
 

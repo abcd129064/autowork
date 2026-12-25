@@ -50,7 +50,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, StrongBodyLabel
                             SegmentedWidget)
 
 from windows.pivot_page import PivotPage
-from windows.hub_widgets import _transparent, _make_terminal
+from windows.hub_widgets import _transparent, _make_terminal, _make_scroll
 from core import credentials as cred
 from core.frp_remote import (get_session_manager, SOURCE_MANUAL,
                              SOURCE_SNK, _FRPC_SERVER_DEFAULTS)
@@ -388,7 +388,8 @@ class SessionWork(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(body)
+        # 状态条与表格在最小窗口高度下也超出视口约 46px，套滚动区防卡片被压扁
+        root.addWidget(_make_scroll(body, self, hscroll=True, fit_content=True))
 
         # 信号联动：bound method 随本 widget 销毁自动断开，lambda 也不会泄漏；
         # 五个来源合并进同一个 refresh 入口，刷新口径只留一处。
@@ -1303,7 +1304,9 @@ class VisitorWork(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(body)
+        # 内容最小高约 685、宽 721：直接挂栈里会被压到视口高（约 509），5 行输入框
+        # 挤在一起重叠。套双向按需滚动区后按完整内容高度排布，最小窗口无需横向滚动。
+        root.addWidget(_make_scroll(body, self, hscroll=True, fit_content=True))
 
         # 注册表增删与 frpc 启停都要刷表：前者决定列表行，后者决定「已断开」后缀
         self._mgr.visitors_changed.connect(self.refresh)
@@ -2599,7 +2602,9 @@ class TunnelConfWork(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(body)
+        # 三张卡内容最小高约 650，最小窗口视口高约 509；用滚动区承接高度差额，
+        # 不再让管理通道卡的口令输入框与「保存感知配置」按钮互相叠压。
+        root.addWidget(_make_scroll(body, self, hscroll=True, fit_content=True))
 
         # 日志由 manager 统一发出，总开关与自动重连等入口的操作也进同一份
         # 视图，排障时不用去翻不同页面的提示条。
