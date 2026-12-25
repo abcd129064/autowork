@@ -180,7 +180,12 @@ def set_table_smooth(panel: str | None, enabled: bool | None):
 
 
 class _AftersaleSmoothController:
-    """售后专用时间驱动滚轮平滑控制器（替代 qfw FixedStep 24 帧队列动画引擎）
+    """时间驱动滚轮平滑控制器（全表通用，替代 qfw FixedStep 24 帧队列动画引擎）
+
+    除下列售后侧痛点外，还规避库 LINEAR 引擎在每次 wheelEvent 里重启
+    ``smoothMoveTimer(16)`` 导致的高频滚轮饿死：输入间隔 ≤16ms 时定时器不断清零、
+    超时次数为 0，手势期间画面不动而松手后一次性飞出上万像素。本控制器定时器仅在
+    未运行时启动（``not isActive()``）且 tick 间隔对齐屏幕 refreshRate。
 
     解决 qfw 默认平滑引擎的四个实测痛点：
     1) qfw LINEAR 三角形包络首步位移为 0，单格滚轮前 ~51ms 画面纹丝不动；
@@ -349,7 +354,7 @@ class _AftersaleSmoothController:
 
 
 def _ensure_aftersale_smooth(table, on: bool):
-    """在售后表格或 SmoothScrollArea 上安装/切换时间驱动控制器（幂等）"""
+    """在表格或 SmoothScrollArea 上安装/切换时间驱动控制器（全表通用，幂等）"""
     from qfluentwidgets import SmoothMode
     ctl_v = getattr(table, "_aw_smooth_v", None)
     ctl_h = getattr(table, "_aw_smooth_h", None)
