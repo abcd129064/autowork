@@ -7,34 +7,27 @@
 从 windows/management_panel.py 拆出，原有业务逻辑保持不变。
 """
 
-import difflib
 import json
 import logging
 import math
 import os
-import re
-import shutil
-import subprocess
 from datetime import datetime
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QApplication,
-    QTextEdit, QDialog, QPushButton, QCheckBox, QTextBrowser, QTreeWidgetItem,
-    QFileDialog, QToolTip, QFrame, QListWidget, QListWidgetItem, QAbstractScrollArea,
-    QTabWidget)
-from PySide6.QtCore import (Qt, QItemSelectionModel, QDate, QPoint, QPropertyAnimation,
-    QEasingCurve, QTimer, QEvent, QThread, Signal, QRectF, QSize, QDateTime)
-from PySide6.QtGui import (QColor, QShortcut, QKeySequence, QPalette, QCursor,
-    QPainter, QPen, QFont, QFontMetrics, QBrush)
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, ComboBox, RoundMenu, CheckBox,
-    Action, TransparentDropDownPushButton, TransparentTogglePushButton,
-    LineEdit, PlainTextEdit,
-    FluentWindow, NavigationItemPosition, ProgressBar, TitleLabel,
-    BodyLabel, CaptionLabel, CalendarPicker, PasswordLineEdit, ScrollArea,
-    CardWidget, setCustomStyleSheet, qconfig, isDarkTheme, MessageBox, TreeWidget,
-    MessageBoxBase, MenuAnimationType, SwitchButton)
-from qfluentwidgets.components.widgets.table_view import TableItemDelegate
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QLabel, QApplication, QFileDialog, QFrame,
+)
+from PySide6.QtCore import Qt, QItemSelectionModel, QTimer
+from PySide6.QtGui import QColor, QShortcut, QKeySequence, QPalette, QCursor
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, ComboBox, RoundMenu, CheckBox, Action,
+    TransparentDropDownPushButton, TransparentTogglePushButton, LineEdit,
+    PlainTextEdit, FluentWindow, ProgressBar, TitleLabel, BodyLabel,
+    CaptionLabel, CalendarPicker, PasswordLineEdit, CardWidget,
+    setCustomStyleSheet, qconfig, MessageBox, TreeWidget, MessageBoxBase,
+    SwitchButton,
+)
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
@@ -42,22 +35,15 @@ from core.flow_widgets import make_flow_toolbar
 from core.theme_qss import current_accent_hex
 from core.frp_remote import get_session_manager, _session_bar_key
 from core.frps_admin import get_frps_client
-from core.perf import (is_acrylic_enabled, is_animation_enabled,
-                       apply_table_smooth_mode)
-from core.secrets import decrypt_settings, encrypt_settings
+from core.perf import apply_table_smooth_mode
 from core.utils import show_info_bar
-from workers.table_worker import (TableFetchWorker, DevicesFetchWorker,
-                                  SnookerOmFetchWorker, MigrateImageWorker,
-                                  LoginTestWorker, get_active_api_source,
-                                  TodeskToggleWorker, CATEGORY_DIRS)
-from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
-                                    clip_base_name, date_from_base,
-                                    resolve_device_dir,
-                                    fuzzy_match_device_dir, norm_device_suffix)
+from workers.table_worker import (
+    TableFetchWorker, DevicesFetchWorker, SnookerOmFetchWorker,
+    TodeskToggleWorker,
+)
+from workers.collect_worker import CollectFilesWorker, resolve_device_dir
 from database import table_db
-from windows.mysql_sync_card import MysqlSyncCard
 from windows.table_skeleton import TableSkeleton
-from windows.management.image_viewer import is_image_file
 
 logger = logging.getLogger(__name__)
 

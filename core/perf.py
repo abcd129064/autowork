@@ -219,10 +219,25 @@ class _AftersaleSmoothController:
         self._elapsed = QElapsedTimer()
         self._timer = QTimer(widget)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.setInterval(self.TICK_MS)
+        # tick 间隔对齐屏幕刷新率（60Hz→16ms、120Hz→8ms）：原先固定 8ms 在 60Hz 屏上
+        # 每秒发 125 次 setValue，约一半写入落在同一 vsync 内不会上屏，白做整视口光栅。
+        self._tick_ms = self._refresh_tick_ms(widget)
+        self._timer.setInterval(self._tick_ms)
         self._timer.timeout.connect(self._tick)
         # 供外部主动控制的标记位，模块级 stop/is_animating 直接读取
         self.animating = False
+
+    @staticmethod
+    def _refresh_tick_ms(widget) -> int:
+        """按当前屏幕 refreshRate 求 tick 毫秒间隔（夹在 4~16ms，取不到屏按 60Hz）"""
+        try:
+            scr = widget.screen() if hasattr(widget, "screen") else None
+            hz = float(scr.refreshRate()) if scr is not None else 60.0
+            if hz <= 0:
+                hz = 60.0
+            return max(4, min(16, int(round(1000.0 / hz))))
+        except Exception:
+            return 16
 
     def _bar(self):
         if self.vertical:
@@ -257,7 +272,8 @@ class _AftersaleSmoothController:
             delta = angle.x()
             pd = pixel.x()
 
-        if not self.enabled:
+        if not self.enabled or (e.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            # Ctrl+滚轮放行原生路径（缩放/特殊交互不被平滑滚动劫持）
             self._stop_internal()
             QAbstractScrollArea.wheelEvent(self.widget, e)
             return
@@ -295,7 +311,9 @@ class _AftersaleSmoothController:
         self._elapsed.start()
         # 立即推进第一帧（保底 8% 进度，OutCubic 下即完成 ~22% 位移），消除起步迟滞
         self._tick(force_min_ratio=0.08)
-        if self.animating:
+        if self.animating and not self._timer.isActive():
+            # 定时器仅在未运行时启动：连续滚轮若每次 start() 清零重启，高频输入（如
+            # 触控板 8~16ms）会让 timeout 一直来不及触发（库 LINEAR 引擎即有此冻结缺陷）
             self._timer.start()
 
     def _tick(self, force_min_ratio: float = 0.0):
@@ -358,6 +376,19 @@ def _ensure_aftersale_smooth(table, on: bool):
     if hs is not None:
         hs.setSmoothMode(mode)
         hs.wheelEvent = ctl_h.wheel_event
+    # 清掉库内队列引擎遗留的在途任务与定时器：从旧 LINEAR 切到时间驱动引擎时，
+    # 旧队列若不停，会在后台继续把滚动条推走造成「松手后还在滑」
+    for ss in (dlg.verticalSmoothScroll, hs):
+        if ss is None:
+            continue
+        for name in ("fixedStepScrollEngine", "adaptiveScrollEngine"):
+            eng = getattr(ss, name, None)
+            if eng is not None:
+                try:
+                    eng.smoothMoveTimer.stop()
+                    eng.stepsLeftQueue.clear()
+                except Exception:
+                    pass
 
 
 def make_smooth_wheel_controller(widget, vertical: bool = True):
@@ -390,21 +421,26 @@ def is_table_smooth_animating(table) -> bool:
 def apply_table_smooth_mode(table, panel: str | None = None):
     """把当前生效的平滑滚动设置应用到 TableWidget / SmoothScrollArea（即时）
 
-    - 售后面板（panel == "aftersale"）：平滑开时走售后时间驱动单目标合并引擎
-      （触控板与鼠标统一平滑、外部改值自停），关闭时原生 NO_SMOOTH；
-    - 其他面板：保持 qfw 原生 LINEAR / NO_SMOOTH 行为不变，控制变更影响半径。
+    所有面板统一走时间驱动单目标合并引擎（触控板与鼠标统一平滑、首帧立即响应、
+    松手无过冲长尾、外部改值自停）。原先仅售后用该引擎，管理/远程/视频面板平滑
+    开启时仍落回 qfw 的 LINEAR FixedStep 队列：任务无界堆积、首步位移为 0、固定
+    24 步递减配 CoarseTimer 实测掉到 ~32fps、松手后还继续滑行数百毫秒，多列时
+    大跨度跳动直接放大每帧重绘面积。平滑关闭时走原生 NO_SMOOTH（与库原生一致）。
 
-    整个应用过程吞异常：为一项体验优化在表格构造期抛错会连带页面打不开。
+    整个应用过程吞异常：为一项体验优化在表格构造期抛错会连带页面打不开；控制器
+    挂载失败时退回库原生 LINEAR / NO_SMOOTH 路径，保证表格始终可滚动。
     """
     from qfluentwidgets import SmoothMode
     on = get_table_smooth(panel)
-    if panel == "aftersale":
-        try:
-            _ensure_aftersale_smooth(table, on)
-            return
-        except Exception:
-            # 控制器挂载失败时退回下方库原生路径，保证表格始终可滚动
-            pass
+    try:
+        table._aw_smooth_panel = panel
+    except Exception:
+        pass
+    try:
+        _ensure_aftersale_smooth(table, on)
+        return
+    except Exception:
+        pass
     mode = SmoothMode.LINEAR if on else SmoothMode.NO_SMOOTH
     try:
         dlg = table.scrollDelagate
@@ -449,6 +485,21 @@ def apply_table_smooth_globally():
                 fn2()
             except Exception:
                 pass
+    # 兜底扫一遍所有存活表格：主窗口内嵌 Hub 的表、独立统计弹窗的表等不一定挂在
+    # 上面三个窗口钩子里，只走钩子会出现「同一设置部分表格没生效」。apply_table_smooth_mode
+    # 幂等，已应用过的表再设一次同样的控制器状态没有副作用。
+    try:
+        from PySide6.QtWidgets import QTableView
+        seen = set()
+        for w in QApplication.topLevelWidgets():
+            for t in w.findChildren(QTableView):
+                if id(t) in seen:
+                    continue
+                seen.add(id(t))
+                apply_table_smooth_mode(
+                    t, panel=getattr(t, "_aw_smooth_panel", None))
+    except Exception:
+        pass
 
 
 def _load_panel_animation_overrides():
@@ -614,11 +665,13 @@ def apply_lean_delegate_globally():
             if rebuild_ops_delegate is not None and rebuild_ops_delegate(t):
                 t.viewport().update()
                 continue
-            is_lean = isinstance(t.delegate, LeanTableDelegate)
-            if enabled and not is_lean:
-                t.setItemDelegate(LeanTableDelegate(t))
-            elif not enabled and is_lean:
+            # 只替换精确的两类基础委托，绝不把业务自定义委托子类换成裸 Lean/TableItemDelegate：
+            # 后者会顶掉只读编辑器（双击即可改脏同步数据）或业务自绘逻辑。
+            cur = t.delegate
+            if type(cur) is LeanTableDelegate and not enabled:
                 t.setItemDelegate(TableItemDelegate(t))
+            elif type(cur) is TableItemDelegate and enabled:
+                t.setItemDelegate(LeanTableDelegate(t))
             t.viewport().update()
         except Exception:
             pass
@@ -653,9 +706,18 @@ _BLIT_CONFIRM_DELAY_MS = 300
 
 
 def is_table_blit_enabled() -> bool:
-    """表格滚动「位块搬移」修复开关（perf 域 perf_table_scroll_blit_v2，默认开）
+    """表格滚动「位块搬移」修复开关（perf 域 perf_table_scroll_blit_v2，默认关）
 
-    第二轮实现（2026-10-06，已按「viewport 真正不透明」形态重做）——
+    默认关闭的依据（原生 Windows Qt 6.11 实测复核）：
+    1. 只有滚轮事件经 ``QAbstractScrollArea.viewportEvent`` 原生分发且悬浮滚动条与
+       viewport 零重叠时，QWidget 位块搬移才真正走条带重绘；平滑引擎或 ``sb.setValue``
+       写值仍走整视口重绘，位块搬移接不住主要负载；
+    2. 预留悬浮滚动条条带依赖 ``setViewportMargins``，而 ``QTableView.updateGeometries``
+       每次布局都会按表头重算并覆盖该边距，导致边距反复重排、末列宽度被挤 13px；
+    3. 四边外 6px 屏幕采色要求多点 RGB 完全一致，子页滑入动画、悬浮条/tooltip 压边或
+       间距不足时极易判 ``no_bg`` 失效，且失败后不再随滚动重试。
+
+    保留为显式开启的实验选项（下方为原第二轮实现机制说明）：
     第一版只设 WA_OpaquePaintEvent 而不画底，真机上表格滚动整片叠影：
     Qt 不再代擦背景，而本项目表格底色本来是透明的（qfw QSS 把
     QTableView / ::item 背景设为 transparent、单元格还有 margin=2 的透明
@@ -686,7 +748,7 @@ def is_table_blit_enabled() -> bool:
     """
     global _table_blit_enabled
     if _table_blit_enabled is None:
-        v = True
+        v = False
         try:
             data = app_settings.get_domain("perf")
             if "perf_table_scroll_blit_v2" in data:
@@ -703,6 +765,9 @@ def set_table_blit_enabled(enabled: bool):
     global _table_blit_enabled
     _table_blit_enabled = bool(enabled)
     _persist("perf_table_scroll_blit_v2", _table_blit_enabled)
+    if _table_blit_enabled:
+        # 默认关闭时启动不挂包装；用户显式开启时补挂，保证后续重布局边距不丢
+        patch_table_scroll_blit()
     if not _table_blit_enabled:
         # 关闭时清掉标定缓存，避免下次开启用旧主题/旧宿主的颜色
         try:

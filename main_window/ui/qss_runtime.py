@@ -33,22 +33,14 @@ def load_qss(theme_name):
 
 
 def apply_business_qss(window):
-    """把业务 QSS 挂到 window.stackedWidget（云母修复，2026-09-07）。
+    """把业务 QSS 挂到 window.stackedWidget 上，并保证后续主题刷新也不丢样式。
 
-    真机洋红壁纸对照实证：任何窗口级 setStyleSheet 都会永久改变原生窗口
-    表面的合成格式、杀死 DWM 云母渲染（不可逆：清空/DWM 重设/hide+show/
-    setWindowFlags 重建均无法恢复）。所有业务页面均位于 stackedWidget
-    之下，故业务 QSS 挂到 stackedWidget，子控件样式效果与原先一致。
+    窗口本身千万别 setStyleSheet：一旦挂窗口级 QSS，原生表面的合成格式就变了，
+    DWM 云母背景直接失效，而且清空样式也救不回来。业务页都在 stackedWidget 里，
+    挂它身上子控件效果一样、云母也保得住。
 
-    必须走 qfw 的 CustomStyleSheet 机制：setCustomStyleSheet 把业务 qss 写入
-    widget 的 light/darkCustomQss 动态属性，渲染结果 = FLUENT_WINDOW qss +
-    业务 qss 合并。此后 qfw 主题切换/updateStyleSheet/dirty-qss 重设的全部
-    路径都渲染合并表，业务 qss 永不被覆盖。
-
-    幂等守卫写在 window._business_qss_applied，同时记录已用的强调色：强调色
-    没变时不重复 setCustomStyleSheet（避免 DynamicPropertyChange 反复触发），
-    强调色变了或自定义 QSS 动态属性被外部清空时重新挂载，保证 QSS 内 `#00BCD4`
-    锚点替换出的新强调色及时生效。
+    走 setCustomStyleSheet 是为了让 qfw 后续切主题、updateStyleSheet 时自动带上
+    这份业务 QSS，不会被覆盖掉。强调色没变就不重复挂，避免触发多余属性刷新。
     """
     accent = current_accent_hex()
     already = bool(getattr(window, "_business_qss_applied", False))

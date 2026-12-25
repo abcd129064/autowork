@@ -7,32 +7,25 @@
 import os
 from datetime import datetime, timedelta
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
-    QListWidgetItem, QFileDialog, QApplication,
-    QDialog, QPushButton as _QPushButton, QGridLayout)
-from PySide6.QtCore import Qt, QTimer, QThread, QPointF, QDate, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QFont
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
-    LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
-    ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
-    FluentWindow, NavigationItemPosition, MenuAnimationType,
-    setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
-    SpinBox, SegmentedWidget, ProgressBar, FlowLayout,
-    EditableComboBox)
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QLabel, QListWidget,
+    QListWidgetItem, QFileDialog, QApplication, QPushButton as _QPushButton,
+)
+from PySide6.QtCore import Qt, QTimer, QDate
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, RoundMenu, LineEdit, PlainTextEdit, BodyLabel, CaptionLabel,
+    TitleLabel, CardWidget, MessageBox, MessageBoxBase, CheckBox, FluentWindow,
+    setCustomStyleSheet, qconfig, ZhDatePicker, RadioButton, SpinBox,
+    SegmentedWidget, ProgressBar, FlowLayout, EditableComboBox,
+)
 
-from core.design_tokens import (SEMANTIC, lighten, darken,
-    UI_V2, ui_color, ui_hover_colors, ui_qss)
+from core.design_tokens import SEMANTIC, UI_V2, ui_qss
 
 UI = UI_V2  # 本模块内简写，避免每行重复字典下标
-from core.flow_widgets import FlowToolbarScrollArea
-from core.perf import is_acrylic_enabled
-from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
 from workers.aftersale_worker import AftersaleDBWorker
-from windows.mysql_sync_card import MysqlSyncCard
 
 from windows.aftersale.common import *  # noqa: F401,F403
 
@@ -359,73 +352,42 @@ class AftersaleForm(QWidget):
     # ---------- 候选值加载 ----------
 
     def load_candidates(self, cands: dict):
-        """用历史候选刷新问题/解决人/地区/填写人四个下拉。
-
-        保留用户已输入文本：候选来自数据库查询，异步返回时用户可能已经
-        开始打字，直接 clear 会把输入吞掉。EditableComboBox 是 LineEdit
-        子类，改完候选必须重建补全器，否则手输提示还是旧列表。
-        """
-        cur_problem = self.problem_combo.currentText().strip()
-        problems = list(cands.get("problems", []))
-        self.problem_combo.clear()
-        self.problem_combo.addItems(problems)
-        if cur_problem:
-            self.problem_combo.setText(cur_problem)
-        self._set_completer(self.problem_combo, problems)
-        cur_resolver = self.resolver_combo.currentText().strip()
-        resolvers = list(cands.get("resolvers", []))
-        self.resolver_combo.clear()
-        self.resolver_combo.addItems(resolvers)
-        if cur_resolver:
-            self.resolver_combo.setText(cur_resolver)
-        self._set_completer(self.resolver_combo, resolvers)
-        # 地区：预置 + 历史新增合并
-        cur_region = self.region_combo.currentText().strip()
+        """用历史候选刷新问题、解决人、地区、填写人四个下拉，不清掉用户已敲的字。"""
+        self._refill_combo(self.problem_combo, list(cands.get("problems", [])))
+        self._refill_combo(self.resolver_combo, list(cands.get("resolvers", [])))
+        # 地区在预置项后追加历史新增，去重但保持先后顺序
         regions = list(aftersale_db.REGIONS_PRESET)
         for r in cands.get("regions", []):
             if r not in regions:
                 regions.append(r)
-        self.region_combo.clear()
-        self.region_combo.addItems(regions)
-        if cur_region:
-            self.region_combo.setText(cur_region)
-        self._set_completer(self.region_combo, regions)
-        # 填写人：历史使用频次候选（可手输新增）
-        cur_creator = self.creator_edit.currentText().strip()
-        creators = list(cands.get("creators", []))
-        self.creator_edit.clear()
-        self.creator_edit.addItems(creators)
-        if cur_creator:
-            self.creator_edit.setText(cur_creator)
-        self._set_completer(self.creator_edit, creators)
+        self._refill_combo(self.region_combo, regions)
+        self._refill_combo(self.creator_edit, list(cands.get("creators", [])))
+
+    def _refill_combo(self, combo, items: list):
+        """清空重填下拉候选并保留当前文本，最后重建补全器让提示同步新候选。"""
+        cur = combo.currentText().strip()
+        combo.clear()
+        combo.addItems(items)
+        if cur:
+            combo.setText(cur)
+        self._set_completer(combo, items)
 
     @staticmethod
     def _set_completer(combo, items: list):
-        """给 EditableComboBox 挂手输补全器（LineEdit 子类无内置补全）。
-
-        使用包含匹配（MatchContains + 忽略大小写）：输入任意子串也能力命中
-        候选，例如候选「识别反应慢」输入「反应慢」（子串在中间）同样带出，
-        而非仅前缀命中（输入「识别」才行）。
-        """
+        """给可编辑下拉挂包含匹配补全：输入中间的子串也能带出候选。"""
         try:
             from PySide6.QtWidgets import QCompleter
-            # 补全器挂到 combo 名下：控件销毁时 Qt 连带回收，否则每次
-            # load_candidates 都漏一个 QCompleter
+            # parent 传 combo，销毁时 Qt 连带回收，不会每刷一次候选就漏一个
             c = QCompleter(items, combo)
             c.setFilterMode(Qt.MatchFlag.MatchContains)
             c.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
             c.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
             combo.setCompleter(c)
-            # 限制下拉高度不超过宿主面板：候选随使用量增长（100+ 条）时，
-            # 避免弹出列表撑破当前面板；窗口未 show 时取合理兜底值
+            # 弹窗高度最多占窗口 8 成且夹在 220~440；窗口还没显示时用 320 兜底
             try:
                 popup = c.popup()
                 avail = int(getattr(combo.window(), "height", lambda: 0)()) or 0
-                # 夹在 220~440 之间；窗口尚未 show 时 height() 为 0，
-                # 用 320 兜底，保证候选列表不会顶出屏幕
-                max_h = (
-                    max(220, min(440, int(avail * 0.8)))
-                    if avail > 0 else 320)
+                max_h = max(220, min(440, int(avail * 0.8))) if avail > 0 else 320
                 popup.setMaximumHeight(max_h)
             except Exception:
                 pass
@@ -435,15 +397,10 @@ class AftersaleForm(QWidget):
     # ---------- 常用句 ----------
 
     def _open_quick_phrases(self):
-        """打开常用句浮窗，点条目复制到剪贴板而不是填进表单。
-
-        用非模态窗口：录售后时常要边看常用句边改描述，模态会锁住整个
-        面板。模块级 import 会与 dialogs.py 形成循环依赖，故延迟导入。
-        """
-        # 延迟导入避免 dialogs.py → form.py 的循环依赖
+        """非模态打开常用句浮窗，点条目复制到剪贴板，方便边看边改表单。"""
+        # dialogs 反过来 import 本模块，只能在这里延迟导入防循环依赖
         from windows.aftersale.dialogs import QuickPhraseDialog
-        # 关闭上一实例（若仍打开），再新建非模态窗口；保存引用防止被垃圾回收
-        # 保留引用：非模态窗口只存在局部变量里会被立刻回收，表现为闪一下
+        # 引用存到 self 上，不然局部变量一结束窗口就被回收，闪一下就没
         old = getattr(self, "_quick_phrase_dlg", None)
         if old is not None:
             try:
@@ -459,22 +416,16 @@ class AftersaleForm(QWidget):
     # ---------- 球房搜索与带出 ----------
 
     def _on_room_text_changed(self, text):
-        """球房文本变动时作废旧关联，并重启 300ms 防抖计时。
-
-        逐字查库会让输入卡顿（球桌表按球房名模糊匹配），所以只在停顿后
-        发起一次异步查询；作废旧值是为了避免把上一家球房的关联写错。
-        """
+        """球房文本改动后作废旧 SNK 关联、重启 300ms 防抖，避免逐字查库卡顿。"""
         self._search_kw = str(text or "").strip()
-        # 球房一变，SNK 关联立即作废（不能把上一家的 SNK 写到新球房）；
-        # 已填桌号不静默清空：用户可能只是改球房错别字，直接清掉会让他
-        # 提交后才发现缺桌号。改为保留桌号 + 琥珀色提示「请确认桌号」
+        # 桌号保留不清（用户可能只是改错字），但提示确认关联是否还成立
         was_linked = bool(self._snk_code) or self._link_bar.isVisible()
         self._snk_code = ""
         if was_linked and self.table_no_edit.text().strip():
             self._show_link_stale()
         else:
             self._hide_link_stale()
-        self._set_linked(False)  # 旧关联确认条/带出芯片失效
+        self._set_linked(False)
         # 地区：仅当当前文本是上次带出的城市时联动清空（手填/改过的地区保留）
         if (self._last_city and
                 self.region_combo.currentText().strip() == self._last_city):
@@ -504,15 +455,10 @@ class AftersaleForm(QWidget):
         self._cand_worker.start()
 
     def _on_room_candidates(self, kw, result):
-        """渲染球房候选；只有一个命中时直接带出，不弹列表。
-
-        回调带回发起搜索时的关键词快照，与当前输入不一致就整批丢弃，
-        否则连续输入时先返回的慢查询会覆盖后一次结果。
-        """
+        """渲染球房候选：只命中一条就直接带出；关键词过期则丢弃慢查询结果。"""
         if kw != self._search_kw:
-            return  # 输入已变化，丢弃过期结果
+            return
         rows = result or []
-        # 只命中唯一球桌：静默带出，不弹候选
         if len(rows) == 1:
             self._apply_table(rows[0])
             self._hide_candidates()

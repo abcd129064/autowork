@@ -657,16 +657,19 @@ class RankPage(QWidget):
         hdr = self._table.horizontalHeader()
         return hdr.height() or hdr.sizeHint().height() or 30
 
-    def _sync_chart_height(self):
-        """同步左图视口高度与表头偏移，使左图第 i 行与右表第 i 行逐行对齐
+    def _content_height(self) -> int:
+        """左图与右表共用的内容总高：表头 + 行数×行高 + 4，空态给 280。"""
+        n = len(self._rows)
+        return int(self._header_h() + n * _FIXED_ROW_HEIGHT + 4) if n else 280
 
-        高度与表格使用同一公式（表头 + 行数×行高 + 4，1600 封顶，空态 280），
-        这样左右两栏不仅顶对齐，每一行中心和底部边缘也对齐。
+    def _sync_chart_height(self):
+        """左图高度与表头偏移对齐右表，让第 i 行图和第 i 行表严格在同一水平线上。
+
+        不设封顶高度，超出的部分统一由外层页面滚动区往下滚。
         """
         n = len(self._rows)
         hh = self._header_h()
-        # 不再 1600px 封顶：完整展开内容高度，纵向滚动全部交给外层唯一容器
-        h = int(hh + n * _FIXED_ROW_HEIGHT + 4) if n else 280
+        h = self._content_height()
         self._chart.top_offset = hh if n else 0
         self._chart.setMinimumHeight(
             int(self._chart.top_offset) + n * _FIXED_ROW_HEIGHT + 4 if n else 64)
@@ -675,15 +678,8 @@ class RankPage(QWidget):
         self._chart.update()
 
     def _sync_table_height(self):
-        """把表格高度钉成「表头 + 行数 × 行高」（与 _sync_chart_height 同式，不封顶）
-
-        保持 TOP 10 精确内容高与空态 280 高以兼容既有布局契约；超高部分由外层
-        _page_scroll 平滑承接，表格自身不内滚，左右两栏永不脱钩。
-        """
-        hh = self._header_h()
-        n = len(self._rows)
-        h = int(hh + n * _FIXED_ROW_HEIGHT + 4) if n else 280
-        self._table.setFixedHeight(h)
+        """表格高度按完整内容钉死、不在表内滚动，纵向统一交给外层页面滚动。"""
+        self._table.setFixedHeight(self._content_height())
 
     @staticmethod
     def _qdate_today():

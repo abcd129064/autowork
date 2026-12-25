@@ -9,52 +9,44 @@ kd 与 xqzg 两个数据源字段同构，但落库表、查询函数、拉取 W
 所有分叉集中在 _active_source() 的返回值上；新增数据源按这些分叉逐点对齐。
 """
 
-import difflib
 import json
 import logging
 import math
 import os
 import re
-import shutil
-import subprocess
 from datetime import datetime
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QApplication,
-    QTextEdit, QDialog, QPushButton, QCheckBox, QTextBrowser, QTreeWidgetItem,
-    QFileDialog, QToolTip, QFrame, QListWidget, QListWidgetItem, QAbstractScrollArea,
-    QTabWidget)
-from PySide6.QtCore import (Qt, QItemSelectionModel, QDate, QPoint, QPropertyAnimation,
-    QEasingCurve, QTimer, QEvent, QThread, Signal, QRectF, QSize, QDateTime)
-from PySide6.QtGui import (QColor, QShortcut, QKeySequence, QPalette, QCursor,
-    QPainter, QPen, QFont, QFontMetrics, QBrush)
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, ComboBox, RoundMenu, CheckBox,
-    Action, TransparentDropDownPushButton, LineEdit, PlainTextEdit,
-    FluentWindow, NavigationItemPosition, ProgressBar, TitleLabel,
-    BodyLabel, CaptionLabel, CalendarPicker, PasswordLineEdit, ScrollArea,
-    CardWidget, setCustomStyleSheet, qconfig, isDarkTheme, MessageBox, TreeWidget,
-    MessageBoxBase, MenuAnimationType, SwitchButton)
-from qfluentwidgets.components.widgets.table_view import TableItemDelegate
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QLabel, QApplication, QFileDialog,
+)
+from PySide6.QtCore import (
+    Qt, QDate, QPoint, QPropertyAnimation, QEasingCurve, QTimer, QEvent,
+)
+from PySide6.QtGui import QShortcut, QKeySequence
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, ComboBox, RoundMenu, CheckBox, Action,
+    TransparentDropDownPushButton, LineEdit, PlainTextEdit, FluentWindow,
+    ProgressBar, TitleLabel, BodyLabel, CaptionLabel, CalendarPicker,
+    PasswordLineEdit, CardWidget, setCustomStyleSheet, qconfig, isDarkTheme,
+    MessageBox, TreeWidget, MessageBoxBase, SwitchButton,
+)
 
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
 from core.frp_remote import get_session_manager
-from core.perf import (is_acrylic_enabled, is_animation_enabled,
-                       apply_table_smooth_mode)
-from core.secrets import decrypt_settings, encrypt_settings
-from core.utils import launch_sibling_app, show_info_bar
-from workers.table_worker import (TableFetchWorker, DevicesFetchWorker,
-                                  SnookerOmFetchWorker, MigrateImageWorker,
-                                  LoginTestWorker, get_active_api_source,
-                                  CATEGORY_DIRS)
+from core.perf import is_animation_enabled, apply_table_smooth_mode
+from core.utils import show_info_bar
+from workers.table_worker import (
+    TableFetchWorker, DevicesFetchWorker, SnookerOmFetchWorker,
+    MigrateImageWorker, get_active_api_source,
+)
 from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
                                     clip_base_name, date_from_base,
                                     resolve_device_dir,
                                     fuzzy_match_device_dir, norm_device_suffix)
 from database import table_db
-from windows.mysql_sync_card import MysqlSyncCard
 from windows.table_skeleton import TableSkeleton
 from windows.management.image_viewer import is_image_file
 

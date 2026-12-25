@@ -29,7 +29,6 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, BodyLabel, CaptionLab
     RoundMenu, Action, FluentIcon, MenuAnimationType,
     MessageBox, MessageBoxBase)
 
-from core.conn_logger import conn_logger
 from core.perf import is_animation_enabled
 from core.theme_qss import apply_window_qss
 from core import transfer_queue as _tq

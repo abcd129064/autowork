@@ -179,21 +179,21 @@ def _visible_bars(table):
 
 # ==================== 开关默认值与解析 ====================
 
-def test_default_enabled(monkeypatch):
-    """默认开（第二轮实现已过像素等价验收）"""
+def test_default_disabled(monkeypatch):
+    """默认关：原生 Windows 下平滑/setValue 滚动仍整屏重绘，且预留边距与表头布局互覆，改为显式开启"""
     monkeypatch.setattr(perf, "_table_blit_enabled", None)
     monkeypatch.setattr(perf.app_settings, "get_domain", lambda _d: {})
-    assert perf.is_table_blit_enabled() is True
+    assert perf.is_table_blit_enabled() is False
 
 
 def test_legacy_keys_ignored(monkeypatch):
-    """第一版的键一律不再读取：旧值（含当年开过的 true）不影响新实现"""
+    """第一版的键一律不再读取：旧值（含 true）不生效，缺省回到默认关闭"""
     monkeypatch.setattr(perf, "_table_blit_enabled", None)
     monkeypatch.setattr(
         perf.app_settings, "get_domain",
-        lambda _d: {"perf_table_scroll_blit": False,
-                    "perf_table_scroll_blit_experimental": False})
-    assert perf.is_table_blit_enabled() is True
+        lambda _d: {"perf_table_scroll_blit": True,
+                    "perf_table_scroll_blit_experimental": True})
+    assert perf.is_table_blit_enabled() is False
 
 
 def test_explicit_disable_parsed(monkeypatch):

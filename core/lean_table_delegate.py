@@ -35,8 +35,10 @@ S5（2026-09-25，同报告 §三）：整格（背景+勾选框+文本）预渲
 **之下**——绘制顺序不一致，逐字节等价不成立（彩色前景文本/主题色勾选框
 会被 tint 洗色）。状态变体键（每种行状态各渲一份）以极小的缓存条目
 开销（滚动帧恒为 base 变体；hover/选中行首次各渲一次）保持**全状态逐
-字节等价**，且滚动帧纯 blit、零填充成本。失效键 = S2 键 + 背景角色 +
-行状态四元组(选中/按压/悬停/交替) + 勾选状态 + 列总数（首末列圆角形状）。
+字节等价**，且滚动帧纯 blit、零填充成本。整格键 = 列号 + 宽高 + 文本 +
+主题 + 字体 + 前景色 + 对齐 + dpr + 背景刷 + 勾选状态 + 行状态四元组 +
+是否末列；不含行号（像素与行号无关，交替奇偶已在状态四元组里），
+同列同内容跨行共享同一张位图，避免状态/标签列刷屏撑满缓存触发全清。
 
 回退直绘（不缓存）：非 solid 背景刷（渐变/纹理）、内矩形退化、键构建
 异常——直绘路径即 S2 时代的完整实现，保证任何场景视觉正确。
@@ -96,9 +98,23 @@ _TEXT_PM_CACHE_MAX = 2000
 # 整格 QPixmap 缓存上限（S5）。整格 ≈ 120x34x4B ≈ 16KB；滚动帧恒为 base
 # 变体，hover/选中/按压变体只对状态行各渲一次，活跃条目 ≈ 可见格数 + 少量
 # 状态行；2000 项 ≈ 32MB（dpr=2 极端上界 ~128MB，超限整体清空自愈）
-# 2000 项在 60 行 × 13 列且叠加选中/hover 变体时容易触顶全清；徽章去底色后
-# 全部走缓存，余量放宽到 3600 以减少触发整体 clear 后的重建尖刺（内存上界仍可控）。
+# 容量超限整体清空自愈。键不含行号后重复文案跨行共享条目，命中密度高、
+# 全清频率大幅下降；上限保持 3600 约束常驻内存上界（dpr=2 极端 ~128MB）。
 _CELL_PM_CACHE_MAX = 3600
+
+# 预绑定角色与整数标志：热路径每格调用多次，模块级常量省去每次枚举属性
+# 查找与 Python Enum 运算（``AlignLeft | AlignVCenter`` 每格跑一次 ``enum.__or__`` 很贵）。
+_R_DISP = Qt.ItemDataRole.DisplayRole
+_R_FONT = Qt.ItemDataRole.FontRole
+_R_FG = Qt.ItemDataRole.ForegroundRole
+_R_ALIGN = Qt.ItemDataRole.TextAlignmentRole
+_R_CHECK = Qt.ItemDataRole.CheckStateRole
+_R_BG = Qt.ItemDataRole.BackgroundRole
+_R_DECO = Qt.ItemDataRole.DecorationRole
+_ALIGN_DEFAULT = int(Qt.AlignmentFlag.AlignLeft) | int(Qt.AlignmentFlag.AlignVCenter)
+_TEXT_WRAP = int(Qt.TextFlag.TextWordWrap)
+_SOLID_BRUSH = Qt.BrushStyle.SolidPattern
+_NO_PEN = Qt.PenStyle.NoPen
 
 
 class LeanTableDelegate(TableItemDelegate):
@@ -112,9 +128,13 @@ class LeanTableDelegate(TableItemDelegate):
         self._text_pm_cache = {}   # S2：文本层预渲染位图（键见 _draw_text，仅回退路径）
         self._cell_pm_cache = {}    # S5：整格预渲染位图（键见 _paint_from_cache）
         self._dark = None
-        # 主题切换会改变文本色/背景色，缓存必须失效（浅色文本色为黑，深色为白）
+        # 深/浅主题与强调色变化都会改变文本色、勾选框色或指示条色，缓存必须失效
         try:
             qconfig.themeChanged.connect(self._invalidate)
+        except Exception:
+            pass
+        try:
+            qconfig.themeColorChanged.connect(self._invalidate)
         except Exception:
             pass
 
@@ -165,7 +185,8 @@ class LeanTableDelegate(TableItemDelegate):
                 return 12
             return 5 if alternate else 0
         if pressed:
-            return 15
+            # 库原生口径是 15 if dark else 9：浅色下固定写 15 会偏深
+            return 15 if dark else 9
         if hover:
             return 25
         return 17
@@ -188,89 +209,96 @@ class LeanTableDelegate(TableItemDelegate):
         """
         try:
             row, col = index.row(), index.column()
-            full = QRect(option.rect)
-            w, h = full.width(), full.height()
+            r = option.rect
+            w, h = r.width(), r.height()
             if w <= 0 or h <= 0:
                 return False
+            fx, fy = r.x(), r.y()
 
-            text = index.data(Qt.ItemDataRole.DisplayRole)
+            text = index.data(_R_DISP)
             text = str(text) if text else ""
-            font = index.data(Qt.ItemDataRole.FontRole) or self._default_font()
-            fg = index.data(Qt.ItemDataRole.ForegroundRole)
+            font = index.data(_R_FONT) or self._default_font()
+            fg = index.data(_R_FG)
             dark = self._is_dark()
-            if fg is not None:
-                # ForegroundRole 返回 QBrush，不能直接 QColor(brush)（回归点 1）
-                color = QColor(fg.color() if hasattr(fg, "color") else fg)
+            if fg is None:
+                # 默认前景与显式颜色区分开即可，不必为默认色临时构造 QColor
+                fg_key = None
             else:
-                color = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
-            align = index.data(Qt.ItemDataRole.TextAlignmentRole)
-            flags = (int(align) if align is not None
-                     else int(Qt.AlignmentFlag.AlignLeft
-                              | Qt.AlignmentFlag.AlignVCenter))
-            flags |= int(Qt.TextFlag.TextWordWrap)  # 回归点 2
+                # ForegroundRole 返回 QBrush，不能直接 QColor(brush)（回归点 1）
+                cobj = fg.color() if hasattr(fg, "color") else fg
+                fg_key = (cobj.rgba() if hasattr(cobj, "rgba")
+                          else QColor(cobj).rgba())
 
-            raw_check = index.data(Qt.ItemDataRole.CheckStateRole)
+            align = index.data(_R_ALIGN)
+            flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
+
+            raw_check = index.data(_R_CHECK)
             if raw_check is None:
                 check_key = None
-            elif isinstance(raw_check, Qt.CheckState):
-                check_key = raw_check.value
+            elif hasattr(raw_check, "value"):
+                check_key = raw_check.value  # Qt.CheckState 用 .value
             else:
                 check_key = int(raw_check)
 
+            view = self.parent()
             selected = row in self.selectedRows
             is_pressed = self.pressedRow == row
             is_hover = self.hoverRow == row
-            is_alternate = (row % 2 == 0
-                            and self.parent().alternatingRowColors())
 
-            bg = index.data(Qt.ItemDataRole.BackgroundRole)
+            bg = index.data(_R_BG)
             if bg is None:
-                # 无自定义背景刷：行状态进键（状态 tint 由 _bg_alpha 算出）
+                # 奇数行 parity 必为非交替，短电路省掉一次跨 C++ 查询
+                is_alternate = (row & 1) == 0 and view.alternatingRowColors()
                 bg_key = None
                 state_key = (selected, is_pressed, is_hover, is_alternate)
                 alpha = self._bg_alpha(selected, is_pressed, is_hover,
                                        is_alternate, dark)
             else:
                 qbg = bg if isinstance(bg, QBrush) else QBrush(bg)
-                if qbg.style() != Qt.BrushStyle.SolidPattern:
+                if qbg.style() != _SOLID_BRUSH:
                     return False  # 渐变/纹理刷：直绘保证视觉正确
-                if qbg.color().alpha() not in (0, 255):
-                    # 半透明自定义底色：预乘两步舍入会引入 ±1（回归点 7
-                    # 同族），直绘保逐字节等价
+                qcolor = qbg.color()
+                if qcolor.alpha() not in (0, 255):
+                    # 半透明自定义底色：预乘两步舍入会引入 ±1（回归点 7 同族），直绘
                     return False
                 # 自定义背景刷不受行状态影响（与直绘一致），状态不进键防冗余变体
-                bg_key = qbg.color().rgba()
+                bg_key = qcolor.rgba()
                 state_key = None
                 alpha = 0
 
             dev = painter.device()
             dpr = dev.devicePixelRatioF() if dev is not None else 1.0
-            key = (row, col, w, h, text, dark, font.family(),
-                   font.pointSizeF(), font.weight(), font.bold(),
-                   color.rgba(), flags, dpr, bg_key, check_key, state_key,
-                   index.model().columnCount(index.parent()))
-            pm = self._cell_pm_cache.get(key)
+            # font 本身可按值哈希（QFont::operator==），比拆成 4 个字段再哈希元组省 3 次跨边界调用
+            last_col = (col == index.model().columnCount(index.parent()) - 1)
+            key = (col, w, h, text, dark, font, fg_key, flags, dpr,
+                   bg_key, check_key, state_key, last_col)
+            cache = self._cell_pm_cache
+            pm = cache.get(key)
             if pm is None:
+                if index.data(_R_DECO) is not None:
+                    # 带图标的格子超出本委托绘制范围，回退库原生保证图标与缩进完整
+                    return False
                 pm = self._render_cell_pixmap(w, h, index, bg, dark,
-                                               alpha, dpr)
-                if len(self._cell_pm_cache) > _CELL_PM_CACHE_MAX:
-                    self._cell_pm_cache.clear()
-                self._cell_pm_cache[key] = pm
+                                              alpha, dpr)
+                if len(cache) > _CELL_PM_CACHE_MAX:
+                    cache.clear()
+                cache[key] = pm
         except Exception:
             return False
 
         # ---- 命中：blit + 每帧选中指示条 ----
-        # option.rect 的 margin 原地调整必须与直绘同语义（回归点 4：操作列
-        # 链接几何在 super().paint() 之后按内矩形计算）
+        # 必须保留满格 clip：分数 dpr（如 1.5）下 QPixmap 物理宽 ceil(w*dpr) 会比逻辑宽
+        # 多出零点几个逻辑像素，不裁剪会渗到相邻列；setClipRect 四参重载免建 QRect。
+        # option.rect 的 margin 原地调整与直绘一致（回归点 4：操作列链接几何依赖）。
         option.rect.adjust(0, self.margin, 0, -self.margin)
         painter.save()
         painter.setClipping(True)
-        painter.setClipRect(full)
-        painter.drawPixmap(full.topLeft(), pm)
+        painter.setClipRect(fx, fy, w, h)
+        painter.drawPixmap(fx, fy, pm)
         if (selected and col == 0
-                and self.parent().horizontalScrollBar().value() == 0):
+                and view.horizontalScrollBar().value() == 0):
             # 指示条依赖 pressedRow（高度）与横向滚动位置（回归点 5）：恒每帧
-            painter.setPen(Qt.NoPen)
+            painter.setPen(_NO_PEN)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             self._drawIndicator(painter, option, index)
         painter.restore()
@@ -319,6 +347,9 @@ class LeanTableDelegate(TableItemDelegate):
         return pm
 
     def _paint_direct(self, painter, option, index):
+        if index.data(_R_DECO) is not None:
+            # 与缓存回退保持一致：带图标格直接交库原生绘制（含 DecorationRole 布局）
+            return TableItemDelegate.paint(self, painter, option, index)
         # ---- 背景 / 勾选框：与库实现逐行对齐（视觉不变） ----
         painter.save()
         painter.setPen(Qt.NoPen)
@@ -390,14 +421,9 @@ class LeanTableDelegate(TableItemDelegate):
         else:
             color = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
 
-        align = index.data(Qt.ItemDataRole.TextAlignmentRole)
-        if align is not None:
-            flags = int(align)
-        else:
-            flags = int(Qt.AlignmentFlag.AlignLeft
-                        | Qt.AlignmentFlag.AlignVCenter)
+        align = index.data(_R_ALIGN)
+        flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
         # 必须带 TextWordWrap，否则 '\n' 不换行（回归点 2）
-        flags |= int(Qt.TextFlag.TextWordWrap)
 
         # S2：文本层预渲染 QPixmap，滚动帧只 blit（drawText 只发生在首次）。
         # 键含 dpr：跨屏拖动窗口时物理分辨率变化必须重渲染，否则发糊

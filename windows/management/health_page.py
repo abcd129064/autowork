@@ -6,56 +6,41 @@
 其它数据源没有历史分区，进入趋势页只会看到空图——这是数据本身的限制，不是缺陷。
 """
 
-import csv
-import difflib
 import json
 import logging
 import math
 import os
-import re
-import shutil
-import subprocess
 import time
 from datetime import datetime
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QApplication,
-    QTextEdit, QDialog, QPushButton, QCheckBox, QTextBrowser, QTreeWidgetItem,
-    QFileDialog, QToolTip, QFrame, QListWidget, QListWidgetItem, QAbstractScrollArea,
-    QTabWidget)
-from PySide6.QtCore import (Qt, QItemSelectionModel, QDate, QPoint, QPropertyAnimation,
-    QEasingCurve, QTimer, QEvent, QThread, Signal, QRectF, QSize, QDateTime)
-from PySide6.QtGui import (QColor, QShortcut, QKeySequence, QPalette, QCursor,
-    QPainter, QPen, QFont, QFontMetrics, QBrush)
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, ComboBox, RoundMenu, CheckBox,
-    Action, TransparentDropDownPushButton, LineEdit, PlainTextEdit,
-    FluentWindow, NavigationItemPosition, ProgressBar, TitleLabel,
-    BodyLabel, CaptionLabel, CalendarPicker, PasswordLineEdit, ScrollArea,
-    CardWidget, setCustomStyleSheet, qconfig, isDarkTheme, MessageBox, TreeWidget,
-    MessageBoxBase, MenuAnimationType, SwitchButton)
-from qfluentwidgets.components.widgets.table_view import TableItemDelegate
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QLabel, QApplication, QFileDialog, QToolTip, QFrame,
+)
+from PySide6.QtCore import Qt, QTimer, QRectF, QDateTime
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics, QBrush
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, ComboBox, RoundMenu, CheckBox, TransparentDropDownPushButton,
+    LineEdit, PlainTextEdit, FluentWindow, ProgressBar, TitleLabel, BodyLabel,
+    CaptionLabel, CalendarPicker, PasswordLineEdit, ScrollArea, CardWidget,
+    setCustomStyleSheet, qconfig, isDarkTheme, MessageBox, TreeWidget,
+    MessageBoxBase, SwitchButton,
+)
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
 from core.frp_remote import get_session_manager
-from core.perf import (is_acrylic_enabled, is_animation_enabled,
-                       apply_table_smooth_mode)
-from core.secrets import decrypt_settings, encrypt_settings
-from core.utils import launch_sibling_app, show_info_bar
-from workers.table_worker import (TableFetchWorker, DevicesFetchWorker,
-                                  SnookerOmFetchWorker, MigrateImageWorker,
-                                  LoginTestWorker, HealthUpdateWorker,
-                                  get_active_api_source, CATEGORY_DIRS)
+from core.perf import apply_table_smooth_mode
+from core.utils import show_info_bar
+from workers.table_worker import (
+    TableFetchWorker, DevicesFetchWorker, SnookerOmFetchWorker,
+    HealthUpdateWorker, get_active_api_source,
+)
 from workers.aftersale_worker import AftersaleDBWorker
-from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
-                                    clip_base_name, date_from_base,
-                                    resolve_device_dir,
-                                    fuzzy_match_device_dir, norm_device_suffix)
+from workers.collect_worker import CollectFilesWorker, resolve_device_dir
 from database import table_db
-from windows.mysql_sync_card import MysqlSyncCard
-from windows.management.image_viewer import is_image_file
 
 logger = logging.getLogger(__name__)
 
@@ -838,24 +823,17 @@ class _HealthCopyTable(TextDragSelectTableMixin, TableWidget):
 
 
 class HealthPage(QWidget):
-    """健康度异常告警页：把远端接口的 health 字段变成一张待处理清单
+    """健康度异常告警页：把远端接口的 health 值筛成一张待处理清单。
 
-    数据获取与展示刷新是两条独立节奏，故意不合并：拉取要打远端接口，成本高，
-    30 分钟一次就够；重建表格只读本地库，但整表重建要几十毫秒，1 小时一次
-    才不会在用户滚动时打断。页面载入时两条链路各强制跑一次，否则新开的
-    程序要空等半小时才有数据。
-    阈值判定以 4000 为基准：4000 是接口的默认值，等价于「没报过异常」，
-    必须当空值处理，否则整张表会把所有正常设备都列进来。
-    4000 到 5000 是健康度异常；超过 5000 是严重异常，需要立刻处理；
-    超过 40 万的是接口脏数据，直接排除——那个量级只可能是字段错位。
-    排序：① 空闲且严重异常；② 健康度异常（4000~5000）；③ 其余严重异常。
-    勾选后点「已处理」会调 xqzg 的 update_health 把服务端健康度重置为 4000，
-    并在本地记下处理当时的 health 值。之后刷新时若 health 没变，这条不再展示：
-    网站侧接口每小时才刷新一次，48 小时宽限期内都在等数据源更新。
-    health 变了但仍然异常就重新展示，降到 4000 以下则自动消失。
-    超过 48 小时还是处理时的值，说明数据源根本没刷新（而不是没修好），
-    此时重新展示、加 * 号并整行标黄，提示用户这条可能已经失效。
-    黄色与售后面板「重要」行同款，两处的「需要人工关注」是同一个语义。
+    拉远端接口（30 分钟一次）和本地重建表格（1 小时一次）分开跑：前者打接口贵、
+    后者重建整表耗时，各按各的节奏走，进页面先各跑一次免得干等半小时。
+
+    - 阈值：4000 是默认值等于正常，4000~5000 为异常，5000 以上为严重异常，超 40 万属脏数据排除。
+      排序依次是：空闲且严重异常 → 4000~5000 → 其余严重异常。
+    - 标记已处理：调 xqzg 把服务端重置为 4000，并记下当时的 health 值；只要 health 没变就不再展示。
+      若 health 变了但仍异常会重新出现，降到 4000 以下自动消失。
+    - 48 小时宽限：远端每小时才刷新一次，超 48 小时还是原值说明数据没更新，重新展示、加 * 并标黄
+      （标黄和售后「重要」行一样，都是提醒人工看一眼）。
     """
 
     # 拉远端接口每 30 分钟一次：再密就是给接口添无谓压力，

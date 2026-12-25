@@ -1,23 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Pivot 二级导航容器页 —— FluentWindow 完整版重构的降层基建
+"""Pivot 二级导航容器（QWidget + Pivot + QStackedWidget）。
 
-单窗口重构时设计稿给出的二级导航方案：
-一级侧边导航 6 项（工作台/运维管理/售后/跑视频/远程会话/统计图表）+ 底部
-（设置/关于），其中运维管理/售后/跑视频内含 Pivot 二级导航。
+不用嵌套 FluentWindow 的原因很简单：嵌套会多渲染出一个标题栏，白白吃掉可用宽度。
+原面板的子页本来就是普通 QWidget，直接挂进来就能复用，主窗口靠属性别名和
+`switch_to_page()` 保持原有路由语义。
 
-为什么用 Pivot 容器而不是嵌套 FluentWindow：
-  重构时实测：嵌套 FluentWindow 会渲染出
-  第二个标题栏；降层为 QWidget + Pivot 后页面可用宽度完全恢复。
-
-为什么子页面可以直接复用（零改造）：
-  原 ManagementPanelWindow / AftersalePanelWindow / LedgerPanelWindow 的
-  子页面本就是纯 QWidget；宿主换成主窗口后 `self.window()` 即主窗口，
-  通过主窗口的属性别名（table_page / records_page ...）与
-  `switch_to_page()` 路由保持既有调用语义。
-
-本模块放在 windows 层：camera、remote、worklog、视频工具四个面板以它为基类，
-实现留在主窗口层会让这些面板反向 import main_window。旧路径
-main_window/pivot_page.py 保留为兼容壳，导入到的是同一个类。
+模块放在 windows 层，是为了让 camera / remote / worklog / 视频工具都能继承它而不反向
+依赖 main_window；旧路径 main_window/pivot_page.py 保留兼容壳，指向同一个类。
 """
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QStackedWidget,
@@ -84,10 +73,8 @@ class PivotPage(QWidget):
       - 页面会带上 ``_hub_container`` 反向引用，主窗口 :meth:`switch_to_page`
         据此把「FluentWindow.switchTo(子页)」翻译为「切到本容器 + 容器内切换」
 
-    「弹出面板」（2026-09-07 需求）：切换条右端的浮动按钮把本 Hub 复刻为
-    独立窗口（即 FluentWindow 重构前主界面点导航弹出子面板的形态）。
-    弹出窗口（main_window/hub_popout.HubPopoutWindow）内嵌的 Hub 实例
-    由其构造方把 :attr:`btn_popout` 隐藏（窗口里再套一层弹出无意义）。
+    切换行右端的弹出按钮把本 Hub 另开成独立窗口。弹出窗口（HubPopoutWindow）
+    内嵌的 Hub 会由构造方隐藏 :attr:`btn_popout`，不再套娃弹出。
     """
 
     def __init__(self, parent=None):
@@ -118,6 +105,7 @@ class PivotPage(QWidget):
                                  QSizePolicy.Policy.Ignored)
         lay.addWidget(self.stack, 1)
         self._pages = []
+        self._page_meta = []  # (page, text, icon)，弹出面板窗口按它重建左侧导航
 
         # ---------- 弹出为独立窗口按钮（纳入切换行右端布局，不再浮动遮挡标签） ----------
         self.btn_popout = ToolButton(FluentIcon.FIT_PAGE, self)
@@ -152,11 +140,9 @@ class PivotPage(QWidget):
         self._sync_popout_hint()
 
     def _sync_popout_hint(self):
-        """基类保持提示无文字时隐藏；有文字才随按钮显隐。位置由布局托管。"""
-        if self.lbl_popout_hint.text():
-            self.lbl_popout_hint.setVisible(self.btn_popout.isVisible())
-        else:
-            self.lbl_popout_hint.setVisible(False)
+        """有提示文字时才跟着按钮一起显示；按钮位置交给布局。"""
+        self.lbl_popout_hint.setVisible(
+            bool(self.lbl_popout_hint.text()) and self.btn_popout.isVisible())
 
     def _reposition_popout_btn(self):
         """兼容保留的钩子：按钮已纳入 pivot_row 布局，禁止再 move 覆盖标签。"""
@@ -172,17 +158,12 @@ class PivotPage(QWidget):
         page._hub_container = self
 
         def _go(*_args, w=page):
-            # qfw PivotItem.itemClicked 以位置参数回传（bool/键名，版本相关），
-            # 必须用 *args 吞掉，否则默认值 w=page 被覆盖 → setCurrentWidget(True)
-            # → TypeError → 二级页面点击切换无响应（2026-09-06 修复）
+            # itemClicked 会回传参数，得用 *_args 接住，不然会顶掉 w 导致切页报错
             self.switchTo(w)
 
         self.pivot.addItem(routeKey=page.objectName(), text=text,
                            onClick=_go, icon=icon)
         self._pages.append(page)
-        # 记录页面元信息（弹出面板窗口按此重建左侧导航，2026-09-07）
-        if not hasattr(self, "_page_meta"):
-            self._page_meta = []
         self._page_meta.append((page, text, icon))
         if self.pivot.currentRouteKey() is None:
             # QStackedWidget 首子页自动成为当前页，而 Pivot 初始无选中项；这里
@@ -222,20 +203,11 @@ class PivotPage(QWidget):
         self.pivot.setFixedHeight(24)
 
     def _shrink_items(self):
-        """二级切换条整体缩小 30%（2026-09-06 一期反馈）
+        """把二级切换条缩成 13px 字、24px 高，看着紧凑。
 
-        PivotItem 默认 18px 字体 + qss 上下 10px padding，视觉过大。
-        只 setFixedHeight(24) 压不住：全局字体较大时 qss padding 使
-        minimumSizeHint 涨到 40+px 并被布局机制写回 minimumHeight，
-        整行仍被撑高（offscreen 实测 height=42）。因此需覆盖 item 的
-        padding（仅此一条，其余选中态/hover 规则保留）+ 13px 字体 +
-        24px 行高。
-
-        2026-09-07 由 styleSheet 字符串 replace 迁移到 setCustomStyleSheet：
-        字符串级修改会被 qfw 主题切换轮询以及主窗口合并源重置
-        （ui_mixin._reset_qss_compose_trees）的 setStyleSheet 重设冲掉，
-        item 行高回弹 42px；CustomStyleSheet 动态属性则由 qfw 机制自动
-        保留并重应用（同 _enforce_toolbar_radio_height 模式）。
+        只锁 setFixedHeight 没用，QSS 默认上下 padding 会把 minimumHeight 顶回 40 多。
+        必须用 setCustomStyleSheet 覆盖 padding：普通 setStyleSheet 会被 qfw 主题轮询
+        和主窗口 QSS 合并重置冲掉，CustomStyleSheet 则由 qfw 自动重挂。
         """
         self.pivot.setItemFontSize(13)
         qss = "PivotItem { padding: 1px 12px; }"

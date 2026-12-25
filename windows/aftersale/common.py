@@ -72,15 +72,9 @@ def _default_creator() -> str:
         return ""
 
 
-# ==================== Fluent 统一下拉框样式 ====================
+# ==================== 候选列表样式 ====================
 
-# FluentCombo 与配套的 _COMBO_QSS_TMPL/_EDIT_LINEEDIT_QSS_TMPL 已删除：
-# 下拉框已全部换成 qfluentwidgets ComboBox/EditableComboBox，下方只留候选列表样式
-
-# 桌号候选列表 QSS：与下拉框同风格。用占位符而非固定色值，深浅主题切换时
-# 由 _style_cand_list 重新注入，避免维护两套完整样式表
-# 圆角 R8/R4、间距 8/16、字号 12、线宽 1px 全部由 V2 token 注入。
-# 占位符由 _style_cand_list 按主题填充，模板本身不写死任何色值。
+# 色值全用占位符，每次由 _style_cand_list 按当前主题现填，不缓存住旧强调色
 _CAND_LIST_QSS_TMPL = """
 QListWidget {{
     background-color: {popup_bg};
@@ -117,11 +111,7 @@ def _accent_hex() -> str:
 
 
 def _style_cand_list(widget):
-    """给桌号候选列表应用当前主题的 QSS。
-
-    颜色在调用时现取：qfluentwidgets 的强调色可被用户随时修改，缓存
-    样式表会让候选列表停留在旧强调色上。
-    """
+    """按当前主题给候选列表上 QSS；强调色用户可能随时改，所以每次现取色值。"""
     dark = isDarkTheme()
     hov = ui_hover_colors(dark)
     c = dict(popup_bg=ui_color("control", dark),
@@ -141,16 +131,8 @@ def _style_cand_list(widget):
     widget.setStyleSheet(_CAND_LIST_QSS_TMPL.format(**c))
 
 
-# 注：FluentCombo 类已于 2026-08-24 需求13 删除——全部下拉已换
-# qfluentwidgets ComboBox/EditableComboBox，原生 QComboBox 包装不再需要。
-
-
 def _hex_rgba(hex_color: str, alpha: int) -> str:
-    """#rrggbb 转 rgba()，供徽章与确认条的半透明底色使用。
-
-    只接受 6 位十六进制，不支持简写：调用方都传 SEMANTIC 令牌，格式稳定，
-    多写简写分支只会增加没有测试覆盖的路径。
-    """
+    """#rrggbb 转 rgba()，给徽章和确认条当半透明底色（固定 6 位 hex）。"""
     h = hex_color.lstrip("#")
     r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
     return f"rgba({r}, {g}, {b}, {alpha})"
@@ -169,7 +151,7 @@ class _SectionCard(CardWidget):
         super().__init__(parent)
         s, r = UI_V2["space"], UI_V2["radius"]
         self.content_layout = QVBoxLayout(self)
-        # 四边统一 16px：旧值 (16,12,16,14) 让标题与内容的光学基线对不齐
+        # 四边统一 16px，标题和内容对得更齐
         self.content_layout.setContentsMargins(s["md"], s["md"], s["md"], s["md"])
         self.content_layout.setSpacing(s["sm"])
         self.setStyleSheet("CardWidget { border-radius: %dpx; }" % r["card"])
@@ -194,15 +176,10 @@ class _SectionCard(CardWidget):
 
 
 class YesNoSegment(SegmentedWidget):
-    """是/否 二值分段开关（qfluentwidgets 现成 SegmentedWidget）
+    """是/否分段开关，用 value()/setValue(str) 读写（"是"/"否"），跟原下拉用法一致。
 
-    对外暴露 value()/setValue(str)，读写口径与旧 FluentCombo 的
-    currentText 一致（"是"/"否"），collect/set_values 无感知。
-    include_all=True 时追加「全部」段（value() 返回空串），供筛选
-    场景复用同一组件，默认保持二值。
-    三态统一库默认外观：旧版选「是」时主动 setStyleSheet 染语义绿底，
-    但 SegmentedItem 选中态是库 paintEvent 硬画（QSS 选择器不生效），
-    实际只剩整条绿矩形底、观感像 bug，已移除染色逻辑。
+    include_all=True 时多一个「全部」段（value() 返回空串）供筛选场景用。
+    外观直接用库默认样式：自绘选中态 QSS 染不上色，染底色会只剩一条突兀绿块。
     """
 
     _DEFAULT = "否"
@@ -217,10 +194,8 @@ class YesNoSegment(SegmentedWidget):
         self.addItem("否", "否")
         self.addItem("是", "是")
         self.setCurrentItem(default)
-        # Pivot 的 hBoxLayout 带 SetMinimumSize 约束：布局激活时会拿内部
-        # SegmentedItem 的最小高度（库默认 26px）反写父控件 minimumHeight，
-        # 只在外层 setFixedHeight(32) 会在 show 时被冲回 26。把 item 也锁到
-        # 32px，布局算出的最小高度本身就是 32，不必在 showEvent 里追赶。
+        # 内部 item 也得一起锁高：不然布局会把 item 默认的 26px 高度反写回外层，
+        # 把外层 32px 冲掉。两边都锁 32 就不用在 showEvent 里追着改。
         for item in self.items.values():
             item.setFixedHeight(UI_V2["size"]["control"])
         self.setFixedHeight(UI_V2["size"]["control"])

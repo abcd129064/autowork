@@ -8,31 +8,25 @@
 import os
 from datetime import datetime, timedelta
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
-    QListWidgetItem, QFileDialog, QComboBox as _QComboBox, QApplication,
-    QDialog, QPushButton as _QPushButton, QGridLayout, QLayout)
-from PySide6.QtCore import Qt, QTimer, QThread, QPointF, QDate, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QFont
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
-    LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
-    ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
-    FluentWindow, NavigationItemPosition, MenuAnimationType,
-    setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
-    SpinBox, SegmentedWidget, ProgressBar, FlowLayout)
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QLabel, QFileDialog,
+    QComboBox as _QComboBox, QApplication, QPushButton as _QPushButton, QLayout,
+)
+from PySide6.QtCore import Qt, QTimer
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, RoundMenu, LineEdit, PlainTextEdit, BodyLabel, CaptionLabel,
+    TitleLabel, ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
+    FluentWindow, setCustomStyleSheet, qconfig, RadioButton, SpinBox,
+    SegmentedWidget, ProgressBar, FlowLayout,
+)
 
-from core.design_tokens import (SEMANTIC, lighten, darken,
-    UI_V2, ui_color, ui_hover_colors, ui_qss)
+from core.design_tokens import SEMANTIC, UI_V2, ui_qss
 
 UI = UI_V2  # 本模块内简写，避免每行重复字典下标
-from core.flow_widgets import FlowToolbarScrollArea
-from core.perf import is_acrylic_enabled
-from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
 from workers.aftersale_worker import AftersaleDBWorker
-from windows.mysql_sync_card import MysqlSyncCard
 
 from windows.aftersale.common import *  # noqa: F401,F403
 from windows.aftersale.common import switch_host_to_page
@@ -68,16 +62,14 @@ class EntryPage(QWidget):
         self._refresh_cycle_chip()
 
     def _init_ui(self):
-        # 外边距与记录页一致（左右 20），标题不贴边
+        # 外边距走统一 token（左右 24），不贴窗口边缘
         root = QVBoxLayout(self)
         root.setContentsMargins(
             UI["space"]["lg"], UI["space"]["md"],
             UI["space"]["lg"], UI["space"]["md"])
         root.setSpacing(UI["space"]["lg"])
 
-        # 周期指示芯片（2026-09-07 从页头移到底部操作条、与必填进度同行：
-        # 页头左侧标题早已删除，原行只剩右侧一个小芯片、单独占一行浪费
-        # 垂直空间）
+        # 周期芯片放到底部操作条里，单独占一行太浪费纵向空间
         self._cycle_chip = CaptionLabel(self)
         self._cycle_chip.setStyleSheet(
             "background: %s; color: %s; border-radius: %dpx;"
@@ -86,10 +78,8 @@ class EntryPage(QWidget):
                 UI["size"]["chip"] // 2, UI["space"]["2xs"],
                 UI["space"]["sm"], ui_qss("caption")))
 
-        # 表单滚动区：内容按自身高度排布，不拉伸铺满整页；
-        # 操作条随内容放在最后一栏控件下方（与修改前一致）。草稿恢复保持
-        # 静默：上次内容直接回填到表单，顶部不挂提示条（下方「清空」即出口，
-        # 用户明确要求删除草稿长条）
+        # 表单随内容高度排布、不拉伸；底部操作条跟在表单下面一起走滚动。
+        # 草稿静默恢复，不挂提示长条，用户想重来直接点底部「清空」。
         scroll = ScrollArea(self)
         scroll.setWidgetResizable(True)
         # 窄窗口允许横向滑动查看完整表单列，不再直接裁掉右侧地区/解决方案列
@@ -128,8 +118,6 @@ class EntryPage(QWidget):
         bar.addWidget(self._prog)
         self._prog_text = CaptionLabel("必填项 0/%d 已填写" % _total_required, view)
         bar.addWidget(self._prog_text)
-        # 周期指示芯片（本周期 mm/dd - mm/dd）：
-        # 与必填进度同行（2026-09-07 上移页头取消，减少单独一行）
         bar.addWidget(self._cycle_chip)
         bar.addStretch(1)
         self._btn_clear = PushButton(FluentIcon.DELETE, "清空", view)
@@ -148,10 +136,8 @@ class EntryPage(QWidget):
         root.addWidget(scroll, 1)
         self._scroll = scroll
 
-        # 必填进度联动：任一必填控件变化即重算
-        # （需求13：region/problem 已为 EditableComboBox（LineEdit 子类），
-        # 手输触发 textChanged；currentIndexChanged 保留。
-        # 桌号 2026-08 改为选填，不再联动进度）
+        # 必填项一变就重算进度：可编辑下拉接 textChanged 兼容手输，保留 currentIndexChanged
+        # 桌号是选填项，不接进来
         f = self.form
         for sig in (f.type_combo.currentTextChanged,
                     f.room_edit.textChanged,

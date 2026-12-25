@@ -31,13 +31,10 @@ from main_window.ui.about_view import AboutView
 # ==================== 运维管理 ====================
 
 class ManagementHub(PivotPage):
-    """运维管理：六页 Pivot（球桌/安装清单/设备/健康度/组件测试/小游戏）
+    """运维管理 Hub：球桌、安装清单、设备、健康度、组件测试、小游戏六个子页。
 
-    「管理设置」页已迁入统一设置界面；本类保留表格平滑
-    滚动的刷新方法，由主窗口把统一设置页的开关信号转发到这里。
-    「健康趋势」页原面板即注释隐藏（window.py L94），保持一致不迁。
-    安装清单页与弹出面板 ManagementPanelWindow 双宿主
-    注册（各自实例化，同组件）。
+    设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；
+    「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。
     """
 
     def __init__(self, parent=None):
@@ -148,11 +145,10 @@ class AftersaleHub(PivotPage):
         self.lock_pivot_width()
 
     def _on_rank_jump_records(self, payload):
-        """排行页「明细」跳转：支持结构化 dict（精确筛选）与旧字符串关键词。
+        """排行页「明细」跳转：dict 走精确筛选，字符串按关键词搜。
 
-        先写条件再切页：切页会触发记录页的首次查询，顺序反了会先用旧条件
-        查一遍再查新条件，表格白闪一次全量数据。apply_external_filter 内部
-        已发起一次 _load，dict 分支不再重复 refresh_async。
+        必须先把条件写进记录页再切页，不然切页先按旧条件查一遍全量白闪一下。
+        dict 分支的 apply_external_filter 内部已经查过一次，这里不用再刷新。
         """
         if isinstance(payload, dict):
             self.records_page.apply_external_filter(payload)
@@ -184,7 +180,7 @@ class AftersaleHub(PivotPage):
             pass
 
     def refresh_smooth(self):
-        """表格平滑滚动开关变更后刷新记录页与排行页表格（此前漏刷排行表）。"""
+        """平滑滚动开关变更后，把记录页和排行页两张表一起刷新。"""
         for page in (self.records_page, self.rank_page):
             try:
                 page._apply_smooth_mode()
@@ -523,13 +519,12 @@ class SettingsHubPage(QWidget):
             "4K/高缩放大屏卡顿时开启：动画自动降级保流畅"
             "（默认按分辨率智能判定，此开关强制生效）",
             make_switch(is_bigscreen_mode(), set_bigscreen_mode)))
-        # 表格滚动加速（位块搬移 v2，2026-10-06）：先画满 viewport（实测取底
-        # 色填充）再开不透明换位块搬移；第一版只设属性不画底会整片叠影，故本轮带
-        # 像素等价回归（tests/test_table_blit_patch.py）
+        # 位块搬移实验项默认关闭（原生 Windows 下对平滑/程序化滚动收益有限且预留边距
+        # 易与表头布局互相覆盖），保留开关供纯色背景页面显式开启与回退。
         g.addRow(SettingRow(
-            FluentIcon.SPEED_HIGH, "表格滚动加速",
-            "滚动只重绘新露出的一行（光栅面积降至 1/758、每步 10.0→1.2ms）；"
-            "观感不对可关掉完全回退",
+            FluentIcon.SPEED_HIGH, "表格滚动加速（实验）",
+            "默认关闭。开启后预留滚动条边距并填充实测底色尝试条带重绘；"
+            "复杂布局/云母背景下可能不生效或出现底色差，异常时关闭即可恢复",
             make_switch(is_table_blit_enabled(), set_table_blit_enabled)))
 
         # 表格平滑滚动：「全部面板」为主控——勾选=全部开启并清空面板覆盖，

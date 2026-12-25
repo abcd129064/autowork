@@ -188,11 +188,11 @@ def run_app():
     # 中央性能 patch（必须在 MainWindow 构建前；亚克力 PIL 补丁已在模块
     # 顶层先于 qfw 注入）。各 patch 语义与降级阈值见 core/perf 文档串：
     # 菜单/弹窗动画拦截、云母兜底、亚克力降采样、hover 条带重绘、
-    # 轻量表格委托、位块搬移挂载点（默认关）、Switch 中文。
+    # 轻量表格委托、位块搬移（默认关，仅显式开启才挂 updateGeometries 包装）、Switch 中文。
     from core.perf import (patch_menu_animation, patch_dialog_animation,
                            patch_table_hover_repaint,
                            patch_lean_table_delegate,
-                           patch_table_scroll_blit,
+                           is_table_blit_enabled, patch_table_scroll_blit,
                            patch_mica_policy,
                            patch_switch_animation,
                            patch_acrylic_downsample)
@@ -203,7 +203,8 @@ def run_app():
     patch_switch_animation()
     patch_table_hover_repaint()
     patch_lean_table_delegate()
-    patch_table_scroll_blit()
+    if is_table_blit_enabled():
+        patch_table_scroll_blit()
     from core.switch_cn_patch import patch_switch_cn_text
     patch_switch_cn_text()
     if splash is not None:

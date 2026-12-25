@@ -18,36 +18,39 @@ import weakref
 import subprocess
 from datetime import datetime, timedelta
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
-    QListWidgetItem, QFileDialog, QApplication, QStackedWidget,
-    QDialog, QPushButton as _QPushButton, QGridLayout, QStyle)
-from PySide6.QtCore import (Qt, QTimer, QPoint, QPointF, QDate, Signal, QEvent,
-                            QUrl, QRectF, QRect)
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QDesktopServices
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
-    LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
-    ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
-    FluentWindow, NavigationItemPosition, MenuAnimationType,
-    setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
-    SpinBox, SegmentedWidget, ProgressBar, FlowLayout, ComboBox,
-    EditableComboBox)
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
+    QAbstractItemView, QLabel, QFileDialog, QApplication, QStackedWidget,
+    QDialog, QPushButton as _QPushButton, QStyle,
+)
+from PySide6.QtCore import (
+    Qt, QTimer, QPoint, QEvent, QUrl, QRectF, QRect,
+)
+from PySide6.QtGui import QPainter, QFont, QDesktopServices
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, RoundMenu, Action, LineEdit, PlainTextEdit, BodyLabel,
+    CaptionLabel, TitleLabel, CardWidget, MessageBox, MessageBoxBase, CheckBox,
+    FluentWindow, MenuAnimationType, setCustomStyleSheet, qconfig, isDarkTheme,
+    RadioButton, SpinBox, SegmentedWidget, ProgressBar, FlowLayout, ComboBox,
+    EditableComboBox,
+)
 from qfluentwidgets.components.widgets.menu import (
     CheckableMenu, CheckIndicatorMenuItemDelegate, MenuIndicatorType)
 
 import json
 
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC, lighten, darken
+from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
-from core.perf import (is_acrylic_enabled, apply_table_smooth_mode,
-                       stop_table_smooth_animation, is_table_smooth_animating)
+from core.perf import (
+    apply_table_smooth_mode, stop_table_smooth_animation,
+    is_table_smooth_animating,
+)
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
-from windows.mysql_sync_card import MysqlSyncCard
 from windows.table_skeleton import TableSkeleton
 
 from windows.aftersale.common import *  # noqa: F401,F403

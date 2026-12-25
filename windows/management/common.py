@@ -33,11 +33,10 @@ from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
     BodyLabel, CaptionLabel, CalendarPicker, PasswordLineEdit, ScrollArea,
     CardWidget, setCustomStyleSheet, qconfig, isDarkTheme, MessageBox, TreeWidget,
     MessageBoxBase, MenuAnimationType, SwitchButton)
-from qfluentwidgets.components.widgets.table_view import TableItemDelegate
-
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
 from core.frp_remote import get_session_manager
+from core.lean_table_delegate import LeanTableDelegate
 from core.perf import is_acrylic_enabled, is_animation_enabled
 from core.secrets import decrypt_settings, encrypt_settings
 from core.utils import launch_sibling_app, show_info_bar
@@ -583,11 +582,14 @@ class _SortableTableWidget(TableWidget):
         self.sortByColumn(column, order)
 
 
-class _ReadOnlySelectDelegate(TableItemDelegate):
+class _ReadOnlySelectDelegate(LeanTableDelegate):
     """双击单元格进入只读编辑态：支持光标拖选文本并复制，禁止修改。
 
     QTableWidgetItem 本身不可选文本，而错误堆栈/路径常需要整段复制，
-    因此借编辑器控件承载选区，又不把结果写回模型。
+    因此借编辑器控件承载选区，又不把结果写回模型（``setModelData`` 空实现）。
+    绘制基类用 ``LeanTableDelegate``：球桌/设备/安装/健康页原先继承
+    ``TableItemDelegate`` 覆盖了 ``TableBase.__init__`` 装的轻量委托，导致列多时
+    每帧逐格走 QTextLayout；改继承后只换绘制路径，双击只读复制能力原样保留。
     """
 
     def createEditor(self, parent, option, index):

@@ -9,31 +9,26 @@ windows.aftersale.common 提供，所以这里用 import * 引入而不是逐个
 import os
 from datetime import datetime, timedelta
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QListWidget,
-    QListWidgetItem, QFileDialog, QComboBox as _QComboBox, QApplication,
-    QDialog, QPushButton as _QPushButton, QGridLayout)
-from PySide6.QtCore import Qt, QTimer, QThread, QPointF, QDate, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QFont
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, RoundMenu, Action,
-    LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
-    ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
-    FluentWindow, NavigationItemPosition, MenuAnimationType,
-    setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
-    SpinBox, SegmentedWidget, ProgressBar, FlowLayout)
+from PySide6.QtWidgets import (
+    QVBoxLayout, QHBoxLayout, QTableWidgetItem, QAbstractItemView, QLabel,
+    QListWidget, QListWidgetItem, QFileDialog, QComboBox as _QComboBox,
+    QApplication, QDialog, QPushButton as _QPushButton,
+)
+from PySide6.QtCore import Qt, QTimer
+from qfluentwidgets import (
+    TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
+    FluentIcon, RoundMenu, LineEdit, PlainTextEdit, BodyLabel, CaptionLabel,
+    TitleLabel, CardWidget, MessageBox, MessageBoxBase, CheckBox, FluentWindow,
+    setCustomStyleSheet, qconfig, RadioButton, SpinBox, SegmentedWidget,
+    ProgressBar, FlowLayout,
+)
 
-from core.design_tokens import (SEMANTIC, lighten, darken,
-    UI_V2, ui_color, ui_hover_colors, ui_qss)
+from core.design_tokens import UI_V2, ui_qss
 
 UI = UI_V2  # 本模块内简写，避免每行重复字典下标
-from core.flow_widgets import FlowToolbarScrollArea
-from core.perf import is_acrylic_enabled
-from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
 from workers.aftersale_worker import AftersaleDBWorker
-from windows.mysql_sync_card import MysqlSyncCard
 
 from windows.aftersale.common import *  # noqa: F401,F403
 from windows.aftersale.form import AftersaleForm

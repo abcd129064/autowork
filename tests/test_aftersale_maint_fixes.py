@@ -229,7 +229,8 @@ def test_c5_perf_keys_domain_persist_and_read_consistency(monkeypatch):
         lambda d: ({} if d == "perf" else
                    {"perf_table_scroll_blit_v2": False} if d == "misc" else {}))
     monkeypatch.setattr(perf, "_table_blit_enabled", None)
-    assert perf.is_table_blit_enabled() is True
+    # 位块搬移默认关闭（仅读 perf 域，misc 里的误写不生效；显式写 True 才开启）
+    assert perf.is_table_blit_enabled() is False
 
     # _persist 写入路由到 perf 域（修复后与读取域一致，开关重启不丢）
     written = []

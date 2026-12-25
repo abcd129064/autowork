@@ -1043,20 +1043,15 @@ class VisitorWork(QWidget):
         # 只是这一列显示「—」，事后无法从隧道名回溯是哪张球桌。
         self.edit_table_id = LineEdit(add_card)
         self.edit_table_id.setFixedWidth(130)
-        # SSH 账号/密码。xtcp 隧道的 SSH/SFTP 用的是**设备自己**的账号
-        # 密码，也就是 settings 里的 ssh_user/ssh_pass，与主面板 P2P 表单、
-        # 统一设置页同键同源。此前 xtcp 侧没有入口，只能到 TCP 直连卡里改，
-        # 一改就把隧道路径的凭据覆盖成直连主机的账号，比如 root，隧道 SSH
-        # 随即报认证失败，所以在这里单独开一份并和直连侧彻底分开。
+        # 这里填的是设备自己的 SSH 账号密码（settings 里的 ssh_user/ssh_pass），
+        # 与 TCP 直连凭据分开存，免得把隧道登录改成直连机器的 root。
         self.xtcp_user = LineEdit(add_card)
         self.xtcp_user.setPlaceholderText("设备账号")
         self.xtcp_user.setFixedWidth(260)
         self.xtcp_pass = PasswordLineEdit(add_card)
         self.xtcp_pass.setPlaceholderText("设备密码")
         self.xtcp_pass.setFixedWidth(200)
-        # textEdited 仅用户输入时触发，setText 不会触发，所以不会把回填当作用户修改
-        # 换成 textChanged 的话，每次刷新回填都会被判成「用户改过」，
-        # 保存按钮会一直亮着，用户以为有未保存的修改。
+        # 用 textEdited 而不是 textChanged：后者在代码回填时也会触发，会误判成用户手改过
         self.xtcp_user.textEdited.connect(lambda _t: self._mark_cred_dirty(True))
         self.xtcp_pass.textEdited.connect(lambda _t: self._mark_cred_dirty(True))
         # 来源显式化 + 「记住密码」开关 + 显式清除入口，三者是一起做的。
