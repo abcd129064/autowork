@@ -19,7 +19,8 @@ docs/终端全屏应用渲染修复.md。
 
 from PySide6.QtWidgets import QTextEdit, QApplication, QMenu
 from PySide6.QtGui import (QFont, QFontMetricsF, QKeyEvent, QAction,
-                           QTextCursor, QTextDocument)
+                           QTextCursor, QTextDocument, QTextCharFormat,
+                           QTextBlockFormat, QColor)
 from PySide6.QtCore import Qt, Signal, QTimer
 
 from core.vt_screen import (DEFAULT_ATTRS, DEFAULT_BG, DEFAULT_FG, VTScreen,
@@ -29,8 +30,11 @@ from core.vt_screen import (DEFAULT_ATTRS, DEFAULT_BG, DEFAULT_FG, VTScreen,
 _BG = "#1e1e1e"
 # 默认前景（VTScreen 里 "default" 是哨兵值，这里换回真实颜色）
 _FG = "#e5e5e5"
-# 光标用反色 span 画成方块：QTextEdit 自带光标会随系统闪烁，且无法固定成终端样式
-_CURSOR_STYLE = f"background-color:#00ff00;color:{_BG};"
+# 光标用反色块画成方块：QTextEdit 自带光标会随系统闪烁，且无法固定成终端样式
+_CURSOR_BG = "#00ff00"
+_CURSOR_STYLE = f"background-color:{_CURSOR_BG};color:{_BG};"
+# run 列表里表示光标方块的特殊键（普通 run 的键是 VTScreen 的 attrs 元组）
+_CURSOR_KEY = object()
 # 终端字体选新宋体：它的 ASCII 恰为 CJK 半宽（精确 2:1），宽字符占两格正好画满。
 # Consolas 的 CJK 回退字形宽≈1.82×ASCII，两格画不满 → 光标压字、删字看似错位。
 # setFont 与 _PRE_STYLE 共用 _FONT_FAMILIES，避免两处字体漂移导致实测行高失真。
@@ -112,31 +116,33 @@ class ANSITerminalWidget(QTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         # 允许键盘焦点
         self.setFocusPolicy(Qt.StrongFocus)
+        # 终端内容不需要 Qt 撤销栈：增量块编辑若开启撤销会把每帧文本副本无限攒进内存
+        self.document().setUndoRedoEnabled(False)
         # 屏幕模型（纯逻辑）
         self._screen = VTScreen(cols=_DEFAULT_COLS, rows=_DEFAULT_ROWS)
         # 输入使能（连接成功前禁止键盘输入）
         self._input_enabled = False
         # 是否已经真正显示过（未显示时视口尺寸不可信，网格保持默认值）
         self._ever_shown = False
-        # 真实行高缓存（见 _measure_line_height：Qt 富文本的 line-height 语义
-        # 与 QFontMetricsF.lineSpacing() 不一致，必须实测）
+        # 真实行高与字宽缓存（见 _measure_line_height：Qt 富文本 line-height 语义必须实测）
         self._line_px = None
+        self._char_w_px = None
         self._line_sig = None
         # 鼠标移动事件（终端上报拖动/悬停时需要）
         self.setMouseTracking(True)
         # 渲染合并定时器：将高频 write_output 合并为一次 _render（~60fps）。
-        # 间隔直接决定按键回显延迟：50ms 时连续方向键/快打明显拖影，16ms 才跟手。
         self._render_timer = QTimer(self)
         self._render_timer.setInterval(16)  # 16ms ≈ 60fps
         self._render_timer.setSingleShot(True)
         self._render_timer.timeout.connect(self._render)
-        # 增量渲染状态
-        # 双版本号：revision 管内容，structure_revision 管行数/宽高结构
-        self._row_html_cache: list = []          # 每行 HTML 缓存（按渲染行号）
+        # 增量渲染状态：结构版本号管全量重建，普通帧只改脏行所在的 QTextBlock
         self._rendered_revision = -1
         self._rendered_structure = -1
         self._rendered_cursor_row = None
+        self._cursor_dirty = False
         self._cached_html = ""
+        # 字符属性 -> QTextCharFormat 缓存（避免每次 insertText 都新建 QColor/format）
+        self._fmt_cache = {}
         # 上一次上报的远端工作目录（OSC 7）——变化时发 cwd_changed
         self._last_cwd = ""
         # 首帧按当前控件尺寸对齐网格
@@ -155,12 +161,13 @@ class ANSITerminalWidget(QTextEdit):
     def set_input_enabled(self, enabled: bool):
         """设置是否允许键盘输入（连接成功后启用）。
 
-        关闭时只改标志并让缓存失效：正在渲染的光标要立刻消失，
-        但屏幕内容保留，重连后仍能看到断线前的输出。
+        切换时只标脏光标并重排一次渲染帧，光标方块在 16ms 内出现或消失，
+        不必等下一次远端输出，也不用为此整表重建上千行文档。
         """
         if self._input_enabled != enabled:
             self._input_enabled = enabled
-            self._invalidate_render()
+            self._cursor_dirty = True
+            self._schedule_render()
 
     def write_output(self, data: str):
         """写入终端数据（解析 ANSI 序列，延迟合并渲染）。
@@ -215,28 +222,21 @@ class ANSITerminalWidget(QTextEdit):
         return self._screen.alt_screen
 
     def sync_grid(self, force: bool = False):
-        """按当前视口重算网格（连接前调用一次，保证 PTY 尺寸=控件网格）。
+        """按当前控件尺寸对齐网格（invoke_shell 前用 force=True 显式对齐）。
 
-        ``force=True`` 时忽略"还没显示过"的判断（面板在 invoke_shell 之前显式对齐）。
+        set_grid_size 内部已对「尺寸未变」去重，所以这里不需要再按 force/ever_shown
+        分两条完全相同的分支；force 参数保留仅为兼容既有调用签名。
         """
-        cols, rows = self._grid_for_size()
-        if force or self._ever_shown:
-            self.set_grid_size(cols, rows)
-        elif (cols, rows) != (self._screen.cols, self._screen.rows):
-            # 没显示过也允许在"算得出合理尺寸"时对齐（冒烟/离屏场景）
-            self.set_grid_size(cols, rows)
+        del force
+        self.set_grid_size(*self._grid_for_size())
 
     # ─── 网格同步 ─────────────────────────────────────────────────────────
 
     def _metrics(self):
-        """(字符宽, 行高)，单位与控件逻辑像素一致。
-
-        宽取 "M" 而不是平均值：等宽字体下所有字形同宽，用 M 最直观；
-        行高只用于光标定位与粗算，精确网格以 _line_height 的实测值为准。
-        """
+        """(字符宽, 行高)，单位与控件逻辑像素一致（随 _line_height 的字体签名缓存）。"""
+        self._line_height()
         fm = QFontMetricsF(self.font())
-        char_w = fm.horizontalAdvance("M")
-        return max(1.0, char_w), max(1.0, fm.lineSpacing() * _LINE_HEIGHT)
+        return self._char_w_px, max(1.0, fm.lineSpacing() * _LINE_HEIGHT)
 
     def _measure_line_height(self) -> float:
         """用真实 QTextDocument 量 <pre> 的一行像素高。
@@ -263,6 +263,7 @@ class ANSITerminalWidget(QTextEdit):
         sig = (self.font().family(), round(fm.height(), 2), round(self.devicePixelRatioF(), 3))
         if self._line_px is None or self._line_sig != sig:
             self._line_px = self._measure_line_height()
+            self._char_w_px = max(1.0, fm.horizontalAdvance("M"))
             self._line_sig = sig
         return self._line_px
 
@@ -606,7 +607,7 @@ class ANSITerminalWidget(QTextEdit):
     # ─── 渲染 ─────────────────────────────────────────────────────────────
 
     def _schedule_render(self):
-        """调度渲染：16ms 内的多次 write_output 合并为一次 setHtml。
+        """调度渲染：16ms 内的多次 write_output 合并为一帧。
 
         定时器已在跑就不再重启：重启会让持续输出永远顺延、迟迟不画。
         """
@@ -614,127 +615,244 @@ class ANSITerminalWidget(QTextEdit):
             self._render_timer.start()
 
     def _invalidate_render(self):
-        """外部状态（输入使能/网格）变化：强制下一帧重建缓存。
-
-        只重置版本号与行缓存，不清 _cached_html：下一帧会因 revision
-        不同而重算，若真没变化再比较 HTML 即可跳过 setHtml。
-        """
+        """硬失效（清屏/改网格尺寸）：下一帧按整表全量重建。"""
         self._rendered_revision = -1
         self._rendered_structure = -1
         self._rendered_cursor_row = None
-        self._row_html_cache = []
+        self._cursor_dirty = True
 
     def _render(self):
-        """把屏幕模型渲染成 HTML：结构变则全量、否则只重画脏行。
+        """把屏幕模型同步到 QTextDocument：硬结构变则全量 setHtml，否则只改脏块。
 
-        setHtml 会重建整个文档，因此选区与滚动位置必须手动保存恢复；
-        备用屏幕还要固定滚动条策略，否则全屏应用会随滚动漂移。
-        无变化时直接返回，这是滚动与高频输出下最有效的省时点。
+        每个终端行对应一个独立 QTextBlock（<pre> 内用 \\n 分隔而不是 <br>）：
+        既让 Qt 能按块缓存文本排版，也让增量帧只 insertText 改动行，不必每帧解析
+        几万字的 HTML。选区由本函数按顶部删除字符数显式平移恢复（重写行内 Qt 会折叠
+        旧选区，必须显式恢复），且恢复选区放在恢复滚动位置之前，避免抢滚动位置。
+        备用屏幕固定滚动条策略防全屏应用漂移。
         """
         screen = self._screen
-        if (screen.revision == self._rendered_revision
-                and screen.structure_revision == self._rendered_structure):
-            return  # 无变化，跳过 setHtml（滚动/高频输出下的主要省时点）
-
-        structure_changed = (screen.structure_revision != self._rendered_structure
-                            or len(self._row_html_cache) != screen.total_rows())
-        cursor_row = screen.cursor_display_row()
-        if structure_changed:
-            self._row_html_cache = [None] * screen.total_rows()
-            dirty = set(range(screen.total_rows()))
-        else:
-            offset = screen.scrollback_rows
-            dirty = {offset + r for r in screen.dirty_rows()}
-            if self._rendered_cursor_row is not None:
-                dirty.add(self._rendered_cursor_row)   # 旧光标行要擦掉方块
-            dirty.add(cursor_row)
-        for idx in dirty:
-            if 0 <= idx < len(self._row_html_cache):
-                self._row_html_cache[idx] = self._row_html_for(idx, idx == cursor_row)
-        screen.clear_dirty_rows()
-        self._rendered_revision = screen.revision
-        self._rendered_structure = screen.structure_revision
-        self._rendered_cursor_row = cursor_row
-
-        # 远端 cwd（OSC 7）：只在变化时通知上层。屏幕模型自身不含 Qt，
-        # 所以信号由渲染帧顺带发出（OSC 7 会 bump revision，保证走到这里）。
+        # OSC 7 只影响状态条不影响网格，放最前确保不被缓存比较短路
         if screen.cwd != self._last_cwd:
             self._last_cwd = screen.cwd
             self.cwd_changed.emit(screen.cwd)
 
-        html = '<pre style="%s">%s</pre>' % (
-            _PRE_STYLE, '<br>'.join(h or '&nbsp;' for h in self._row_html_cache))
+        if (screen.revision == self._rendered_revision
+                and screen.structure_revision == self._rendered_structure
+                and not self._cursor_dirty):
+            return
 
-        # 备用屏幕（全屏应用）固定看满屏、不随滚动条漂移；主屏保留回滚跟随。
-        # 滚动条策略属于"外观状态"，与内容是否变化无关，必须在缓存比较之前生效，
-        # 否则切到备用屏幕但那帧 HTML 恰好与上一帧相同（例如清屏）时策略不会更新。
         alt = screen.alt_screen
         want_policy = Qt.ScrollBarAlwaysOff if alt else Qt.ScrollBarAsNeeded
         if self.verticalScrollBarPolicy() != want_policy:
             self.setVerticalScrollBarPolicy(want_policy)
 
-        if html == self._cached_html:
-            return
-        self._cached_html = html
-
         scrollbar = self.verticalScrollBar()
         at_bottom = scrollbar.value() >= scrollbar.maximum() - 10
         scroll_value = scrollbar.value()
-        # setHtml 会重建整个文档：选区与滚动位置必须自己保存/恢复，
-        # 否则远端每来一点输出就清掉用户的选中——Ctrl+C 会从"复制"退化成 SIGINT
-        text_cursor = self.textCursor()
-        selection = ((text_cursor.selectionStart(), text_cursor.selectionEnd())
-                     if text_cursor.hasSelection() else None)
+        cursor_row = screen.cursor_display_row()
+        total = screen.total_rows()
+        doc = self.document()
 
-        self.setHtml(html)
+        trimmed = screen.sb_trimmed
+        appended = screen.sb_appended
+        doc_blocks = doc.blockCount()
+        structure_changed = (screen.structure_revision != self._rendered_structure
+                             or doc_blocks == 0)
+        if not structure_changed:
+            # 校验「旧文档块数 − 顶部淘汰 + 底部追加 == 目标总行数」；对不上说明外部
+            # 直接改过文档，放弃增量自愈为全量，保证任何情况下块数与行号不错位
+            expected = max(0, doc_blocks - min(trimmed, doc_blocks)) + appended
+            if expected != total:
+                structure_changed = True
+                trimmed = appended = 0
 
-        if selection is not None:
-            limit = max(1, self.document().characterCount() - 1)
-            start, end = min(selection[0], limit), min(selection[1], limit)
-            if end > start:
-                cursor = self.textCursor()
-                cursor.setPosition(start)
-                cursor.setPosition(end, QTextCursor.KeepAnchor)
-                self.setTextCursor(cursor)
-        if alt or at_bottom:
-            scrollbar.setValue(scrollbar.maximum())
+        if structure_changed:
+            rows_html = [self._row_html_for(i, i == cursor_row) for i in range(total)]
+            html = '<pre style="%s">%s</pre>' % (
+                _PRE_STYLE, "\n".join(h or '&nbsp;' for h in rows_html))
+            text_cursor = self.textCursor()
+            selection = ((text_cursor.selectionStart(), text_cursor.selectionEnd())
+                         if text_cursor.hasSelection() else None)
+            if html != self._cached_html or doc.blockCount() != total:
+                self.setHtml(html)
+                self.document().setUndoRedoEnabled(False)
+            self._cached_html = html
+            if selection is not None:
+                limit = max(1, self.document().characterCount() - 1)
+                start, end = min(selection[0], limit), min(selection[1], limit)
+                if end > start:
+                    cursor = self.textCursor()
+                    cursor.setPosition(start)
+                    cursor.setPosition(end, QTextCursor.KeepAnchor)
+                    self.setTextCursor(cursor)
+            if alt or at_bottom:
+                scrollbar.setValue(scrollbar.maximum())
+            else:
+                scrollbar.setValue(min(scroll_value, scrollbar.maximum()))
         else:
-            scrollbar.setValue(min(scroll_value, scrollbar.maximum()))
+            removed_chars = self._trim_end_position(doc, trimmed)
+            text_cursor = self.textCursor()
+            selection = ((text_cursor.selectionStart(), text_cursor.selectionEnd())
+                         if text_cursor.hasSelection() else None)
+            self._apply_incremental(doc, trimmed, appended, total, cursor_row)
+            if selection is not None:
+                limit = max(1, doc.characterCount() - 1)
+                start = min(max(0, selection[0] - removed_chars), limit)
+                end = min(max(0, selection[1] - removed_chars), limit)
+                if end > start:
+                    cur = self.textCursor()
+                    cur.setPosition(start)
+                    cur.setPosition(end, QTextCursor.KeepAnchor)
+                    self.setTextCursor(cur)
+            if alt or at_bottom:
+                scrollbar.setValue(scrollbar.maximum())
+            elif trimmed:
+                # 从文档顶部删掉旧回滚块会把视野往上顶；减去被删行高，让用户读到的行不动
+                drop_px = int(round(trimmed * self._line_height()))
+                scrollbar.setValue(max(0, min(scrollbar.maximum(), scroll_value - drop_px)))
+            else:
+                scrollbar.setValue(min(scroll_value, scrollbar.maximum()))
+
+        screen.clear_dirty_rows()
+        self._rendered_revision = screen.revision
+        self._rendered_structure = screen.structure_revision
+        self._rendered_cursor_row = cursor_row
+        self._cursor_dirty = False
+
+    @staticmethod
+    def _trim_end_position(doc, trimmed: int) -> int:
+        """删除文档前 trimmed 个块时对应的字符结束位置（与删块选区右端严格一致）。"""
+        if trimmed <= 0 or doc.blockCount() == 0:
+            return 0
+        cut = min(trimmed, doc.blockCount())
+        if cut >= doc.blockCount():
+            return max(0, doc.characterCount() - 1)
+        return doc.findBlockByNumber(cut).position()
+
+    def _apply_incremental(self, doc, trimmed: int, appended: int,
+                           total: int, cursor_row: int) -> None:
+        """在单个 editBlock 事务里完成回滚块增删与脏行重写（一次排版、撤销已关）。
+
+        在「回滚段 + 屏幕段」的坐标系里，一行从屏幕滚入回滚时其渲染行号不变：
+        只有顶部被淘汰的旧回滚块要删（trimmed 块）、末尾新空屏行要补（appended 块），
+        其余未变块内容天然就在正确位置，所以只需重写屏幕段与光标相关块即可。
+        """
+        screen = self._screen
+        sb = screen.scrollback_rows
+        block_fmt = QTextBlockFormat(doc.lastBlock().blockFormat()) if doc.blockCount() else None
+
+        outer = QTextCursor(doc)
+        outer.beginEditBlock()
+        try:
+            if trimmed > 0 and doc.blockCount() > 0:
+                end_pos = self._trim_end_position(doc, trimmed)
+                c = QTextCursor(doc)
+                c.setPosition(0)
+                c.setPosition(end_pos, QTextCursor.KeepAnchor)
+                c.removeSelectedText()
+            if appended > 0:
+                c = QTextCursor(doc)
+                c.movePosition(QTextCursor.End)
+                for _ in range(appended):
+                    c.insertBlock()
+                    if block_fmt is not None:
+                        c.setBlockFormat(block_fmt)
+
+            if trimmed or appended:
+                dirty = set(range(sb, total))
+            else:
+                dirty = {sb + r for r in screen.dirty_rows()}
+            dirty.add(cursor_row)
+            if self._rendered_cursor_row is not None:
+                old_cursor = self._rendered_cursor_row - trimmed
+                if 0 <= old_cursor < total:
+                    dirty.add(old_cursor)
+
+            nblocks = doc.blockCount()
+            for idx in sorted(dirty):
+                if 0 <= idx < nblocks:
+                    self._write_row_block(doc.findBlockByNumber(idx), idx, cursor_row)
+        finally:
+            outer.endEditBlock()
 
     def _row_html_for(self, index: int, is_cursor_row: bool) -> str:
-        """渲染指定行；只有光标所在行才把 cursor_col 传给 _row_html。
-
-        光标还要求输入使能与可见性同时成立：连接前或失焦时不该出现方块。
-        """
+        """渲染指定行；只有光标所在行才把 cursor_col 传给 _row_html。"""
         cells = self._screen.row_cells(index)
         show_cursor = (is_cursor_row and self._input_enabled
                        and self._screen.cursor_visible)
         return self._row_html(cells, self._screen.cursor_col if show_cursor else -1)
 
-    @staticmethod
-    def _row_html(cells, cursor_col: int = -1) -> str:
-        """渲染一行；cursor_col >= 0 时在该列画绿色方块光标。
+    def _char_format(self, key):
+        """把 run 属性键转换为 QTextCharFormat（带缓存，256 色/真彩频繁切换也不反复建）。"""
+        fmt = self._fmt_cache.get(key)
+        if fmt is not None:
+            return fmt
+        fmt = QTextCharFormat()
+        if key is _CURSOR_KEY:
+            fmt.setBackground(QColor(_CURSOR_BG))
+            fmt.setForeground(QColor(_BG))
+        else:
+            fg, bg, bold, underline, reverse = key
+            fg = _FG if fg == DEFAULT_FG else fg
+            bg = _BG if bg == DEFAULT_BG else bg
+            if reverse:
+                fg, bg = bg, fg
+            fmt.setForeground(QColor(fg))
+            if bg != _BG:
+                fmt.setBackground(QColor(bg))
+            if bold:
+                fmt.setFontWeight(QFont.Weight.Bold)
+            if underline:
+                fmt.setFontUnderline(True)
+        if len(self._fmt_cache) >= 1024:
+            self._fmt_cache.clear()
+        self._fmt_cache[key] = fmt
+        return fmt
 
-        宽字符占两格（第二格是续格哨兵），渲染时只输出一次字形；
-        光标落在宽字符上时方块要盖满两格。行尾空白要先裁掉，否则
-        120 列全输出 &nbsp; 会让每行 HTML 体积翻十几倍。
+    def _write_row_block(self, block, index: int, cursor_row: int) -> None:
+        """用 QTextCursor.insertText 替换指定块的文本与字符格式（保留块格式/行高）。
+
+        纯 insertText 不经过 HTML/CSS 解析器，也不产生 &nbsp; 转义，三个块的更新
+        实测在亚毫秒级；空行补一个默认空格以撑满行高，不影响对齐。
+        """
+        cells = self._screen.row_cells(index)
+        show_cursor = (index == cursor_row and self._input_enabled
+                       and self._screen.cursor_visible)
+        runs = self._row_runs(cells, self._screen.cursor_col if show_cursor else -1)
+
+        cur = QTextCursor(block)
+        start = block.position()
+        cur.setPosition(start)
+        cur.setPosition(start + block.length() - 1, QTextCursor.KeepAnchor)
+        cur.removeSelectedText()
+        if not runs:
+            cur.insertText(' ', self._char_format(DEFAULT_ATTRS))
+            return
+        for text, key in runs:
+            if text:
+                cur.insertText(text, self._char_format(key))
+
+    @staticmethod
+    def _row_runs(cells, cursor_col: int = -1) -> list:
+        """把一行单元格整理成 [(文本, key), ...]：HTML 与 QTextCursor 两条路径共用此单源。
+
+        key 为 VTScreen 的 attrs 元组或 _CURSOR_KEY。宽字符的续格哨兵不产出字符，
+        光标方块只包一次字形（宽字符本身两格宽，不再多补空格压到后一个字上）。
         """
         if not cells:
-            return '&nbsp;'
-        # 去掉行尾空白（默认空格单元格），否则 120 列的 HTML 全是 &nbsp;
+            return []
         end = len(cells)
         while end > 0 and cells[end - 1] == (' ', DEFAULT_ATTRS):
             end -= 1
-        cells = cells[:end]
+        total = end
 
-        parts = []
+        runs: list = []
         buf: list = []
         run_attrs = DEFAULT_ATTRS
-        total = len(cells)
 
         def flush():
             if buf:
-                parts.append(_wrap_span(_escape(''.join(buf)), run_attrs))
+                runs.append((''.join(buf), run_attrs))
                 buf.clear()
 
         i = 0
@@ -744,14 +862,11 @@ class ANSITerminalWidget(QTextEdit):
                     and cells[i + 1][0] == WIDE_SENTINEL)
             if i == cursor_col:
                 flush()
-                glyph = '&nbsp;' if ch in (' ', WIDE_SENTINEL) else _escape(ch)
-                # 宽字符字形本身已占满两格，方块只包字形即可；再补一个 &nbsp;
-                # 会宽出第三格压到下一个字上（旧 Consolas 非 2:1 时的遗留补丁）
-                parts.append(f'<span style="{_CURSOR_STYLE}">{glyph}</span>')
-                run_attrs = None      # 光标后的文本重新开一个 run
+                runs.append((' ' if ch in (' ', WIDE_SENTINEL) else ch, _CURSOR_KEY))
+                run_attrs = None      # 光标后的文本强制另起 run
                 i += 2 if wide else 1
                 continue
-            if ch == WIDE_SENTINEL:   # 续格：不产生字符（字形已由左半格输出）
+            if ch == WIDE_SENTINEL:
                 i += 1
                 continue
             if attrs != run_attrs:
@@ -762,9 +877,21 @@ class ANSITerminalWidget(QTextEdit):
         flush()
 
         if cursor_col >= 0 and cursor_col >= total:
-            # 光标在行尾之后：先补齐中间的空格，方块列位才不会左移
             pad = cursor_col - total
-            if pad:
-                parts.append('&nbsp;' * pad)
-            parts.append(f'<span style="{_CURSOR_STYLE}">&nbsp;</span>')
+            if pad > 0:
+                runs.append((' ' * pad, DEFAULT_ATTRS))
+            runs.append((' ', _CURSOR_KEY))
+        return runs
+
+    @staticmethod
+    def _row_html(cells, cursor_col: int = -1) -> str:
+        """渲染一行 HTML（全量重建用）；内容切分与增量块渲染共用 _row_runs。"""
+        runs = ANSITerminalWidget._row_runs(cells, cursor_col)
+        parts = []
+        for text, key in runs:
+            escaped = _escape(text)
+            if key is _CURSOR_KEY:
+                parts.append(f'<span style="{_CURSOR_STYLE}">{escaped}</span>')
+            else:
+                parts.append(_wrap_span(escaped, key))
         return ''.join(parts) if parts else '&nbsp;'

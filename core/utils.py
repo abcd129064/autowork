@@ -62,30 +62,38 @@ def natural_sort_key(s):
             for part in re.split(r'(\d+)', s)]
 
 
-# join 超时后仍可能活着的 Transport：后台线程还在读 socket，一旦 Python
-# 引用归零、socket 被销毁就会命中 C 层 0xC0000409。留强引用直到它自行
-# inactive，是拿少量常驻内存换进程不崩。
+# join 超时后仍在运行的 Transport 线程在这里保活：Transport.close() 会立即把
+# active 置 False，但后台线程可能尚未退出；若此时释放引用并析构 socket，Windows
+# 上容易触发 0xC0000409。判活必须看线程 is_alive()，不能看 close 后恒为 False 的 is_active()。
 _retired_transports = set()
 _retired_lock = threading.Lock()
 _RETIRED_MAX = 32
+
+
+def _transport_thread_alive(transport) -> bool:
+    """Transport 后台线程是否还在跑（测试替身非 Thread 时回退 is_active()）。"""
+    try:
+        if isinstance(transport, threading.Thread):
+            return transport.is_alive()
+        return bool(transport.is_active())
+    except Exception:
+        return False
 
 
 def _reap_retired_transports():
     """惰性回收已退出的 Transport；关窗时也可显式调用做一次清理。"""
     with _retired_lock:
         for t in list(_retired_transports):
-            try:
-                if not t.is_active():
-                    _retired_transports.discard(t)
-            except Exception:
+            if not _transport_thread_alive(t):
                 _retired_transports.discard(t)
 
 
 def safe_close_transport(transport, join_timeout=3):
-    """安全关闭 paramiko Transport：close → join → 超时对象保活到线程退出。
+    """安全关闭 paramiko Transport：close → 有限 join → 未退出线程保活回收。
 
-    close() 只是通知后台线程停止，join 超时说明线程尚未退出。此时若调用方
-    释放引用，底层 socket 会被销毁而线程仍在读，Windows 上表现为 0xC0000409。
+    close() 只是通知后台线程停止，join 超时说明线程尚未退出，需要靠
+    _retired_transports 持有强引用直到线程真正结束。GUI 线程调用请传
+    join_timeout=0（不在事件循环里干等网络线程），由保活机制兜底清理。
     """
     _reap_retired_transports()
     if transport is None:
@@ -94,21 +102,68 @@ def safe_close_transport(transport, join_timeout=3):
         transport.close()
     except Exception:
         pass
+    if join_timeout and join_timeout > 0:
+        try:
+            transport.join(join_timeout)
+        except Exception:
+            pass
     try:
-        transport.join(join_timeout)
-    except Exception:
-        pass
-    try:
-        if not transport.is_active():
+        if not _transport_thread_alive(transport):
             return
         with _retired_lock:
-            # 上限保护：异常网络下不该无限堆积。最旧的直接丢弃——它已 close，
-            # 后台线程会随 socket 超时自行结束，丢弃只是少一层保险。
+            # 集合无序，达到上限仅作异常洪泛下的兜底淘汰；常规路径下一轮即被回收。
             while len(_retired_transports) >= _RETIRED_MAX:
                 _retired_transports.pop()
             _retired_transports.add(transport)
     except Exception:
         pass
+
+
+def close_ssh_client(client, join_timeout=0) -> None:
+    """幂等关闭 paramiko.SSHClient 及其 Transport，统一两处 close 调用。
+
+    顺序与 safe_close_transport 对齐：先关 Transport 并做有界 join（或仅保活），
+    再调 client.close()（内部对已关闭 Transport 是空操作）。任何异常都不外抛。
+    """
+    if client is None:
+        return
+    try:
+        transport = client.get_transport()
+    except Exception:
+        transport = None
+    safe_close_transport(transport, join_timeout=join_timeout)
+    try:
+        client.close()
+    except Exception:
+        pass
+
+
+def release_qthread(worker, pending_set) -> None:
+    """把运行中的 QThread 挂进 pending_set 强引用保活，结束后摘除并 deleteLater。
+
+    finished 是一次性信号：调用时线程若已结束，后连的回调永远不会触发，
+    因此先按 isFinished() 分流、连接后再复核一次，消除「检查后立刻结束」
+    竞态导致的永久滞留或提前析构（QThread: Destroyed while running → 0xC0000409）。
+    纯鸭子类型实现，不在本模块引入 Qt 依赖。
+    """
+    if worker is None:
+        return
+    if worker.isFinished():
+        worker.deleteLater()
+        return
+    state = {'done': False}
+
+    def _release():
+        if state['done']:
+            return
+        state['done'] = True
+        pending_set.discard(worker)
+        worker.deleteLater()
+
+    pending_set.add(worker)
+    worker.finished.connect(_release)
+    if worker.isFinished():
+        _release()
 
 
 def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):

@@ -5,8 +5,17 @@
 paramiko 是同步阻塞库，一次 connect 可能卡十几秒，放进主线程会让窗口假死，
 所以任何耗时可能超过 100ms 的远端操作都应该在这里开线程，而不是在主线程里直接调。
 信号命名刻意避开 QThread 自带的 finished，否则同名会覆盖内置信号并导致崩溃。
+
+Transport 与通道的职责边界：
+- paramiko.SSHClient / paramiko.Transport 本身支持多线程开 channel（内部有锁与
+  发送队列），但同一个 paramiko.SFTPClient 是严格一问一答、非线程安全的。
+- 因此 SFTP 任务共享面板 Transport 时，**每个任务各自 from_transport 开独立
+  SFTPClient（独立 channel）**，只 close 自己的 sftp，绝不 close 共享 Transport。
+- 未传 transport（或共享 Transport 已失效）时回退为任务自建临时 Transport，
+  保持单独 new 一个 worker 直接 run() 的既有调用方式完全可用。
 """
 
+import contextlib
 import os
 import stat
 import time
@@ -19,21 +28,118 @@ from PySide6.QtCore import QThread, Signal
 # 路径上。各 worker 在 run/_do_connect 内按需导入（都在工作线程里付成本）。
 
 from core.conn_logger import conn_logger
+from core.ssh_session import exec_command_capture
 from core.transfer_verify import (
     DIRECTION_DOWNLOAD, DIRECTION_UPLOAD, TransferSizeMismatch, check_transfer_size,
 )
 from core.utils import (
-    classify_conn_error, safe_close_transport,
+    classify_conn_error, safe_close_transport, close_ssh_client,
     RETRYABLE_KEYWORDS, RETRY_MAX, RETRY_DELAY,
 )
+
+
+# ─── 共享连接/校验辅助（纯函数，惰性导入 paramiko） ───────────────────────
+
+def _new_ssh_client():
+    """新建带 AutoAddPolicy 的 SSHClient（内网自有设备，免交互确认 host key）。"""
+    import paramiko
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    return client
+
+
+def _connect_ssh_client(client, host, port, username, password) -> None:
+    """执行 SSHClient.connect 并开启 30s 保活，超时口径与历史连接一致。"""
+    client.connect(host, port=port, username=username, password=password,
+                   timeout=10, banner_timeout=15, auth_timeout=15)
+    transport = client.get_transport()
+    if transport is not None:
+        try:
+            transport.set_keepalive(30)
+        except Exception:
+            pass
+
+
+def _connect_transport(transport, host, port, username, password, keepalive=30) -> None:
+    """在已创建的 paramiko.Transport 上完成认证并配置超时/保活。
+
+    分开「new Transport」与「connect」两步，是为了让 worker 能在 connect 阻塞期间
+    就持有 transport 引用，用户点取消时能立刻关闭底层 socket 中断阻塞。
+    """
+    transport.banner_timeout = 15
+    transport.auth_timeout = 15
+    transport.connect(username=username, password=password)
+    if keepalive:
+        try:
+            transport.set_keepalive(keepalive)
+        except Exception:
+            pass  # 测试替身可能没有 set_keepalive，不影响连接本身
+
+
+def _transport_usable(t) -> bool:
+    """Transport 非空且仍处于 active 状态（探活异常按不可用处理）。"""
+    if t is None:
+        return False
+    try:
+        return bool(t.is_active())
+    except Exception:
+        return False
+
+
+def _set_sftp_timeout(sftp, seconds: float) -> None:
+    """给 SFTP 子通道设超时，绝不改共享 Transport 底层 socket 的超时。
+
+    paramiko 的 Transport 读循环依赖 socket 保持 0.1s 超时间隔来检查关闭与
+    keepalive；历史上有人改 transport.sock.settimeout(30) 防 listdir 卡死，
+    结果永久破坏了 Transport 的轮询节拍。超时应当设在 channel 层。
+    """
+    try:
+        getter = getattr(sftp, 'get_channel', None)
+        chan = getter() if callable(getter) else getattr(sftp, 'sock', None)
+        if chan is not None and hasattr(chan, 'settimeout'):
+            chan.settimeout(seconds)
+    except Exception:
+        pass
+
+
+def _local_size_of(path) -> int:
+    """本地文件字节数；读不到返回 -1（调用方按跳过校验处理）。"""
+    try:
+        return int(os.path.getsize(path))
+    except (OSError, TypeError, ValueError):
+        return -1
+
+
+def _remote_size_of(sftp, path) -> int:
+    """远端文件字节数；stat 失败返回 -1（与「大小不一致」区分开）。"""
+    try:
+        return int(sftp.stat(path).st_size)
+    except Exception:
+        return -1
+
+
+def _summarize_errors(errors) -> str:
+    """目录部分失败摘要：最多列前 5 条，其余折叠计数，避免弹框被几百条错误撑爆。"""
+    summary = '; '.join(errors[:5])
+    if len(errors) > 5:
+        summary += f'（另有 {len(errors) - 5} 个错误未列出）'
+    return summary
+
+
+def _emit_dir_result(worker, errors, total_files: int, ok_prefix: str, fail_prefix: str) -> None:
+    """按部分失败/全部成功分发目录传输结果信号，文案格式保持兼容。"""
+    if errors:
+        worker.error.emit(f"{fail_prefix}: {_summarize_errors(errors)}")
+    else:
+        worker.success.emit(f"{ok_prefix} ({total_files} 个文件)")
 
 
 class TCPWorker(QThread):
     """TCP 连接工作线程：连上后跑 hostname && whoami 验证凭据可用性。
 
-只做一次连通性探测、不保留 client，适合「测试连接」这类一次性动作；
-需要长期复用的连接用 SFTPConnectWorker / SSHConnectWorker。
-"""
+    只做一次连通性探测、不保留 client，适合「测试连接」这类一次性动作；
+    需要长期复用的连接用 SFTPConnectWorker / SSHConnectWorker。
+    """
     # 注意：不能命名为 finished，会遮蔽 QThread 内置 finished 信号导致崩溃
     result_ready = Signal(str)
     error = Signal(str)
@@ -47,21 +153,14 @@ class TCPWorker(QThread):
         self._client = None
 
     def run(self):
-        """连接并执行 hostname/whoami 验证，结果经 result_ready 回传。
-
-命令故意用 hostname 加 whoami 两条：既确认 shell 可用，
-又把实际登录身份回显给用户——密码对应的账号和预期不符时一眼能看出来。
-"""
+        """连接并执行 hostname/whoami 验证，结果经 result_ready 回传并在 finally 关闭。"""
         try:
-            import paramiko
             conn_logger.info('SSH', '开始连接', host=self.host, port=self.port, user=self.username)
-            self._client = paramiko.SSHClient()
-            self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            self._client.connect(self.host, port=self.port,
-                                 username=self.username, password=self.password,
-                                 timeout=10, banner_timeout=15, auth_timeout=15)
-            stdin, stdout, stderr = self._client.exec_command("hostname && whoami")
-            result = stdout.read().decode('utf-8', errors='ignore').strip()
+            client = _new_ssh_client()
+            self._client = client
+            _connect_ssh_client(client, self.host, self.port, self.username, self.password)
+            out, _err = exec_command_capture(client, "hostname && whoami", timeout=30)
+            result = out.strip()
             conn_logger.info('SSH', f'连接验证成功: {result}', host=self.host, port=self.port, user=self.username)
             self.result_ready.emit(result)
         except Exception as e:
@@ -69,34 +168,20 @@ class TCPWorker(QThread):
                                   host=self.host, port=self.port, user=self.username)
             self.error.emit(classify_conn_error(e))
         finally:
-            # run() 结束后立即关闭 paramiko client，避免资源泄漏
             self.close()
 
     def close(self):
-        """安全关闭 transport/client，幂等且不向外抛异常。
-
-run() 的 finally 与外部主动断开都会调到这里，连接已断、transport 已为 None
-的情况必须静默通过，不能因为清理失败盖掉真正有价值的连接错误。
-"""
-        if self._client:
-            try:
-                transport = self._client.get_transport()
-                safe_close_transport(transport)
-            except Exception:
-                pass
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+        """安全关闭 transport/client，幂等且不向外抛异常（供外部主动断开复用）。"""
+        client, self._client = self._client, None
+        close_ssh_client(client, join_timeout=2)
 
 
 class SFTPListWorker(QThread):
-    """异步 SFTP 列目录工作线程：在既有 transport 上开一条 sftp 子通道。
+    """异步 SFTP 列目录工作线程：在既有 transport 上开独立 sftp 子通道。
 
-transport 是外部传入的共享连接，这里只借它开 channel、绝不 close，
-否则会把同一会话里其它面板正在进行的传输一起踢掉。
-"""
+    transport 是外部传入的共享连接，这里只借它开 channel、绝不 close，
+    也绝不修改它的 socket 超时，否则会影响同会话里的其它 channel。
+    """
     result = Signal(str, list)
     error = Signal(str)
 
@@ -106,25 +191,14 @@ transport 是外部传入的共享连接，这里只借它开 channel、绝不 c
         self.remote_path = remote_path
 
     def run(self):
-        """列目录并把条目整理成界面要的 dict，结果经 result 信号回传。
-
-坏条目（st_mode / st_mtime 为空）降级成空值而不是整体失败：
-某些服务端会返回残缺属性，丢一个字段总比整个目录列不出来强。
-"""
+        """用 listdir_attr 单次往返取回属性列表；坏条目字段降级为空而不是整表失败。"""
         sftp = None
         try:
             import paramiko
-            # 为共享 transport 的 socket 设置超时，防止连接假死后列目录无限阻塞
-            try:
-                if hasattr(self.transport, 'sock') and self.transport.sock:
-                    self.transport.sock.settimeout(30)
-            except Exception:
-                pass
             sftp = paramiko.SFTPClient.from_transport(self.transport)
+            # channel 超时兜底假死链路，防止 worker 永不退出（30s 覆盖大目录慢速响应）
+            _set_sftp_timeout(sftp, 30)
             entries = []
-            # from_transport 每次新开独立 session 通道，和别的 worker 共享同一条 transport 也不会互踢
-            # 【性能关键】使用 listdir_attr 一次性获取所有文件属性（单次网络往返），
-            # 避免逐文件 stat()（N 个文件 = N 次网络往返，大目录极慢）
             for attr in sftp.listdir_attr(self.remote_path):
                 try:
                     is_dir = stat.S_ISDIR(attr.st_mode) if attr.st_mode else False
@@ -142,49 +216,41 @@ transport 是外部传入的共享连接，这里只借它开 channel、绝不 c
             conn_logger.exception('SFTP', f'列目录失败: {self.remote_path}', exc=e)
             self.error.emit(classify_conn_error(e))
         finally:
-            if sftp:
+            if sftp is not None:
                 try:
                     sftp.close()
                 except Exception:
                     pass
 
 
-class SFTPOperationWorker(QThread):
-    """异步 SFTP 操作工作线程：上传/下载/删除/建目录/重命名，带进度与暂停。
+class _BaseSFTPWorker(QThread):
+    """SFTP 文件/目录任务公共基类：暂停/取消控制、进度节流、SFTP 会话借用与归还。
 
-每个操作都自建 transport、用完即关，因为这里可能被多个窗口并发调用，
-共用连接时任意一方 close 都会把别人正在传的文件一起中断。
-"""
+    transport 参数既可直接传 Transport 对象，也可传返回 Transport 的 callable：
+    callable 在 worker 真正 run() 时才求值，排队几分钟的任务启动时能拿到面板
+    重连后的新 Transport，而不是构造时已经关闭的旧 Transport。
+    """
+
     success = Signal(str)
     error = Signal(str)
     progress = Signal(int, int)  # (transferred_bytes, total_bytes)
 
-    def __init__(self, conn_params, operation, local_path='', remote_path='', file_size=0,
-                 verify_size=True):
-        """绑定连接参数与操作类型；构造时不建连接，连接留到 run() 里做。
-
-        构造函数跑在界面线程上，任何 paramiko 调用都可能把界面卡住，
-        所以这里只存字段，绝不做网络动作。
-        """
+    def __init__(self, conn_params, operation, verify_size=True, transport=None):
         super().__init__()
         self.conn_params = conn_params  # (host, port, username, password)
         self.operation = operation
-        self.local_path = local_path
-        self.remote_path = remote_path
-        self.file_size = file_size
-        # 传输完成后按两侧字节数校验（P2-2 步骤 1）：远端写满/中途断开时
-        # paramiko 不报错，旧版会显示"已上传"而文件其实是截断的
         self.verify_size = verify_size
-        # 暂停/停止控制
-        self._pause_event = threading.Event()  # set=运行, clear=暂停
+        self._transport_src = transport
+        self._owned_transport = None
+        self._connecting = False
+        # set=运行, clear=暂停；用 Event.wait 挂起线程不空转 CPU
+        self._pause_event = threading.Event()
         self._pause_event.set()
         self._stop_flag = False
+        self._last_progress_emit = 0.0
 
     def pause(self):
-        """暂停传输，在下次进度回调处阻塞生效。
-
-        用 Event.wait() 而不是循环 sleep：线程真正挂起，不空转 CPU。
-        """
+        """暂停传输，在进度回调或文件边界阻塞等待恢复。"""
         self._pause_event.clear()
 
     def resume(self):
@@ -192,51 +258,112 @@ class SFTPOperationWorker(QThread):
         self._pause_event.set()
 
     def stop(self):
-        """取消传输：置停止标志并解除暂停阻塞，让线程尽快退出。
-
-        必须先 set() 再等它自己退出：若线程正卡在 wait() 上，不解除就永远退不出来。
-        """
+        """取消传输：置停止标志、解除暂停阻塞；若还在建连则顺手断开底层 socket 加速退出。"""
         self._stop_flag = True
         self._pause_event.set()
+        if self._connecting and self._owned_transport is not None:
+            try:
+                sock = self._owned_transport.sock
+                if sock is not None:
+                    sock.close()
+            except Exception:
+                pass
+
+    def _check_pause_stop(self):
+        """文件边界检查点：停止抛 InterruptedError，暂停阻塞直到 resume/stop。"""
+        if self._stop_flag:
+            raise InterruptedError('传输已取消')
+        self._pause_event.wait()
 
     def _progress_cb(self, transferred, total):
-        """paramiko 每次写块后的进度回调，同时是暂停与取消的唯一检查点。
+        """paramiko 块回调：先查取消、再等暂停，最后按 100ms 节流发进度信号。
 
-        put/get 的复制循环没有取消接口，只能在这里抛异常打断，
-        否则 stop 之后还得等整个文件传完才能停下来。
+        大文件按 32KB 一块回调，100MB 会产生三千多次信号；不节流会把 Qt 事件队列
+        刷满。首次与最后一次（到达 total）必定发射，进度条首尾不滞后。
         """
         if self._stop_flag:
             raise InterruptedError('传输已取消')
-        # 检查暂停（阻塞等待直到恢复）
         self._pause_event.wait()
-        self.progress.emit(transferred, total)
+        now = time.monotonic()
+        if (transferred == 0 or transferred >= total
+                or now - self._last_progress_emit >= 0.1):
+            self._last_progress_emit = now
+            self.progress.emit(transferred, total)
 
-    # ---------------- 传输完整性校验（P2-2 步骤 1） ----------------
     def _local_size(self):
-        """本地文件字节数；取不到返回 -1，表示本次无法校验而不是判失败。
-
-        上传前文件被删或被独占时 getsize 会失败，此时直接报错会把「没传成」
-        误报成「传坏了」，所以交给调用方决定是否跳过校验。
-        """
-        try:
-            return int(os.path.getsize(self.local_path))
-        except OSError:
-            return -1
+        """本地文件字节数；取不到返回 -1。"""
+        return _local_size_of(self.local_path)
 
     @staticmethod
     def _remote_size(sftp, path):
-        """远端文件字节数；stat 失败返回 -1。
+        """远端文件字节数；stat 失败返回 -1。"""
+        return _remote_size_of(sftp, path)
 
-        远端 stat 失败多是权限或路径被改，与「大小不一致」是两回事，
-        必须让调用方能区分，不能一律当成校验失败。
-        """
+    def _resolve_borrowed_transport(self):
+        """解析外部传入的共享 Transport；不可用时返回 None（触发临时自建）。"""
+        src = self._transport_src
         try:
-            return int(sftp.stat(path).st_size)
+            t = src() if callable(src) else src
         except Exception:
-            return -1
+            return None
+        return t if _transport_usable(t) else None
+
+    @contextlib.contextmanager
+    def _sftp_session(self, idle_timeout=60):
+        """获取本次任务专用的 sftp 句柄，退出时只关自己开的资源。
+
+        借用面板 Transport 时只 sftp.close()（关本任务的子通道）；自建 Transport
+        时才负责关整个 Transport。这样多任务并发互不影响，也避免误杀同面板其它连接。
+        """
+        import paramiko
+        transport = self._resolve_borrowed_transport()
+        borrowed = transport is not None
+        if not borrowed:
+            host, port, username, password = self.conn_params
+            self._connecting = True
+            try:
+                import paramiko as _pm
+                transport = _pm.Transport((host, port))
+                self._owned_transport = transport
+                _connect_transport(transport, host, port, username, password, keepalive=30)
+            except Exception:
+                safe_close_transport(transport, join_timeout=1)
+                self._owned_transport = None
+                raise
+            finally:
+                self._connecting = False
+        sftp = None
+        try:
+            sftp = paramiko.SFTPClient.from_transport(transport)
+            _set_sftp_timeout(sftp, idle_timeout)
+            yield sftp
+        finally:
+            if sftp is not None:
+                try:
+                    sftp.close()
+                except Exception:
+                    pass
+            if not borrowed:
+                t, self._owned_transport = self._owned_transport, None
+                safe_close_transport(t if t is not None else transport, join_timeout=2)
+
+
+class SFTPOperationWorker(_BaseSFTPWorker):
+    """异步 SFTP 单任务工作线程：上传/下载/删除/建目录/重命名，带进度与暂停。
+
+    优先借用外部共享 transport（独立 sftp channel），未提供或已断开时自建临时连接，
+    用完只释放自己的 channel / 自建连接，绝不影响同面板的其它会话。
+    """
+
+    def __init__(self, conn_params, operation, local_path='', remote_path='', file_size=0,
+                 verify_size=True, transport=None):
+        super().__init__(conn_params, operation, verify_size=verify_size, transport=transport)
+        self.local_path = local_path
+        self.remote_path = remote_path
+        self.file_size = file_size
 
     def _verify_upload(self, sftp, expected):
-        """上传后核对：远端 stat 大小 == 传输前本地大小，不一致即抛错判失败。
+        """上传后核对远端 stat 大小 == 传输前本地大小，不一致抛错判失败。
 
         基准取传输前的本地大小，而不是传完再读一次：传的过程中本地文件可能被改，
         用传后的大小当基准会把一次正常的传输判成失败。
@@ -255,10 +382,7 @@ class SFTPOperationWorker(QThread):
         check_transfer_size(expected, actual, name, direction=DIRECTION_UPLOAD)
 
     def _verify_download(self, sftp):
-        """下载后核对：本地大小 == 远端 stat 大小，不一致即抛错判失败。
-
-        远端大小现场 stat 而不是用构造时传入的 file_size：目录内容可能已经变了。
-        """
+        """下载后核对本地大小 == 远端现场 stat 大小，不一致抛错判失败。"""
         if not self.verify_size:
             return
         name = os.path.basename(self.remote_path)
@@ -275,295 +399,182 @@ class SFTPOperationWorker(QThread):
                                                   side="本地")
         check_transfer_size(expected, actual, name, direction=DIRECTION_DOWNLOAD)
 
+    def _dispatch_op(self, sftp) -> None:
+        """按 operation 执行具体 SFTP 动作并发 success；校验在 success 之前。"""
+        op = self.operation
+        if op == 'upload':
+            expected = self._local_size()
+            sftp.put(self.local_path, self.remote_path, callback=self._progress_cb)
+            self._verify_upload(sftp, expected)
+            self.success.emit(f"已上传: {os.path.basename(self.local_path)}")
+        elif op == 'download':
+            sftp.get(self.remote_path, self.local_path, callback=self._progress_cb)
+            self._verify_download(sftp)
+            self.success.emit(f"已下载: {os.path.basename(self.remote_path)}")
+        elif op == 'delete':
+            sftp.remove(self.remote_path)
+            self.success.emit(f"已删除: {os.path.basename(self.remote_path)}")
+        elif op == 'rmdir':
+            sftp.rmdir(self.remote_path)
+            self.success.emit(f"已删除目录: {os.path.basename(self.remote_path)}")
+        elif op == 'mkdir':
+            sftp.mkdir(self.remote_path)
+            self.success.emit(f"已创建目录: {os.path.basename(self.remote_path)}")
+        elif op == 'rename':
+            # local_path 复用为 old_path；posix_rename 是原子覆盖，旧版 OpenSSH 不支持时回退
+            try:
+                sftp.posix_rename(self.local_path, self.remote_path)
+            except (AttributeError, IOError):
+                sftp.rename(self.local_path, self.remote_path)
+            self.success.emit(f"已重命名: {os.path.basename(self.local_path)} -> {os.path.basename(self.remote_path)}")
+        elif op == 'create_file':
+            with sftp.open(self.remote_path, 'w'):
+                pass
+            self.success.emit(f"已创建文件: {os.path.basename(self.remote_path)}")
+
     def run(self):
-        """按 operation 分发到对应的 sftp 操作，成功与失败各自发信号。
-
-        每个分支只做一件事，异常统一冒到外层 except，由 classify_conn_error
-        归一文案，免得每个分支各写一套提示。
-        """
-        transport = None
-        sftp = None
+        """打开独立 SFTP 会话执行任务；取消只记日志不发 error，避免关标签弹失败提示。"""
+        host, port, _user, _pw = self.conn_params
         try:
-            import paramiko
-            host, port, username, password = self.conn_params
-            transport = paramiko.Transport((host, port))
-            # banner/auth 单独设超时：默认无限制，坏网络下 connect 可能无限阻塞
-            transport.banner_timeout = 15
-            transport.auth_timeout = 15
-            transport.connect(username=username, password=password)
-            sftp = paramiko.SFTPClient.from_transport(transport)
-            if self.operation == 'upload':
-                expected = self._local_size()      # 传输前的本地大小 = 校验基准
-                sftp.put(self.local_path, self.remote_path, callback=self._progress_cb)
-                self._verify_upload(sftp, expected)
-                self.success.emit(f"已上传: {os.path.basename(self.local_path)}")
-            elif self.operation == 'download':
-                sftp.get(self.remote_path, self.local_path, callback=self._progress_cb)
-                self._verify_download(sftp)
-                self.success.emit(f"已下载: {os.path.basename(self.remote_path)}")
-            elif self.operation == 'delete':
-                sftp.remove(self.remote_path)
-                self.success.emit(f"已删除: {os.path.basename(self.remote_path)}")
-            elif self.operation == 'rmdir':
-                sftp.rmdir(self.remote_path)
-                self.success.emit(f"已删除目录: {os.path.basename(self.remote_path)}")
-            elif self.operation == 'mkdir':
-                sftp.mkdir(self.remote_path)
-                self.success.emit(f"已创建目录: {os.path.basename(self.remote_path)}")
-            elif self.operation == 'rename':
-                # local_path 复用为 old_path；posix_rename 是原子操作（覆盖存在目标），
-                # 旧版 OpenSSH 不支持时回退普通 rename（目标存在则报错）
-                try:
-                    sftp.posix_rename(self.local_path, self.remote_path)
-                except (AttributeError, IOError):
-                    sftp.rename(self.local_path, self.remote_path)
-                self.success.emit(f"已重命名: {os.path.basename(self.local_path)} -> {os.path.basename(self.remote_path)}")
-            elif self.operation == 'create_file':
-                with sftp.open(self.remote_path, 'w') as f:
-                    pass
-                self.success.emit(f"已创建文件: {os.path.basename(self.remote_path)}")
+            with self._sftp_session() as sftp:
+                self._dispatch_op(sftp)
         except InterruptedError:
-            # 用户主动取消不是错误：只记日志、不发 error 信号，界面不该弹红框
-            conn_logger.info('SFTP', f'操作取消: {self.operation}',
-                             host=self.conn_params[0], port=self.conn_params[1])
+            conn_logger.info('SFTP', f'操作取消: {self.operation}', host=host, port=port)
         except Exception as e:
+            if self._stop_flag:
+                # stop() 后底层 channel 被远端/网络断开而抛异常也按取消处理
+                conn_logger.info('SFTP', f'操作取消: {self.operation}', host=host, port=port)
+                return
             conn_logger.exception('SFTP', f'操作失败 [{self.operation}]', exc=e,
-                                  host=self.conn_params[0], port=self.conn_params[1],
-                                  user=self.conn_params[2])
+                                  host=host, port=port, user=self.conn_params[2])
             self.error.emit(classify_conn_error(e))
-        finally:
-            if sftp:
-                try:
-                    sftp.close()
-                except Exception:
-                    pass
-            safe_close_transport(transport)
 
 
-class SFTPDirTransferWorker(QThread):
-    """异步 SFTP 目录递归传输工作线程（上传整个目录/下载整个目录）"""
-    success = Signal(str)
-    error = Signal(str)
-    progress = Signal(int, int)  # (transferred_bytes, total_bytes)
+class SFTPDirTransferWorker(_BaseSFTPWorker):
+    """异步 SFTP 目录递归传输工作线程（上传整个目录/下载整个目录）。"""
 
     def __init__(self, conn_params, operation, local_dir='', remote_dir='', dir_name='',
-                 verify_size=True):
-        """绑定目录传输参数与操作类型（upload_dir / download_dir）。
-
-        构造期不建连接：它跑在界面线程上，任何网络动作都会把界面卡住。
-        """
-        super().__init__()
-        self.conn_params = conn_params  # (host, port, username, password)
-        self.operation = operation  # 'upload_dir' or 'download_dir'
+                 verify_size=True, transport=None):
+        super().__init__(conn_params, operation, verify_size=verify_size, transport=transport)
         self.local_dir = local_dir
         self.remote_dir = remote_dir
         self.dir_name = dir_name
-        self.verify_size = verify_size    # 逐文件比对两侧字节数（P2-2 步骤 1）
-        # 暂停/停止控制
-        self._pause_event = threading.Event()
-        self._pause_event.set()
-        self._stop_flag = False
-
-    def pause(self):
-        """暂停传输，在下一个文件开始前的检查点生效。
-
-        目录传输只能在文件边界停，这是刻意取舍：逐块暂停会让已传一半的文件
-        长期处于不完整状态，而下次续传并不认这个半成品。
-        """
-        self._pause_event.clear()
-
-    def resume(self):
-        """恢复已暂停的传输。"""
-        self._pause_event.set()
-
-    def stop(self):
-        """取消传输：置停止标志并解除暂停阻塞。
-
-        不强行 kill 线程，让它在下一个检查点自行退出，避免留下写了一半的文件句柄。
-        """
-        self._stop_flag = True
-        self._pause_event.set()
-
-    def _check_pause_stop(self):
-        """检查停止/暂停状态：停止抛 InterruptedError，暂停则阻塞等待。
-
-        每个文件开始前调一次，这是目录传输里唯一能让长任务响应用户操作的位置。
-        """
-        if self._stop_flag:
-            raise InterruptedError('传输已取消')
-        self._pause_event.wait()
 
     def run(self):
-        """建立独立连接后按 operation 走上传目录或下载目录。
-
-        这里是目录传输唯一的异常汇聚点：单文件失败已在 _upload_dir /
-        _download_dir 内部收集成「部分失败」，能冒到这里的都是连接级错误。
-        """
-        transport = None
-        sftp = None
+        """打开独立 SFTP 会话按 operation 分发；逐文件失败内部汇总为部分失败。"""
+        host, port = self.conn_params[0], self.conn_params[1]
         try:
-            import paramiko
-            host, port, username, password = self.conn_params
-            transport = paramiko.Transport((host, port))
-            transport.banner_timeout = 15
-            transport.auth_timeout = 15
-            transport.connect(username=username, password=password)
-            sftp = paramiko.SFTPClient.from_transport(transport)
-            if self.operation == 'upload_dir':
-                self._upload_dir(sftp)
-            elif self.operation == 'download_dir':
-                self._download_dir(sftp)
+            with self._sftp_session() as sftp:
+                if self.operation == 'upload_dir':
+                    self._upload_dir(sftp)
+                elif self.operation == 'download_dir':
+                    self._download_dir(sftp)
         except InterruptedError:
-            conn_logger.info('SFTP', f'目录传输取消: {self.dir_name}',
-                             host=self.conn_params[0], port=self.conn_params[1])
+            conn_logger.info('SFTP', f'目录传输取消: {self.dir_name}', host=host, port=port)
         except Exception as e:
+            if self._stop_flag:
+                conn_logger.info('SFTP', f'目录传输取消: {self.dir_name}', host=host, port=port)
+                return
             conn_logger.exception('SFTP', f'目录传输失败 [{self.dir_name}]', exc=e,
-                                  host=self.conn_params[0], port=self.conn_params[1],
-                                  user=self.conn_params[2])
+                                  host=host, port=port, user=self.conn_params[2])
             self.error.emit(f"目录传输失败 [{self.dir_name}]: {classify_conn_error(e)}")
-        finally:
-            if sftp:
-                try:
-                    sftp.close()
-                except Exception:
-                    pass
-            safe_close_transport(transport)
 
     def _upload_dir(self, sftp):
-        """递归上传本地目录到远程。
+        """单次 os.walk 收集文件与目录清单后先建目录再逐文件上传。
 
-        先扫一遍收集清单与总大小，再逐文件传：进度条需要稳定的分母，
-        边传边 stat 会让总大小不断跳变，进度条看起来像在倒退。
+        先列全清单是为了拿到稳定进度分母；暂停/取消检查点放在文件边界，
+        避免半截文件长期留在远端且续传并不认它。
         """
-        # 第一遍 walk：收集文件清单与总大小（作为进度条分母，避免逐文件实时 stat）
         total_size = 0
-        file_list = []  # [(local_file_path, relative_path), ...]
+        file_list = []  # [(local_file_path, rel_posix_path), ...]
+        dir_list = []   # [rel_posix_dir_path, ...]
+        base_remote = self.remote_dir.rstrip('/')
         for root, dirs, files in os.walk(self.local_dir):
+            for dname in dirs:
+                rel_dir = os.path.relpath(os.path.join(root, dname), self.local_dir)
+                dir_list.append(rel_dir.replace('\\', '/'))
             for fname in files:
                 fpath = os.path.join(root, fname)
-                rel = os.path.relpath(fpath, self.local_dir)
+                rel = os.path.relpath(fpath, self.local_dir).replace('\\', '/')
                 try:
                     total_size += os.path.getsize(fpath)
                 except OSError:
-                    pass  # 个别文件读不到大小不阻塞整体，按 0 计
+                    pass
                 file_list.append((fpath, rel))
+
+        self._mkdir_p_remote(sftp, self.remote_dir)
+        for rel_dir in dir_list:
+            self._mkdir_p_remote(sftp, f'{base_remote}/{rel_dir}')
 
         transferred = 0
         errors = []
-        # 先建远程根目录，再预建全部子目录：
-        # 否则逐文件 put 时 sftp 不会自动创建中间目录，会全部报错
-        self._mkdir_p_remote(sftp, self.remote_dir)
-        for root, dirs, files in os.walk(self.local_dir):
-            for dname in dirs:
-                dpath = os.path.join(root, dname)
-                rel_dir = os.path.relpath(dpath, self.local_dir).replace('\\', '/')
-                remote_sub = self.remote_dir.rstrip('/') + '/' + rel_dir
-                self._mkdir_p_remote(sftp, remote_sub)
-
-        # 逐文件上传：相对路径原样拼到远程根目录，保持目录结构一致
         for fpath, rel in file_list:
-            self._check_pause_stop()
-            rel_remote = rel.replace('\\', '/')
-            remote_file = self.remote_dir.rstrip('/') + '/' + rel_remote
+            self._check_pause_stop()  # 放在内层 try 外：InterruptedError 不能被记成单文件失败
+            remote_file = f'{base_remote}/{rel}'
             try:
                 file_size = os.path.getsize(fpath)
                 sftp.put(fpath, remote_file)
                 self._verify_dir_file(sftp, remote_file, file_size, rel,
                                       direction=DIRECTION_UPLOAD)
                 transferred += file_size
-                self.progress.emit(transferred, total_size)
             except TransferSizeMismatch as e:
                 errors.append(str(e))
-                self.progress.emit(transferred, total_size)
             except PermissionError as e:
                 errors.append(f"权限不足: {rel} ({e})")
             except OSError as e:
                 errors.append(f"文件占用/不可读: {rel} ({e})")
             except Exception as e:
                 errors.append(f"传输失败: {rel} ({e})")
+            self.progress.emit(transferred, total_size)
 
-        if errors:
-            err_summary = '; '.join(errors[:5])
-            if len(errors) > 5:
-                err_summary += f'（另有 {len(errors) - 5} 个错误未列出）'
-            self.error.emit(f"目录上传部分失败 [{self.dir_name}]: {err_summary}")
-        else:
-            self.success.emit(f"已上传目录: {self.dir_name} ({len(file_list)} 个文件)")
+        _emit_dir_result(self, errors, len(file_list),
+                         f"已上传目录: {self.dir_name}",
+                         f"目录上传部分失败 [{self.dir_name}]")
 
     def _download_dir(self, sftp):
-        """递归下载远程目录到本地。
-
-        远程清单必须一次收全：下载期间目录内容可能变化，中途再列会把同一个
-        文件既算进总数又被重复下载。
-        """
-        # 先递归收集远程文件列表及总大小
-        file_list = []  # [(remote_file_path, relative_path, size), ...]
-        total_size = 0
+        """先收全远端文件清单与总大小，再逐文件下载到本地对应子目录。"""
+        file_list = []  # [(remote_file_path, rel_path, size), ...]
         self._collect_remote_files(sftp, self.remote_dir, '', file_list)
-        for _, _, sz in file_list:
-            total_size += sz
+        total_size = sum(sz for _, _, sz in file_list)
 
-        transferred = 0
-        errors = []
-        # 创建本地根目录
         try:
             os.makedirs(self.local_dir, exist_ok=True)
         except OSError as e:
             self.error.emit(f"无法创建本地目录 [{self.local_dir}]: {e}")
             return
 
-        # 逐文件下载
+        transferred = 0
+        errors = []
         for remote_file, rel, sz in file_list:
             self._check_pause_stop()
             local_file = os.path.join(self.local_dir, rel.replace('/', os.sep))
-            local_sub_dir = os.path.dirname(local_file)
             try:
-                os.makedirs(local_sub_dir, exist_ok=True)
+                os.makedirs(os.path.dirname(local_file), exist_ok=True)
                 sftp.get(remote_file, local_file)
-                try:
-                    local_now = os.path.getsize(local_file)
-                except OSError:
-                    local_now = -1
-                self._verify_dir_file(sftp, remote_file, local_now, rel,
+                self._verify_dir_file(sftp, remote_file, _local_size_of(local_file), rel,
                                       direction=DIRECTION_DOWNLOAD)
                 transferred += sz
-                self.progress.emit(transferred, total_size)
             except TransferSizeMismatch as e:
                 errors.append(str(e))
-                self.progress.emit(transferred, total_size)
             except PermissionError as e:
                 errors.append(f"权限不足: {rel} ({e})")
             except OSError as e:
                 errors.append(f"目标不可写/路径不存在: {rel} ({e})")
             except Exception as e:
                 errors.append(f"传输失败: {rel} ({e})")
+            self.progress.emit(transferred, total_size)
 
-        if errors:
-            err_summary = '; '.join(errors[:5])
-            if len(errors) > 5:
-                err_summary += f'（另有 {len(errors) - 5} 个错误未列出）'
-            self.error.emit(f"目录下载部分失败 [{self.dir_name}]: {err_summary}")
-        else:
-            self.success.emit(f"已下载目录: {self.dir_name} ({len(file_list)} 个文件)")
+        _emit_dir_result(self, errors, len(file_list),
+                         f"已下载目录: {self.dir_name}",
+                         f"目录下载部分失败 [{self.dir_name}]")
 
     @staticmethod
     def _remote_stat_size(sftp, path):
-        """远端文件字节数；stat 失败返回 -1。
-
-        逐文件校验时远端可能已被别人删掉，这种情况按「无法校验」跳过，
-        由后续操作报错，比在这里直接判失败更容易定位。
-        """
-        try:
-            return int(sftp.stat(path).st_size)
-        except Exception:
-            return -1
+        """远端文件字节数；stat 失败返回 -1（与 SFTPOperationWorker 共用实现）。"""
+        return _remote_size_of(sftp, path)
 
     def _verify_dir_file(self, sftp, remote_file, local_size, rel, *, direction):
-        """目录传输逐文件校验（P2-2 步骤 1）
-
-        不一致时抛 TransferSizeMismatch，由调用方记进 errors 汇总成"部分失败"，
-        不让单个截断文件被算成成功。local_size<0 或远端 stat 失败时跳过校验。
-        """
+        """目录逐文件大小校验；local_size<0 或远端 stat 不到时跳过校验。"""
         if not self.verify_size:
             return
         remote_size = self._remote_stat_size(sftp, remote_file)
@@ -577,11 +588,7 @@ class SFTPDirTransferWorker(QThread):
             check_transfer_size(remote_size, local_size, rel, direction=direction)
 
     def _collect_remote_files(self, sftp, remote_base, rel_prefix, file_list):
-        """递归收集远程目录下所有文件，产出 (远端全路径, 相对路径, 大小)。
-
-        listdir_attr 失败时静默返回：没有权限的子目录直接跳过，
-        不影响其它能读的目录继续下载。
-        """
+        """递归收集远端文件清单 (远端全路径, 相对路径, 大小)；无权限子目录跳过。"""
         try:
             entries = sftp.listdir_attr(remote_base)
         except Exception:
@@ -597,32 +604,22 @@ class SFTPDirTransferWorker(QThread):
                 file_list.append((full_path, rel_path, size))
 
     def _mkdir_p_remote(self, sftp, remote_path):
-        """递归创建远程目录（类似 mkdir -p）。
-
-        先向上找到第一个已存在的祖先，再反向逐级 mkdir：SFTP 的 mkdir
-        不会创建中间目录，直接建深层路径会整条失败。
-        """
+        """类似 mkdir -p：先向上找已存在祖先，再自顶向下逐级 mkdir。"""
         dirs_to_create = []
         path = remote_path
         while path and path != '/':
             try:
                 sftp.stat(path)
-                break  # 已存在
-            except FileNotFoundError:
+                break
+            except Exception:
+                # SFTPError / FileNotFoundError / 权限报错都可能出现在探测里，统一按待建处理
                 dirs_to_create.append(path)
-                path = '/'.join(path.rstrip('/').split('/')[:-1])
-                if not path:
-                    path = '/'
-            except IOError:
-                dirs_to_create.append(path)
-                path = '/'.join(path.rstrip('/').split('/')[:-1])
-                if not path:
-                    path = '/'
+                path = '/'.join(path.rstrip('/').split('/')[:-1]) or '/'
         for d in reversed(dirs_to_create):
             try:
                 sftp.mkdir(d)
             except Exception:
-                pass  # 可能已被并发创建
+                pass  # 并发建目录时目标可能已存在
 
 
 class _BaseConnectWorker(QThread):
@@ -635,63 +632,65 @@ class _BaseConnectWorker(QThread):
     error = Signal(str)
 
     def __init__(self, host, port, username, password):
-        """只保存连接参数，不建连接；连接动作留给子类的 _do_connect。
-
-        界面线程会直接 new 这个对象，构造期间不能有任何阻塞调用。
-        """
         super().__init__()
         self.host = host
         self.port = port
         self.username = username
         self.password = password
         self._abort = False
+        self._abort_event = threading.Event()
+        self._succeeded = False
 
     def abort(self):
-        """请求中止重试循环；线程会在下一个检查点自行退出。
+        """请求中止连接与重试：立即唤醒退避 sleep，并断开正在握手的底层 socket。
 
-        不 join 等待：中止发生在关窗路径上，卡住界面比留下一个线程更糟。
+        不 join 等待：abort 发生在 GUI 关窗路径上。底层 socket 关闭会让阻塞中的
+        connect 立刻报错返回，run() 在发信号前会检查 _abort 并自行清理结果对象。
+        若 connected 已发出（_succeeded=True），连接所有权已移交面板，这里直接返回，
+        绝不能误关刚交到界面手里的新连接。
         """
         self._abort = True
+        self._abort_event.set()
+        if self._succeeded:
+            return
+        transport = getattr(self, '_transport', None)
+        client = getattr(self, '_client', None)
+        if transport is None and client is not None:
+            try:
+                transport = client.get_transport()
+            except Exception:
+                transport = None
+        try:
+            sock = getattr(transport, 'sock', None) if transport is not None else None
+            if sock is not None:
+                sock.close()
+        except Exception:
+            pass
 
     # ---- 子类必须覆盖 ----
     @property
     def _log_name(self):
-        """日志里的模块名（SFTP / SSH）；子类必须覆盖。
-
-        日志按模块名分栏，缺了它所有连接会被归到同一栏，排查时无法区分。
-        """
+        """日志里的模块名（SFTP / SSH）；子类必须覆盖。"""
         raise NotImplementedError
 
     def _do_connect(self):
-        """执行实际连接并返回连接对象；子类必须覆盖。
-
-        返回的对象经 connected 信号交给调用方长期持有。
-        """
+        """执行实际连接并返回连接对象；子类必须覆盖。"""
         raise NotImplementedError
 
     def _safe_close(self):
-        """释放上一次失败尝试留下的连接；子类必须覆盖。
-
-        重试前不清理会累积半开连接，直到服务端连接数被打满。
-        """
+        """释放本次连接对象并清空引用（重试前与中止后都调用，必须幂等）。"""
         raise NotImplementedError
 
     def _log_before_connect(self, attempt):
-        """连接前记日志（默认空实现，SSH 子类覆盖）。
+        """连接前记日志（默认空实现，SSH 子类覆盖）。"""
 
-        SFTP 连接在别处已有统一日志，只有 SSH 需要按尝试次数逐次记录。
-        """
-        pass
-
-    # ---- 通用重试循环 ----
     def run(self):
-        """重试循环：可重试错误退避重试，确定性错误立即终报。
+        """重试循环：可重试错误退避重试，确定性错误立即终报，取消即静默退出。
 
-        每次重试都重新调 _do_connect，因此用的是全新连接对象；复用上一条
-        失败连接只会让错误更诡异——半开 transport 上的一切操作都不可信。
+        每次重试用全新连接对象；任何发出 connected/error 信号前都检查 _abort，
+        防止关标签后迟到的 connected 把新连接又建到已销毁面板上并永久泄漏。
         """
         for attempt in range(1, RETRY_MAX + 1):
-            # 用户取消（窗口关闭/手动中止）优先于重试逻辑
             if self._abort:
                 conn_logger.info(self._log_name, '连接已中止（用户取消）',
                                  host=self.host, port=self.port, user=self.username)
@@ -699,31 +698,33 @@ class _BaseConnectWorker(QThread):
             self._log_before_connect(attempt)
             try:
                 obj = self._do_connect()
+                if self._abort:
+                    self._safe_close()
+                    return
                 conn_logger.info(self._log_name, f'连接成功 (第{attempt}次尝试)',
                                  host=self.host, port=self.port, user=self.username)
+                self._succeeded = True
                 self.connected.emit(obj)
                 return
             except Exception as e:
-                # 失败后先安全释放资源，避免残留连接句柄泄漏
                 self._safe_close()
+                if self._abort:
+                    return
                 err_msg = str(e)
                 friendly = classify_conn_error(e)
-                # 仅对「可重试」类错误（超时/拒绝等）继续重试，
-                # 认证失败等确定性错误重试也无意义，直接终报
+                # 只对超时/抖动类错误退避重试；认证失败等确定性错误重试无意义
                 if any(kw in err_msg for kw in RETRYABLE_KEYWORDS) and attempt < RETRY_MAX:
                     conn_logger.error(self._log_name,
                                       f'连接失败，将重试 ({attempt}/{RETRY_MAX}): {err_msg}',
                                       host=self.host, port=self.port, user=self.username,
                                       error_type=type(e).__name__)
-                    time.sleep(RETRY_DELAY)  # 间隔后进入下一轮重试
+                    # Event.wait 可被 abort() 立即唤醒，替代干等 time.sleep(RETRY_DELAY)
+                    if self._abort_event.wait(RETRY_DELAY):
+                        return
                     continue
-                # 退避期间用户也可能关窗，这里再查一次，避免对着已销毁的界面发信号
-                if self._abort:
-                    return
                 conn_logger.exception(self._log_name,
                                       f'连接最终失败 (已尝试{attempt}次): {friendly}', exc=e,
                                       host=self.host, port=self.port, user=self.username)
-                # 提示信息区分「重试过多次」与「首次即败」，便于用户判断问题性质
                 if attempt > 1:
                     self.error.emit(f'连接失败（已重试{RETRY_MAX}次）: {friendly}')
                 else:
@@ -732,118 +733,109 @@ class _BaseConnectWorker(QThread):
 
 
 class SFTPConnectWorker(_BaseConnectWorker):
-    """异步建立 paramiko.Transport（SFTP 通道）连接，带自动重试。
+    """异步建立 paramiko.Transport（SFTP 通道）连接，带自动重试与 30s 保活。
 
-    连上后 transport 交给调用方共享，本类只负责建立与保活，不负责关闭。
+    连上后 transport 交给调用方共享，本类只负责建立，不负责正常关闭。
     """
 
     def __init__(self, host, port, username, password):
-        """记录 transport 占位：run() 里创建，_safe_close 里清空。"""
         super().__init__(host, port, username, password)
         self._transport = None
 
     @property
     def _log_name(self):
-        """日志模块名，固定为 SFTP。
-
-        常量也要走属性，基类才能统一按名取日志分栏。
-        """
         return 'SFTP'
 
     def _do_connect(self):
-        """建立 transport 并完成认证，同时开启 30 秒保活。
-
-        保活包不能省：NAT 与防火墙会掐掉长时间空闲的连接，
-        面板放着不动几十分钟，再点一下就成了「连接已断开」。
-        """
+        """建立 Transport 并认证；self._transport 在 connect 前赋值供 abort 中断握手。"""
         import paramiko
-        self._transport = paramiko.Transport((self.host, self.port))
-        self._transport.banner_timeout = 15
-        self._transport.auth_timeout = 15
-        self._transport.connect(username=self.username, password=self.password)
-        self._transport.set_keepalive(30)
-        return self._transport
+        transport = paramiko.Transport((self.host, self.port))
+        self._transport = transport
+        _connect_transport(transport, self.host, self.port,
+                           self.username, self.password, keepalive=30)
+        return transport
 
     def _safe_close(self):
-        """关闭 transport 并清空引用。
-
-        重试前必须先关：否则每条失败尝试都会留下一个半开连接。
-        """
-        safe_close_transport(self._transport)
-        self._transport = None
+        t, self._transport = self._transport, None
+        safe_close_transport(t, join_timeout=2)
 
 
 class SSHConnectWorker(_BaseConnectWorker):
-    """异步建立 paramiko.SSHClient 连接，带自动重试与保活。
+    """异步建立 paramiko.SSHClient 连接，带自动重试与 30s 保活。
 
-    与 SFTPConnectWorker 的区别是保留完整 client：后续 exec_command 要用它。
+    与 SFTPConnectWorker 的区别是保留完整 client：后续 exec_command / invoke_shell 要用它。
     """
 
     def __init__(self, host, port, username, password):
-        """记录 client 占位，实际连接在 run() 里完成。
-
-        构造期不做网络动作：它跑在界面线程上。
-        """
         super().__init__(host, port, username, password)
         self._client = None
 
     @property
     def _log_name(self):
-        """日志模块名，固定为 SSH。
-
-        与 SFTP 分栏输出，同一次操作里的连接日志与传输日志才不会混在一起。
-        """
         return 'SSH'
 
     def _log_before_connect(self, attempt):
-        """每次尝试前记一条日志。
-
-        重试全部失败时，日志里能看到第几次、什么时间试的，
-        比只留一条最终错误更容易判断是网络抖动还是凭据问题。
-        """
         conn_logger.info('SSH', f'尝试连接 ({attempt}/{RETRY_MAX})',
                          host=self.host, port=self.port, user=self.username)
 
     def _do_connect(self):
-        """建立 SSHClient 并开启保活，成功返回 client 实例。
-
-        host key 用 AutoAddPolicy 直接接受：本工具面向内网自有机器，
-        弹确认框会让自动重试卡在无人值守的界面上。
-        """
-        import paramiko
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client.connect(
-            self.host, port=self.port,
-            username=self.username, password=self.password,
-            timeout=10, banner_timeout=15, auth_timeout=15
-        )
-        transport = client.get_transport()
-        if transport:
-            transport.set_keepalive(30)
+        """建立 SSHClient 并开启保活；self._client 在 connect 前赋值供 abort 中断握手。"""
+        client = _new_ssh_client()
         self._client = client
+        _connect_ssh_client(client, self.host, self.port, self.username, self.password)
         return client
 
     def _safe_close(self):
-        """关闭 client 与 transport；任一环节失败都不影响重试流程。
+        c, self._client = self._client, None
+        close_ssh_client(c, join_timeout=2)
 
-        清理动作本身出错没有意义——连接已经坏了，重试会从干净状态开始。
-        """
-        if self._client:
-            try:
-                transport = self._client.get_transport()
-                safe_close_transport(transport)
-            except Exception:
-                pass
-            try:
-                self._client.close()
-            except Exception:
-                pass
-            self._client = None
+
+class SSHShellOpenWorker(QThread):
+    """在已连接的 SSHClient 上异步打开交互式 shell Channel（invoke_shell）。
+
+    invoke_shell 要开 channel、申请 PTY、启动 shell，多次网络往返若在 GUI 线程
+    同步执行会卡住整个窗口。abort 后即使 invoke_shell 迟到成功也会就地关闭 channel，
+    绝不把孤儿 channel 交给已关闭的界面。
+    """
+    opened = Signal(object)  # paramiko.Channel
+    error = Signal(str)
+
+    def __init__(self, client, cols, rows, term='xterm-256color'):
+        super().__init__()
+        self._client = client
+        self._cols = int(cols)
+        self._rows = int(rows)
+        self._term = term
+        self._abort = False
+
+    def abort(self):
+        """请求中止；迟到打开的 channel 由 run() 自行关闭。"""
+        self._abort = True
+
+    def run(self):
+        channel = None
+        try:
+            channel = self._client.invoke_shell(
+                term=self._term, width=self._cols, height=self._rows)
+            channel.settimeout(0.5)
+            if self._abort:
+                channel.close()
+                return
+            self.opened.emit(channel)
+        except Exception as e:
+            if channel is not None:
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+            if self._abort:
+                return
+            conn_logger.exception('SSH', '创建交互式 Shell 失败', exc=e)
+            self.error.emit(classify_conn_error(e))
 
 
 class SSHExecWorker(QThread):
-    """异步执行 SSH 命令的工作线程（使用 exec_command，无持久 shell）"""
+    """异步执行 SSH 命令的工作线程（使用独立 channel，不保留持久 shell）"""
     output = Signal(str)
     error = Signal(str)
     # 注意：不能命名为 finished，会遮蔽 QThread 内置 finished 信号导致崩溃
@@ -856,14 +848,8 @@ class SSHExecWorker(QThread):
 
     def run(self):
         try:
-            stdin, stdout, stderr = self._client.exec_command(self._command, timeout=30)
-            # 通道级超时兜底：连接假死时 read() 不会无限阻塞（120s 无数据视为异常）
-            try:
-                stdout.channel.settimeout(120)
-            except Exception:
-                pass
-            out = stdout.read().decode('utf-8', errors='ignore')
-            err = stderr.read().decode('utf-8', errors='ignore')
+            out, err = exec_command_capture(
+                self._client, self._command, timeout=30, errors='ignore')
             if out:
                 self.output.emit(out)
             if err:
@@ -873,4 +859,3 @@ class SSHExecWorker(QThread):
             self.error.emit(f'[命令执行异常] {classify_conn_error(e)}')
         finally:
             self.done.emit()
-

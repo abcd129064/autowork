@@ -169,6 +169,7 @@ autowork/
 │   ├── local_web_server.py    #   本地售后面板 Web 服务（静态页 + 云端 API 反代）
 │   ├── log_rules.py           #   日志高亮规则引擎（原设置对话框迁入）
 │   ├── ops_link_delegate.py   #   运维表格链接/操作列委托
+│   ├── ssh_session.py         #   SSH 会话 I/O（后台 shell 收发队列/流控 + exec 通道捕获，纯 Python）
 │   ├── perf.py                #   性能开关中心（亚克力/动画/表格平滑滚动 + 中央补丁）
 │   ├── perf_settings.py       #   性能选项纯解析（B1 第一步：默认值/旧字段/面板覆盖）
 │   ├── perf_diagnostics.py    #   性能诊断文本纯格式化（B1 第二步）

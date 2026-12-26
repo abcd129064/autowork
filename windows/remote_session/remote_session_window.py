@@ -54,6 +54,9 @@ class RemoteSessionWindow(FramelessWindow):
 
         # 跟踪所有面板（用于批量关闭）
         self._panels: list = []
+        # closeEvent 置位：WA_DeleteOnClose 下 close 到 C++ 真正析构有延迟，
+        # 外部会话中心凭此标志避免把待销毁窗口重新 show() 复活
+        self._closing = False
 
     def showEvent(self, event):
         """每次显示都复位标题栏按钮状态。
@@ -88,10 +91,11 @@ class RemoteSessionWindow(FramelessWindow):
         标题缺省取 panel.tab_title；按住 Ctrl 可绕过去重，用于对
         同一主机开两个不同目录的 SFTP 会话。
         """
+        if self._closing:
+            # 已 close 但尚未析构的窗口不再塞入新会话，交由会话中心新建窗口承载
+            return
         if not title:
             title = getattr(panel, 'tab_title', '会话')
-        # P1-6：同目标重复标签聚焦已有而非新建（按住 Ctrl 强制新建，
-        # 兼容"对同一目标开两个不同目录的 SFTP"这类用法）
         if not (QApplication.queryKeyboardModifiers()
                 & Qt.KeyboardModifier.ControlModifier):
             existing = self._find_same_target(panel)
@@ -141,10 +145,8 @@ class RemoteSessionWindow(FramelessWindow):
 
     def _index_of_panel(self, panel):
         """面板 → 标签索引（不在容器中返回 None）"""
-        for i in range(self._tab_widget.stackedWidget.count()):
-            if self._tab_widget.stackedWidget.widget(i) is panel:
-                return i
-        return None
+        idx = self._tab_widget.stackedWidget.indexOf(panel)
+        return idx if idx >= 0 else None
 
     def _bring_to_front(self):
         """置顶并激活窗口（show + raise + activate，多入口统一）"""
@@ -229,7 +231,10 @@ class RemoteSessionWindow(FramelessWindow):
             self._shutdown_panel(widget)
             if widget in self._panels:
                 self._panels.remove(widget)
-            widget.deleteLater()
+            try:
+                widget.deleteLater()
+            except RuntimeError:
+                pass
         # 所有标签关闭后自动关闭窗口
         if self._tab_widget.stackedWidget.count() == 0:
             self.close()
@@ -247,5 +252,6 @@ class RemoteSessionWindow(FramelessWindow):
 
     def closeEvent(self, event):
         """窗口关闭时释放所有会话"""
+        self._closing = True
         self.shutdown_all()
         super().closeEvent(event)

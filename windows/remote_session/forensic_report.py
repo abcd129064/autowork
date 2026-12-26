@@ -33,6 +33,7 @@ from core.app_paths import get_app_dir
 from core.ai_providers import resolve_ai_config
 from core.conn_logger import conn_logger
 from core.secrets import decrypt_settings
+from core.ssh_session import exec_command_capture
 from core.utils import cleanup_log_dir
 
 # ─── 预置诊断命令组（模块级常量，便于维护） ─────────────────────────────
@@ -896,21 +897,21 @@ class ForensicWorker(QThread):
     def _exec_one(self, cmd: str, timeout: int = FORENSIC_CMD_TIMEOUT):
         """独立 channel 执行单条命令，返回 (ok, 输出文本)。
 
-        不设置 get_pty：诊断命令没有交互需求，分配伪终端反而会让 systemctl
-        等命令输出颜色控制符，污染报告里的纯文本。
-        timeout 由命令组逐条给出（死机组 journalctl 全历史 grep 按代价放宽）。
+        不设置 get_pty：分配伪终端会让 systemctl 等命令带颜色控制符污染报告。
+        底层 exec_command_capture 同时排空 stdout/stderr（避免 stderr 撑满窗口互等），
+        并在成功/超时/取消/异常所有出口关闭 channel，防止超时命令在共享 Transport 上
+        累积泄漏通道直至触顶 sshd MaxSessions。
         """
         try:
-            stdin, stdout, stderr = self._client.exec_command(
-                cmd, timeout=timeout)
-            out = stdout.read().decode('utf-8', errors='replace')
-            err = stderr.read().decode('utf-8', errors='replace')
+            out, err = exec_command_capture(
+                self._client, cmd, timeout=timeout,
+                cancel_event=self._cancel_event, errors='replace')
             text = out
             if err.strip():
                 text += ("\n[stderr]\n" + err) if text.strip() else err
             return True, text.strip()
-        # 超时单独归类只为给最常见的一种情况更明确的文案；paramiko 也可能
-        # 抛 SSHException，落到下面的 Exception 分支同样会标记为失败。
+        except InterruptedError:
+            return False, "已取消"
         except socket.timeout:
             return False, f"执行超时（>{timeout} 秒）"
         except Exception as e:
@@ -938,6 +939,13 @@ class ForensicWorker(QThread):
                 self.progress.emit(idx, total, title)
                 ok, output = self._exec_one(cmd, timeout)
                 cmd_results.append((title, cmd, ok, output))
+
+            # 最后一条命令执行期间被取消时也要在汇总与 AI 调用前停下，不白跑大模型
+            if self._cancel_event.is_set():
+                conn_logger.info('FORENSIC', '取证已取消',
+                                 host=self._host, port=self._port, user=self._username)
+                self.cancelled.emit()
+                return
 
             # 2. 反查球桌信息 / 设备 kd 状态（两种模式共用：死机报告同样
             # 需要关联设备身份，方便把报告归档到具体球桌）
@@ -970,6 +978,9 @@ class ForensicWorker(QThread):
                 ai_system_prompt = _AI_CRASH_SYSTEM_PROMPT
 
             # 5. AI 分析（失败仅记录原因，不阻断报告生成）
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+                return
             self.progress.emit(total, total, "AI 分析系统日志")
             ai_analysis = ""
             ai_error = ""

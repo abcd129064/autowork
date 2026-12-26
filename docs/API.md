@@ -65,7 +65,9 @@ SSH/SFTP 连接统一文件日志 + Qt 消息处理器。
 |-----------|------|------|
 | `classify_conn_error(e)` | `(Exception) -> str` | 将网络异常转为中文用户友好提示 |
 | `natural_sort_key(s)` | `(str) -> list` | 自然排序 key（数字段按数值比较） |
-| `safe_close_transport(transport, join_timeout=3)` | 安全关闭 paramiko Transport | close + join 等待线程退出 |
+| `safe_close_transport(transport, join_timeout=3)` | `(Transport, float) -> None` | 安全关闭 paramiko Transport：close + 有界 join；仍未退出（判活看线程 is_alive）时放入 `_retired_transports` 保活到线程结束。GUI 线程调用请传 `join_timeout=0` 避免阻塞事件循环 |
+| `close_ssh_client(client, join_timeout=0)` | `(SSHClient, float) -> None` | 幂等关闭 `paramiko.SSHClient` 及其 Transport（默认 GUI 非阻塞 `join_timeout=0`，不向外抛异常） |
+| `release_qthread(worker, pending_set)` | `(QThread, set) -> None` | 把运行中的 QThread 挂入 `pending_set` 强引用保活，线程 finished 后自动摘除并 deleteLater（含已结束分流与连接后复核，防 QThread 运行中被析构触发 0xC0000409）；纯鸭子类型实现 |
 | `cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log')` | `(str, int, int, str) -> int` | 日志目录闭环清理（超龄/超量），返回删除文件数，失败静默降级 |
 | `show_info_bar(message, message_type="info", title=None, duration=2500, parent=None, bottom_offset=0, key=None, action=None)` | `(...) -> InfoBar` | **统一 InfoBar 提示**：位置固定 BOTTOM_RIGHT，标题按类型自动映射（success→成功/info→提示/warning→警告/error→错误），默认时长 2500ms（<=0 常驻）；parent 缺省取当前活动窗口；返回 bar 实例供追加 Action/Widget。`action=(文案, 回调)` 给新建提示条挂右侧按钮，点击先执行回调再关闭；`key` 复用同业务提示条时只原地更新标题与正文（沿用首次时长及动作）；`bottom_offset` 为向上抬升的像素数 |
 | `launch_sibling_app(exe_name, args=None)` | `(str, list?) -> bool` | 拉起同包分发的独立 exe（如 aftersale.exe），开发环境自动映射到 dist/，失败返回 False |
@@ -460,6 +462,8 @@ frpc 管理 + 统一远程会话中心（XTCP 隧道 / SSH / SFTP / RDP 会话�
 |------|------|
 | `open_session(kind, snk, table_id, notifier=None, source="")` | 建立远程会话（kind: ssh/sftp/rdp），自动确保 frpc 运行与隧道就绪；受理即 InfoBar 反馈，就绪等待为**端口监听轮询**（P2-4：200ms 间隔、8s 上限）；预检 frps 缓存过期时**挂起 + `request_refresh` 后台感知，回执后经 `_on_refresh_finished_resume` 续接**（P0-1，2026-09-24，不再同步阻塞 GUI） |
 | `open_direct_session(kind, host, port, name="", notifier=None, username=None, password=None)` | **TCP 直连会话**（2026-09-24，不经 frpc）：对任意 host:port 开 SSH/SFTP 面板（远程页「连接」TCP 模式与 frps 代理 tcp 页签「直连」用）；**凭据显式传入优先，`None` 才回退 `settings.ssh_user/ssh_pass`（2026-10-04）**——远程页 TCP 卡传 `tcp_ssh_user/tcp_ssh_pass` 的主机凭据，frps 代理页不传即沿用设备凭据；进全局会话窗口；host/port 校验失败与 paramiko 缺失走 `_notify` 拒绝 |
+| `open_panel_session(kind, host, port, username=None, password=None, *, server_name="", start_dir="", default_remote_path=None, default_local_path=None, notifier=None)` | 不经隧道编排直接按目标建面板进全局唯一会话窗口（`RemoteMixin` 各按钮/会话恢复共用）：经 `_build_session_panel` 走 `SessionUi` 构造并自动接好 SFTP⇄终端双向跳转，返回面板或 None |
+| `resolve_sftp_local_dir(server_name, videos_dir=None)` / `table_id_from_server_name(server_name)` | 模块级纯函数：从会话别名（`球桌号（snk）` / `球桌号(...)`）提取球桌号并映射 `videos_dir/{球桌号}`（目录不存在返回 None），供 `_do_open` 与 `RemoteMixin` 共用 |
 | `_do_open(kind, snk, table_id, port, notifier=None, host="127.0.0.1", username=None, password=None)` | 会话面板的实际创建点（内部）：`username/password` 为 `None` 时回退 `settings.ssh_user/ssh_pass`；隧道路径（`open_session`）不传即设备凭据；面板构造委托注入的 UI 工厂（B2） |
 | `set_session_ui(ui)` | 注入会话面板/窗口工厂（B2）：main_window 启动时注入 `SessionUi`；core 只按鸭子类型调 `create_*`，不再 import windows |
 | `_require_session_ui()` | 取已注入的工厂；未注入时抛 `RuntimeError`，由 `_do_open`/`_open_terminal_from_sftp` 接住转成 InfoBar 提示（内部） |
@@ -587,6 +591,15 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 
 ---
 
+### core.ssh_session
+
+基于 paramiko 的 SSH 会话 I/O 组件（**纯 Python、零 Qt**，模块顶层不 import paramiko）。交互式 shell 的收发与 exec 命令执行统一在这里收口，供 `workers` 与 `windows` 复用。
+
+| 成员 | 说明 |
+|------|------|
+| `SSHShellSession(channel, on_ready=None, on_closed=None, *, max_pending_chars=512*1024, idle_wait_s=0.01, recv_chunk=65536)` | 包装一条已打开的交互式 shell Channel，单一后台线程统一执行 send / resize_pty / recv：GUI 只调用 send(text)、resize(cols, rows)（自动合并最新尺寸）与 take_output（原子整批取走增量解码文本并复位单飞唤醒标志）。on_ready 在后台线程回调（单飞：队列最多一条唤醒通知），on_closed 在远端 EOF 或异常时只回调一次（reason 为 'eof' 或 'error'，用户主动 stop 不回调）。积压超 `max_pending_chars` 时暂停 recv 利用 SSH 窗口流控限内存。stop(join_timeout=0.8) 幂等停止线程并只关闭 channel（不关外部 Transport） |
+| `exec_command_capture(client, command, timeout=30.0, cancel_event=None, errors='replace') -> (str, str)` | 在独立 channel 执行命令并同时排空 stdout/stderr（避免 stderr 撑满窗口互等），按「无数据空闲超时」抛 `socket.timeout`，`cancel_event` 置位抛 `InterruptedError`，任何出口都在 `finally` 关闭 channel 并增量解码返回 `(stdout, stderr)` |
+
 ### core.vt_screen
 
 VT100/xterm 屏幕模型（**零 Qt 依赖**，可离线单测）：固定 `cols × rows` 网格 + 光标 + 属性 + 回滚，供 `windows/remote_session/ansi_terminal.py` 渲染。设计说明见 [终端全屏应用渲染修复.md](终端全屏应用渲染修复.md)。
@@ -600,7 +613,8 @@ VTScreen(cols=80, rows=24, max_scrollback=2000)
 | `feed(text)` | 喂入终端输出（可跨调用切断转义序列，解析状态保留） |
 | `resize(cols, rows)` / `clear()` / `reset()` | 改网格尺寸 / 清屏+清回滚 / RIS 复位 |
 | `cols` `rows` `cursor_row` `cursor_col` `cursor_visible` `alt_screen` | 只读状态 |
-| `revision` / `structure_revision` / `dirty_rows()` / `clear_dirty_rows()` | 渲染侧增量依据（结构变化需全量重建） |
+| `revision` / `structure_revision` / `dirty_rows()` / `clear_dirty_rows()` | 渲染侧增量依据（`structure_revision` 只在改尺寸/清屏/切屏/RIS/ED3 等硬结构变化递增；纯滚入回滚不递增） |
+| `sb_appended` / `sb_trimmed` | 自上次 `clear_dirty_rows()` 以来滚入回滚尾部新增 / 从回滚顶部淘汰的行数（增量块搬移依据，`clear_dirty_rows()` 一并清零） |
 | `scrollback_rows` / `total_rows()` / `cursor_display_row()` | 回滚与渲染行号（回滚行在前） |
 | `row_cells(i)` / `row_text(i)` / `row_width(i)` | 按渲染行号取单元格 / 纯文本 / 显示宽度 |
 | `app_cursor_keys` `bracketed_paste` `mouse_mode` `mouse_sgr` `focus_events` | 输入侧模式（控件据此选键序列、是否上报鼠标） |
@@ -750,8 +764,11 @@ SFTPListWorker(transport: paramiko.Transport, remote_path: str)
 
 ```python
 SFTPOperationWorker(conn_params: tuple, operation: str,
-                    local_path='', remote_path='', file_size=0)
+                    local_path='', remote_path='', file_size=0,
+                    verify_size=True, transport=None)
 ```
+
+`transport` 可选传共享 `paramiko.Transport` 或返回 Transport 的 callable（`SFTPPanel` 传弱引用 provider 实时取当前连接）：传入且 active 时只在其上开**本任务独立的 `SFTPClient`/channel**，关闭时只 `sftp.close()`，绝不关闭共享 Transport；未传或已失效时回退自建临时 Transport（带 30s keepalive），用完关闭。进度信号经 100ms 节流（首尾帧必发）。
 
 **operation 取值**：`'upload'` | `'download'` | `'delete'` | `'rmdir'` | `'mkdir'` | `'rename'` | `'create_file'`
 
@@ -771,8 +788,11 @@ SFTPOperationWorker(conn_params: tuple, operation: str,
 
 ```python
 SFTPDirTransferWorker(conn_params: tuple, operation: str,
-                      local_dir='', remote_dir='', dir_name='')
+                      local_dir='', remote_dir='', dir_name='',
+                      verify_size=True, transport=None)
 ```
+
+`transport` 参数语义与 `SFTPOperationWorker` 相同（优先借用、独立 SFTP 子通道、自建兜底）。
 
 **operation 取值**：`'upload_dir'` | `'download_dir'`
 
@@ -796,7 +816,24 @@ SSHConnectWorker(host: str, port: int, username: str, password: str)
 
 | 方法 | 说明 |
 |------|------|
-| `abort()` | 请求中止重试循环 |
+| `abort()` | 请求中止连接与重试循环（唤醒退避 Event 并关闭正在握手的底层 socket；已发 `connected` 后调用不影响已移交 client） |
+
+---
+
+#### 类 `SSHShellOpenWorker`
+
+在已连接的 `SSHClient` 上异步调用 `invoke_shell` 打开交互式 PTY Channel，避免 GUI 线程做多次网络往返。
+
+```python
+SSHShellOpenWorker(client: paramiko.SSHClient, cols: int, rows: int,
+                   term='xterm-256color')
+```
+
+**信号**：`opened` Signal(object)——成功，发射 paramiko.Channel（已设 settimeout 0.5s）；`error` Signal(str)——失败原因（中文归类）。
+
+| 方法 | 说明 |
+|------|------|
+| `abort()` | 请求中止；若 `invoke_shell` 迟到成功，在 worker 内就地 `channel.close()`，不发 `opened` |
 
 ---
 
@@ -1762,17 +1799,34 @@ SSHTerminalWindow(host, port, username, password,
 控件 `grid_resized` 信号经 120ms 去抖后 `channel.resize_pty()`。禁止再写死 120x40——
 远端 ncurses 应用完全按 PTY 尺寸排版。
 
-**会话日志**：reader 线程用 `codecs` 增量解码 UTF-8（避免被 recv 切断的多字节字符变乱码）；
-备用屏幕期间写日志时把 `\r` 归一化为 `\n`（全屏应用不靠 `\n` 换行），普通 shell 保留 `\r`。
+**会话日志与 I/O**：交互 shell 由 `core.ssh_session.SSHShellSession` 在单一后台线程统一收发并用
+codecs 增量解码 UTF-8（多字节字符跨包不乱码），通过单飞唤醒信号整批投递到 GUI；键盘输入经
+send 进队列由后台线程写出（窗口满重试不丢字节，不在 GUI 线程直调 channel.send），PTy 尺寸
+也经会话的 resize 由后台线程执行；invoke_shell 由 `SSHShellOpenWorker` 在工作线程完成。会话录像由
+`SessionLogRecorder`（`windows/remote_session/session_log.py`）在后台线程剥离 ANSI、按批写盘并 flush；
+备用屏幕期间把 `\r` 归一化为 `\n`，普通 shell 保留 `\r`（文件以 newline='' 打开避免二次换行转换），
+历史日志保留期清理也在写入线程建文件前执行。连接/重连/关闭均递增代次 `_conn_seq`，迟到的 connected
+/ opened / 输出信号会被丢弃并就地关闭收到的 client/channel。
 
 **安全关闭策略**：
-- channel 设置 0.1s recv 超时
-- closeEvent 仅设 stop 标志并等待 reader 线程退出
-- reader 线程退出后再关闭 transport
+- `shutdown()` 幂等：置 `_closing` 并递增 `_conn_seq`，断开内部信号与定时器；
+- `SSHShellSession.stop` 以 join_timeout=0.3 停止后台 I/O 线程（recv 非阻塞检查后进行，线程毫秒级退出）并关闭 channel；
+- Transport/client 经 `core.utils.close_ssh_client` 以 join_timeout=0 非阻塞关闭，未退出线程由 `_retired_transports` 保活回收（不在 GUI 线程长 join）；
+- invoke_shell / connect worker 仍在运行时调用其 abort 方法并交由 `_pending_workers`（共享 `core.utils.release_qthread`）保活到线程结束。
 
 **其他**：`SSHTerminalPanel(QWidget)` 可嵌入面板形态；`SshCommandEditDialog(QDialog)` 常用命令管理（增删命令写入 `ssh_commands` 配置键）；模块级 `get_session_log_dir()` 返回 SSH 会话日志目录（logs/ssh_sessions，与 conn_logger 同级机制）。
 
 ---
+
+### windows.remote_session.session_log
+
+SSH 会话录像与命令行重组（**纯 Python、零 Qt**）。由 `ssh_terminal.py` 使用，把 ANSI 剥离、换行归一化、写盘 flush、历史日志清理与键流命令重组从 GUI 线程移出。
+
+| 成员 | 说明 |
+|------|------|
+| `SessionLogRecorder(log_dir, retention_days=30, max_files=500, log_fn=None)` | 异步会话记录器。`open_session(tag, target_line, cleanup=True) -> str` 立即返回日志路径并启动后台写入线程（清理超龄/超量历史日志与建文件、写头部均在后台线程完成）；`write_output(text, alt_screen=False)`、`write_command(line)`（落盘 `> line`）按批合并写盘 flush（文件以 `newline=''` 打开）；`close(reason="结束")` 投递关闭哨兵（锁内入队保证排在最后写入之后）并 join 写入线程收尾关闭句柄，幂等且通常毫秒级返回。`path` / `is_open` 只读属性 |
+| `CommandLineTracker()` | 四态转义解析的小状态机，把上行键流重组成命令行：`feed(data) -> list[str]` 返回回车时确认的非空命令（退格/Ctrl+C/Ctrl+U 生效，方向键/功能键转义不进命令）；`reset()` 清空状态 |
+| `strip_ansi(text)` / `ANSI_RE` | 剥离 CSI/OSC/字符集设计符的函数与正则（兼容 `ssh_terminal._strip_ansi` / `_ANSI_RE` 别名） |
 
 ### windows.remote_session.ansi_terminal（ANSITerminalWidget 终端控件）
 
@@ -1792,6 +1846,12 @@ SSHTerminalWindow(host, port, username, password,
 （`?2004` → `\E[200~…\E[201~`）、SGR 鼠标上报（`?1000/1002/1003` + `?1006`）、焦点事件（`?1004`）。
 渲染保证：重渲染前后保持用户选区与滚动位置（否则远端一有输出，`Ctrl+C` 会从"复制"退化成 SIGINT）；
 网格按**实测行高**计算，整屏不裁行。
+
+增量渲染契约（2026-12-26 起）：每个终端行对应一个独立 QTextBlock（`<pre>` 内以 `\n` 分隔），
+文档对象关闭撤销栈；硬结构变化（`structure_revision` 变化/改网格尺寸/清屏/切备用屏）才全量 setHtml，
+普通帧按 `sb_trimmed`/`sb_appended` 先删顶部淘汰块、追加底部块，再只重写屏幕段/脏行/光标行所在的块
+（`QTextCursor.insertText` + 缓存的 `QTextCharFormat`，HTML 全量与增量 run 共用 `_row_runs` 单源）。
+行号不满足块数守恒时自动回退全量自愈。
 
 ---
 

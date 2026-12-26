@@ -28,9 +28,23 @@
 光标、EL/DCH/ICH/ECH、渲染都不需要额外的列换算。
 """
 
+import re
 import unicodedata
 from collections import deque
+from itertools import repeat
+from operator import itemgetter
 from urllib.parse import unquote as _url_unquote
+
+_GET_CHAR = itemgetter(0)
+_GET_ATTRS = itemgetter(1)
+
+# 流式解析预编译正则：用切片整段处理连续可打印字符，替代逐字符方法分派
+_RE_CTRL = re.compile(r'[\x00-\x1f\x7f]')          # C0 控制字符、ESC 与 DEL
+_RE_ASCII_RUN = re.compile(r'[\x20-\x7e]+')        # 纯半角可打印 ASCII（宽恒为 1）
+_RE_NON_ASCII_RUN = re.compile(r'[^\x20-\x7e]+')   # 非 ASCII 段（宽字符/组合符）
+_RE_OSC_STOP = re.compile(r'[\x07\x1b]')           # OSC 结束/转义起点（BEL 或 ESC）
+_RE_CSI_PARAM = re.compile(r'[\x30-\x3f]+')        # CSI 参数字节段
+_RE_CSI_INTER = re.compile(r'[\x20-\x2f]+')        # CSI 中间字节段
 
 # ── 标准终端 16 色调色板 ────────────────────────────────────────────────
 COLORS = [
@@ -85,8 +99,10 @@ class VTScreen:
         self._rows = max(1, int(rows))
         self._max_scrollback = max(0, int(max_scrollback))
         self._revision = 0            # 任何影响渲染的变化都 +1
-        self._structure_revision = 0  # 行结构变化（回滚/改尺寸/切屏）：渲染侧需全量重建
-        self._dirty_rows = set()      # 屏幕内变脏的行号
+        self._structure_revision = 0  # 硬结构变化（改尺寸/清屏/切屏）：渲染侧需全量重建
+        self._dirty_rows = set()      # 屏幕内变脏的行号（屏幕坐标，不含回滚偏移）
+        self._sb_appended = 0         # 自上次渲染后新滚入回滚末尾的行数
+        self._sb_trimmed = 0          # 自上次渲染后从回滚顶部淘汰丢弃的行数
         self._init_screen_state()
 
     # ── 构造与重置 ────────────────────────────────────────────────────
@@ -131,6 +147,8 @@ class VTScreen:
         self._mouse_sgr = False         # ?1006h
         self._focus_events = False      # ?1004h
         self._reset_parser_state()
+        self._sb_appended = 0
+        self._sb_trimmed = 0
         self._revision += 1
         self._structure_revision += 1
         self._dirty_rows.clear()
@@ -144,13 +162,15 @@ class VTScreen:
         self._params = ""
         self._inter = ""
         self._osc = []
+        self._osc_len = 0
 
     def _blank_row(self):
         """一整行空白格；每次返回新列表，共用一份会让改 A 行时连带改 B 行。
 
         清屏、RIS、改尺寸都靠它生成空行，列表必须是独立的。
         """
-        return [(" ", DEFAULT_ATTRS) for _ in range(self._cols)]
+        # 元组 (" ", DEFAULT_ATTRS) 不可变，行间共享同一引用安全；新建的是外层列表本身
+        return [(" ", DEFAULT_ATTRS)] * self._cols
 
     def _default_tab_stops(self):
         """默认制表位：每 8 列一个，不含第 0 列（那本来就是行首）。
@@ -239,12 +259,22 @@ class VTScreen:
 
     @property
     def structure_revision(self):
-        """行结构版本号（回滚增长 / 改尺寸 / 切屏）。
+        """硬结构版本号（改尺寸 / 清屏 / 切备用屏 / RIS / ED3）。
 
-        与 revision 分开是因为重建代价不同：结构变化要整表重建，普通变脏
-        只重画脏行；混用会让每次光标移动都触发全量重排。
+        只表示「旧渲染行号已整体失效、必须全量重建」的变化；普通滚入回滚不改
+        版本号，改由 sb_appended / sb_trimmed 表达增量增删，避免全表重建。
         """
         return self._structure_revision
+
+    @property
+    def sb_appended(self):
+        """自上次 clear_dirty_rows() 以来新滚入回滚的行数（增量追加在回滚尾部）。"""
+        return self._sb_appended
+
+    @property
+    def sb_trimmed(self):
+        """自上次 clear_dirty_rows() 以来从回滚顶部淘汰的行数（增量从文档头删除）。"""
+        return self._sb_trimmed
 
     @property
     def scrollback_rows(self):
@@ -335,11 +365,13 @@ class VTScreen:
         return set(self._dirty_rows)
 
     def clear_dirty_rows(self):
-        """渲染侧画完后清脏行；不清会让下一帧把同一批行再画一遍。
+        """渲染侧画完后清脏行与回滚增删记账，供下一帧增量同步。
 
         通常在整帧绘制结束后调用一次，而不是每画一行调一次。
         """
         self._dirty_rows.clear()
+        self._sb_appended = 0
+        self._sb_trimmed = 0
 
     # ── 内容读取（渲染侧用） ──────────────────────────────────────────
 
@@ -377,27 +409,32 @@ class VTScreen:
     def _char_width(ch):
         """0=组合符/控制字符，1=半角，2=全角/宽（CJK、emoji）。
 
-        用 east_asian_width 的 W/F 判定而不是硬编码表：emoji 与新增 CJK
-        区段随 Unicode 版本增长，手写表很快过期。
+        单元格在附着组合符后存的是多码点字符串（如 e+\\u0301），宽度取基字符 ch[0] 判定，
+        否则 resize 把整串传给 unicodedata.combining 会抛 TypeError。
         """
         if not ch or ch == _WIDE_SENTINEL:
             return 0
-        if unicodedata.combining(ch):
+        base = ch[0]
+        if unicodedata.combining(base):
             return 0
-        return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        return 2 if unicodedata.east_asian_width(base) in ("W", "F") else 1
 
     @staticmethod
     def _freeze(row):
         """把一行的单元格压成 (文本, 非默认属性区间)。
 
-        文本里保留 ``_WIDE_SENTINEL``（\\x00）作为宽字符续格的标记，
-        所以 ``_thaw`` 能原样还原列结构，回滚行不会丢宽字符的占位。
+        文本里保留 ``_WIDE_SENTINEL``（\\x00）作为宽字符续格的标记，``_thaw``
+        能原样还原列结构。map(itemgetter) 在 C 层拼字符、避免逐字符生成器开销；
+        全默认属性的行（纯文本日志的绝大多数）直接短路返回空 runs。
         """
-        text = "".join(ch for ch, _ in row)
+        text = "".join(map(_GET_CHAR, row))
+        attrs_list = list(map(_GET_ATTRS, row))
+        if attrs_list == [DEFAULT_ATTRS] * len(attrs_list):
+            return text, ()
         runs = []
         start = None
         cur = DEFAULT_ATTRS
-        for i, (_, attrs) in enumerate(row):
+        for i, attrs in enumerate(attrs_list):
             if attrs != cur:
                 if cur != DEFAULT_ATTRS:
                     runs.append((start, i, cur))
@@ -409,13 +446,11 @@ class VTScreen:
 
     @staticmethod
     def _thaw(frozen):
-        """``_freeze`` 的逆操作：还原成 [(字符, attrs), ...]。
-
-        runs 只记录非默认属性区间，其余格靠默认值补齐；这样 2000 行回滚
-        只存少量 run，不必每格都带一份 attrs。
-        """
+        """``_freeze`` 的逆操作：还原成 [(字符, attrs), ...]。"""
         text, runs = frozen
-        cells = [(ch, DEFAULT_ATTRS) for ch in text]
+        if not runs:
+            return list(zip(text, repeat(DEFAULT_ATTRS)))
+        cells = list(zip(text, repeat(DEFAULT_ATTRS)))
         for start, end, attrs in runs:
             for i in range(start, min(end, len(cells))):
                 cells[i] = (cells[i][0], attrs)
@@ -461,13 +496,143 @@ class VTScreen:
     def feed(self, text):
         """解析并应用一段终端输出（可跨调用切断转义序列，状态保留）。
 
-        逐字符喂入而不是按行/按序列切分：SSH 分包的边界随时可能落在
-        转义序列中间，按块解析会漏掉一半序列。
+        状态跨调用保存在实例上，分包边界落在 CSI/OSC 中间也能续上。连续可打印
+        文本与 OSC/CSI 参数段用正则切片成批处理（与逐字符 _feed_char 结果一致），
+        避免大段日志或回显在 GUI 线程里逐字符调用方法而耗时数十毫秒。
         """
         if not text:
             return
-        for ch in text:
-            self._feed_char(ch)
+        pos = 0
+        n = len(text)
+        while pos < n:
+            state = self._state
+            if state == "normal":
+                m = _RE_CTRL.search(text, pos)
+                end = m.start() if m is not None else n
+                if end > pos:
+                    self._feed_printable(text[pos:end])
+                    pos = end
+                else:
+                    self._handle_normal(text[pos])
+                    pos += 1
+            elif state == "csi":
+                code = ord(text[pos])
+                if 0x30 <= code <= 0x3F:
+                    m = _RE_CSI_PARAM.match(text, pos)
+                    seg = m.group(0)
+                    room = max(1, (_MAX_CSI + 1) - len(self._params))
+                    if len(seg) < room:
+                        self._params += seg
+                        pos += len(seg)
+                    else:
+                        # 与原逐字符逻辑一致：累计到第 _MAX_CSI+1 字节时立刻退回 normal，
+                        # 超出部分留给下一轮当普通文本解析（边界 ==room 也必须进溢出分支）
+                        part = seg[:room]
+                        self._params += part
+                        self._state = "normal"
+                        pos += len(part)
+                elif 0x20 <= code <= 0x2F:
+                    m = _RE_CSI_INTER.match(text, pos)
+                    seg = m.group(0)
+                    self._inter += seg
+                    pos += len(seg)
+                else:
+                    self._handle_csi_char(text[pos])
+                    pos += 1
+            elif state == "osc":
+                m = _RE_OSC_STOP.search(text, pos)
+                end = m.start() if m is not None else n
+                if end > pos:
+                    seg = text[pos:end]
+                    room = max(1, (_MAX_OSC + 1) - self._osc_len)
+                    if len(seg) < room:
+                        self._osc.append(seg)
+                        self._osc_len += len(seg)
+                        pos = end
+                    else:
+                        # 超长序列在原逐字符逻辑里当场溢出并回到 normal 态，余下字节
+                        # 会继续按普通文本处理，所以这里同样只消费触发溢出的那部分
+                        part = seg[:room]
+                        self._osc.append(part)
+                        self._osc_len += len(part)
+                        self._osc_overflow = True
+                        self._finish_osc()
+                        pos += len(part)
+                else:
+                    self._handle_osc_char(text[pos])
+                    pos += 1
+            else:
+                # esc / osc_esc / charset 都极短（1-2 字节收尾），直接单字符处理
+                self._feed_char(text[pos])
+                pos += 1
+
+    def _feed_printable(self, seg):
+        """处理不含任何控制字符的一段可打印文本（全 ASCII 快路径，混合宽字符分段）。"""
+        if seg.isascii() and not self._acs and not self._insert_mode:
+            self._write_ascii_fast(seg)
+            return
+        pos = 0
+        n = len(seg)
+        for m in _RE_NON_ASCII_RUN.finditer(seg):
+            if m.start() > pos:
+                self._write_ascii_or_chars(seg[pos:m.start()])
+            self._feed_non_ascii(seg[m.start():m.end()])
+            pos = m.end()
+        if pos < n:
+            self._write_ascii_or_chars(seg[pos:])
+
+    def _write_ascii_or_chars(self, seg):
+        """纯 ASCII 子段：正常覆写模式走整段切片，ACS/插入模式退回逐字符语义。"""
+        if not self._acs and not self._insert_mode:
+            self._write_ascii_fast(seg)
+        else:
+            for ch in seg:
+                self._put_char(ch)
+
+    def _feed_non_ascii(self, seg):
+        """非 ASCII 段：含宽字符/组合符/拉丁扩展字符，统一走 _put_char 宽度判定。"""
+        for ch in seg:
+            self._put_char(ch)
+
+    def _write_ascii_fast(self, seg):
+        """整段写入纯 ASCII（每格宽 1）：按行容量切片赋值 + 边界宽字符补平。
+
+        与逐字符 _put_char 的对应关系：
+        - 只在行边界处理 wrap_pending 换行与行尾挂起；
+        - 只有切片左右边界可能与原有宽字符相交（内部全是宽 1 的 ASCII），因此
+          左右各查一格即可保证不留半个宽字符；
+        - 每次切片标脏一次行、_revision 只 +1，而不是每字符 +1。
+        """
+        n_total = len(seg)
+        pos = 0
+        cols = self._cols
+        attrs = self._attrs
+        blank = (" ", DEFAULT_ATTRS)
+        while pos < n_total:
+            if self._wrap_pending and self._auto_wrap:
+                self._set_cursor(self._cursor_row, 0, mark=False)
+                self._index()
+                self._wrap_pending = False
+            col = self._cursor_col
+            row_idx = self._cursor_row
+            row = self._screen[row_idx]
+            take = min(n_total - pos, cols - col)
+            end = col + take
+            if row[col][0] == _WIDE_SENTINEL and col > 0:
+                row[col - 1] = blank
+            if end < cols and row[end][0] == _WIDE_SENTINEL:
+                row[end] = blank
+            part = seg[pos:pos + take]
+            row[col:end] = list(zip(part, repeat(attrs)))
+            self._last_char = part[-1]
+            if end >= cols:
+                self._cursor_col = cols - 1
+                self._wrap_pending = self._auto_wrap
+            else:
+                self._cursor_col = end
+                self._wrap_pending = False
+            self._touch_row(row_idx)
+            pos += take
 
     def _feed_char(self, ch):
         """状态机分派；状态存在实例上，所以序列被分包切断也能续上。
@@ -536,6 +701,7 @@ class VTScreen:
         elif ch == "]":
             self._state = "osc"
             self._osc = []
+            self._osc_len = 0
         elif ch in "()*+-./":
             self._state = "charset"
             self._charset_kind = ch
@@ -985,9 +1151,17 @@ class VTScreen:
                 and self._max_scrollback):
             for row in dropped:
                 self._scrollback.append(self._freeze(row))
+            trimmed = 0
             while len(self._scrollback) > self._max_scrollback:
                 self._scrollback.popleft()
-            self._touch_structure()
+                trimmed += 1
+            # 滚入回滚的行在「回滚段+屏幕段」坐标系里的行号不变（回滚段长度同步 +n），
+            # 所以只需记下回滚头部淘汰数、回滚尾部新增数并标脏底部 n 行，渲染层据此
+            # 做 O(n) 块搬移即可，不必把几千行历史回滚整表重建。
+            self._sb_appended += len(dropped)
+            self._sb_trimmed += trimmed
+            self._dirty_rows.update(range(bottom - n + 1, bottom + 1))
+            self._revision += 1
         else:
             for r in range(top, bottom + 1):
                 self._touch_row(r)
@@ -1124,6 +1298,27 @@ class VTScreen:
         self._primary = None
         self._alt_active = False
         self._wrap_pending = False
+        # 全屏应用期间窗口可能被改过尺寸：_primary 里存的是旧行列数的主屏，
+        # 不补齐/裁到当前网格会让「len(_screen) != _rows」，随后光标吸附直接 IndexError。
+        if len(self._screen) != self._rows or any(len(r) != self._cols for r in self._screen):
+            cols, rows = self._cols, self._rows
+            for r in range(len(self._screen)):
+                row = self._screen[r]
+                if len(row) < cols:
+                    row.extend((" ", DEFAULT_ATTRS) for _ in range(cols - len(row)))
+                elif len(row) > cols:
+                    del row[cols:]
+                if row and self._char_width(row[-1][0]) == 2:
+                    row[-1] = (" ", DEFAULT_ATTRS)
+            while len(self._screen) < rows:
+                self._screen.append(self._blank_row())
+            if len(self._screen) > rows:
+                del self._screen[rows:]
+            self._scroll_top, self._scroll_bottom = 0, rows - 1
+            self._tab_stops = self._default_tab_stops()
+            self._cursor_row = max(0, min(rows - 1, self._cursor_row))
+            self._cursor_col = self._snap_col(
+                self._cursor_row, max(0, min(cols - 1, self._cursor_col)))
         self._touch_structure()
         if restore_cursor:
             self._restore_cursor()
@@ -1308,10 +1503,12 @@ class VTScreen:
             return
         if ch == "\x1b":
             self._osc.append("\x1b")
+            self._osc_len += 1
             self._state = "osc_esc"
             return
         self._osc.append(ch)
-        if len(self._osc) > _MAX_OSC:
+        self._osc_len += 1
+        if self._osc_len > _MAX_OSC:
             # 超长序列按截断丢弃：截断的 OSC 7 会给出错误路径，宁可不认
             self._osc_overflow = True
             self._finish_osc()
@@ -1325,6 +1522,7 @@ class VTScreen:
             self._finish_osc()
             return
         self._osc.append(ch)
+        self._osc_len += 1
         self._state = "osc"
 
     def _finish_osc(self):
@@ -1332,10 +1530,10 @@ class VTScreen:
 
         只有 OSC 7 有副作用，标题/超链接一类直接消费掉。
         """
-        # 标题/超链接等 OSC 对屏幕无影响，仅消费掉（含 sgr0 里的 \\E(B 之外的转义）
         payload = "".join(self._osc).rstrip("\x1b")
         overflow = self._osc_overflow
         self._osc = []
+        self._osc_len = 0
         self._osc_overflow = False
         self._state = "normal"
         if payload and not overflow:
@@ -1394,10 +1592,13 @@ class VTScreen:
         self._revision += 1
 
     def _touch_structure(self):
-        """结构变化：回滚行数或行数本身变了，脏行集合已无意义，直接清空。
+        """硬结构变化：旧渲染行号全部失效，必须整表重建并作废未消费增量记账。
 
-        旧行号已对应不到新内容，增量重建失效，必须整表重建。
+        只有改尺寸、清屏、切备用屏、ED3 等整体结构变化走这里；普通滚入回滚走
+        _sb_appended/_sb_trimmed 增量记账。
         """
         self._structure_revision += 1
         self._revision += 1
         self._dirty_rows.clear()
+        self._sb_appended = 0
+        self._sb_trimmed = 0

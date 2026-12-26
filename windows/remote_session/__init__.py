@@ -18,6 +18,9 @@
 - remote_mixin.py          : RemoteMixin 主窗口远程面板 Mixin（同上迁入）
 - tunnel_notice.py         : 隧道失联/恢复会话面板提示条（P2-5，2026-09-23）
 - session_ui.py             : 会话面板/窗口 UI 工厂（B2，core→windows 倒置解耦）
+- session_log.py            : SessionLogRecorder 异步 SSH 会话录像与 CommandLineTracker
+  命令行重组（纯 Python 零 Qt，写盘与历史日志清理均在后台线程）
+  （交互式 shell 的后台 I/O 会话核心在 core/ssh_session.py 的 SSHShellSession）
 
 外部一律使用直路径 ``from windows.remote_session.xxx import ...``（旧 shim 已删除）。
 

@@ -71,19 +71,19 @@ def shutdown_main_window(host) -> None:
         except (RuntimeError, OSError):
             pass
 
-    # 1. 关闭统一远程会话中心（单一 frpc 进程 + 全局隧道/会话窗口）
+    # 1. 保存远程会话信息（必须在关闭会话窗口之前）
+    # 会话窗口已统一由会话中心持有：get_session_manager().shutdown() 会直接关掉
+    # 该窗口并清空面板列表，因此存档必须先于会话中心 shutdown 落盘。
+    host._save_remote_sessions()
+
+    # 2. 关闭统一远程会话中心（单一 frpc 进程 + 全局隧道/会话窗口）
     try:
         from core.frp_remote import get_session_manager
         get_session_manager().shutdown()
     except (RuntimeError, OSError):
         pass
 
-    # 2. 保存远程会话信息（在关闭窗口之前）
-    # 必须先落盘再走第 3 步：_save_remote_sessions 是从 win._panels 提取会话的，
-    # 而 win.close() 触发的 shutdown_all 会清空面板列表，顺序反了就存不到任何会话
-    host._save_remote_sessions()
-
-    # 3. 关闭远程会话标签容器（触发各面板 shutdown：SFTP/SSH/RDP）
+    # 3. 兜底关闭远程会话标签容器（若仍持有独立窗口引用，正常已由会话中心关闭）
     win = getattr(host, '_remote_session_window', None)
     if win is not None:
         host._remote_session_window = None

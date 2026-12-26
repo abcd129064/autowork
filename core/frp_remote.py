@@ -130,6 +130,32 @@ def _load_settings() -> dict:
         return {}
 
 
+def table_id_from_server_name(server_name) -> str:
+    """从会话别名（如 ``116-01（snk_001）`` 或 ``116-01(...)``）提取球桌号前缀。
+
+    全角、半角括号都认；server_name 本身可能就是裸球桌号或 snk 名，此时返回
+    strip 后的原串。SFTP 本地初始目录只按这个球桌号映射。
+    """
+    sn = str(server_name or '')
+    for sep in ('（', '('):
+        if sep in sn:
+            return sn.split(sep, 1)[0].strip()
+    return sn.strip()
+
+
+def resolve_sftp_local_dir(server_name, videos_dir=None) -> str | None:
+    """按球桌号计算 videos_dir/{球桌号} 作为 SFTP 本地初始目录。
+
+    videos_dir 为空或目录不存在时返回 None（交给面板默认目录兜底），不替用户凭空造目录。
+    统一给 RemoteSessionManager 与 RemoteMixin 使用，消除多条入口各拼一遍的分叉。
+    """
+    table_id = table_id_from_server_name(server_name)
+    vdir = str(videos_dir or '').strip()
+    if table_id and vdir and os.path.isdir(vdir):
+        return os.path.join(vdir, table_id)
+    return None
+
+
 def _now_str() -> str:
     return datetime.now().strftime("%m-%d %H:%M")
 
@@ -1455,78 +1481,111 @@ class RemoteSessionManager(QObject):
         self._do_open(kind, title, "", port, notifier=notifier, host=host,
                       username=username, password=password)
 
-    def _do_open(self, kind: str, snk: str, table_id: str, port: int,
-                 notifier=None, host: str = "127.0.0.1",
-                 username: str = None, password: str = None):
-        """隧道就绪后实际打开会话面板（默认隧道在本地 127.0.0.1:port；
-        host 可变——TCP 直连路径经 open_direct_session 传目标地址）
+    def _build_session_panel(self, kind: str, host, port, username, password, *,
+                             server_name="", start_dir="",
+                             default_remote_path=None, default_local_path=None):
+        """经注入的 UI 工厂构造面板并接好双向跳转（SFTP⇄终端），不直接托管进标签页。
 
-        凭据：显式传入优先，未传则取 settings ssh_user/ssh_pass（隧道设备的
-        账号密码，2026-10-04 起由远程页 XTCP 卡/TCP 卡分别维护，互不覆盖）。
+        双向跳转只在这一处接线，从 RemoteHub、球桌管理、TCP 直连、远程页按钮或会话
+        恢复进来的面板都天然具备完整的互跳能力；面板无对应信号（fake/旧替身）时静默跳过。
         """
-        # 面板构造委托注入的 UI 工厂：core 不再 import windows，缺 qfluentwidgets
-        # 的解释器只是开面板时报错，而不是模块加载即失败。
+        ui = self._require_session_ui()
+        if kind == "ssh":
+            panel = ui.create_ssh_panel(
+                host, port, username, password,
+                log_callback=self.log_message.emit,
+                server_name=server_name,
+                start_dir=start_dir,
+            )
+        elif kind == "sftp":
+            panel = ui.create_sftp_panel(
+                host, port, username, password,
+                server_name=server_name,
+                log_callback=self.log_message.emit,
+                default_remote_path=default_remote_path,
+                default_local_path=default_local_path,
+            )
+        else:  # rdp（保持原有 else 分支口径）
+            panel = ui.create_rdp_panel(
+                host, port, username, password,
+                server_name=server_name,
+                log_callback=self.log_message.emit,
+            )
+
+        target = (host, port, username, password, server_name)
+        if kind == "sftp":
+            sig = getattr(panel, 'open_terminal_here', None)
+            if sig is not None and hasattr(sig, 'connect'):
+                sig.connect(lambda path, _t=target: self._open_terminal_from_sftp(_t, path))
+        elif kind == "ssh":
+            sig = getattr(panel, 'open_sftp_here', None)
+            if sig is not None and hasattr(sig, 'connect'):
+                sig.connect(lambda path, _t=target: self._open_sftp_from_terminal(_t, path))
+        return panel
+
+    def open_panel_session(self, kind: str, host, port, username=None, password=None, *,
+                           server_name="", start_dir="", default_remote_path=None,
+                           default_local_path=None, notifier=None):
+        """按指定目标直接开面板进全局会话窗口（不经 frp 预检/隧道编排的轻量入口）。
+
+        username/password 传 None 时回退 settings.ssh_user/ssh_pass（与 _do_open 一致）；
+        default_remote_path / default_local_path 原样传给 SFTP 面板（调用方决定默认路径策略）。
+        成功返回面板实例，失败弹 InfoBar 并返回 None。
+        """
         settings = _load_settings()
         if username is None:
             username = settings.get("ssh_user", "")
         if password is None:
             password = settings.get("ssh_pass", "")
-        # TCP 直连路径传入目标主机（如 frps remotePort 所在机器）；
-        # 隧道路径未传 host 时保持默认本机
+        try:
+            panel = self._build_session_panel(
+                kind, host, port, username, password,
+                server_name=server_name, start_dir=start_dir,
+                default_remote_path=default_remote_path,
+                default_local_path=default_local_path)
+        except Exception as e:
+            self._notify("打开会话失败", str(e), error=True, notifier=notifier)
+            return None
+        self.ensure_session_window().add_session(panel, icon=self._session_icon(kind))
+        return panel
+
+    def _do_open(self, kind: str, snk: str, table_id: str, port: int,
+                 notifier=None, host: str = "127.0.0.1",
+                 username: str = None, password: str = None):
+        """隧道就绪后实际打开会话面板（默认隧道在本地 127.0.0.1:port；
+        host 可变——TCP 直连路径经 open_direct_session 传目标地址）。
+
+        凭据：显式传入优先，未传则取 settings ssh_user/ssh_pass。
+        """
+        settings = _load_settings()
+        if username is None:
+            username = settings.get("ssh_user", "")
+        if password is None:
+            password = settings.get("ssh_pass", "")
         host = str(host or "").strip() or "127.0.0.1"
         title_snk = f"{table_id}（{snk}）" if table_id else snk
+        default_remote_path = (settings.get("sftp_default_remote_path") or None
+                               if kind == "sftp" else None)
+        local_dir = (resolve_sftp_local_dir(title_snk, settings.get("videos_dir"))
+                     if kind == "sftp" else None)
         try:
-            # 未安装 UI 时这里抛 RuntimeError，走下面的 _notify 提示而不是崩栈
-            ui = self._require_session_ui()
-            if kind == "ssh":
-                panel = ui.create_ssh_panel(
-                    host, port, username, password,
-                    # P0-3：会话中心入口的日志转发到全局日志（此前完全静默）
-                    log_callback=self.log_message.emit,
-                    server_name=title_snk,
-                )
-            elif kind == "sftp":
-                # snk 会话：本地初始目录 = videos_dir/{球桌号}（不存在自动创建）
-                local_dir = None
-                videos_dir = str(settings.get("videos_dir") or "").strip()
-                if table_id and videos_dir and os.path.isdir(videos_dir):
-                    local_dir = os.path.join(videos_dir, str(table_id).strip())
-                panel = ui.create_sftp_panel(
-                    host, port, username, password,
-                    server_name=title_snk,
-                    log_callback=self.log_message.emit,
-                    default_remote_path=settings.get("sftp_default_remote_path") or None,
-                    default_local_path=local_dir,
-                )
-                # P1-1：SFTP「终端」按钮 → 同目标开终端标签并注入当前目录
-                panel.open_terminal_here.connect(
-                    lambda path, _t=(host, port, username, password, title_snk):
-                        self._open_terminal_from_sftp(_t, path))
-            else:  # rdp
-                panel = ui.create_rdp_panel(
-                    host, port, username, password,
-                    server_name=title_snk,
-                    log_callback=self.log_message.emit,
-                )
+            panel = self._build_session_panel(
+                kind, host, port, username, password,
+                server_name=title_snk,
+                default_remote_path=default_remote_path,
+                default_local_path=local_dir)
         except Exception as e:
             self._notify("打开会话失败", str(e), error=True, notifier=notifier)
             return
         self.ensure_session_window().add_session(panel, icon=self._session_icon(kind))
 
     def _open_terminal_from_sftp(self, target, start_dir=''):
-        """P1-1：SFTP 面板「终端」按钮的接收侧——同目标开 SSH 终端标签
-
-        target = (host, port, username, password, server_name)，
-        start_dir 由信号携带（SFTP 当前远程目录）。
-        """
+        """SFTP「终端」按钮的接收侧：同目标开 SSH 终端标签（双向跳转由工厂接线）。"""
         host, port, username, password, server_name = target
         try:
-            panel = self._require_session_ui().create_ssh_panel(
-                host, port, username, password,
-                log_callback=self.log_message.emit,
-                server_name=server_name,
-                start_dir=start_dir,
-            )
+            panel = self._build_session_panel(
+                "ssh", host, port, username, password,
+                server_name=server_name, start_dir=start_dir)
         except Exception as e:
             self._notify("打开终端失败", str(e), error=True)
             return
@@ -1535,6 +1594,26 @@ class RemoteSessionManager(QObject):
             f"（{server_name or f'{host}:{port}'}）")
         self.ensure_session_window().add_session(
             panel, icon=self._session_icon("ssh"))
+
+    def _open_sftp_from_terminal(self, target, start_dir=''):
+        """终端「在 SFTP 中打开」按钮的接收侧：同目标开定位到该目录的 SFTP 标签。"""
+        host, port, username, password, server_name = target
+        settings = _load_settings()
+        default_path = start_dir or settings.get("sftp_default_remote_path") or None
+        local_dir = resolve_sftp_local_dir(server_name, settings.get("videos_dir"))
+        try:
+            panel = self._build_session_panel(
+                "sftp", host, port, username, password,
+                server_name=server_name, default_remote_path=default_path,
+                default_local_path=local_dir)
+        except Exception as e:
+            self._notify("打开 SFTP 失败", str(e), error=True)
+            return
+        self.log_message.emit(
+            f"[远程会话] 在 SFTP 中打开目录 {start_dir or '默认'}"
+            f"（{server_name or f'{host}:{port}'}）")
+        self.ensure_session_window().add_session(
+            panel, icon=self._session_icon("sftp"))
 
     @staticmethod
     def _session_icon(kind):
@@ -1555,13 +1634,18 @@ class RemoteSessionManager(QObject):
     # ---------- 会话联动（隧道断开时同步处理已打开的 SSH/SFTP/RDP 会话） ----------
 
     def _live_session_window(self):
-        """获取全局会话窗口（未创建或 C++ 对象已销毁时返回 None）"""
+        """获取仍存活且未处于关闭流程的全局会话窗口（已销毁/正在关闭返回 None）。
+
+        会话窗口带 WA_DeleteOnClose：close() 到 deferred delete 执行之间包装还在，
+        但 C++ 对象马上要销毁；若只看 isVisible() 就会把这个「待销毁窗口」复活再使用。
+        结合窗口自报的 _closing 标志与 RuntimeError 探针双重排除。
+        """
         win = self._session_window
         if win is None:
             return None
-        # Python 包装对象还在不代表 C++ 侧活着：会话窗口带 WA_DeleteOnClose，
-        # 用户关掉后 C++ 对象即销毁，此时任何 Qt 方法调用都抛 RuntimeError，
-        # 正好拿 isVisible() 当探针，比拿着悬挂引用继续操作安全
+        if getattr(win, '_closing', False):
+            self._session_window = None
+            return None
         try:
             win.isVisible()  # 探测 C++ 对象是否已销毁
             return win
@@ -1658,22 +1742,19 @@ class RemoteSessionManager(QObject):
 
     # ---------- 全局会话窗口 ----------
 
+    def _on_session_window_destroyed(self, *args):
+        self._session_window = None
+
     def ensure_session_window(self):
-        """获取或创建全局远程会话标签容器窗口（单例复用）"""
-        win = self._session_window
-        if win is not None:
-            try:
-                win.isVisible()  # 探测 C++ 对象是否已销毁
-                win.show()
-                win.raise_()
-                win.activateWindow()
-                return win
-            except RuntimeError:
-                self._session_window = None
-        # 窗口构造同样走 UI 工厂：core 不再 import RemoteSessionWindow（B2）
-        win = self._require_session_ui().create_session_window()
-        win.destroyed.connect(lambda: setattr(self, "_session_window", None))
-        self._session_window = win
+        """获取或创建全局唯一的远程会话标签容器窗口（所有入口共用同一个窗口）。
+
+        存活复用直接走 _live_session_window()，不再重复写一份 isVisible 探活。
+        """
+        win = self._live_session_window()
+        if win is None:
+            win = self._require_session_ui().create_session_window()
+            win.destroyed.connect(self._on_session_window_destroyed)
+            self._session_window = win
         win.show()
         win.raise_()
         win.activateWindow()

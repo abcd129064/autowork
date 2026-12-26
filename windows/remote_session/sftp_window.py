@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """SFTP 双栏文件管理窗口：本地/远程面板 + 传输队列。
 
-三块内容各有独立的失败面，结构上刻意保持松散耦合：
-
-- 连接：transport 由 SFTPPanel 独占，各 worker 只拿主机参数自建通道。一条
-  SFTP 通道严格一问一答，两个线程共享会让响应错配（见 _HealthCheckWorker）。
-- 传输：一任务一 worker 一行表格，并发数受设置项闸门限制；否则一次多选
-  几十个文件就等于开几十条 SSH 连接，会被服务端 MaxStartups 拒连。
-- 恢复：未完成任务快照写进设置文件，同目标下次连接时询问是否重传。
+连接与通道职责边界：
+- 面板持有一条共享 Transport 供列目录、健康检测与文件任务复用；paramiko 的
+  SFTPClient 严格一问一答、非线程安全，但 Transport 支持多线程并发开 channel。
+- 每个 SFTP worker（列目录/上传/下载/快速操作/健康检测）都在 Transport 上开
+  **自己独立的 channel / SFTPClient**，用完只关自己的 channel，绝不关闭共享
+  Transport；Transport 断开时任务 worker 自动回退为自建临时连接，保证可用性。
+- 传输任务并发数受设置项闸门限制（默认 3），避免多选几十个文件时并发起几十个
+  channel 打满服务端 sshd MaxSessions/MaxStartups。
 
 窗口外壳 SFTPWindow 只是薄壳，可嵌入标签页的实体是 SFTPPanel。
 """
@@ -17,6 +18,7 @@ import time
 import shutil
 import subprocess
 import threading
+import weakref
 
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout,
     QWidget, QTreeWidgetItem, QFrame, QLabel,
@@ -32,7 +34,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, BodyLabel, CaptionLab
 from core.perf import is_animation_enabled
 from core.theme_qss import apply_window_qss
 from core import transfer_queue as _tq
-from core.utils import safe_close_transport
+from core.utils import safe_close_transport, release_qthread
 from workers.network_workers import (
     SFTPConnectWorker, SFTPListWorker, SFTPOperationWorker, SFTPDirTransferWorker,
 )
@@ -237,60 +239,41 @@ def _file_icon(name: str, is_dir: bool):
 
 
 class _HealthCheckWorker(QThread):
-    """后台 SFTP 连接健康检测
+    """后台 SFTP 连接健康检测：在共享 Transport 上开一条独立 session 测往返延迟。
 
-    定时器每 5s 触发一次，只测"开一个 session 再关掉"的往返耗时；异常统一
-    回落成 -1，调用方据此切换指示器颜色，不必再区分异常类型。
+    open_session 设 10s 超时且 session 在 finally 中关闭：半死链路下检测线程也能
+    在有限时间内退出，不会永久挂在后台或泄漏 channel。
     """
     result = Signal(int)  # latency_ms, -1 表示异常
 
     def __init__(self, transport):
-        """只存 transport 引用，会话留到 run() 里开：构造要足够快，不能拖慢面板初始化"""
         super().__init__()
         self.transport = transport
 
     def run(self):
-        """在共享 transport 上开 session 测延迟，异常发 -1"""
+        session = None
         try:
-            import time as _time
-            start = _time.time()
-            # 绝不能复用业务侧的 SFTP 通道：SFTP 通道是严格单线程一问一答，
-            # 两个线程同时发请求会导致响应错配对不上，互相把对方踢乱
-            session = self.transport.open_session()
-            session.close()
-            latency_ms = int((_time.time() - start) * 1000)
-            self.result.emit(latency_ms)
+            start = time.monotonic()
+            try:
+                session = self.transport.open_session(timeout=10)
+            except TypeError:
+                session = self.transport.open_session()
+            if session is None:
+                raise OSError("open_session returned None")
+            self.result.emit(int((time.monotonic() - start) * 1000))
         except Exception:
             self.result.emit(-1)
+        finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
 
 
 def _safe_release_worker(w):
-    """把 worker 挂到模块级强引用集合，线程结束后摘除并 deleteLater。
-
-    finished 是一次性信号：调用时线程若已结束，新挂的 lambda 永远不会触发，
-    worker 会永久留在集合里。isFinished() 分流 + connect 后二次复核，保证
-    任何时序下都只释放一次。
-    """
-    if w is None:
-        return
-    if w.isFinished():
-        w.deleteLater()
-        return
-    state = {'done': False}
-
-    def _release():
-        if state['done']:
-            return
-        state['done'] = True
-        _pending_workers.discard(w)
-        w.deleteLater()
-
-    # 闭包捕获 w 持强引用：PySide6 连接不保留 Python worker 引用，否则线程
-    # 还在跑时 w 被 GC 回收会触发 "Destroyed while thread is still running" qFatal
-    _pending_workers.add(w)
-    w.finished.connect(_release)
-    if w.isFinished():
-        _release()
+    """把运行中的 worker 挂进 _pending_workers 保活，结束后自动摘除（兼容入口）。"""
+    release_qthread(w, _pending_workers)
 
 
 class _TransferTable(TableWidget):
@@ -377,7 +360,8 @@ class SFTPPanel(QWidget):
     资源清理统一由 shutdown() 负责，容器关闭标签时调用；任何绕过它的销毁
     路径都会让后台 worker 在控件析构后继续回调，PySide6 直接 qFatal 退出。
 
-    transport 由本面板独占，worker 只拿主机参数另开通道，不共享连接对象。
+    transport 由本面板持有并负责关闭；列目录与传输任务借它各自开独立的
+    SFTPClient 子通道（通道互不共享，关闭 transport 时未完成任务按取消收口）。
     """
 
     # P1-1：请求在当前远程目录打开终端标签（参数=远程目录路径），
@@ -397,8 +381,8 @@ class SFTPPanel(QWidget):
         self._password = password
         self._server_name = server_name
         self._conn_params = (host, port, username, password)
-        # transport 归面板独占，只用于列目录与健康检测；传输类 worker 一律
-        # 拿 _conn_params 自建通道，一条 SFTP 通道不能并发共享
+        # transport 归面板所有；各任务 worker 经 provider 取它的最新引用并各开独立
+        # SFTP channel，这样重连后新启动的排队任务自动用上新 Transport
         self._transport = None
         self._remote_path = default_remote_path or '/home'
         self._remote_entries = []
@@ -454,7 +438,13 @@ class SFTPPanel(QWidget):
         self._pending_save_timer.setInterval(800)
         self._pending_save_timer.timeout.connect(self._flush_pending_queue)
         self._pending_restore_offered = False
+        self._last_health_color = None
+        # 弱引用 provider：worker 在真正启动时取面板当前 Transport（重连后自动拿新连接），
+        # 且不让 worker → lambda → 面板形成强引用环阻碍面板回收
+        self._transport_ref = lambda ref=weakref.ref(self): getattr(ref(), '_transport', None)
         self._init_ui()
+        # 健康探针只在标签可见期间运行（showEvent 启动），后台隐藏页签不空跑
+        self._health_timer.stop()
         # P2-2（2026-09-24）：清理挪后台线程——_sftp_temp 积压大量文件时
         # listdir+rmtree 会拖慢窗口构建；清理逻辑只碰文件系统，线程安全。
         # 右键「打开」路径（_ctx_remote_open）仍同步清理：需先清完再落下载文件，
@@ -657,32 +647,11 @@ class SFTPPanel(QWidget):
             if op in ('upload', 'upload_dir') and not os.path.exists(local_path):
                 self._log(f'[SFTP] 跳过已不存在的本地路径: {local_path}')
                 continue
-            # 目录类走 SFTPDirTransferWorker（local_dir/remote_dir 关键字参数），
-            # 文件类走 SFTPOperationWorker（位置参数 local/remote），两者签名不通用，
-            # 所以这里必须按 op 分四种情况重建，不能合并
-            if op in ('upload', 'upload_dir'):
-                if op == 'upload_dir':
-                    worker = SFTPDirTransferWorker(
-                        self._conn_params, op, local_dir=local_path, remote_dir=remote_path,
-                        dir_name=os.path.basename(local_path.rstrip('/\\')))
-                    # 目录总量要遍历完才知道，进度条改按已传文件数与当前文件进度推进
-                    size, label = 0, '上传'
-                else:
-                    size = rec.get('size', 0) or 0
-                    worker = SFTPOperationWorker(
-                        self._conn_params, op, local_path, remote_path, file_size=size)
-                    label = '上传'
-            else:
-                size = rec.get('size', 0) or 0
-                if op == 'download_dir':
-                    worker = SFTPDirTransferWorker(
-                        self._conn_params, op, local_dir=local_path, remote_dir=remote_path,
-                        dir_name=os.path.basename(remote_path.rstrip('/')))
-                    size, label = 0, '下载'
-                else:
-                    worker = SFTPOperationWorker(
-                        self._conn_params, op, local_path, remote_path, file_size=size)
-                    label = '下载'
+            is_dir_op = op in ('upload_dir', 'download_dir')
+            label = '上传' if op in ('upload', 'upload_dir') else '下载'
+            # 目录总量要遍历完才知道，先按 0 建行让进度按 worker 汇报推进
+            size = 0 if is_dir_op else (rec.get('size', 0) or 0)
+            worker = self._make_transfer_worker(op, local_path, remote_path, file_size=size)
             self._start_transfer_op(worker, name, label, size,
                                     op=op, local_path=local_path, remote_path=remote_path)
             started += 1
@@ -1044,11 +1013,12 @@ class SFTPPanel(QWidget):
 
     # ------------------------------------------------------------------ 连接
     def _connect_and_list(self):
-        """发起 SFTP 连接（异步 worker），成功后列远程目录，同时先刷本地"""
+        """发起 SFTP 连接（异步 worker）：先刷本地填左栏，再后台握手连远端。"""
+        if self._closing:
+            return
+        self._cleanup_connect_worker()
         self._lbl_status.setText('正在连接...')
         self._list_local(self._local_path)
-        # 先刷本地再发起网络连接：本地列目录不依赖网络，能立刻填满左栏，
-        # 用户不必对着两个空白面板等握手
         worker = SFTPConnectWorker(self._host, self._port, self._username, self._password)
         worker.connected.connect(self._on_sftp_connect_success)
         worker.error.connect(self._on_sftp_connect_error)
@@ -1056,26 +1026,31 @@ class SFTPPanel(QWidget):
         worker.start()
 
     def _on_sftp_connect_success(self, transport):
-        """连接成功：保存 transport 并首次列远程目录"""
+        """连接成功：保存 transport 并首次列远程目录（迟到/已关闭时立即释放连接）。"""
+        sender = self.sender()
+        if self._closing or (sender is not None and sender is not self._connect_worker):
+            safe_close_transport(transport, join_timeout=0)
+            return
         self._transport = transport
         self._log(f'[SFTP] 已连接到 {self._host}:{self._port}')
         self._lbl_status.setText('已连接')
         self._reconnect_bar.hide()
         self._list_remote(self._remote_path)
-        # P1-3：断线重连成功后自动重试此前失败的任务（批量）
+        # 断线重连成功后自动重试此前失败的任务（批量）
         self._retry_failed_transfers()
-        # P2-2 步骤 1：恢复上次未完成的传输（每目标只提示一次）
+        # 恢复上次未完成的传输（每目标只提示一次）
         self._offer_pending_restore()
-        # 释放放最后：恢复流程会复用同一个 _log 与状态栏，提前销毁 worker 虽不
-        # 影响正确性，但会把"已连接"日志挤在清理动作之后，读起来错位
+        # 释放放最后：让上面的流程先复用 worker 上下文，清理日志顺序不颠倒
         self._cleanup_connect_worker()
 
     def _on_sftp_connect_error(self, error):
-        """连接失败：状态栏展示原因 + 重连条（P1-3：不再需要关标签重开）"""
+        """连接失败：状态栏展示原因 + 重连条（可直接重连，不必关标签重开）。"""
+        self._cleanup_connect_worker()
+        if self._closing:
+            return
         self._log(f'[SFTP] 连接失败: {error}')
         self._lbl_status.setText(f'连接失败: {error}')
         self._show_reconnect_bar(f'连接失败: {error}')
-        self._cleanup_connect_worker()
 
     def _show_reconnect_bar(self, text: str = '连接已断开'):
         """显示断线重连条（P1-3，与 SSH 终端同构）"""
@@ -1100,15 +1075,13 @@ class SFTPPanel(QWidget):
         self._connect_and_list()
 
     def _cleanup_dead_transport(self):
-        """关闭已失效的 transport（重连前/列目录发现失效时清理）"""
-        if self._transport is not None:
+        """关闭已失效的 transport（GUI 线程 join_timeout=0，不等后台线程退出）。"""
+        t, self._transport = self._transport, None
+        if t is not None:
             try:
-                safe_close_transport(self._transport)
+                safe_close_transport(t, join_timeout=0)
             except Exception:
                 pass
-            # 关闭失败也照样置空：残留的半死 transport 比 None 更危险，
-            # 后续 is_active() 可能仍返回 True，让健康检测误判在线
-            self._transport = None
 
     def _retry_failed_transfers(self):
         """重连成功后批量重试队列表中状态为失败的任务（P1-3）"""
@@ -1130,67 +1103,81 @@ class SFTPPanel(QWidget):
         self._log(f'[SFTP] 请求在终端中打开目录: {path}')
 
     def _cleanup_connect_worker(self):
-        """非阻塞释放连接 worker：运行中先 abort 再挂强引用防 GC 崩溃"""
-        if self._connect_worker is not None:
-            w = self._connect_worker
-            self._connect_worker = None
-            # abort 只对实现了它的 worker 有效，用 hasattr 兜底：
-            # 没有中止能力的 worker 只能等它自己跑完再释放
+        """非阻塞释放连接 worker：先断信号防迟到回写，再 abort 并按运行状态保活/销毁。"""
+        w, self._connect_worker = self._connect_worker, None
+        if w is None:
+            return
+        for sig in ('connected', 'error'):
+            try:
+                getattr(w, sig).disconnect()
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+        if w.isRunning():
             if hasattr(w, 'abort'):
                 w.abort()
-            if w.isRunning():
-                _safe_release_worker(w)
-            else:
-                w.deleteLater()
+            _safe_release_worker(w)
+        else:
+            w.deleteLater()
 
     # ------------------------------------------------------------------ 连接健康检测
+    def showEvent(self, event):
+        """切到当前标签时恢复健康轮询并立即测一次（隐藏页签不发空探针）。"""
+        super().showEvent(event)
+        if not self._closing and hasattr(self, '_health_timer'):
+            self._health_timer.start()
+            self._check_connection_health()
+
+    def hideEvent(self, event):
+        """标签切到后台时暂停 5s 健康探针，避免每个后台 SFTP 页签持续开 SSH session。"""
+        super().hideEvent(event)
+        if hasattr(self, '_health_timer'):
+            self._health_timer.stop()
+
     def _check_connection_health(self):
         """定时检测连接状态，更新健康指示器（绿/黄/红圆点）"""
+        if self._closing:
+            return
         if self._transport is None or not self._transport.is_active():
             self._set_health_indicator('red', '未连接')
             return
 
-        # 取消前一个检测（如果还在运行）
-        if self._health_worker is not None:
-            if self._health_worker.isRunning():
-                # 上一个还没完成就跳过本轮：健康检测是采样，不是排队任务，
-                # 堆起来只会让弱网下的会话数越滚越多
-                return  # 上一个还没完成，跳过本次
+        if self._health_worker is not None and self._health_worker.isRunning():
+            # 上一个还没完成就跳过本轮：健康检测是采样，不是排队任务
+            return
 
         worker = _HealthCheckWorker(self._transport)
         worker.result.connect(self._on_health_check_result)
         self._health_worker = worker
-        # result 是跨线程 queued 槽：上一轮的槽可能在本轮 worker 运行期间才落地。
-        # 没有模块级保活时，任何一次引用被抹掉都会让 QThread 在运行中被析构，
-        # Qt 直接 qFatal abort（0xC0000409）。保活必须挂在 start() 之前。
+        # 保活必须在 start() 之前挂上：防 worker 运行中被 GC 触发 qFatal(0xC0000409)
         _safe_release_worker(worker)
         worker.start()
 
     def _on_health_check_result(self, latency_ms):
-        """健康检测结果回调"""
-        # 负数是 worker 约定的失败哨兵（探测超时或通道已断），不是「极快」，
-        # 必须排在下面的区间判断之前处理
+        """健康检测结果回调（_health_worker 置空由 finished 保活回调负责，这里不动引用）"""
+        if self._closing:
+            return
         if latency_ms < 0:
             self._set_health_indicator('red', '连接异常')
-        # 200ms 内算健康、1s 内算勉强可用：跨运营商链路常在 100-300ms 之间，
-        # 阈值定太严会让正常连接一直显示黄色，指示器失去意义
         elif latency_ms < 200:
             self._set_health_indicator('green', f'已连接 ({latency_ms}ms)')
         elif latency_ms < 1000:
             self._set_health_indicator('orange', f'延迟较高 ({latency_ms}ms)')
         else:
             self._set_health_indicator('red', f'延迟过高 ({latency_ms}ms)')
-        # 刻意不把 _health_worker 置 None：late 槽可能属于上一轮 worker，置空
-        # 会抹掉本轮正在运行的 worker 的唯一业务引用。互斥判断只看 isRunning()，
-        # 释放统一交给 _safe_release_worker 的 finished 回调。
 
     def _set_health_indicator(self, color, tooltip):
-        """设置健康指示器颜色和提示"""
-        # 写内联样式而不是 setObjectName+QSS：圆点颜色随延迟秒级变化，
-        # 每变一次都触发样式重算，比直接改一条属性贵得多
+        """设置健康指示器颜色和提示（值未变不写样式/属性，避免每 5s 样式重算）。"""
         color_map = {'green': '#4CAF50', 'orange': '#FF9800', 'red': '#F44336', 'gray': 'gray'}
-        self._lbl_health.setStyleSheet(f'color: {color_map.get(color, "gray")}; font-size: 14px;')
-        self._lbl_health.setToolTip(f'连接状态: {tooltip}')
+        try:
+            if color != self._last_health_color:
+                self._lbl_health.setStyleSheet(
+                    f'color: {color_map.get(color, "gray")}; font-size: 14px;')
+                self._last_health_color = color
+            tip = f'连接状态: {tooltip}'
+            if self._lbl_health.toolTip() != tip:
+                self._lbl_health.setToolTip(tip)
+        except RuntimeError:
+            pass
 
     # ------------------------------------------------------------------ Worker 管理
     def _cleanup_list_worker(self):
@@ -1234,7 +1221,13 @@ class SFTPPanel(QWidget):
 
     # ------------------------------------------------------------------ 远程列目录
     def _list_remote(self, path):
-        """列远程目录：transport 失效直接置断连态（P1-3：弹重连条）；串行互斥（进行中记待办）"""
+        """列远程目录：transport 失效置断连态；面板内单飞执行，进行中只记最新待跳路径。
+
+        单飞是为了合并用户快速连续双击目录的请求（只跳最后一个目标），避免排队一串
+        过期目录各刷一次表格；每个 worker 本就有独立 SFTP channel，不会协议串包。
+        """
+        if self._closing:
+            return
         if self._transport is None or not self._transport.is_active():
             if self._transport is not None:
                 self._lbl_status.setText('连接已断开')
@@ -1242,16 +1235,10 @@ class SFTPPanel(QWidget):
                 self._cleanup_dead_transport()
                 self._show_reconnect_bar('连接已断开')
             return
-        # 列目录必须串行：同一 transport 上并发两次 listdir 会让响应错配，
-        # 拿到的可能是另一个目录的内容；进行中只记最后一个目标，回调后再补跳
         if self._listing:
             self._pending_remote_path = path
-            # 状态栏写明「等待加载」而不是静默忽略：用户双击目录后界面毫无反应会以为点空了，
-            # 事实上请求已排队，回调结束后会立刻补跳
             self._lbl_status.setText(f'等待加载: {path}')
             return
-        # 先释放上一个 worker 再起新的：两者共用同一 transport，
-        # 上一轮没读完的请求会和新请求抢同一个通道
         self._cleanup_list_worker()
         self._list_generation += 1
         gen = self._list_generation
@@ -1261,20 +1248,24 @@ class SFTPPanel(QWidget):
         worker.result.connect(self._on_list_result)
         worker.error.connect(self._on_list_error)
         worker.finished.connect(self._on_list_worker_finished)
-        # 把代际号挂到 worker 上，回调时靠 sender() 认出是哪一批，
-        # 和当前代际对不上就丢弃，防快速连续点目录时旧结果覆盖新目录内容
+        # 代际号挂在 worker 上，回调时和当前代际对不上就丢弃，防旧结果覆盖新目录
         worker._list_gen = gen
         self._list_worker = worker
         worker.start()
 
     def _on_list_worker_finished(self):
-        """列目录线程结束后清理 worker 引用（未结束则等 finished 信号）"""
+        """列目录线程结束后清理 worker 引用（只清理仍指向自己的引用）"""
+        w = self.sender()
+        if w is not None and w is not self._list_worker:
+            return
         if self._list_worker is not None and not self._list_worker.isRunning():
             self._list_worker.deleteLater()
             self._list_worker = None
 
     def _on_list_result(self, path, entries):
-        """列目录结果回写：代际号不匹配（已翻走）则丢弃，否则刷表格并处理待办路径"""
+        """列目录结果回写：代际号不匹配（已翻走）或面板已关闭则丢弃。"""
+        if self._closing:
+            return
         worker = self.sender()
         if worker and hasattr(worker, '_list_gen') and worker._list_gen != self._list_generation:
             return
@@ -1301,6 +1292,8 @@ class SFTPPanel(QWidget):
 
     def _on_list_error(self, error):
         """列目录失败：路径不存在时自动回根目录重试一次（保底不卡死）"""
+        if self._closing:
+            return
         worker = self.sender()
         if worker and hasattr(worker, '_list_gen') and worker._list_gen != self._list_generation:
             return
@@ -1691,6 +1684,31 @@ class SFTPPanel(QWidget):
         self._log(f'[SFTP] 拖拽上传 {len(paths)} 项 -> {self._remote_path}')
 
     # ------------------------------------------------------------------ 上传 / 下载
+    def _make_transfer_worker(self, op, local_path, remote_path, file_size=0,
+                              dir_name='', conn_params=None):
+        """统一构造传输 worker：目录/单文件分派与 transport 复用只写这一份。
+
+        目录类与文件类的构造签名不同，原来散落在恢复队列、上传下载、右键打开、
+        失败重试里的重复 if/else 全部收敛到这里；dir_name 缺省按原规则从路径反推。
+        """
+        cp = conn_params if conn_params is not None else self._conn_params
+        tr = self._transport_ref
+        if op in ('upload_dir', 'download_dir'):
+            if not dir_name:
+                src = local_path if op == 'upload_dir' else remote_path
+                dir_name = os.path.basename(src.rstrip('/\\')) if op == 'upload_dir' else os.path.basename(src.rstrip('/'))
+            return SFTPDirTransferWorker(
+                cp, op, local_dir=local_path, remote_dir=remote_path,
+                dir_name=dir_name, transport=tr)
+        return SFTPOperationWorker(
+            cp, op, local_path, remote_path, file_size=file_size, transport=tr)
+
+    def _wire_transfer_worker(self, worker, tid):
+        """把 worker 的 progress/success/error 按 tid 绑定到面板回调（两处入口共用）。"""
+        worker.progress.connect(lambda t, tot, _tid=tid: self._on_transfer_progress(_tid, t, tot))
+        worker.success.connect(lambda msg, _tid=tid: self._on_transfer_success(_tid, msg))
+        worker.error.connect(lambda err, _tid=tid: self._on_transfer_error(_tid, err))
+
     def _upload_file(self, data=None):
         """上传入口：带参传单条，无参按钮点击批量上传选中项；目录转 _upload_dir"""
         if not isinstance(data, dict):
@@ -1727,7 +1745,7 @@ class SFTPPanel(QWidget):
         # 以 worker 实际传输字节为准，这里算小了不会卡住进度条
         file_size = os.path.getsize(local_path) if os.path.isfile(local_path) else 0
         self._log(f'[SFTP] 上传: {local_path} -> {remote_path}')
-        worker = SFTPOperationWorker(self._conn_params, 'upload', local_path, remote_path, file_size=file_size)
+        worker = self._make_transfer_worker('upload', local_path, remote_path, file_size=file_size)
         self._start_transfer_op(worker, data['name'], '上传', file_size,
                                 op='upload', local_path=local_path, remote_path=remote_path)
 
@@ -1739,8 +1757,7 @@ class SFTPPanel(QWidget):
         dir_name = data['name']
         remote_dir = self._remote_path.rstrip('/') + '/' + dir_name
         self._log(f'[SFTP] 上传目录: {local_dir} -> {remote_dir}')
-        worker = SFTPDirTransferWorker(self._conn_params, 'upload_dir',
-                                       local_dir=local_dir, remote_dir=remote_dir, dir_name=dir_name)
+        worker = self._make_transfer_worker('upload_dir', local_dir, remote_dir, dir_name=dir_name)
         # 目录总字节要等 worker 遍历完才知道，先按 0 建行，进度由 worker 边算边报
         self._start_transfer_op(worker, f'[目录] {dir_name}', '上传', 0,
                                 op='upload_dir', local_path=local_dir, remote_path=remote_dir)
@@ -1779,7 +1796,7 @@ class SFTPPanel(QWidget):
         # 目录条目 size 恒为 0，文件用列目录时缓存的字节数，省一次远端 stat 往返
         file_size = entry.get('size', 0)
         self._log(f'[SFTP] 下载: {remote_path} -> {local_path}')
-        worker = SFTPOperationWorker(self._conn_params, 'download', local_path, remote_path, file_size=file_size)
+        worker = self._make_transfer_worker('download', local_path, remote_path, file_size=file_size)
         self._start_transfer_op(worker, entry['name'], '下载', file_size,
                                 op='download', local_path=local_path, remote_path=remote_path)
 
@@ -1792,8 +1809,7 @@ class SFTPPanel(QWidget):
         # 目录名原样沿用，不追加时间戳后缀：同名目录按文件逐个覆盖合并（worker 不预删），
         # 这是用户重复下载同一目录时想要的增量效果
         self._log(f'[SFTP] 下载目录: {remote_dir} -> {local_dir}')
-        worker = SFTPDirTransferWorker(self._conn_params, 'download_dir',
-                                       local_dir=local_dir, remote_dir=remote_dir, dir_name=dir_name)
+        worker = self._make_transfer_worker('download_dir', local_dir, remote_dir, dir_name=dir_name)
         # 总字节传 0：目录大小要递归统计，交 worker 边传边报，进度条按已传文件数推进
         self._start_transfer_op(worker, f'[目录] {dir_name}', '下载', 0,
                                 op='download_dir', local_path=local_dir, remote_path=remote_dir)
@@ -1805,6 +1821,12 @@ class SFTPPanel(QWidget):
         身份用自增 tid 而不是行号：行会被拖拽调序、删除、清空，行号随时失效，
         而 params 快照要活到用户点「重新开始」那一刻。
         """
+        if self._closing:
+            # 关闭中的面板不再接收新任务；未 start 的 worker 只置停并销毁
+            if hasattr(worker, 'stop'):
+                worker.stop()
+            worker.deleteLater()
+            return
         # tid 单调递增且永不复用：它同时是字典键、行 UserRole 值和落盘记录的身份，
         # 复用会让「删除后重试」的旧回调认错任务
         tid = self._next_transfer_id
@@ -1813,62 +1835,54 @@ class SFTPPanel(QWidget):
         row = self._transfer_table.rowCount()
         self._transfer_table.insertRow(row)
         name_item = QTableWidgetItem(f'{op_label}: {filename}')
-        # P2-7：tid 写入第 0 列 UserRole——拖拽调序后行映射直读，
-        # 不再用"文件名是否出现在行文本里"的子串匹配（a.txt/aa.txt 会串行）
+        # tid 写入第 0 列 UserRole：拖拽调序后按身份直读，不靠文件名子串匹配
         name_item.setData(Qt.ItemDataRole.UserRole, tid)
         self._transfer_table.setItem(row, 0, name_item)
-        # 进度条用 cellWidget 而非 item：QTableWidget 不管控 widget 的数据与绘制，
-        # 换列/删行时必须手动搬（这也是 _move_transfer_row 要抄 value 的原因）
         pb = ProgressBar()
         pb.setRange(0, 100)
         pb.setValue(0)
         self._transfer_table.setCellWidget(row, 1, pb)
         self._transfer_table.setItem(row, 2, QTableWidgetItem('0 B/s'))
-        # 初始状态写「排队中」而不是「传输中」：能不能立刻启动由并发闸门决定，
-        # 先写传输中会在满载时出现「传输中」却一动不动的一行
+        # 初始状态写「排队中」：能否立刻启动由并发闸门决定
         self._transfer_table.setItem(row, 3, QTableWidgetItem('排队中'))
         now = time.time()
         info = {'worker': worker, 'row': row, 'start_time': now,
                 'last_bytes': 0, 'last_time': now, 'speed': 0.0, 'state': 'queued',
-                # 重试所需参数快照：(conn_params, op, local_path, remote_path)
                 'params': (self._conn_params, op, local_path, remote_path)}
         self._transfer_workers[tid] = info
-        worker.progress.connect(lambda t, tot, _tid=tid: self._on_transfer_progress(_tid, t, tot))
-        worker.success.connect(lambda msg, _tid=tid: self._on_transfer_success(_tid, msg))
-        worker.error.connect(lambda err, _tid=tid: self._on_transfer_error(_tid, err))
-        # P2-1：经并发闸门启动（满载时排队，有空位再启动）
+        self._wire_transfer_worker(worker, tid)
         self._launch_or_queue_transfer(tid)
 
     def _on_transfer_progress(self, tid, transferred, total):
-        """字节进度 → 进度条百分比 + 限速显示（≥ 0.5s 采样一次）"""
-        # 行被删或队列被清空后，worker 还可能送最后一帧进度，查不到就直接丢弃
+        """字节进度 → 进度条百分比 + 速度显示（百分比变了才写条、速度 ≥0.5s 采样一次）。"""
+        if self._closing:
+            return
         info = self._transfer_workers.get(tid)
         if not info:
             return
         row = info['row']
-        # 目录传输的总量边遍历边累加，中途 total 可能为 0，此时不更新百分比
-        # （除零会抛 OverflowError，中断整条 Qt 信号分发）
         pct = int(transferred * 100 / total) if total > 0 else 0
         pb = self._transfer_table.cellWidget(row, 1)
-        if pb:
+        if pb is not None and pb.value() != pct:
             pb.setValue(pct)
         now = time.time()
-        # 0.5s 才更新一次速度：worker 按块回调，每帧都改表格文本会把 UI 拖死
         dt = now - info['last_time']
         if dt >= 0.5:
             db = transferred - info['last_bytes']
-            # db <= 0 时不更新速度：暂停恢复或重传会让累计字节回退，直接相除会得到
-            # 负速度；保留上一次的读数比显示 -3 MB/s 更不容易让人误会
+            # 暂停恢复或重传累计字节可能回退，负速度不显示，保留上次读数
             info['speed'] = db / dt if db > 0 else 0.0
             info['last_bytes'] = transferred
             info['last_time'] = now
-        speed_item = self._transfer_table.item(row, 2)
-        if speed_item:
-            speed_item.setText(f'{self._format_size(info["speed"])}/s')
+            speed_item = self._transfer_table.item(row, 2)
+            if speed_item is not None:
+                txt = f'{self._format_size(info["speed"])}/s'
+                if speed_item.text() != txt:
+                    speed_item.setText(txt)
 
     def _on_transfer_success(self, tid, msg):
-        """传输完成：置 100%/完成态；P1-10 按需刷新（仅目标目录==当前浏览目录，
-        400ms 去抖合并），不再无条件重列两侧目录打断用户浏览"""
+        """传输完成：置 100%/完成态；仅目标目录==当前浏览目录时 400ms 去抖刷新。"""
+        if self._closing:
+            return
         info = self._transfer_workers.get(tid)
         if info:
             info['state'] = 'done'  # P2-1：释放并发槽位
@@ -1950,7 +1964,9 @@ class SFTPPanel(QWidget):
             self._list_local(self._local_path)
 
     def _on_transfer_error(self, tid, error):
-        """传输失败：行内置失败原因；info 保留供右键"重新开始" """
+        """传输失败：行内置失败原因；info 保留供右键"重新开始"（关闭中静默忽略）"""
+        if self._closing:
+            return
         info = self._transfer_workers.get(tid)
         # 失败同样要置 failed 并回落队列：否则一个失败任务会永久占住一个并发槽
         if info:
@@ -2314,37 +2330,20 @@ class SFTPPanel(QWidget):
             self._log('[SFTP] 该任务缺少重试参数，无法重新开始')
             return
         conn_params, op, local_path, remote_path = params
-        # 按 op 分派三种 worker：目录传输要显式给 dir_name（进度按文件计），
-        # 单文件传输要 file_size 才能算百分比，两者构造签名不同不能合并
-        if op == 'upload_dir':
-            worker = SFTPDirTransferWorker(
-                conn_params, op, local_dir=local_path, remote_dir=remote_path,
-                dir_name=os.path.basename(local_path.rstrip('/\\')))
-        elif op == 'download_dir':
-            # 下载侧目录名只能从 remote_path 反推：params 里没单独存 dir_name
-            worker = SFTPDirTransferWorker(
-                conn_params, op, local_dir=local_path, remote_dir=remote_path,
-                dir_name=os.path.basename(remote_path.rstrip('/')))
-        else:
-            # 上传前重新取一次大小：上次失败可能发生在文件被改动之后，沿用旧字节数
-            # 会让进度条在中途冲过 100% 或卡在 80% 不动；源文件已被删除时退回 0
-            file_size = os.path.getsize(local_path) if (op == 'upload' and local_path and os.path.isfile(local_path)) else 0
-            worker = SFTPOperationWorker(conn_params, op, local_path, remote_path, file_size=file_size)
-        # 断开旧 worker 信号：旧线程可能还活着并在退出前补发 error/success，
-        # 不摘掉的话刚重置的进度会被失败文案覆盖回去
+        # 上传前重新取一次大小：上次失败后文件可能已改动，沿用旧字节数会让进度失真
+        file_size = (os.path.getsize(local_path)
+                     if (op == 'upload' and local_path and os.path.isfile(local_path)) else 0)
+        worker = self._make_transfer_worker(
+            op, local_path, remote_path, file_size=file_size, conn_params=conn_params)
+        # 断开旧 worker 信号：旧线程退出前补发的 error/success 不能覆盖刚重置的进度
         old_worker = info['worker']
-        try:
-            old_worker.progress.disconnect()
-            old_worker.success.disconnect()
-            old_worker.error.disconnect()
-        except Exception:
-            pass
-        # error/success 是在 run() 的 finally（关 sftp + transport.join）之前
-        # 发出的，此刻旧线程往往还在跑；下面覆盖 info['worker'] 会抹掉它唯一
-        # 的强引用，先挂保活集合，否则 QThread 会在运行中析构触发 qFatal。
+        for sig in ('progress', 'success', 'error'):
+            try:
+                getattr(old_worker, sig).disconnect()
+            except Exception:
+                pass
+        # error/success 发出后旧线程可能还在收尾，覆盖引用前先挂保活集合
         _safe_release_worker(old_worker)
-        # 重置采样基准并清零进度：不重置 last_bytes 的话，新 worker 报的第一个
-        # 累计字节会被拿去和旧任务的总量相减，速度瞬间变成负值或天文数字
         info['worker'] = worker
         info['last_bytes'] = 0
         info['last_time'] = time.time()
@@ -2355,9 +2354,7 @@ class SFTPPanel(QWidget):
         speed_item = self._transfer_table.item(row, 2)
         if speed_item:
             speed_item.setText('0 B/s')
-        worker.progress.connect(lambda t, tot, _tid=tid: self._on_transfer_progress(_tid, t, tot))
-        worker.success.connect(lambda msg, _tid=tid: self._on_transfer_success(_tid, msg))
-        worker.error.connect(lambda err, _tid=tid: self._on_transfer_error(_tid, err))
+        self._wire_transfer_worker(worker, tid)
         # P2-1：经并发闸门（状态列随启动/排队更新）
         self._launch_or_queue_transfer(tid)
         name_item = self._transfer_table.item(row, 0)
@@ -2416,7 +2413,7 @@ class SFTPPanel(QWidget):
         """
         self._log(log_msg)
         # 不传 file_size：mkdir/rmdir 没有字节概念，给了反而让进度条瞬间跳满
-        worker = SFTPOperationWorker(self._conn_params, op, local_path, remote_path)
+        worker = self._make_transfer_worker(op, local_path, remote_path)
         # 行名用 remote_path 的 basename：快速操作没有独立的文件名参数
         label = _QUICK_OP_LABELS.get(op, op)
         self._start_transfer_op(worker, os.path.basename(remote_path.rstrip('/')),
@@ -2680,8 +2677,7 @@ class SFTPPanel(QWidget):
             # 目录下载完打开的是文件夹本身，不遍历里面逐个打开文件
             local_dir = os.path.join(temp_dir, entry['name'])
             self._log(f'[SFTP] 下载目录并打开: {remote_path} -> {local_dir}')
-            worker = SFTPDirTransferWorker(self._conn_params, 'download_dir',
-                                           local_dir=local_dir, remote_dir=remote_path, dir_name=entry['name'])
+            worker = self._make_transfer_worker('download_dir', local_dir, remote_path, dir_name=entry['name'])
             # p=local_dir 早绑定：connect 时就把路径固定下来，回调触发时不再读局部变量
             worker.success.connect(lambda msg, p=local_dir: self._open_after_download(p))
             self._start_transfer_op(worker, f'[打开] {entry["name"]}', '下载', 0,
@@ -2690,7 +2686,7 @@ class SFTPPanel(QWidget):
             local_path = os.path.join(temp_dir, entry['name'])
             file_size = entry.get('size', 0)
             self._log(f'[SFTP] 下载并打开: {remote_path} -> {local_path}')
-            worker = SFTPOperationWorker(self._conn_params, 'download', local_path, remote_path, file_size=file_size)
+            worker = self._make_transfer_worker('download', local_path, remote_path, file_size=file_size)
             worker.success.connect(lambda msg, p=local_path: self._open_after_download(p))
             self._start_transfer_op(worker, f'[打开] {entry["name"]}', '下载', file_size,
                                     op='download', local_path=local_path, remote_path=remote_path)
@@ -2870,9 +2866,8 @@ class SFTPPanel(QWidget):
                 info['worker'].stop()
             self._safe_delete_transfer_worker(tid)
         self._cleanup_list_worker()
-        # transport 放最后关：等所有传输 worker 都收到 stop 后再断，
-        # 否则在途传输往已关闭的通道写数据会连环抛 paramiko 异常
-        safe_close_transport(transport)
+        # transport 放最后关（GUI 线程 join_timeout=0 不做秒级干等，线程由保活集合兜底）
+        safe_close_transport(transport, join_timeout=0)
         if transport:
             self._log('[SFTP] 已断开连接')
 

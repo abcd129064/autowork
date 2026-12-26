@@ -16,6 +16,7 @@ _LAZY_EXPORTS = {
     "SFTPDirTransferWorker": ".network_workers",
     "SFTPConnectWorker": ".network_workers",
     "SSHConnectWorker": ".network_workers",
+    "SSHShellOpenWorker": ".network_workers",
     "SSHExecWorker": ".network_workers",
     "TableFetchWorker": ".table_worker",
     "SnookerOmFetchWorker": ".table_worker",

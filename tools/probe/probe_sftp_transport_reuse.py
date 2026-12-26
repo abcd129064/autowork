@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
-"""P0-5 测量：SFTP 每个传输任务是否各建一条 Transport（决定"共享 transport"该不该做）
+"""测量：SFTP 传输任务在「自建 Transport」与「共享 Transport」两种模式下的连接开销
 
 背景
 ----
-sftp_window 的**浏览**路径已经共享面板的 transport（SFTPListWorker(transport, path)），
-但**每个传输任务**（上传/下载/删除/改名/建目录）都新起一个 SFTPOperationWorker，
-它在 run() 里 `paramiko.Transport((host, port))` + `connect(username, password)`
-——即"多选 30 个文件 = 30 次 TCP+SSH 握手 + 30 次认证"。共享 transport 的改造
-（1 条 Transport + 每任务独立 channel）属于 M 级改动，先测量再决定。
+SFTPPanel 的传输任务现通过 `transport` provider 借用面板共享 Transport，每个任务
+在自己的独立 SFTPClient/channel 上工作，绝不关闭共享 Transport；standalone 调用
+（不传 transport 的 `SFTPOperationWorker`）仍保留每任务自建临时 Transport 的回退。
+本脚本离线直接执行这两条真实代码路径并打印实测计数与耗时对比（不再只做反事实估算）。
 
 两种模式
 --------
 默认（离线，无需网络/凭据）：把 paramiko.Transport / SFTPClient.from_transport 换成
-计数假件，按 `--concurrency` 分组真实执行 `SFTPOperationWorker.run()`，量出
-"N 个任务 = 多少次握手/认证"，再用 `--connect-ms`（默认 25ms，可用真机实测值替换）
-估算共享 transport 能省多少。
+计数假件，真实执行 `SFTPOperationWorker.run()` 分别测 standalone 与共享 provider 模式，
+核对握手/认证次数、SFTP 开闭数，并验证「借用模式下共享 Transport 从未被 worker 关闭」
+（`--connect-ms` 控制假 Transport 每次握手+认证的模拟耗时，默认 25ms）。
 
 `--real host:port user`（需要真机凭据，默认只打印计划，加 --yes 才执行）：
 在远端临时目录里真实上传 N 个小文件，分别测"每任务一条 Transport"与
@@ -135,8 +134,10 @@ class _CountingSFTP:
     def remove(self, path):
         pass
 
+    closed = 0
+
     def close(self):
-        pass
+        _CountingSFTP.closed += 1
 
 
 def run_offline(tasks, concurrency, connect_ms, size_kb):
@@ -152,66 +153,62 @@ def run_offline(tasks, concurrency, connect_ms, size_kb):
     paramiko.Transport = _CountingTransport                        # 打桩：只计数
     paramiko.SFTPClient.from_transport = staticmethod(_CountingSFTP)
 
-    def _one(i):
+    print("== 模式 A：离线结构实测（paramiko 已打桩，无网络） ==")
+    print(f"参数：任务数 {tasks} · 模拟并发批次 {concurrency} · 单文件 {size_kb} KiB"
+          f" · 模拟握手+认证 {connect_ms} ms")
+
+    # A1：standalone 默认路径（不传 transport → 每任务自建临时 Transport）
+    _CountingTransport.created = _CountingTransport.connected = _CountingTransport.closed = 0
+    _CountingSFTP.opened = _CountingSFTP.closed = 0
+    t_start = time.time()
+    for i in range(tasks):
         w = nw.SFTPOperationWorker(("203.0.113.9", 22, "newbv", "pw"),
                                    "upload", payload, f"/tmp/probe/task_{i}.bin",
                                    file_size=size_kb * 1024)
-        t0 = time.time()
-        w.run()                                                    # 直接跑，不起线程
-        return time.time() - t0
+        w.run()
+    t_alone = time.time() - t_start
+    a_created, a_auth, a_closed = (_CountingTransport.created,
+                                   _CountingTransport.connected, _CountingTransport.closed)
+    a_ch, a_sftp_closed = _CountingSFTP.opened, _CountingSFTP.closed
 
-    print("== 模式 A：离线结构测量（paramiko 已打桩，无网络） ==")
-    print(f"参数：任务数 {tasks} · 并发 {concurrency} · 单文件 {size_kb} KiB"
-          f" · 模拟握手+认证 {connect_ms} ms")
-    print(f"打桩前：Transport={_CountingTransport.created} 次认证={_CountingTransport.connected}")
-
+    # A2：共享 Transport 路径（传 provider，模拟面板实时借用当前连接）
+    _CountingTransport.created = _CountingTransport.connected = _CountingTransport.closed = 0
+    _CountingSFTP.opened = _CountingSFTP.closed = 0
     t_start = time.time()
-    durations = []
-    batch = max(1, concurrency)
-    for begin in range(0, tasks, batch):
-        for i in range(begin, min(begin + batch, tasks)):
-            durations.append(_one(i))
-    baseline = time.time() - t_start
-    transports = _CountingTransport.created
-    auths = _CountingTransport.connected
-    channels = _CountingSFTP.opened
+    shared_t = paramiko.Transport(("203.0.113.9", 22))
+    shared_t.connect(username="newbv", password="pw")
+    for i in range(tasks):
+        w = nw.SFTPOperationWorker(("203.0.113.9", 22, "newbv", "pw"),
+                                   "upload", payload, f"/tmp/probe/task_{i}.bin",
+                                   file_size=size_kb * 1024, transport=lambda: shared_t)
+        w.run()
+    t_shared = time.time() - t_start
+    s_created, s_auth, s_closed = (_CountingTransport.created,
+                                   _CountingTransport.connected, _CountingTransport.closed)
+    s_ch, s_sftp_closed = _CountingSFTP.opened, _CountingSFTP.closed
 
+    saved = t_alone - t_shared
+    pct = (saved / t_alone * 100.0) if t_alone > 0 else 0.0
     print()
-    print(f"{'指标':<26}{'每任务一条 Transport':>24}")
-    print("-" * 50)
-    print(f"{'Transport 创建次数':<26}{transports:>24}")
-    print(f"{'SSH 握手 + 认证次数':<26}{auths:>24}")
-    print(f"{'SFTP session/channel 数':<26}{channels:>24}")
-    print(f"{'墙钟耗时(含模拟握手)':<26}{baseline:>23.2f}s")
+    print(f"{'指标':<26}{'自建 Transport(standalone)':>28}{'共享 Transport(面板现状)':>26}")
+    print("-" * 82)
+    print(f"{'Transport 创建次数':<26}{a_created:>28}{s_created:>26}")
+    print(f"{'SSH 握手 + 认证次数':<26}{a_auth:>28}{s_auth:>26}")
+    print(f"{'SFTP session/channel 开数':<26}{a_ch:>28}{s_ch:>26}")
+    print(f"{'SFTP session 关闭次数':<26}{a_sftp_closed:>28}{s_sftp_closed:>26}")
+    print(f"{'Transport close 次数':<26}{a_closed:>28}{s_closed:>26}")
+    print(f"{'墙钟耗时(实测含模拟握手)':<26}{t_alone:>25.2f}s{t_shared:>23.2f}s")
+    print()
+    print(f"节省：{saved:.2f}s（{pct:.0f}%），全部来自少做的 {a_auth - s_auth} 次握手+认证。")
 
-    # 反事实：1 条 Transport + 每任务一条 channel（握手/认证只做一次）
-    handshake = connect_ms / 1000.0
-    shared = baseline - auths * handshake + handshake
-    saved = baseline - shared
-    pct = (saved / baseline * 100.0) if baseline > 0 else 0.0
-    transfer_only = sum(durations) / max(1, len(durations)) * tasks
-
-    print()
-    print(f"{'指标':<26}{'共享 Transport 模型':>24}")
-    print("-" * 50)
-    print(f"{'Transport 创建次数':<26}{1:>24}")
-    print(f"{'SSH 握手 + 认证次数':<26}{1:>24}")
-    print(f"{'SFTP session/channel 数':<26}{channels:>24}")
-    print(f"{'墙钟耗时(估算)':<26}{shared:>23.2f}s")
-    print(f"{'可省':<26}{saved:>22.2f}s（{pct:.0f}%）")
-    print()
-    print(f"注：握手/认证耗时是 --connect-ms 给的模型值（本机无网络，无法实测）；"
-          f"纯传输部分 {transfer_only:.2f}s 与节省无关。")
-    print(f"结构结论（与模拟值无关，直接来自代码）：{tasks} 个传输任务 → "
-          f"{transports} 条 Transport / {auths} 次认证；"
-          f"浏览目录路径（SFTPListWorker）本身复用面板 transport，不在此列。")
-    print(f"真机实测：python tools/probe/probe_sftp_transport_reuse.py "
-          f"--real <host:port> <user> --yes")
-    if saved < 0.2:
-        print("判定：按当前 connect-ms，共享 transport 的收益很小 → 不值得冒 M 级改动的风险。")
-    else:
-        print("判定：收益可观（本地网络下每次握手+认证就是实打实的串行等待）→ "
-              "值得按'共享 Transport + 每任务独立 channel'改造，但仍需先做并发闸门（已有）。")
+    # 结构断言：借来的 Transport 必须完好无损（close 次数只来自 standalone 阶段已清零，故此处为 0）
+    ok = (s_created == 1 and s_auth == 1 and s_ch == tasks and s_sftp_closed == tasks
+          and s_closed == 0 and shared_t.is_active()
+          and a_created == tasks and a_closed == tasks and a_sftp_closed == tasks)
+    print("资源边界核验：" + ("通过（每任务只开/关自己的 SFTP channel，共享 Transport 未被任何 worker 关闭）"
+                            if ok else "失败！worker 关闭了共享 Transport 或计数不符"))
+    print("真机实测：python tools/probe/probe_sftp_transport_reuse.py --real <host:port> <user> --yes")
+    return 0 if ok else 1
 
 
 # ==================== 模式 B：真机测量 ====================
@@ -338,9 +335,8 @@ def main():
         remote_dir = args.dir or f"/tmp/aft_probe_{os.getpid()}"
         return run_real(host, int(port or 22), args.user, max(1, args.files),
                         remote_dir, args.connect_ms, args.yes)
-    run_offline(max(1, args.tasks), max(1, args.concurrency), args.connect_ms,
-                max(1, args.size_kb))
-    return 0
+    return run_offline(max(1, args.tasks), max(1, args.concurrency), args.connect_ms,
+                       max(1, args.size_kb))
 
 
 if __name__ == "__main__":

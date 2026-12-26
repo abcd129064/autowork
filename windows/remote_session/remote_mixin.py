@@ -30,14 +30,17 @@ if TYPE_CHECKING:
 # 实际 SSH/SFTP 调用都在 worker 线程内按需导入
 PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
-from workers.network_workers import TCPWorker
-from windows.remote_session.sftp_window import SFTPPanel
-from windows.remote_session.ssh_terminal import SSHTerminalPanel
-from windows.remote_session.rdp_window import RDPPanel
-from windows.remote_session.remote_session_window import RemoteSessionWindow
 from p2p import generate_random_port
 from core import credentials as cred
-from core.frp_remote import get_session_manager, SOURCE_MANUAL, SOURCE_TABLE
+from core.frp_remote import (
+    get_session_manager, resolve_sftp_local_dir, SOURCE_MANUAL, SOURCE_TABLE,
+)
+
+# 面板/窗口类只在真正开面板时经 SessionUi 延迟构造；本模块顶层不再 import
+# sftp_window / ssh_terminal / rdp_window，避免主窗口 import 阶段就把四个重面板拉起。
+if TYPE_CHECKING:
+    from workers.network_workers import TCPWorker
+    from windows.remote_session.remote_session_window import RemoteSessionWindow
 from database import table_db
 
 
@@ -1176,8 +1179,8 @@ class RemoteMixin:
         最后按剩余注册表决定 frpc 是否停止，不能因为自己断开就连坐别人的隧道。
         """
         mgr = self._session_mgr
-        # 先优雅关闭这些隧道端口上的会话（含统一会话中心窗口里的 snk 会话），
-        # 避免隧道移除后 SSH/SFTP 窗口假死
+        # 先优雅关闭这些隧道端口上的会话（所有入口的面板都统一在同一个会话窗口里，
+        # 按端口精确关闭即可，不再整窗关闭以免连坐其它隧道或 TCP 直连标签）
         for v in self._p2p_visitors:
             port = v.get("bindPort")
             if port:
@@ -1203,25 +1206,31 @@ class RemoteMixin:
                 f"[远程] 已断开手工 visitor，frpc 保持运行（剩余 {remaining} 条隧道）")
         else:
             self._append_log("[远程] frpc 已停止")
-        self._close_p2p_windows()
         self._update_p2p_buttons()
 
-    def _on_tcp_connect(self):
-        """启动 TCP 连接
+    def _release_tcp_worker(self):
+        """释放 _tcp_worker：运行中挂 finished 回调自然退出后 deleteLater，否则直接销毁。"""
+        w, self._tcp_worker = getattr(self, '_tcp_worker', None), None
+        if w is None:
+            return
+        try:
+            if w.isRunning():
+                # lambda 持强引用：PySide6 C++ 直连不保证 Python 包装活到线程退出
+                w.finished.connect(lambda w=w: w.deleteLater())
+            else:
+                w.deleteLater()
+        except RuntimeError:
+            pass
 
-        TCP 是不经 frpc 的直连（paramiko 探测），与 XTCP 的隧道语义完全分开。
-        凭据走统一解析链，表单为空时仍能复用设置里或本次会话保存的密码。
-        """
+    def _on_tcp_connect(self):
+        """启动 TCP 连接：异步探测 hostname/whoami 验证凭据，成功后启用三个远程入口。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[TCP] paramiko 未安装，请执行: pip install paramiko")
             return
         if self._tcp_worker is not None and self._tcp_worker.isRunning():
             self._append_log("[TCP] 已有连接正在运行")
             return
-        # 上一轮已结束但对象还挂着：先回收，否则新 worker 覆盖引用后无人释放
-        if self._tcp_worker is not None:
-            self._tcp_worker.deleteLater()
-            self._tcp_worker = None
+        self._release_tcp_worker()
         host = self.ui.p2p_ssh_host.text().strip()
         if not host:
             self._append_log("[TCP] 请输入主机地址")
@@ -1235,6 +1244,7 @@ class RemoteMixin:
             form_password=self.ui.p2p_ssh_pass.text(),
             settings=self._credential_settings(),
             session=cred.get_session_store())
+        from workers.network_workers import TCPWorker  # 延迟导入，避免主窗口 import 期拉起网络模块
         self._tcp_worker = TCPWorker(
             host, port, creds.username, creds.password
         )
@@ -1246,20 +1256,11 @@ class RemoteMixin:
         self._update_p2p_buttons()
 
     def _on_tcp_disconnect(self):
-        """断开 TCP 连接"""
+        """断开 TCP 连接并关闭远程会话窗口"""
         if self._tcp_worker is None:
             self._append_log("[TCP] 未连接")
             return
-        worker = self._tcp_worker
-        self._tcp_worker = None
-        if worker.isRunning():
-            # 线程还在跑时不能直接销毁：挂 finished 回调等它自然退出再 deleteLater，
-            # 否则 QThread 运行中被析构会直接崩
-            # lambda 包装必须：PySide6 C++ 直连不持有 Python 引用，worker 会被 GC
-            worker.finished.connect(lambda w=worker: w.deleteLater())
-        else:
-            worker.deleteLater()
-        # 直连已断，三个远程入口一并禁用；留着可点只会立刻弹连接失败
+        self._release_tcp_worker()
         self.ui.p2p_sftp_btn.setEnabled(False)
         self.ui.p2p_ssh_terminal_btn.setEnabled(False)
         self.ui.p2p_rdp_btn.setEnabled(False)
@@ -1268,39 +1269,19 @@ class RemoteMixin:
         self._append_log("[TCP] 已断开")
 
     def _on_tcp_finished(self, result):
-        """TCP 连接成功回调
-
-        成功后同样要摘引用并等线程自然退出再回收：用户可能立刻再点连接，
-        不能让新旧 worker 抢同一个属性。
-        """
+        """TCP 连接成功回调：启用三个远程入口并回收已结束的 worker。"""
         self._append_log(f"[TCP] 连接成功: {result}")
         self._show_info_bar(f"TCP 连接成功: {result}", "success")
         self.ui.p2p_sftp_btn.setEnabled(True)
         self.ui.p2p_ssh_terminal_btn.setEnabled(True)
         self.ui.p2p_rdp_btn.setEnabled(True)
-        if self._tcp_worker:
-            w = self._tcp_worker
-            self._tcp_worker = None
-            if w.isRunning():
-                w.finished.connect(lambda w=w: w.deleteLater())
-            else:
-                w.deleteLater()
+        self._release_tcp_worker()
 
     def _on_tcp_error(self, error):
-        """TCP 连接失败回调
-
-        回收顺序与成功回调保持一致，避免两条路径各写一套、只改其中一处；
-        随后禁用三个入口，直连没建起来时点开也只会再失败一次。
-        """
+        """TCP 连接失败回调：回收 worker 并禁用依赖直连的三个入口。"""
         self._append_log(f"[TCP] 连接失败: {error}")
         self._show_info_bar(f"网络连接失败: {error}", "error", duration=4000)
-        if self._tcp_worker:
-            w = self._tcp_worker
-            self._tcp_worker = None
-            if w.isRunning():
-                w.finished.connect(lambda w=w: w.deleteLater())
-            else:
-                w.deleteLater()
+        self._release_tcp_worker()
         self.ui.p2p_sftp_btn.setEnabled(False)
         self.ui.p2p_ssh_terminal_btn.setEnabled(False)
         self.ui.p2p_rdp_btn.setEnabled(False)
@@ -1332,14 +1313,18 @@ class RemoteMixin:
             self.ui.p2p_rdp_btn.setEnabled(False)
 
     def _close_p2p_windows(self):
-        """关闭远程会话标签容器窗口（释放所有会话面板）
+        """关闭远程会话标签容器窗口（释放所有会话面板）。
 
         先置空引用再 close：close 会触发面板析构与 destroyed 回调，重入时不该
         再看到旧窗口，也不该对它重复 close。
         """
-        win = getattr(self, '_remote_session_window', None)
+        mgr = getattr(self, '_session_mgr', None)
+        win = (mgr._live_session_window() if mgr is not None and hasattr(mgr, '_live_session_window')
+               else None)
+        if win is None:
+            win = getattr(self, '_remote_session_window', None)
+        self._remote_session_window = None
         if win is not None:
-            self._remote_session_window = None
             try:
                 win.close()
             except (RuntimeError, OSError):
@@ -1439,40 +1424,37 @@ class RemoteMixin:
         return host, port, server_name, creds.username, creds.password
 
     def _ensure_session_window(self) -> RemoteSessionWindow:
-        """获取或创建远程会话标签容器窗口（单例复用）
+        """获取全局唯一的远程会话标签容器窗口（委托会话中心统一管理）。
 
-        复用的意义是多个会话共用同一个标签窗口。包装对象可能还在而 C++ 侧已
-        被销毁，用 isVisible() 这种轻量调用探活，抛 RuntimeError 就当作没有。
+        历史上 RemoteMixin 自己维护 _remote_session_window、RemoteSessionManager
+        又维护 _session_window，导致同机开了两个「远程会话」窗口，且会话中心的
+        sessions_on_port / close_sessions_on_port 找不到主窗口按钮打开的标签。
+        现在窗口单例归会话中心，_remote_session_window 仅作镜像兼容引用。
         """
-        win = getattr(self, '_remote_session_window', None)
-        if win is not None:
-            try:
-                # 检查 C++ 对象是否已被销毁
-                win.isVisible()
-                # 已有窗口：重新显示并置顶。新建会话后用户应立即看到会话窗口，
-                # 否则窗口留在主窗口下层，用户会误以为点击新建无效
-                win.show()
-                win.raise_()
-                win.activateWindow()
-                return win
-            except RuntimeError:
-                # 包装还在但 C++ 已销毁：清引用重建，别在失效句柄上 add_session
-                self._remote_session_window = None
-        # 不传 parent：避免成为主窗口的 owned window 而始终盖在主窗口之上（始终置顶）
-        win = RemoteSessionWindow()
-        win.destroyed.connect(lambda: setattr(self, '_remote_session_window', None))
+        mgr = getattr(self, '_session_mgr', None) or get_session_manager()
+        win = mgr.ensure_session_window()
         self._remote_session_window = win
-        win.show()
-        win.raise_()
-        win.activateWindow()
+        if getattr(self, '_hooked_session_win', None) is not win:
+            try:
+                win.destroyed.connect(self._on_session_window_destroyed)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+            self._hooked_session_win = win
         return win
+
+    def _on_session_window_destroyed(self, *args):
+        self._remote_session_window = None
+
+    def _session_mgr_or_default(self):
+        """返回会话中心实例（_session_mgr 未初始化或被替换为 None 时取全局单例）。"""
+        mgr = getattr(self, '_session_mgr', None)
+        return mgr if mgr is not None else get_session_manager()
 
     # ------------------------------------------------------------------ 远程窗口按钮
 
     @staticmethod
     def _session_icon(kind):
-        """P0-4：会话标签图标（与 windows/management/table_page.py 口径一致；
-        qicon() 而非 icon()——深色模式下 icon() 会固化黑色图标看不清）"""
+        """会话标签图标（qicon() 跟随主题，避免深色模式下固化黑色图标）。"""
         try:
             if kind == "ssh":
                 return FluentIcon.COMMAND_PROMPT.qicon()
@@ -1484,12 +1466,15 @@ class RemoteMixin:
             pass
         return None
 
-    def _on_sftp_btn_clicked(self):
-        """打开 SFTP 文件管理标签页
+    def _sftp_default_paths(self, server_name, start_dir=''):
+        """计算 SFTP 默认远端/本地初始目录（复用会话中心的统一规则）。"""
+        settings = self._load_settings()
+        remote = (start_dir or settings.get("sftp_default_remote_path", "")) or None
+        local = resolve_sftp_local_dir(server_name, settings.get("videos_dir"))
+        return remote, local
 
-        本地初始目录按球桌号对齐 snk 会话入口，同一台设备从两条入口进来看到
-        的是同一个目录。serverName 的括号风格取决于来源，全角半角都得认。
-        """
+    def _on_sftp_btn_clicked(self):
+        """打开 SFTP 文件管理标签页（本地初始目录按球桌号对齐 snk 会话入口）。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SFTP] paramiko 未安装")
             return
@@ -1498,46 +1483,16 @@ class RemoteMixin:
             return
         host, port, server_name, username, password = target
         self._save_ssh_credentials()
-        # 从配置读取默认远程路径（如 /home/newbv/snooker）
-        default_path = self._load_settings().get("sftp_default_remote_path", "")
-        # P2-5：本地初始目录对齐 snk 会话入口（core/frp_remote._do_open 同口径）：
-        # server_name 形如 "A01（snk_001）" 时按 videos_dir/{球桌号} 落地，
-        # 消除两条入口的本地目录不一致（桌面 vs 球桌号目录）
-        local_dir = None
-        videos_dir = str(self._load_settings().get("videos_dir") or "").strip()
-        sn_name = str(server_name or '')
-        table_id = ''
-        # 全角、半角括号都认：serverName 可能来自手工输入，也可能来自球桌库标签
-        for sep in ('（', '('):
-            if sep in sn_name:
-                table_id = sn_name.split(sep, 1)[0].strip()
-                break
-        # 目录不存在就不给本地路径：宁可用面板默认值，也不在磁盘上凭空造空目录
-        if table_id and videos_dir and os.path.isdir(videos_dir):
-            local_dir = os.path.join(videos_dir, table_id)
+        default_path, local_dir = self._sftp_default_paths(server_name)
         self._append_log(f"[SFTP] 打开文件管理: {server_name or host}:{port}")
-        panel = SFTPPanel(
-            host, port, username, password,
-            server_name=server_name,
-            log_callback=lambda msg: self._append_log(msg),
-            default_remote_path=default_path or None,
-            default_local_path=local_dir,
-        )
-        # P1-1：SFTP「终端」按钮 → 同目标开终端标签并注入当前远程目录
-        # 用默认参数把目标绑死：回调要等信号触发才执行，不该再依赖外层状态
-        panel.open_terminal_here.connect(
-            lambda path, _t=(host, port, username, password, server_name):
-                self._open_terminal_at(_t, path))
-        self._ensure_session_window().add_session(
-            panel, icon=self._session_icon("sftp"))
+        # 面板构造与「终端⇄SFTP」双向跳转统一由会话中心完成
+        self._session_mgr_or_default().open_panel_session(
+            "sftp", host, port, username, password,
+            server_name=server_name, default_remote_path=default_path,
+            default_local_path=local_dir, notifier=self)
 
     def _open_terminal_at(self, target, start_dir=''):
-        """P1-1：在指定目标打开 SSH 终端标签（SFTP「终端」按钮的接收侧）
-
-        target = (host, port, username, password, server_name)，
-        start_dir 由信号携带（SFTP 当前远程目录），连接建立后注入 cd。
-        与 SFTP 面板内新建终端走同一条构造路径，行为不会分叉。
-        """
+        """在指定目标打开 SSH 终端标签并定位起始目录（target 为五元组）。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SSH] paramiko 未安装")
             return
@@ -1545,36 +1500,12 @@ class RemoteMixin:
         self._append_log(
             f"[SSH] 打开终端: {server_name or host}:{port}"
             f"（起始目录 {start_dir or '~'}）")
-        # 面板自己管连接生命周期，这里只负责构造与信号接线
-        panel = SSHTerminalPanel(
-            host, port, username, password,
-            log_callback=lambda msg: self._append_log(msg),
-            server_name=server_name,
-            start_dir=start_dir,
-        )
-        self._wire_sftp_reverse_jump(panel, target)
-        self._ensure_session_window().add_session(
-            panel, icon=self._session_icon("ssh"))
-
-    def _wire_sftp_reverse_jump(self, panel, target):
-        """P1-2：接上「终端 → 同目录 SFTP」反向跳转（与 SFTP 的「终端」按钮对称）
-
-        target = (host, port, username, password, server_name)；目录来自 OSC 7。
-        面板若没有该信号（旧版/其它面板类型）则静默跳过。
-        """
-        try:
-            panel.open_sftp_here.connect(
-                lambda path, _t=target: self._open_sftp_at(_t, path))
-        except AttributeError:
-            # 旧版面板没有该信号：少一个跳转能力而已，不该让终端打不开
-            pass
+        self._session_mgr_or_default().open_panel_session(
+            "ssh", host, port, username, password,
+            server_name=server_name, start_dir=start_dir, notifier=self)
 
     def _open_sftp_at(self, target, start_dir=''):
-        """P1-2：在指定目标打开 SFTP 标签并定位到远端目录（终端 cwd 的接收侧）
-
-        start_dir 优先于设置里的默认目录：用户是看着终端当前目录跳过来的，
-        落回别处就失去了这个入口的意义。
-        """
+        """在指定目标打开 SFTP 标签并定位远端目录（start_dir 优先于默认配置）。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SFTP] paramiko 未安装")
             return
@@ -1582,38 +1513,14 @@ class RemoteMixin:
         self._append_log(
             f"[SFTP] 打开文件管理: {server_name or host}:{port}"
             f"（目录 {start_dir or '默认'}）")
-        # 有 start_dir 就用它，否则回落到设置里的默认远端路径
-        default_path = start_dir or self._load_settings().get(
-            "sftp_default_remote_path", "")
-        local_dir = None
-        videos_dir = str(self._load_settings().get("videos_dir") or "").strip()
-        sn_name = str(server_name or '')
-        table_id = ''
-        for sep in ('（', '('):
-            if sep in sn_name:
-                table_id = sn_name.split(sep, 1)[0].strip()
-                break
-        if table_id and videos_dir and os.path.isdir(videos_dir):
-            local_dir = os.path.join(videos_dir, table_id)
-        panel = SFTPPanel(
-            host, port, username, password,
-            server_name=server_name,
-            log_callback=lambda msg: self._append_log(msg),
-            default_remote_path=default_path or None,
-            default_local_path=local_dir,
-        )
-        # 反向接回「终端」按钮：从这里打开的窗口也要能跳回同一目录
-        panel.open_terminal_here.connect(
-            lambda path, _t=target: self._open_terminal_at(_t, path))
-        self._ensure_session_window().add_session(
-            panel, icon=self._session_icon("sftp"))
+        default_path, local_dir = self._sftp_default_paths(server_name, start_dir)
+        self._session_mgr_or_default().open_panel_session(
+            "sftp", host, port, username, password,
+            server_name=server_name, default_remote_path=default_path,
+            default_local_path=local_dir, notifier=self)
 
     def _on_ssh_terminal_btn_clicked(self):
-        """打开 SSH 终端标签页
-
-        与 SFTP 共用 _resolve_remote_target，校验失败时日志已写明原因，这里
-        直接返回即可。打开后接上反向跳转，终端里才能一键落到同目录 SFTP。
-        """
+        """打开 SSH 终端标签页（目标校验走 _resolve_remote_target，凭据同源）。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SSH] paramiko 未安装")
             return
@@ -1623,16 +1530,9 @@ class RemoteMixin:
         host, port, server_name, username, password = target
         self._save_ssh_credentials()
         self._append_log(f"[SSH] 打开终端: {server_name or host}:{port}")
-        panel = SSHTerminalPanel(
-            host, port, username, password,
-            log_callback=lambda msg: self._append_log(msg),
-            server_name=server_name,
-        )
-        # 接上反向跳转：终端里跳到某目录后，能就近在 SFTP 里打开同一处
-        self._wire_sftp_reverse_jump(
-            panel, (host, port, username, password, server_name))
-        self._ensure_session_window().add_session(
-            panel, icon=self._session_icon("ssh"))
+        self._session_mgr_or_default().open_panel_session(
+            "ssh", host, port, username, password,
+            server_name=server_name, notifier=self)
 
     def _on_rdp_btn_clicked(self):
         """打开远程桌面标签页（嵌入 mstsc.exe）
@@ -1671,7 +1571,11 @@ class RemoteMixin:
             self._save_settings({"remote_sessions": []})
             return
         # 窗口不存在时写空列表：表示现在没有可恢复的会话，而不是沿用旧档
-        win = getattr(self, '_remote_session_window', None)
+        mgr = getattr(self, '_session_mgr', None)
+        win = (mgr._live_session_window()
+               if mgr is not None and hasattr(mgr, '_live_session_window') else None)
+        if win is None:
+            win = getattr(self, '_remote_session_window', None)
         sessions = []
         if win is not None:
             try:
@@ -1765,6 +1669,7 @@ class RemoteMixin:
         """
         restored = 0
         restored_panels = []
+        mgr = self._session_mgr_or_default()
         for s in sessions:
             try:
                 stype = s.get('type', '')
@@ -1775,47 +1680,28 @@ class RemoteMixin:
                 # 缺关键字段的旧档跳过：没有 host/port 无论如何也连不上
                 if not host or not port:
                     continue
+                panel = None
                 if stype == 'sftp':
-                    panel = SFTPPanel(
-                        host, port, username, password,
+                    panel = mgr.open_panel_session(
+                        'sftp', host, port, username, password,
                         server_name=server_name,
-                        log_callback=lambda msg: self._append_log(msg),
                         default_remote_path=s.get('remote_path', ''),
-                        # P2-5：本地目录随档恢复（旧档无此键时回退默认桌面）
                         default_local_path=(s.get('local_path', '') or None),
-                    )
-                    # P1-1：恢复的 SFTP 同样接上「终端」跳转
-                    panel.open_terminal_here.connect(
-                        lambda path, _t=(host, port, username, password, server_name):
-                            self._open_terminal_at(_t, path))
-                    self._ensure_session_window().add_session(
-                        panel, icon=self._session_icon("sftp"))
-                    restored += 1
-                    restored_panels.append(panel)
+                        notifier=self)
                 elif stype == 'ssh':
-                    panel = SSHTerminalPanel(
-                        host, port, username, password,
-                        log_callback=lambda msg: self._append_log(msg),
+                    panel = mgr.open_panel_session(
+                        'ssh', host, port, username, password,
                         server_name=server_name,
-                        # P1-2：回到上次所在目录（旧档无此键时为空 → 行为不变）
                         start_dir=(s.get('remote_path', '') or ''),
-                    )
-                    self._wire_sftp_reverse_jump(
-                        panel, (host, port, username, password, server_name))
-                    self._ensure_session_window().add_session(
-                        panel, icon=self._session_icon("ssh"))
-                    restored += 1
-                    restored_panels.append(panel)
+                        notifier=self)
                 # RDP 只在 Windows 恢复：其它平台即使有存档也打不开
                 elif stype == 'rdp' and sys.platform == 'win32':
-                    panel = RDPPanel(
-                        host, port, username, password,
-                        server_name=server_name,
-                        log_callback=lambda msg: self._append_log(msg),
-                    )
-                    self._ensure_session_window().add_session(
-                        panel, icon=self._session_icon("rdp"))
+                    panel = mgr.open_panel_session(
+                        'rdp', host, port, username, password,
+                        server_name=server_name, notifier=self)
+                if panel is not None:
                     restored += 1
+                    restored_panels.append(panel)
             except Exception as e:
                 # 单条失败只记日志继续：恢复是尽力而为，不因一台设备离线而放弃
                 self._append_log(f"[会话恢复] 失败: {e}")
