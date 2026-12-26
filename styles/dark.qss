@@ -1,15 +1,13 @@
-/* ===== 窗口自身底色（标题栏透明区域下方） ===== */
-/* 2026-09-07 移除窗口自身底色段（原 MainWindow 选择器）：
-   FluentWindow 云母依赖窗口背景透明（DWM 绘制），qss 不透明底色
-   会把云母盖死。工作台底色由下方 QWidget#centralwidget 段承载；
-   Win10 无 Mica 时 qfw 自行回退纯色窗口背景，不会露白。 */
+/* 深色主题业务基础样式（dark.qss）：给原生控件兜底，qfw 控件大多走自己的样式；原生 QDialog 由 apply_window_qss() 整份加载。 */
+/* 两份主题选择器顺序一致，改一边记得同步另一边。 */
 
-/* ===== 主窗口背景 ===== */
+/* #00BCD4 是强调色锚点，会被按字面量替换，别改成 rgb()；rgba(...) 半透明底不跟主题色走，是有意固定。 */
+
+/* ---- 工作台与工具栏底色 ---- */
+/* 只给经典工作台铺底色，别铺到窗口本身——会把 DWM 云母盖死。 */
 QWidget#centralwidget {
     background-color: #202020;
 }
-
-/* ===== 工具栏（流式布局 + 滚动区域） ===== */
 QScrollArea#toolbar_scroll {
     background-color: #202020;
     border-bottom: 1px solid #383838;
@@ -22,7 +20,8 @@ QFrame#toolbar_separator {
     margin: 4px 2px;
 }
 
-/* ===== 按钮（对话框/SFTP/SSH 窗口中仍使用原生 QPushButton） ===== */
+/* ---- 原生按钮 ---- */
+/* 原生 QPushButton 用（比如独立对话框里）；disabled 放最后，免得悬停、按下把它盖掉。 */
 QPushButton {
     background-color: #00BCD4;
     color: #FFFFFF;
@@ -43,44 +42,29 @@ QPushButton:disabled {
     color: #555960;
 }
 
-/* ===== 输入框 ===== */
-/* 已替换为 qfluentwidgets LineEdit/PasswordLineEdit，
-   内置深色/浅色双主题样式，无需 QSS 覆盖 */
-
-/* ===== 数字微调框 ===== */
-/* 已替换为 qfluentwidgets SpinBox，
-   内置深色/浅色双主题样式，无需 QSS 覆盖 */
-
-/* ===== 日志输出区域（终端风格） ===== */
-/* 注意：不在此处指定 font-family/font-size，
-   字体由 _apply_global_font() 统一通过 widget.setFont() 控制，
-   避免 QSS 覆盖用户自选字体 */
-QPlainTextEdit#show_log {
+/* ---- 日志区与顶部状态栏 ---- */
+/* 不写 font-family/font-size：字体交给全局 _apply_global_font()，避免盖掉用户自选字体。 */
+/* :hover / :focus 与常态的背景、边框一样，合写照样能压住主题自带的悬停变色。 */
+QPlainTextEdit#show_log,
+QPlainTextEdit#show_log:hover,
+QPlainTextEdit#show_log:focus {
     background-color: #202020;
     color: #B0BEC5;
     border: none;
     selection-background-color: #00BCD4;
     selection-color: #FFFFFF;
 }
-/* 覆盖 Fluent 内置 hover/focus 变色，保持终端背景恒定 */
-QPlainTextEdit#show_log:hover,
-QPlainTextEdit#show_log:focus {
-    background-color: #202020;
-    border: none;
-}
-
-/* ===== 日志顶部状态栏 ===== */
 QWidget#log_status_bar {
     background-color: #2C2C2C;
     border-bottom: 1px solid #383838;
 }
-QLabel#log_status_device, QLabel#log_status_count {
-    color: #8892a2;
+QLabel#log_status_device,
+QLabel#log_status_count {
+    color: #8892A2;
     font-size: 8pt;
-    background: transparent;
 }
 
-/* ===== 左侧面板标题 ===== */
+/* ---- 面板容器与标题 ---- */
 QLabel#left_panel_header {
     background-color: #202020;
     color: #00BCD4;
@@ -89,23 +73,26 @@ QLabel#left_panel_header {
     border-bottom: 1px solid #383838;
     padding-left: 10px;
 }
-
-/* ===== 面板容器 ===== */
-QWidget#left_panel, QWidget#center_panel {
+QWidget#left_panel,
+QWidget#center_panel {
     background-color: #202020;
 }
 
-/* ===== 列表/树/日期控件（统一基底色，禁止回退调色板产生杂色） ===== */
-QListWidget, QTreeWidget {
+/* ---- 列表、树与日期框 ---- */
+QListWidget,
+QTreeWidget {
     background-color: #202020;
     color: #C8D0DC;
     border: none;
     outline: none;
 }
-QListWidget::item:hover, QTreeWidget::item:hover {
+QListWidget::item:hover,
+QTreeWidget::item:hover {
     background-color: rgba(255, 255, 255, 0.05);
 }
-QListWidget::item:selected, QTreeWidget::item:selected {
+/* selected 放在 hover 后面：选中行同时被悬停时，保持选中态配色。 */
+QListWidget::item:selected,
+QTreeWidget::item:selected {
     background-color: rgba(0, 188, 212, 0.20);
     color: #00BCD4;
 }
@@ -124,7 +111,7 @@ QDateEdit:focus {
     border: 1px solid #00BCD4;
 }
 
-/* ===== 远程面板 ===== */
+/* ---- 远程面板 ---- */
 QFrame#p2p_panel {
     background-color: #2C2C2C;
     border-left: 1px solid #383838;
@@ -143,11 +130,10 @@ QLabel#section_label {
     color: #00BCD4;
     font-weight: bold;
     font-size: 8pt;
-    background: transparent;
     padding-left: 2px;
 }
 
-/* ===== 分割器 ===== */
+/* ---- 分割器 ---- */
 QSplitter::handle {
     background-color: #383838;
 }
@@ -161,72 +147,69 @@ QSplitter::handle:hover {
     background-color: #00BCD4;
 }
 
-/* ===== 标签 ===== */
+/* ---- 标签与空态提示 ---- */
 QLabel {
-    color: #8892a2;
     background-color: transparent;
+    color: #8892A2;
 }
-
-/* ===== 列表空状态提示 ===== */
+/* 透明底上面 QLabel 已经给过了，这里只管颜色和字号。 */
 QLabel#list_empty_hint {
-    color: #555f6b;
+    color: #555F6B;
     font-size: 9pt;
-    background: transparent;
 }
-
-/* ===== 菜单栏（Fluent 透明下拉按钮容器） ===== */
+/* 菜单栏空壳：目前没插进布局，规则留给原 objectName，方便以后恢复。 */
 QWidget#menubar_widget {
     background-color: #202020;
     border-bottom: 1px solid #383838;
 }
-/* QMenu 样式已由 AcrylicMenu (qfluentwidgets) 内置接管，
-   不再需要自定义 QMenu QSS，避免干扰亚克力渲染 */
 
-/* ===== 滚动条 ===== */
-QScrollBar:vertical {
-    background-color: #202020;
-    width: 8px;
-    border: none;
-    margin: 0;
-}
-QScrollBar::handle:vertical {
-    background-color: #383838;
-    border-radius: 4px;
-    min-height: 24px;
-    margin: 2px;
-}
-QScrollBar::handle:vertical:hover {
-    background-color: #00BCD4;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0px;
-}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-    background: none;
-}
+/* ---- 滚动条 ---- */
+/* 横竖滚动条共用底色、边框和外边距，宽高与滑块方向尺寸拆开写。 */
+QScrollBar:vertical,
 QScrollBar:horizontal {
     background-color: #202020;
-    height: 8px;
     border: none;
     margin: 0;
 }
+QScrollBar:vertical {
+    width: 8px;
+}
+QScrollBar:horizontal {
+    height: 8px;
+}
+QScrollBar::handle:vertical,
 QScrollBar::handle:horizontal {
     background-color: #383838;
     border-radius: 4px;
-    min-width: 24px;
     margin: 2px;
 }
+QScrollBar::handle:vertical {
+    min-height: 24px;
+}
+QScrollBar::handle:horizontal {
+    min-width: 24px;
+}
+QScrollBar::handle:vertical:hover,
 QScrollBar::handle:horizontal:hover {
     background-color: #00BCD4;
 }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
-    width: 0px;
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0;
 }
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+QScrollBar::add-line:horizontal,
+QScrollBar::sub-line:horizontal {
+    width: 0;
+}
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical,
+QScrollBar::add-page:horizontal,
+QScrollBar::sub-page:horizontal {
     background: none;
 }
 
-/* ===== 工具提示 ===== */
+/* ---- 工具提示 ---- */
+/* tooltip 吃最近层的样式：外层容器别写裸 background: transparent，浅色下会透出黑底。 */
 QToolTip {
     background-color: #2C2C2C;
     color: #00BCD4;
@@ -235,22 +218,22 @@ QToolTip {
     padding: 4px 8px;
 }
 
-/* ===== 进度条 ===== */
+/* ---- 进度条 ---- */
 QProgressBar {
     background-color: #2C2C2C;
+    color: #C8D0DC;
     border: 1px solid #383838;
     border-radius: 6px;
-    text-align: center;
-    color: #C8D0DC;
     height: 18px;
+    text-align: center;
 }
 QProgressBar::chunk {
     background-color: #00BCD4;
     border-radius: 5px;
 }
 
-/* ===== 表单标签 ===== */
+/* ---- 表单标签 ---- */
 QFormLayout QLabel {
-    color: #8892a2;
+    color: #8892A2;
     font-size: 8pt;
 }
