@@ -11,7 +11,7 @@
   # 免确认（CI / 脚本化）
   python release.py --notes "..." --yes
 
-  # 跳过构建，直接发布现有 dist/AutoWork（已确认产物是新的时候）
+  # 跳过构建，直接发布现有 dist/AutoWork
   python release.py --notes "..." --skip-build
 
   # 只演练：走完构建与校验，发布环节仅本地打包不上传
