@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 from windows.management.common import *  # noqa: F401,F403
 from windows.management.table_page import TablePage
+from windows.management.room_page import RoomPage
 from windows.management.install_page import InstallPage
 from windows.management.device_page import FileListPanel, DevicePage
 from windows.management.settings_page import AdminSettingsPage
@@ -61,7 +62,7 @@ from windows.management.moyu_page import GamePage
 # 主窗口
 
 class ManagementPanelWindow(FluentWindow):
-    """运维管理面板：FluentWindow + 左侧导航 + 六个功能页面。"""
+    """运维管理面板：FluentWindow + 左侧导航 + 多个功能页面。"""
 
     def __init__(self, parent=None):
         # 这组调用配合完成一段连贯处理，结果留给后面接着用
@@ -78,6 +79,8 @@ class ManagementPanelWindow(FluentWindow):
         # 安装清单页：与球桌管理共用 billiard_tables 同步链路，零独立存储
         self.install_page = InstallPage(self)
         self.install_page.setObjectName("installPage")
+        self.room_page = RoomPage(self)
+        self.room_page.setObjectName("roomPage")
         self.device_page = DevicePage(self)
         self.device_page.setObjectName("devicePage")
         self.trend_page = TrendPage(self)
@@ -91,6 +94,7 @@ class ManagementPanelWindow(FluentWindow):
 
         # 注册导航
         self.addSubInterface(self.table_page, FluentIcon.LIBRARY, "球桌管理")
+        self.addSubInterface(self.room_page, FluentIcon.HOME, "球房管理")
         self.addSubInterface(self.install_page, FluentIcon.CALENDAR, "安装清单")
         self.addSubInterface(self.device_page, FluentIcon.IOT, "设备状态")
         # 隐藏「健康趋势」页导航入口，恢复时取消下行注释即可 self.addSubInterface(self.trend_page, FluentIcon.CHECKBOX, "健康趋势")
@@ -114,8 +118,8 @@ class ManagementPanelWindow(FluentWindow):
 
     def _apply_table_smooth_all(self):
         """刷新管理面板所有已构建子页的表格滚动模式。"""
-        for page in (self.table_page, self.install_page, self.device_page,
-                     self.health_page):
+        for page in (self.table_page, self.room_page, self.install_page,
+                     self.device_page, self.health_page):
             fn = getattr(page, "_apply_smooth_mode", None)
             if fn is not None:
                 try:
@@ -173,8 +177,8 @@ class ManagementPanelWindow(FluentWindow):
             except RuntimeError:
                 pass
 
-        for page in (self.table_page, self.install_page, dev, self.trend_page,
-                     self.health_page, self.settings_page):
+        for page in (self.table_page, self.room_page, self.install_page, dev,
+                     self.trend_page, self.health_page, self.settings_page):
             for attr in ("_worker", "_migrate_worker", "_refresh_worker",
                          "_test_worker", "_upload_worker", "_query_worker",
                          "_save_worker", "_meta_worker", "_export_worker",

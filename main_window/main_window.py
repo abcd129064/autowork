@@ -452,6 +452,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         modules = (
             "main_window.hub_pages",
             "windows.management.table_page",
+            "windows.management.room_page",
             "windows.management.install_page",
             "windows.management.device_page",
             "windows.management.health_page",
@@ -621,6 +622,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             nav_icons = {
                 # 收敛：管理/售后/跑视频弹窗改承载同一 Hub 的页面，不再开旧面板窗口
                 "managementHub": {"球桌管理": FluentIcon.LIBRARY,
+                                  "球房管理": FluentIcon.HOME,
                                   "安装清单": FluentIcon.CALENDAR,
                                   "设备状态": FluentIcon.IOT,
                                   "设备健康度": FluentIcon.PIE_SINGLE,

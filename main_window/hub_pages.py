@@ -19,7 +19,7 @@ from main_window.ui.about_view import AboutView
 # 运维管理
 
 class ManagementHub(PivotPage):
-    """运维管理 Hub：球桌、安装清单、设备、健康度、小游戏五个子页。设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。原「组件测试」已独立为一级页「组件画廊」。"""
+    """运维管理 Hub：球桌、球房、安装清单、设备、健康度、小游戏六个子页。设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。原「组件测试」已独立为一级页「组件画廊」。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -27,6 +27,7 @@ class ManagementHub(PivotPage):
 
         # 子页延迟导入：windows.* 会反向依赖主窗口服务，顶层导入直接成环；顺带把图表组件的导入开销摊到首次进入运维页
         from windows.management.table_page import TablePage
+        from windows.management.room_page import RoomPage
         from windows.management.install_page import InstallPage
         from windows.management.device_page import DevicePage
         from windows.management.health_page import HealthPage
@@ -34,6 +35,8 @@ class ManagementHub(PivotPage):
 
         self.table_page = TablePage(self)
         self.table_page.setObjectName("tablePage")
+        self.room_page = RoomPage(self)
+        self.room_page.setObjectName("roomPage")
         # 安装清单页
         self.install_page = InstallPage(self)
         self.install_page.setObjectName("installPage")
@@ -46,6 +49,7 @@ class ManagementHub(PivotPage):
 
         # 注册顺序即标签顺序；lock_pivot_width 固定标签宽度，否则各页标题字数不同会让导航条在切换时左右抖动
         self.addPage(self.table_page, "球桌管理", FluentIcon.LIBRARY)
+        self.addPage(self.room_page, "球房管理", FluentIcon.HOME)
         self.addPage(self.install_page, "安装清单", FluentIcon.CALENDAR)
         self.addPage(self.device_page, "设备状态", FluentIcon.IOT)
         self.addPage(self.health_page, "设备健康度", FluentIcon.PIE_SINGLE)
@@ -54,8 +58,8 @@ class ManagementHub(PivotPage):
 
     def _apply_table_smooth_all(self):
         """刷新各子页表格滚动模式。子页只有部分实现该钩子，故按可选方法探测；单个子页抛错不能拦住其余页面，否则一处异常就让整批表格停在旧滚动模式上。"""
-        for page in (self.table_page, self.install_page, self.device_page,
-                     self.health_page):
+        for page in (self.table_page, self.room_page, self.install_page,
+                     self.device_page, self.health_page):
             fn = getattr(page, "_apply_smooth_mode", None)
             if fn is not None:
                 try:

@@ -178,11 +178,11 @@ def test_management_hub_drops_test_page_and_keeps_business(isolated_main_window)
     w = isolated_main_window
     hub = w.management_hub
     labels = [t for _p, t, _ic in hub._page_meta]
-    assert labels == ["球桌管理", "安装清单", "设备状态", "设备健康度", "小游戏"]
+    assert labels == ["球桌管理", "球房管理", "安装清单", "设备状态", "设备健康度", "小游戏"]
     assert "组件测试" not in labels
     assert not hasattr(hub, "test_page")
     assert [p.objectName() for p in hub.pages()] == [
-        "tablePage", "installPage", "devicePage", "healthPage", "gamePage"]
+        "tablePage", "roomPage", "installPage", "devicePage", "healthPage", "gamePage"]
     # 跨页联动访问器不受影响
     assert w.table_page is hub.table_page
     assert w.device_page is hub.device_page
@@ -209,7 +209,7 @@ def test_management_panel_window_ast_nav_without_test_page():
             if isinstance(arg, ast.Attribute):
                 registered.append(arg.attr)
 
-    assert set(registered) == {"table_page", "install_page", "device_page",
+    assert set(registered) == {"table_page", "room_page", "install_page", "device_page",
                                "health_page", "settings_page", "game_page"}
     assert "test_page" not in registered
 
