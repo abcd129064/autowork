@@ -597,7 +597,7 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 
 | 成员 | 说明 |
 |------|------|
-| `SSHShellSession(channel, on_ready=None, on_closed=None, *, max_pending_chars=512*1024, idle_wait_s=0.01, recv_chunk=65536)` | 包装一条已打开的交互式 shell Channel，单一后台线程统一执行 send / resize_pty / recv：GUI 只调用 send(text)、resize(cols, rows)（自动合并最新尺寸）与 take_output（原子整批取走增量解码文本并复位单飞唤醒标志）。on_ready 在后台线程回调（单飞：队列最多一条唤醒通知），on_closed 在远端 EOF 或异常时只回调一次（reason 为 'eof' 或 'error'，用户主动 stop 不回调）。积压超 `max_pending_chars` 时暂停 recv 利用 SSH 窗口流控限内存。stop(join_timeout=0.8) 幂等停止线程并只关闭 channel（不关外部 Transport） |
+| `SSHShellSession(channel, on_ready=None, on_closed=None, *, max_pending_chars=512*1024, idle_wait_s=0.01, recv_chunk=65536, encoding='utf-8')` | 包装一条已打开的交互式 shell Channel，单一后台线程统一执行 send / resize_pty / recv：GUI 只调用 send(text)、resize(cols, rows)（自动合并最新尺寸）与 take_output（原子整批取走增量解码文本并复位单飞唤醒标志）。on_ready 在后台线程回调（单飞：队列最多一条唤醒通知），on_closed 在远端 EOF 或异常时只回调一次（reason 为 'eof' 或 'error'，用户主动 stop 不回调）。积压超 `max_pending_chars` 时暂停 recv 利用 SSH 窗口流控限内存。**上行优先**：每轮先取 `_tx` 发送；收包批量循环每轮最多 4 次且**每次 `recv` 前都复查 `recv_ready()`**，管道一空立即 break 回头处理键盘队列，绝不在空 `BufferedPipe` 上阻塞 0.5s 超时导致打字延迟。stop(join_timeout=0.8) 幂等停止线程并只关闭 channel（不关外部 Transport）。`encoding` 属性返回当前 codec 规范名；`set_encoding(encoding)` 在锁内重建增量解码器（丢弃旧编码半截字节）并同时切换 `send` 上行编码，非法编码名回退 `'utf-8'`，返回实际生效编码名 |
 | `exec_command_capture(client, command, timeout=30.0, cancel_event=None, errors='replace') -> (str, str)` | 在独立 channel 执行命令并同时排空 stdout/stderr（避免 stderr 撑满窗口互等），按「无数据空闲超时」抛 `socket.timeout`，`cancel_event` 置位抛 `InterruptedError`，任何出口都在 `finally` 关闭 channel 并增量解码返回 `(stdout, stderr)` |
 
 ### core.vt_screen
@@ -605,12 +605,13 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 VT100/xterm 屏幕模型（**零 Qt 依赖**，可离线单测）：固定 `cols × rows` 网格 + 光标 + 属性 + 回滚，供 `windows/remote_session/ansi_terminal.py` 渲染。设计说明见 [终端全屏应用渲染修复.md](终端全屏应用渲染修复.md)。
 
 ```python
-VTScreen(cols=80, rows=24, max_scrollback=2000)
+VTScreen(cols=80, rows=24, max_scrollback=2000, palette=None)
 ```
 
 | 成员 | 说明 |
 |------|------|
 | `feed(text)` | 喂入终端输出（可跨调用切断转义序列，解析状态保留） |
+| `set_palette(colors=None)` | 更换本实例 16 基色调色板（None 恢复默认 `COLORS`），同步把已有格子与回滚里的旧 16 色 hex 重映射到新 16 色并标全屏脏；只改本实例，不影响其他终端共享的模块常量 |
 | `resize(cols, rows)` / `clear()` / `reset()` | 改网格尺寸 / 清屏+清回滚 / RIS 复位 |
 | `cols` `rows` `cursor_row` `cursor_col` `cursor_visible` `alt_screen` | 只读状态 |
 | `revision` / `structure_revision` / `dirty_rows()` / `clear_dirty_rows()` | 渲染侧增量依据（`structure_revision` 只在改尺寸/清屏/切屏/RIS/ED3 等硬结构变化递增；纯滚入回滚不递增） |
@@ -1786,21 +1787,27 @@ SSHTerminalWindow(host, port, username, password,
 ```
 
 **功能**：
-- 直接键盘输入（Windows Terminal 风格）
-- Tab 命令/路径补全
-- 上下键命令历史
-- Ctrl+C/D/L 控制键
-- ANSI 彩色输出渲染
-- 全屏应用支持（nano/vim/less/top：备用屏幕、滚动区、行定位序列；见 [终端全屏应用渲染修复.md](终端全屏应用渲染修复.md)）
+- 直接键盘输入（Windows Terminal / Xshell 混合惯例；聚焦时快捷键独占，主窗口 Space/P/Ctrl+L/F5 不抢键）
+- Tab 命令/路径补全（Ctrl+Tab / Ctrl+Shift+Tab 切会话标签）
+- 上下键命令历史（快捷命令栏内 ↑/↓ 翻最近 50 条历史）
+- Ctrl+C 有选中复制并清选区 / 无选中发 SIGINT；Ctrl+D / Ctrl+L 控制键
+- Ctrl+F 回滚+屏幕搜索、Ctrl+点击 URL、双击选词/三击选行、可选选中即复制/右键粘贴
+- Ctrl+滚轮或 Ctrl +/- / Ctrl+0 字体缩放，右键切换 4 套配色与字体族
+- ANSI 彩色输出渲染（Overlay 光标：聚焦实心闪烁、失焦空心）
+- 全屏应用支持（nano/vim/less/top：备用屏幕、滚动区、行定位序列；滚轮在未开鼠标上报时转 3 次方向键；见 [终端全屏应用渲染修复.md](终端全屏应用渲染修复.md)）
+- 底部快捷命令栏：回车执行、Shift+Enter 仅上屏、多会话广播勾选、字符编码下拉（UTF-8/GBK/GB2312/Big5/Shift-JIS/EUC-KR/Latin-1）
+- 右键扩展：SFTP 打开目录、断线自动重连（默认关，3/6/12/24/30s 退避最多 8 次）、快捷命令栏显隐、全屏显示（F11 或菜单进入，`RemoteSessionWindow` 联动隐藏标题栏与标签栏沉浸全屏，Esc 退出）
 - 外部客户端打开（CMD / Xshell）
+
+**Xshell 手感偏好持久化**：沿用 `_load_settings`/`_save_settings` 经 `app_settings` 读写，未登记新键统一落 `misc` 域兜底（不改 `KEY_DOMAIN`）：`ssh_terminal_encoding`、`ssh_terminal_font_family`、`ssh_terminal_font_size`（缩放写盘 300ms 去抖）、`ssh_terminal_palette`、`ssh_copy_on_select`、`ssh_right_click_paste`、`ssh_cursor_blink`、`ssh_quick_bar_visible`、`ssh_quick_cmd_history`（最多 50 条）、`ssh_auto_reconnect`。字体/配色初始恢复均 `emit=False` 不在启动时重复写盘。自动重连仅在非 `_closing` 且开关开启时由断线/连接失败触发，`shutdown()` 停定时器并移出模块级弱引用表 `_LIVE_SSH_PANELS`（广播目标集）。
 
 **PTY 尺寸契约**（2026-10-05）：`invoke_shell` 的 `width/height` 取自终端控件实测网格
 （`ANSITerminalWidget.sync_grid(force=True)` → `grid_size()`），并记为"已同步尺寸"；
 控件 `grid_resized` 信号经 120ms 去抖后 `channel.resize_pty()`。禁止再写死 120x40——
-远端 ncurses 应用完全按 PTY 尺寸排版。
+远端 ncurses 应用完全按 PTY 尺寸排版。控件宽高瞬态低于 120×80 像素（切全屏/折叠过渡帧）时保持原网格不下发畸形 resize。
 
 **会话日志与 I/O**：交互 shell 由 `core.ssh_session.SSHShellSession` 在单一后台线程统一收发并用
-codecs 增量解码 UTF-8（多字节字符跨包不乱码），通过单飞唤醒信号整批投递到 GUI；键盘输入经
+codecs 增量解码器按当前会话编码解码（默认 UTF-8，切 GBK 后上下行同步切 GBK，多字节字符跨包不乱码），通过单飞唤醒信号整批投递到 GUI；键盘输入经
 send 进队列由后台线程写出（窗口满重试不丢字节，不在 GUI 线程直调 channel.send），PTy 尺寸
 也经会话的 resize 由后台线程执行；invoke_shell 由 `SSHShellOpenWorker` 在工作线程完成。会话录像由
 `SessionLogRecorder`（`windows/remote_session/session_log.py`）在后台线程剥离 ANSI、按批写盘并 flush；
@@ -1830,28 +1837,31 @@ SSH 会话录像与命令行重组（**纯 Python、零 Qt**）。由 `ssh_termi
 
 ### windows.remote_session.ansi_terminal（ANSITerminalWidget 终端控件）
 
-基于 `QTextEdit` 的终端控件：屏幕语义在 [`core.vt_screen`](#corevt_screen)，本类只负责
-输入转发与"屏幕网格 → HTML"渲染。终端底色固定深色（`#1e1e1e`，不随主题变白，属业务观感）。
+基于 `QTextEdit` 的终端控件（**顶层只 import PySide6 与 `core.vt_screen`，不 import qfluentwidgets**，便于轻依赖环境单测）：屏幕语义在 [`core.vt_screen`](#corevt_screen)，本类负责输入编码、Overlay 光标、终端内搜索与增量块渲染。默认配色为深色经典（背景 `#1e1e1e`、前景 `#e5e5e5`、光标 `#00ff00`，不随应用深浅主题自动变白）。
 
 | 成员 | 说明 |
 |------|------|
-| 信号 `key_input(str)` | 用户键盘/鼠标/粘贴产生的字节序列（上层写回 channel） |
+| 信号 `key_input(str)` | 用户键盘/鼠标/粘贴产生的字符序列（编码由会话层决定，上层写回 channel） |
 | 信号 `grid_resized(int, int)` | 网格 (cols, rows) 变化 → 上层 `resize_pty` |
-| `write_output(text)` / `clear_terminal()` / `set_input_enabled(bool)` | 写数据 / 清屏 / 是否接受输入 |
+| 信号 `cwd_changed(str)` | OSC 7 远端工作目录变化 |
+| 信号 `fullscreen_requested()` | F11、全屏态 Esc 或右键「全屏显示」触发 |
+| 信号 `font_prefs_changed(str, int)` / `palette_changed(str)` / `term_prefs_changed(dict)` | 用户通过快捷键或右键菜单改字体/配色/鼠标与闪烁偏好时发出，供面板持久化（`emit=False` 时静默应用不发信号） |
+| 信号 `context_menu_populate(object)` | 右键菜单弹出前发出（参数为 QMenu），供外层面板追加会话动作 |
+| `write_output(text)` / `clear_terminal()` / `set_input_enabled(bool)` | 写数据 / 清屏清回滚并清搜索 / 是否接受输入 |
 | `grid_size()` / `set_grid_size(cols, rows)` / `sync_grid(force=False)` | 网格尺寸读取/显式设置/按控件尺寸对齐（连接前用 `force=True`） |
 | `screen_text(strip=True)` | 导出屏幕纯文本（调试/冒烟断言） |
-| 属性 `alt_screen` | 是否处于备用屏幕（会话日志的 `\r` 归一化据此判断） |
+| 属性 `alt_screen` / `cwd` | 是否处于备用屏幕 / 最近上报的远端目录 |
+| `set_font_config(family='', pt=None, *, emit=False)` / `font_config()` | 设置/读取字体族（空串恢复默认 NSimSun 2:1 族）与字号（6–32pt）；字距关闭、固定间距 |
+| `zoom_in()` / `zoom_out()` / `zoom_reset()` | 字号加/减 1（范围 6–32）/ 重置为 10pt，返回是否改变并 `emit=True` |
+| `set_palette(name, *, emit=False)` / 属性 `palette_name` / `TERMINAL_PALETTES` | 切换配色（`深色经典` / `亮色经典` / `Solarized Dark` / `Solarized Light`），已有 SGR 16 色同步重映射 |
+| `set_blink_enabled(bool)` / `set_fullscreen_state(bool)` | 光标闪烁开关 / 同步外层全屏态（全屏态 Esc 触发 `fullscreen_requested`） |
+| `open_search()` / `close_search()` / `search(text, *, reset_index=True) -> int` | 打开（自动带入单行选中文本）/ 关闭 / 执行搜索返回命中数；搜索范围含回滚 |
+| `next_match()` / `prev_match()` / `search_count()` / `search_index()` / 属性 `search_bar_visible` | 下一个/上一个（`% n` 循环回绕）、命中总数、当前索引（0 起）与搜索条可见性 |
+| `paste_text(text)` / `_paste_from_clipboard()` / `copy()` / `select_all_text()` | 括号粘贴 / 剪贴板粘贴 / 复制（`\u2029`→`\n`、`\xa0`→空格）/ 全选 |
 
-输入能力：DECCKM 应用光标键（`\EOA..`）、修饰键组合（`\E[1;<mod>{A..D}`）、括号粘贴
-（`?2004` → `\E[200~…\E[201~`）、SGR 鼠标上报（`?1000/1002/1003` + `?1006`）、焦点事件（`?1004`）。
-渲染保证：重渲染前后保持用户选区与滚动位置（否则远端一有输出，`Ctrl+C` 会从"复制"退化成 SIGINT）；
-网格按**实测行高**计算，整屏不裁行。
+输入与手感：DECCKM 应用光标键、修饰键组合、括号粘贴、SGR 鼠标上报、焦点事件；`Ctrl+Space`→`\x00`、`Alt+Backspace`→`\x1b\x7f`、`Ctrl+Backspace`→`\x17`、`Ctrl+\`→`\x1c`、`Alt+Return`→`\x1b\r`。`event()` 在 `ShortcutOverride` 阶段认领按键（Ctrl+Tab/Shift+Ctrl+Tab、Alt+F4、纯 Alt 菜单助记键除外），阻止应用窗口 `QShortcut` 抢键。搜索条浮在视口右上角不改变视口高度，命中高亮只用 `QTextEdit.ExtraSelection` 铺视口附近最多 200 处（匹配总数硬上限 50000），不打断用户选区。
 
-增量渲染契约（2026-12-26 起）：每个终端行对应一个独立 QTextBlock（`<pre>` 内以 `\n` 分隔），
-文档对象关闭撤销栈；硬结构变化（`structure_revision` 变化/改网格尺寸/清屏/切备用屏）才全量 setHtml，
-普通帧按 `sb_trimmed`/`sb_appended` 先删顶部淘汰块、追加底部块，再只重写屏幕段/脏行/光标行所在的块
-（`QTextCursor.insertText` + 缓存的 `QTextCharFormat`，HTML 全量与增量 run 共用 `_row_runs` 单源）。
-行号不满足块数守恒时自动回退全量自愈。
+光标与增量渲染契约（2026-12-27 起）：光标改为 `paintEvent` 在 `viewport()` 上叠加绘制（聚焦实心反色字形+530ms 闪烁、暗相位与失焦空心框），原生 caret 宽度置 0，文档文本不再混入光标伪字符或光标行补白。每个终端行对应一个独立 QTextBlock（`<pre>` 内 `\n` 分隔），关闭撤销栈；硬结构变化全量 `setHtml`（**无条件执行**，不拿过期 `_cached_html` 短路）；普通帧按 `sb_trimmed`/`sb_appended` 删顶部块、末尾补块后重写 `[max(0, sb-appended), total)` 区间（覆盖一帧滚过多屏的新回滚段）与脏行（`QTextCursor.insertText` + 缓存 `QTextCharFormat`）。`_in_render` 期间 `resizeEvent` 只记 `_grid_sync_pending` 延迟到帧尾同步，且只记录帧首 `structure_revision`，防止 `endEditBlock` 布局结算重入撕裂块号；块数守恒校验失败自动全量自愈。重渲染保持用户选区与滚动位置，网格按实测 `<pre>` 行高计算不裁行。
 
 ---
 
@@ -1946,7 +1956,14 @@ SingleVideoDialog(parent, settings=None)
 
 #### 类 `RemoteSessionWindow`
 
-远程会话窗口（`FramelessWindow`），展示 frpc 日志与隧道状态，由 `RemoteSessionManager` 统一管理。
+远程会话标签容器窗口（`FramelessWindow` + `FluentTitleBar` + `TabWidget`），承载 SSH/SFTP/RDP 会话标签，由 `RemoteSessionManager` 与 `RemoteMixin` 统一复用。
+
+| 成员 | 说明 |
+|------|------|
+| `add_session(panel, title='', icon=None)` | 加入会话标签（非 Ctrl 时按面板类型+host+port+server_name 去重聚焦已有标签），新标签延迟一帧置顶 |
+| `remove_session(panel)` / `shutdown_all()` | 关闭指定面板标签（调 `panel.shutdown()` 后 `deleteLater`）/ 关闭全部面板；最后一个标签关闭后窗口自动关闭 |
+| `set_terminal_immersive(enabled: bool)` | 终端沉浸模式：开启时隐藏标题栏与标签栏、布局边距归零并 `showFullScreen()`；关闭时恢复标题栏/标签栏/边距并回到进入前的最大化或普通窗口态 |
+| `keyPressEvent` | 支持 `Ctrl+Tab` / `Ctrl+Shift+Tab`（含 `Key_Backtab`）在会话标签间循环切换 |
 
 ---
 
