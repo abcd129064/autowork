@@ -253,109 +253,161 @@ def test_export_selected_xlsx(page, tmp_path, monkeypatch):
     assert ws.cell(2, 1).number_format == "@"
 
 
-def test_batch_todesk_filter_limit_and_dispatch(page, monkeypatch):
+def _patch_todesk_fake(page, monkeypatch, confirm=True):
+    """挂起真实线程与弹窗：记录启动顺序、确认框文案、InfoBar（同 key 覆盖语义）"""
     import windows.management.table_page as tp
 
-    started = []
+    state = {"started": [], "boxes": [], "infos": [], "info_keys": {},
+             "confirm": confirm}
 
     class _FakeTodeskWorker:
         def __init__(self, dev, name, turn_on):
             self.device_code = dev
             self.name = name
-            self.sent_ok = _Sig()
-            self.confirmed = _Sig()
-            self.unconfirmed = _Sig()
-            self.error = _Sig()
-            self.finished = _Sig()
-
-        def isRunning(self):
-            return False
-
-        def requestInterruption(self):
-            pass
-
-        def start(self):
-            started.append(self)
-
-    infos = []
-    monkeypatch.setattr(tp, "TodeskToggleWorker", _FakeTodeskWorker)
-    monkeypatch.setattr(tp, "show_info_bar",
-                        lambda msg, level="info", **kw: infos.append((msg, level)))
-
-    class _YesBox:
-        def __init__(self, *a, **k):
-            self.yesButton = type("B", (), {"setText": lambda s, t: None})()
-            self.cancelButton = type("B", (), {"setText": lambda s, t: None})()
-
-        def exec(self):
-            return 1
-
-    monkeypatch.setattr(tp, "MessageBox", _YesBox)
-
-    # 只有 1、2、3、4 行里第 3 行（index 2）缺 todesk_id → 选中 3 行仅 2 台可下发
-    _select_cells(page, [(0, 0), (2, 0), (3, 0)])
-    assert len(page._selected_todesk_targets()) == 2  # DEV01、DEV04（去重/过滤）
-    page._batch_open_todesk()
-    assert sorted(w.device_code for w in started) == ["DEV01", "DEV04"]
-    # 单台 quiet=True 不刷 10 条提示，只有 1 条批量汇总提示
-    infos.clear()
-    started[0].sent_ok.emit()
-    assert infos == []  # quiet 单台受理提示被抑制
-    page._todesk_ctx_map.clear()
-    assert infos == []
-
-    # 超上限拒绝（造 12 行可下发数据）
-    started.clear()
-    big = [dict(_ROWS[0], id=100 + i, code=f"D{i}", todesk_id=f"900{i}")
-           for i in range(12)]
-    _load_rows(page, big, total=12)
-    page._table.selectAll()
-    assert not page._btn_batch_todesk.isHidden()
-    page._batch_open_todesk()
-    assert started == []  # 超上限未下发
-    assert any("分批" in m for m, _lv in infos)
-
-    # 无可下发设备时按钮禁用
-    _load_rows(page, [dict(_ROWS[2])], total=1)  # 只有 id 13 无 todesk
-    _select_cells(page, [(0, 0)])
-    assert not page._btn_batch_todesk.isEnabled()
-
-
-def test_batch_todesk_summary_bar_single_info(page, monkeypatch):
-    import windows.management.table_page as tp
-
-    infos = []
-
-    class _FakeTodeskWorker:
-        def __init__(self, dev, name, turn_on):
-            self.device_code = dev
+            self._running = False
             self.sent_ok, self.confirmed = _Sig(), _Sig()
             self.unconfirmed, self.error, self.finished = _Sig(), _Sig(), _Sig()
 
         def isRunning(self):
-            return False
+            return self._running
 
         def requestInterruption(self):
             pass
 
         def start(self):
+            self._running = True
+            state["started"].append(self)
+
+        def finish(self):
+            self._running = False
+            self.finished.emit()
+
+        def deleteLater(self):
             pass
 
-    class _YesBox:
-        def __init__(self, *a, **k):
-            self.yesButton = type("B", (), {"setText": lambda s, t: None})()
-            self.cancelButton = type("B", (), {"setText": lambda s, t: None})()
+    class _Btn:
+        def __init__(self, box, attr):
+            self._box, self._attr = box, attr
+
+        def setText(self, t):
+            setattr(self._box, self._attr, t)
+
+    class _Box:
+        def __init__(self, title, text, *a, **k):
+            self.title, self.text = title, text
+            self.yes_text, self.cancel_text = "", ""
+            self.yesButton = _Btn(self, "yes_text")
+            self.cancelButton = _Btn(self, "cancel_text")
+            state["boxes"].append(self)
 
         def exec(self):
-            return 1
+            return 1 if state["confirm"] else 0
+
+    def _fake_info(msg, level="info", **kw):
+        state["infos"].append((msg, level))
+        if kw.get("key"):
+            state["info_keys"][kw["key"]] = msg
 
     monkeypatch.setattr(tp, "TodeskToggleWorker", _FakeTodeskWorker)
-    monkeypatch.setattr(tp, "MessageBox", _YesBox)
-    monkeypatch.setattr(tp, "show_info_bar",
-                        lambda msg, level="info", **kw: infos.append(msg))
-    _select_cells(page, [(0, 0), (1, 0), (2, 0)])
+    monkeypatch.setattr(tp, "MessageBox", _Box)
+    monkeypatch.setattr(tp, "show_info_bar", _fake_info)
+    return state
+
+
+def _many_targets_rows(n):
+    """造 n 行全部可下发的测试数据（有 todesk_id + code）"""
+    return [dict(_ROWS[0], id=100 + i, name=f"桌{i}", code=f"D{i}",
+                 todesk_id=f"9000{i}") for i in range(n)]
+
+
+def test_batch_todesk_filter_and_quiet(page, monkeypatch):
+    st = _patch_todesk_fake(page, monkeypatch)
+    # 选中行 0、2（无 todesk_id）、3 → 只有 2 台可下发
+    _select_cells(page, [(0, 0), (2, 0), (3, 0)])
+    assert len(page._selected_todesk_targets()) == 2
     page._batch_open_todesk()
-    assert len(infos) == 1 and "2 台" in infos[0]
+    assert [w.device_code for w in st["started"]] == ["DEV01", "DEV04"]
+    assert len(st["infos"]) == 1 and "2 台" in st["infos"][0][0]
+    # quiet=True：单台 sent_ok 不再额外刷提示
+    st["started"][0].sent_ok.emit()
+    assert len(st["infos"]) == 1
+    page._todesk_ctx_map.clear()
+    assert len(st["infos"]) == 1
+
+
+def test_batch_todesk_queue_rate_limit_and_drain(page, monkeypatch):
+    """并发上限 4：先启动 4 台其余排队；worker 完成依次补位；全部按序各跑一次"""
+    st = _patch_todesk_fake(page, monkeypatch)
+    _load_rows(page, _many_targets_rows(10), total=10)
+    page._table.selectAll()
+    page._batch_open_todesk()
+    assert len(st["started"]) == 4  # 只并发 4 台，不再硬拒绝
+    assert len(page._todesk_queue) == 6
+    assert len(page._todesk_workers) == 4
+    # 汇总提示报排队进度
+    bkey = f"todesk-batch:{id(page)}"
+    assert "10" in st["info_keys"][bkey] and "6" in st["info_keys"][bkey]
+
+    # 队列期间翻页/重铺表格也不影响按 device_code 下发
+    _load_rows(page, list(_many_targets_rows(10)), total=10)
+
+    # 逐个完成释放槽位，直到队列清空；每次并发在途都不超过 4
+    while page._todesk_queue:
+        active = list(page._todesk_workers.values())
+        assert len(active) <= 4
+        active[0].finish()
+        assert len(page._todesk_workers) <= 4
+    # 队列清空后再等剩余 worker 收尾（不应再触发新启动）
+    for w in list(page._todesk_workers.values()):
+        w.finish()
+    devs = [w.device_code for w in st["started"]]
+    assert devs == [f"D{i}" for i in range(10)], f"应按 FIFO 顺序各启动一次: {devs}"
+    assert page._todesk_queue == [] and page._todesk_workers == {}
+    assert "10 台指令已全部启动下发" in st["info_keys"][bkey]
+
+
+def test_batch_todesk_queue_dedup_and_multi_batch(page, monkeypatch):
+    """重复确认不重复排已在队列的设备；两批叠加仍受并发上限约束"""
+    st = _patch_todesk_fake(page, monkeypatch)
+    _load_rows(page, _many_targets_rows(8), total=8)
+    page._table.selectAll()
+    page._batch_open_todesk()  # 8 台：4 启动 + 4 排队
+    assert len(st["started"]) == 4 and len(page._todesk_queue) == 4
+
+    # 再选 4 台（编号 4..7，均已在队列）重复确认：不应重复入队
+    _select_cells(page, [(4, 0), (5, 0), (6, 0), (7, 0)])
+    page._batch_open_todesk()  # 走完整右键/按钮入口同样去重
+    assert len(page._todesk_queue) == 4  # 没重复追加
+    assert len(page._todesk_workers) == 4
+
+
+def test_batch_todesk_no_hard_cap_large_warning_and_cancel(page, monkeypatch):
+    """超过原 10 台不再拒绝；>20 台给强提示列出前 5 桌号；取消则不下发"""
+    st = _patch_todesk_fake(page, monkeypatch, confirm=False)
+    # 15 台：旧上限下会被硬拒绝，现在直接确认即可，且属于普通提示
+    _load_rows(page, _many_targets_rows(15), total=15)
+    page._table.selectAll()
+    page._batch_open_todesk()
+    assert len(st["boxes"]) == 1 and st["boxes"][0].yes_text == "批量打开"
+    assert "【请核对】" not in st["boxes"][0].text
+    assert st["started"] == []  # 取消确认未下发
+
+    # 25 台：强提示 + 前 5 桌号 + 按钮明确台数；确认后正常排队下发
+    st["confirm"] = True
+    _load_rows(page, _many_targets_rows(25), total=25)
+    page._table.selectAll()
+    page._batch_open_todesk()
+    box = st["boxes"][-1]
+    assert "【请核对】" in box.text and "25 台" in box.text
+    assert "桌0" in box.text and "桌4" in box.text
+    assert "误全选" in box.text
+    assert box.yes_text == "确认下发 25 台"
+    assert len(st["started"]) == 4 and len(page._todesk_queue) == 21
+
+    # 无可下发设备时按钮禁用
+    _load_rows(page, [dict(_ROWS[2])], total=1)
+    _select_cells(page, [(0, 0)])
+    assert not page._btn_batch_todesk.isEnabled()
 
 
 def test_right_click_selection_rules(page, monkeypatch):

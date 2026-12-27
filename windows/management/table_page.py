@@ -92,8 +92,11 @@ def _write_table_xlsx(path, header, keys, rows):
                            sheet_title="球桌数据", columns=TABLE_COLUMNS)
 
 
-# 单次批量下发 ToDesk 打开的上限：每台有独立轮询窗口，不限制会拉起大量并发线程
-_BATCH_TODESK_MAX = 10
+# 批量 ToDesk 下发采用队列限流：不限单次总台数，但每次最多并发跑 N 个 worker。
+# 每个 worker 会独立登录接口1 再轮询（最长约 2 分钟），不限并发会在大批量时形成登录风暴。
+_BATCH_TODESK_CONCURRENCY = 4
+# 可下发台数超过该值时确认框给醒目警示并列出前几个球桌号，专门防 Ctrl+A 误全选
+_BATCH_TODESK_WARN = 20
 
 
 def _selection_summary_tip(selected_count: int, page_row_count: int) -> str:
@@ -126,6 +129,9 @@ class TablePage(QWidget):
         # ToDesk 打开 Worker 池：按设备编码并发；同设备再次打开会打断旧轮询并重新下发，seq 代次防旧回调覆盖新状态
         self._todesk_workers = {}
         self._todesk_ctx_map = {}  # device_code -> {device_code, old_status, turn_on, name, seq}
+        # 批量下发排队队列（FIFO）与当前批次总台数（用于汇总提示同 key 更新）
+        self._todesk_queue = []
+        self._todesk_queue_total = 0
         self._xqzg_sync_worker = None  # xqzg 实时行同步 Worker
         self._hidden_cols = {2, 8}  # 在线状态/设备编码默认隐藏，「筛选」菜单可勾选显示
         self._show_test = False    # 是否显示「公司测试」数据
@@ -645,7 +651,8 @@ class TablePage(QWidget):
 
         self._btn_batch_todesk = PushButton(FluentIcon.PLAY, "批量打开 ToDesk", bar)
         self._btn_batch_todesk.setToolTip(
-            f"对选中行中有 ToDesk 号且有设备编码的球桌下发打开指令（单次最多 {_BATCH_TODESK_MAX} 台）")
+            f"对选中行中有 ToDesk 号且有设备编码的球桌下发打开指令"
+            f"（队列限流：同时最多 {_BATCH_TODESK_CONCURRENCY} 台，其余自动排队）")
         self._btn_batch_todesk.clicked.connect(self._batch_open_todesk)
         lay.addWidget(self._btn_batch_todesk)
 
@@ -718,7 +725,8 @@ class TablePage(QWidget):
         if targets:
             self._btn_batch_todesk.setToolTip(
                 f"对 {len(targets)} 台可下发的球桌下发打开指令"
-                f"（单次最多 {_BATCH_TODESK_MAX} 台；已自动跳过无 ToDesk 号/设备编码的行）")
+                f"（同时最多 {_BATCH_TODESK_CONCURRENCY} 台并发，其余自动排队；"
+                f"已自动跳过无 ToDesk 号/设备编码的行）")
         else:
             self._btn_batch_todesk.setToolTip("选中行均缺少 ToDesk 号或设备编码，无法下发")
 
@@ -835,31 +843,79 @@ class TablePage(QWidget):
         return out
 
     def _batch_open_todesk(self):
-        """批量下发 ToDesk 打开：过滤可下发目标 → 确认 → 复用单台 worker 池下发。"""
+        """批量下发 ToDesk 打开：过滤可下发目标 → 确认 → 队列限流下发。
+
+        不限单次总台数：同时最多并发 _BATCH_TODESK_CONCURRENCY 个 worker，
+        其余入 FIFO 队列由 worker 完成回调依次补位；超过 _BATCH_TODESK_WARN 台
+        给强提示并列出前 5 个桌号，防 Ctrl+A 误全选批量拉起。
+        """
         targets = self._selected_todesk_targets()
         if not targets:
             show_info_bar("选中行没有可下发的 ToDesk 设备（需有 ToDesk 号和设备编码）",
                           "warning", title="无法操作", parent=self, duration=3000)
             return
-        if len(targets) > _BATCH_TODESK_MAX:
-            show_info_bar(
-                f"当前选中可下发 {len(targets)} 台，单次最多 {_BATCH_TODESK_MAX} 台，请分批选择",
-                "warning", title="超出批量上限", parent=self, duration=4000)
-            return
-        skip = len(self._selected_row_indices()) - len(targets)
-        text = (f"将对选中的 {len(targets)} 台球桌下发 ToDesk 打开指令。\n"
+        n = len(targets)
+        skip = len(self._selected_row_indices()) - n
+        text = (f"将对选中的 {n} 台球桌下发 ToDesk 打开指令。\n"
+                f"队列限流下发：同时最多 {_BATCH_TODESK_CONCURRENCY} 台，其余自动排队依次下发。\n"
                 "收到设备开启回报后，对应球桌的 ToDesk 字体变绿。")
         if skip > 0:
             text += f"\n另有 {skip} 行缺少 ToDesk 号或设备编码，已自动跳过。"
+        if n > _BATCH_TODESK_WARN:
+            preview = "、".join(name for _d, name, _s in targets[:5])
+            text += (f"\n\n【请核对】本次下发数量较多（共 {n} 台），将拉起大量球房远程通道：\n"
+                     f"前 5 个球桌：{preview} 等。\n"
+                     "请确认不是误全选（如 Ctrl+A 全选后误点）。")
         box = MessageBox("批量打开 ToDesk", text, self)
-        box.yesButton.setText("批量打开")
+        box.yesButton.setText("批量打开" if n <= _BATCH_TODESK_WARN
+                              else f"确认下发 {n} 台")
         box.cancelButton.setText("取消")
         if not box.exec():
             return
-        for dev, name, old_status in targets:
-            self._start_todesk_worker(dev, name, old_status, quiet=True)
-        show_info_bar(f"已向 {len(targets)} 台下发 ToDesk 打开指令，等待设备回报…",
-                      "info", title="批量 ToDesk", parent=self, duration=6000)
+        self._enqueue_todesk_batch(targets)
+
+    def _enqueue_todesk_batch(self, targets):
+        """把目标并入待下发队列并按并发上限启动（按 device_code 去重防重复入队）"""
+        queued_devs = {t[0] for t in self._todesk_queue}
+        fresh = [t for t in targets if t[0] not in queued_devs]
+        if not fresh:
+            return 0
+        if not self._todesk_queue and self._todesk_queue_total == 0:
+            self._todesk_queue_total = 0
+        self._todesk_queue.extend(fresh)
+        self._todesk_queue_total += len(fresh)
+        self._pump_todesk_queue()
+        return len(fresh)
+
+    def _pump_todesk_queue(self):
+        """从队列补位启动 worker，把并发数维持在 _BATCH_TODESK_CONCURRENCY 以内"""
+        try:
+            while (self._todesk_queue
+                   and len(self._todesk_workers) < _BATCH_TODESK_CONCURRENCY):
+                dev, name, old_status = self._todesk_queue.pop(0)
+                self._start_todesk_worker(dev, name, old_status, quiet=True)
+        except RuntimeError:
+            # 页面 C++ 对象在窗口关闭销毁途中：丢弃剩余队列，不再启动新线程
+            self._todesk_queue.clear()
+            self._todesk_queue_total = 0
+            return
+        # 批次汇总提示用同 key 就地覆盖：有剩余报排队数，清空报全部启动完
+        total = self._todesk_queue_total
+        if not total:
+            return
+        bar_key = f"todesk-batch:{id(self)}"
+        if self._todesk_queue:
+            show_info_bar(
+                f"批量 ToDesk：已启动 {total - len(self._todesk_queue)}/{total} 台，"
+                f"其余 {len(self._todesk_queue)} 台排队中（并发上限 {_BATCH_TODESK_CONCURRENCY}）",
+                "info", title="批量 ToDesk", parent=self, duration=30000,
+                key=bar_key)
+        else:
+            self._todesk_queue_total = 0
+            show_info_bar(
+                f"批量 ToDesk：{total} 台指令已全部启动下发，收到开启回报后字体变绿",
+                "success", title="批量 ToDesk", parent=self, duration=8000,
+                key=bar_key)
 
     # 交互
 
@@ -1433,6 +1489,8 @@ class TablePage(QWidget):
             worker.deleteLater()
         except RuntimeError:
             pass
+        # 有 worker 退出即释放一个并发槽位，从批量队列里补位下一个
+        self._pump_todesk_queue()
 
     def _todesk_ctx_for(self, worker):
         """按 worker 取上下文；被新指令取代的旧 worker 返回 None，丢弃 late 信号。"""
