@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""球桌管理多选批量操作与底部计数联动回归（2026-12-27）。
-
-需求：选中后提供可执行的批量操作；底部「共 N 条」按选中状态准确变化。
-覆盖：未选中/部分选中/全选三态文案与控件状态；进入/退出/增减选中的同步；
-重查（行数不变）后选区清空且无脏计数；复制/导出选中/批量 ToDesk；右键选区规则。
-"""
+"""球桌管理多选批量操作与底部计数联动测试。覆盖三态文案、选区同步、重查清空、复制、导出选中、批量 ToDesk 队列与右键选区规则。"""
 import os
 import sys
 from unittest.mock import MagicMock
@@ -125,7 +120,7 @@ def _load_rows(p, rows, total=None, keyword=""):
 
 
 def _select_cells(p, coords):
-    """以多选标志模拟选中若干 (row, col) 整行（注意不能调 setCurrentCell：它会清空选区）"""
+    """模拟鼠标多选格子，注意别调 setCurrentCell，那玩意儿会清空选区"""
     from PySide6.QtCore import QItemSelectionModel
     sm = p._table.selectionModel()
     for i, (r, c) in enumerate(coords):
@@ -205,7 +200,7 @@ def test_select_all_checkbox_cycle(page):
 
 def test_batch_copy_variants(page, qapp):
     col_of = {k: i for i, (k, _t, _w) in enumerate(TABLE_COLUMNS)}
-    # 选中行 0、1、3（todesk: 111111111, 222222222, 111111111；snk: snk_001, 空, snk_004）
+    # 选行 0、1、3，它们三个的 ToDesk 号有重复，第 3 行 SNK 为空
     _select_cells(page, [(0, 0), (1, 0), (3, 0)])
     page._copy_selected_text("names")
     assert qapp.clipboard().text() == "05-3\n12-29\n2-v4"

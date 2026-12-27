@@ -92,21 +92,41 @@ def _write_table_xlsx(path, header, keys, rows):
                            sheet_title="球桌数据", columns=TABLE_COLUMNS)
 
 
-# 批量 ToDesk 下发采用队列限流：不限单次总台数，但每次最多并发跑 N 个 worker。
-# 每个 worker 会独立登录接口1 再轮询（最长约 2 分钟），不限并发会在大批量时形成登录风暴。
+# 批量 ToDesk 同时最多跑几个 worker，每个都会自己登录接口再轮询，开太多会挤登录口
 _BATCH_TODESK_CONCURRENCY = 4
-# 可下发台数超过该值时确认框给醒目警示并列出前几个球桌号，专门防 Ctrl+A 误全选
+# 一次要打开超过这么多台时，确认框多写几句提醒用户再看一眼
 _BATCH_TODESK_WARN = 20
+
+# 列名到列号的对照表，模块级只算一次，省得每次复制都现建
+_COL_INDEX = {k: i for i, (k, _t, _w) in enumerate(TABLE_COLUMNS)}
+# 五种复制类型的菜单文字放一起，批量条和右键菜单共用一份，改文案只改这里
+_COPY_LABELS = {
+    "cells": "复制选中内容",
+    "rows": "复制选中整行",
+    "names": "复制球桌号",
+    "todesk": "复制 ToDesk 号",
+    "snk": "复制 SNK 标识",
+}
+# 「更多复制」下拉里放的四种，桌号已经有独立主按钮了就不重复放
+_MORE_COPY_KINDS = ("cells", "rows", "todesk", "snk")
+# 右键批量菜单里放的五种
+_MENU_COPY_KINDS = ("cells", "rows", "names", "todesk", "snk")
+# 按单列复制的类型映射到列 key，names 不去重，todesk 和 snk 去重
+_SINGLE_COPY_COLS = {"names": "name", "todesk": "todesk_id", "snk": "snk_code"}
 
 
 def _selection_summary_tip(selected_count: int, page_row_count: int) -> str:
-    """底部计数附加的选中短语：未选中返回空串，部分选中与本页全选分开表述。"""
-    k = int(selected_count or 0)
-    if k <= 0 or page_row_count <= 0:
+    """算出底部括号里的选中提示，没选就返回空串。"""
+    # 没选中的时候不往括号里塞「已选 0 条」
+    if selected_count <= 0 or page_row_count <= 0:
+        # 直接回空串，外面拿到空串就跳过追加
         return ""
-    if k >= page_row_count:
-        return f"本页全选 {k} 条"
-    return f"已选 {k} 条"
+    # 选中的行数追上了本页总行数就算全选本页
+    if selected_count >= page_row_count:
+        # 全选的措辞跟部分选区分开，一眼能看懂
+        return f"本页全选 {selected_count} 条"
+    # 剩下就是只选了一部分的情况
+    return f"已选 {selected_count} 条"
 
 
 class TablePage(QWidget):
@@ -137,8 +157,7 @@ class TablePage(QWidget):
         self._show_test = False    # 是否显示「公司测试」数据
         self._show_manual = False  # 是否显示手动版本设备
         self._show_tuidan = False  # 是否显示退单设备
-        # 当前页原始 dict 行与底部筛选提示快照：
-        # 批量导出按选中行取 dict，计数文本重绘时复用查询时的筛选口径快照
+        # 当前页原始 dict 存这里给批量导出用，筛选提示留着刷底部文字用
         self._current_rows = []
         self._pager_tips = []
         self._batch_chk_prev = Qt.CheckState.Unchecked
@@ -288,8 +307,7 @@ class TablePage(QWidget):
         # 查询在途骨架屏：无数据行时叠灰行占位，延迟 150ms 避免快查询闪一下
         self._skeleton = TableSkeleton(self._table)
 
-        # 多选批量操作条
-        # 默认隐藏，选中 ≥1 行才浮现；放在表格下方、分页栏上方，不占分页栏右侧空间
+        # 批量条放表格下面、分页栏上面，默认藏起来有选中再亮
         self._batch_bar = self._build_batch_bar()
         root.addWidget(self._batch_bar)
 
@@ -619,323 +637,451 @@ class TablePage(QWidget):
         self._refresh_count_label()
 
     # 多选与批量操作
-    # 同步规则：
-    # - 进入/退出/增减选中：全部由 itemSelectionChanged → _on_selection_changed→ _sync_selection_ui 一次刷新
-    # - 重查/翻页/搜索/筛选/排序/同步落库刷新：显式 clearSelection 清空本页选区——不跨页保留看不见的选中行，避免对非当前页数据误执行批量操作
-    # - 选中口径：表格是单元格选区，「已选 k 条」按有选中单元格的行去重计数，一条 = 一行球桌记录，与底部「共 N 条」单位一致
+    # 选中变化统一走 _sync_selection_ui 刷界面，重铺表格时不保留选区，免得对看不见的页做批量动作
 
     def _build_batch_bar(self):
-        """构建多选批量操作条：全选本页+ 已选计数 + 批量动作 + 取消选择。"""
+        """搭底部上面那条批量操作条。"""
+        # 外层容器不填背景色，深浅主题跟着原生控件走
         bar = QWidget(self)
+        # 横向一排摆开
         lay = QHBoxLayout(bar)
+        # 下边留 4 像素跟分页栏隔开
         lay.setContentsMargins(0, 0, 0, 4)
+        # 控件之间留 8 像素
         lay.setSpacing(8)
+
+        # 全选本页复选框，点起来怎么走由 _on_batch_toggle_all 管
         self._batch_chk_all = CheckBox("全选本页", bar)
-        self._batch_chk_all.setToolTip("未选/半选时点击全选本页；已全选时点击清空选择")
+        # 鼠标悬停告诉用户点一下会发生什么
+        self._batch_chk_all.setToolTip("未选或半选时点击全选，已全选时点击清空")
+        # 状态一变就接到切换槽里
         self._batch_chk_all.checkStateChanged.connect(self._on_batch_toggle_all)
         lay.addWidget(self._batch_chk_all)
 
+        # 条上显示已选几行，跟左下角数字一起看
         self._batch_lbl = BodyLabel("已选 0 条", bar)
         lay.addWidget(self._batch_lbl)
 
+        # 只复制桌号的快捷按钮，最常用放最前面
         self._btn_batch_copy_names = PushButton(FluentIcon.COPY, "复制桌号", bar)
         self._btn_batch_copy_names.setToolTip("复制选中行的球桌号，每行一个")
+        # 点一下走复制逻辑，kind 传 names 表示只拿桌号列
         self._btn_batch_copy_names.clicked.connect(
             lambda: self._copy_selected_text("names"))
         lay.addWidget(self._btn_batch_copy_names)
 
+        # 只导出选中行到 Excel 的按钮
         self._btn_batch_export = PushButton(FluentIcon.DOWNLOAD, "导出选中", bar)
-        self._btn_batch_export.setToolTip("把选中的行导出为 Excel（只含选中行）")
+        self._btn_batch_export.setToolTip("把选中的行导出为 Excel，只含选中行")
         self._btn_batch_export.clicked.connect(self._export_selected)
         lay.addWidget(self._btn_batch_export)
 
+        # 批量开 ToDesk 的按钮
         self._btn_batch_todesk = PushButton(FluentIcon.PLAY, "批量打开 ToDesk", bar)
-        self._btn_batch_todesk.setToolTip(
-            f"对选中行中有 ToDesk 号且有设备编码的球桌下发打开指令"
-            f"（队列限流：同时最多 {_BATCH_TODESK_CONCURRENCY} 台，其余自动排队）")
+        # 初始提示，后面选中变了会再刷一次写上台数
+        self._btn_batch_todesk.setToolTip("对可下发的选中球桌下发打开指令，排队限流执行")
         self._btn_batch_todesk.clicked.connect(self._batch_open_todesk)
         lay.addWidget(self._btn_batch_todesk)
 
-        # 「更多复制」收低频复制口径，避免一排塞六七个按钮在窄窗口换行/挤压
+        # 其余复制口径收进下拉，省得一排按钮太宽把窄窗口撑坏
         self._btn_batch_more = TransparentDropDownPushButton("更多复制", bar)
+        # 用圆角菜单跟列筛选下拉保持一致
         menu = RoundMenu("更多复制", self._btn_batch_more)
-        for text, kind in (
-                ("复制选中内容", "cells"),
-                ("复制选中整行", "rows"),
-                ("复制 ToDesk 号", "todesk"),
-                ("复制 SNK 标识", "snk")):
-            act = Action(FluentIcon.COPY, text, bar)
-            act.triggered.connect(
-                lambda _=False, k=kind: self._copy_selected_text(k))
+        # 逐个加菜单项，文案从统一字典里拿
+        for kind in _MORE_COPY_KINDS:
+            # 带个 icon 看着跟别的菜单一样
+            act = Action(FluentIcon.COPY, _COPY_LABELS[kind], bar)
+            # triggered 会传一个 checked 参数，lambda 吃掉再转给复制函数
+            act.triggered.connect(lambda _=False, k=kind: self._copy_selected_text(k))
             menu.addAction(act)
+        # 菜单动画跟列筛选菜单走同一个开关
         _patch_menu_animation(menu)
         self._btn_batch_more.setMenu(menu)
         lay.addWidget(self._btn_batch_more)
 
+        # 取消选择按钮放最右边，想恢复干净一眼能看到
         self._btn_batch_clear = PushButton(FluentIcon.CANCEL, "取消选择", bar)
-        self._btn_batch_clear.setToolTip("清空当前页全部选中项")
+        self._btn_batch_clear.setToolTip("清空当前页选中的行")
+        # 点一下调清空方法
         self._btn_batch_clear.clicked.connect(self._clear_selection)
+        # 按钮挨个加进布局，排列顺序就是上面 addWidget 的顺序
         lay.addWidget(self._btn_batch_clear)
+        # 弹簧把右边多余空间顶掉，按钮挤在左边看着整齐
         lay.addStretch(1)
+        # 默认藏起来，等有人选中行再亮出来
         bar.setVisible(False)
+        # 返回给外面塞进主布局
         return bar
 
     def _selected_row_indices(self):
-        """当前有选中单元格的行号——所有批量动作与计数的唯一口径。"""
+        """拿当前选中了哪些行，返回排好序的行号列表。"""
+        # 表格选的是格子，一行里选中几格也只算一行，所以用集合去重
+        # 排序只是为了让批量动作按从上到下的行序跑，结果看着整齐
         return sorted({it.row() for it in self._table.selectedItems()})
 
     def _refresh_count_label(self):
-        """刷新底部计数文本：未选中保持原「共 N 条」，有选中追加选中摘要。"""
+        """刷左下角那句「共 N 条」。"""
+        # 筛选提示是查库时存下的快照，这里只拿来读不现改
         tips = list(self._pager_tips)
+        # 算一下该显示已选还是本页全选
         sel_tip = _selection_summary_tip(
+            # 行数参数取当前表格真实行数，翻页后自然跟着新页走
             len(self._selected_row_indices()), self._table.rowCount())
+        # 有选中才往括号里追加，没选中保持原来的样子
         if sel_tip:
+            # 附加到最后，跟「搜索」「版本号」提示排一起
             tips.append(sel_tip)
+        # 括号用全角拼，跟原来的筛选提示样式对上
         suffix = f"（{'　'.join(tips)}）" if tips else ""
+        # 写回左下角标签
         self._lbl_info.setText(f"共 {self._total} 条{suffix}")
 
     def _on_selection_changed(self):
-        """表格选区变化入口。"""
+        """表格选区一变就转去统一刷新。"""
+        # 鼠标点、键盘 Ctrl 加减、代码清空都会发这个信号
+        # 不用在每个入口各写一遍刷新逻辑，全汇到下面这一句
         self._sync_selection_ui()
 
     def _sync_selection_ui(self):
-        """按当前选区统一同步底部计数、批量条、全选三态与按钮可用态。"""
-        rows = self._selected_row_indices()
-        k = len(rows)
+        """按现在的选中情况把计数、批量条、全选框、按钮一次刷好。"""
+        # 数一下当前选了几行、本页一共有几行
+        k = len(self._selected_row_indices())
         total_rows = self._table.rowCount()
+        # 底部那行字先刷上
         self._refresh_count_label()
+        # 一行都没选就把批量条藏起来
         self._batch_bar.setVisible(k > 0)
+        # 条上的已选数字也顺手改掉
         self._batch_lbl.setText(f"已选 {k} 条")
+        # 全选框只有三种长相，按数量落进对应那一档
         if k == 0 or total_rows == 0:
+            # 一行没选就打空
             chk = Qt.CheckState.Unchecked
         elif k >= total_rows:
+            # 选满整页就打勾
             chk = Qt.CheckState.Checked
         else:
+            # 剩下就是半选横杠
             chk = Qt.CheckState.PartiallyChecked
+        # 改复选框外观时先停信号，不然又会触发一遍点击处理
         self._batch_chk_all.blockSignals(True)
+        # 真正设置勾选态
         self._batch_chk_all.setCheckState(chk)
+        # 设完把信号放开，后面用户真点还能收到
         self._batch_chk_all.blockSignals(False)
+        # 把当前勾选态记下来，下次用户点的时候拿它判断往哪走
         self._batch_chk_prev = chk
-        # 按钮可用态：无选中全部禁用；ToDesk 看候选数
+        # 这几个普通按钮有选中就能点，没选中就灰掉
         for btn in (self._btn_batch_copy_names, self._btn_batch_export,
                     self._btn_batch_more, self._btn_batch_clear):
+            # 按钮本身显隐跟着整条走，可用态在这里一起对齐
             btn.setEnabled(k > 0)
+        # 看选中的行里能拿出几台可下发的 ToDesk
         targets = self._selected_todesk_targets()
+        # 一台都下不了就把 ToDesk 按钮灰掉
         self._btn_batch_todesk.setEnabled(bool(targets))
         if targets:
+            # 能下发就把并发数和台数写进提示，用户心里有数
             self._btn_batch_todesk.setToolTip(
-                f"对 {len(targets)} 台可下发的球桌下发打开指令"
-                f"（同时最多 {_BATCH_TODESK_CONCURRENCY} 台并发，其余自动排队；"
-                f"已自动跳过无 ToDesk 号/设备编码的行）")
+                f"对 {len(targets)} 台可下发的球桌下发打开指令，同时最多 "
+                f"{_BATCH_TODESK_CONCURRENCY} 台，其余自动排队")
         else:
-            self._btn_batch_todesk.setToolTip("选中行均缺少 ToDesk 号或设备编码，无法下发")
+            # 不能下发的原因直接写进提示里
+            self._btn_batch_todesk.setToolTip("选中行都缺 ToDesk 号或设备编码，下发不了")
 
     def _on_batch_toggle_all(self, _state=None):
-        """全选框点击：未选或半选 → 全选本页；已全选 → 清空选择。不靠 Qt 自带 tristate 的点击顺序，用上一次同步保存的 _batch_chk_prev 决定方向，块信号防中途多次触发同步。"""
+        """点全选框：空选或半选就去全选，已经全选就清空。"""
+        # 用 Qt 默认三态循环会停在半选点不动，所以拿上回记的状态定方向
+        # _state 是点击后 Qt 刚设的新状态，这里故意不读它，只认同步时存的旧状态
         want_all = (self._batch_chk_prev != Qt.CheckState.Checked)
+        # 交给统一的选中切换函数干
+        self._set_page_selected(want_all)
+
+    def _set_page_selected(self, select):
+        """整页选中或者整页取消，全程只同步一次。"""
+        # 先屏蔽表格信号，防止每一格变化都触发一次重算
         self._table.blockSignals(True)
         try:
-            if want_all:
+            # 进来就按传进来的 True 或 False 二选一执行
+            if select:
+                # selectAll 会把本页所有格子都选中，Qt 自己就按行处理了
                 self._table.selectAll()
             else:
+                # False 走清选区，和全选互为一对
                 self._table.clearSelection()
         finally:
+            # 不管出没出错都把信号放开，免得一异常表格就再也选不动
             self._table.blockSignals(False)
+        # 屏蔽了信号就不会自动刷新，这里统一手动刷一次
         self._sync_selection_ui()
 
     def _clear_selection(self):
-        """清空选择并立即同步。"""
-        self._table.clearSelection()
-        self._sync_selection_ui()
-
-    def _selected_row_dicts(self):
-        """选中行对应的查询 dict 行。"""
-        out = []
-        for r in self._selected_row_indices():
-            if 0 <= r < len(self._current_rows):
-                out.append(self._current_rows[r])
-        return out
+        """取消选择按钮用，清空本页。"""
+        # 复用统一开关传 False，同样只同步一次
+        # 以前没屏蔽信号会刷两遍，现在走 _set_page_selected 就没这毛病了
+        self._set_page_selected(False)
 
     def _copy_selected_text(self, kind):
-        """批量复制：cells=选中单元格，rows=选中整行，names=桌号，todesk/snk=去空去重。"""
+        """按类型复制选中内容。"""
+        # 先拿选中行号，一行都没选就不用往下走了
         rows = self._selected_row_indices()
         if not rows:
             return
+        # 复制选中格子直接交给原来 Ctrl+C 那个函数，行为完全一致
         if kind == "cells":
             _copy_table_selection(self._table)
             return
-        col_of = {k: i for i, (k, _t, _w) in enumerate(TABLE_COLUMNS)}
+        # 复制整行：把每一行数据列拼成 Tab 分隔，贴 Excel 能自动分列
         if kind == "rows":
+            # 存拼好的每一行字符串
             lines = []
+            # 按行号顺序逐行拼，保持表格里看到的上下顺序
             for r in rows:
+                # 每格文本里的换行换成空格，免得一行碎成好几行
                 vals = []
+                # 从第 0 列到最后一列数据列挨个拿，不含操作列
                 for c in range(len(TABLE_COLUMNS)):
+                    # 正常都有格子，空了就兜底成空串防报错
                     it = self._table.item(r, c)
                     vals.append((it.text() if it else "").replace("\n", " "))
+                # 一行拼好放进列表，用 Tab 拼列粘贴进表格能直接分开
                 lines.append("\t".join(vals))
-            if lines:
-                QApplication.clipboard().setText("\n".join(lines))
-                show_info_bar(f"已复制 {len(lines)} 行记录到剪贴板", "success",
-                              parent=self, duration=2000)
+            # 几行之间用换行连起来一次性写剪贴板
+            QApplication.clipboard().setText("\n".join(lines))
+            # 弹个绿色提示说复制了几行，2 秒自己消
+            show_info_bar(f"已复制 {len(lines)} 行记录到剪贴板", "success",
+                          parent=self, duration=2000)
+            # 整行处理完直接返回，别往下走单列逻辑
             return
-        # 单列提取：names / todesk / snk
-        key_map = {"names": "name", "todesk": "todesk_id", "snk": "snk_code"}
-        label_map = {"names": "球桌号", "todesk": "ToDesk 号", "snk": "SNK 标识"}
-        col = col_of[key_map[kind]]
+        # 下面处理只取某一列的三种类型
+        # 列号先从对照表拿，列顺序调整了也不会拿错列
+        col = _COL_INDEX[_SINGLE_COPY_COLS[kind]]
+        # 从菜单文案里去掉「复制」前缀和空格，直接变成名词塞进提示里
+        label = _COPY_LABELS[kind].removeprefix("复制").strip()
+        # 最后真正写进剪贴板的值放这里
         vals = []
+        # 逐行取这一列的文本
         for r in rows:
+            # 取出这一行对应的格子
             it = self._table.item(r, col)
+            # 去空格，格子里空就按空串算
             v = (it.text() if it else "").strip()
+            # 空的不收，除了桌号不去重，ToDesk 和 SNK 重复的也不要
             if v and (kind == "names" or v not in vals):
+                # 符合条件的收进结果
                 vals.append(v)
+        # 要是挑完一个能用的都没有，别拿空串把用户剪贴板盖了
         if not vals:
-            show_info_bar(f"选中行没有可复制的{label_map[kind]}", "warning",
+            # 弹黄色提醒告诉用户这一列都没值
+            show_info_bar(f"选中行没有可复制的{label}", "warning",
                           parent=self, duration=2500)
             return
+        # 每行一个写进剪贴板
         QApplication.clipboard().setText("\n".join(vals))
-        show_info_bar(f"已复制 {len(vals)} 个{label_map[kind]}", "success",
+        # 提示复制了几个
+        show_info_bar(f"已复制 {len(vals)} 个{label}", "success",
                       parent=self, duration=2000)
 
     def _export_selected(self):
-        """导出选中行为 Excel。"""
-        dicts = self._selected_row_dicts()
+        """把选中的行单独写成 Excel。"""
+        # 直接按行号去查库时的原始 dict 里拿，列口径跟整表导出一样
+        # 加个越界保护，万一选中行号超出数据长度就跳过
+        dicts = [self._current_rows[r] for r in self._selected_row_indices()
+                 if 0 <= r < len(self._current_rows)]
+        # 没挑到有效行就不用弹保存框了
         if not dicts:
             return
-        default = (f"球桌选中_{len(dicts)}条_"
-                   f"{datetime.now().strftime('%Y-%m-%d')}.xlsx")
+        # 默认文件名带上条数和当天日期，用户存下来好认
+        default = f"球桌选中_{len(dicts)}条_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
+        # 弹保存框让用户选位置
         path, _sel = QFileDialog.getSaveFileName(
             self, "导出选中", default, "Excel 工作簿 (*.xlsx)")
+        # 用户点取消就返回
         if not path:
             return
+        # 忘了写后缀就帮他补上，避免存成没后缀的文件打不开
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
-        header = [t for k, t, _w in TABLE_COLUMNS if k != "frps_online"]
-        keys = [k for k, _t, _w in TABLE_COLUMNS if k != "frps_online"]
+        # frps 在线列是现查的，导出沿用原口径跳过，列和 key 从同一份列表取
+        cols = [(k, t) for k, t, _w in TABLE_COLUMNS if k != "frps_online"]
+        # 表头中文名给 Excel 第一行
+        header = [t for _k, t in cols]
+        # 字段名用来从 dict 里取值
+        keys = [k for k, _t in cols]
         try:
+            # 复用现成的写表函数，格式细节不用管
             n = _write_table_xlsx(path, header, keys, dicts)
         except OSError as e:
+            # 文件被 Excel 占用或没权限时报出来
             show_info_bar(str(e), "error", title="导出失败",
                           parent=self, duration=4000)
             return
+        # 先弹一条成功提示
         show_info_bar(f"已导出 {n} 条选中记录", "success",
                       parent=self, duration=2500)
+        # 再挂原导出的「打开所在目录」横幅，用户存完能直接去找文件
         _show_export_bar(self, path, n)
 
     def _selected_todesk_targets(self):
-        """选中行里可下发 ToDesk 打开的设备。"""
+        """挑出选中行里能下发 ToDesk 的设备。"""
+        # 先看表有没有 ToDesk 列，没有就直接返回空
         col = self._todesk_col()
-        name_col = next((i for i, (k, _t, _w) in enumerate(TABLE_COLUMNS)
-                         if k == "name"), 0)
-        out, seen = [], set()
+        # 列不存在时返回空列表，后面按台数判断不会报错
         if col < 0:
-            return out
+            return []
+        # 结果列表和去重集合各准备一个
+        out, seen = [], set()
+        # 只看选中的行，没选的行不动
         for r in self._selected_row_indices():
+            # ToDesk 号单元格里存了号码、状态和上面设备编码
             it = self._table.item(r, col)
+            # ToDesk 号为空就跳过，号都没有下发也没意义
             if it is None or not it.text().strip():
                 continue
+            # 设备编码存在格子数据的 UserRole+1 里，下发非得有它
             dev = str(it.data(Qt.ItemDataRole.UserRole + 1) or "").strip()
+            # 缺编码或者这台已经挑过了就不要重复
             if not dev or dev in seen:
                 continue
+            # 记一下这台挑过了，后面同编码的行再跳过
             seen.add(dev)
-            name_it = self._table.item(r, name_col)
+            # 拿桌号方便确认框里展示给人看
+            name_it = self._table.item(r, _COL_INDEX["name"])
+            # 把编码、桌号、当前开关状态打包成三元组，后面入队就用它
             out.append((dev, name_it.text().strip() if name_it else "",
                         str(it.data(Qt.ItemDataRole.UserRole) or "")))
+        # 返回挑好的可下发清单
         return out
 
     def _batch_open_todesk(self):
-        """批量下发 ToDesk 打开：过滤可下发目标 → 确认 → 队列限流下发。
-
-        不限单次总台数：同时最多并发 _BATCH_TODESK_CONCURRENCY 个 worker，
-        其余入 FIFO 队列由 worker 完成回调依次补位；超过 _BATCH_TODESK_WARN 台
-        给强提示并列出前 5 个桌号，防 Ctrl+A 误全选批量拉起。
-        """
+        """批量开 ToDesk 入口：先确认，再把目标扔进队列限流跑。"""
+        # 拿能下发的目标清单
         targets = self._selected_todesk_targets()
+        # 一台都没有就提示原因
         if not targets:
-            show_info_bar("选中行没有可下发的 ToDesk 设备（需有 ToDesk 号和设备编码）",
+            show_info_bar("选中行没有可下发的 ToDesk 设备，得有 ToDesk 号和设备编码",
                           "warning", title="无法操作", parent=self, duration=3000)
             return
+        # 总台数和被跳过的行数
         n = len(targets)
+        # 跳过的就是选中行数减去真正可下发的台数
         skip = len(self._selected_row_indices()) - n
-        text = (f"将对选中的 {n} 台球桌下发 ToDesk 打开指令。\n"
-                f"队列限流下发：同时最多 {_BATCH_TODESK_CONCURRENCY} 台，其余自动排队依次下发。\n"
-                "收到设备开启回报后，对应球桌的 ToDesk 字体变绿。")
+        # 拼确认框正文，说清楚不会同时全跑、开了回报才变绿
+        text = (f"要对这 {n} 台球桌下发 ToDesk 打开指令。\n"
+                f"一次同时跑 {_BATCH_TODESK_CONCURRENCY} 台，剩下的排队挨个来。\n"
+                "等设备开起来上报了，对应的 ToDesk 字体才会变绿。")
+        # 有跳过的行就补一句说明，免得用户纳闷怎么数量对不上
         if skip > 0:
-            text += f"\n另有 {skip} 行缺少 ToDesk 号或设备编码，已自动跳过。"
+            text += f"\n还有 {skip} 行缺 ToDesk 号或设备编码，已经跳过。"
+        # 超过预警台数就加醒目提醒，把前几个桌号列出来让人核对
         if n > _BATCH_TODESK_WARN:
+            # 只取前 5 个桌号，列太多会把确认框撑高
             preview = "、".join(name for _d, name, _s in targets[:5])
-            text += (f"\n\n【请核对】本次下发数量较多（共 {n} 台），将拉起大量球房远程通道：\n"
-                     f"前 5 个球桌：{preview} 等。\n"
-                     "请确认不是误全选（如 Ctrl+A 全选后误点）。")
+            # 多拼一段警示文案
+            text += (f"\n\n【请核对】这次一下要打开 {n} 台，数量不少：\n"
+                     f"排在前面的桌号是 {preview} 等。\n"
+                     "看一眼是不是误全选点进来的。")
+        # 弹确认框，parent 传 self 让弹窗跟着页面走
         box = MessageBox("批量打开 ToDesk", text, self)
-        box.yesButton.setText("批量打开" if n <= _BATCH_TODESK_WARN
-                              else f"确认下发 {n} 台")
+        # 超预警时按钮直接写台数，点下去前最后一眼核对
+        yes_text = "批量打开" if n <= _BATCH_TODESK_WARN else f"确认下发 {n} 台"
+        box.yesButton.setText(yes_text)
+        # 取消按钮文案跟单台保持一致
         box.cancelButton.setText("取消")
+        # 取消就啥也不做
         if not box.exec():
             return
+        # 确认后入队启动
         self._enqueue_todesk_batch(targets)
 
     def _enqueue_todesk_batch(self, targets):
-        """把目标并入待下发队列并按并发上限启动（按 device_code 去重防重复入队）"""
+        """把目标放进待跑队列，先按并发上限启动一波。"""
+        # 已经在排队的设备编码先捞出来
         queued_devs = {t[0] for t in self._todesk_queue}
+        # 只留队列里没有的，防止重复点同一批塞两遍
         fresh = [t for t in targets if t[0] not in queued_devs]
+        # 没有新增就直接返回
         if not fresh:
-            return 0
-        if not self._todesk_queue and self._todesk_queue_total == 0:
-            self._todesk_queue_total = 0
+            return
+        # 接上队列末尾
         self._todesk_queue.extend(fresh)
+        # 累加本批总台数，给进度条算分子分母用
         self._todesk_queue_total += len(fresh)
+        # 马上拉起来一波
         self._pump_todesk_queue()
-        return len(fresh)
 
     def _pump_todesk_queue(self):
-        """从队列补位启动 worker，把并发数维持在 _BATCH_TODESK_CONCURRENCY 以内"""
+        """看现在还有几个空槽位，从队列头拿出对应个数的 worker 启动。"""
         try:
+            # 只要队列还有人排队、在跑的数量没满上限就一直补
             while (self._todesk_queue
                    and len(self._todesk_workers) < _BATCH_TODESK_CONCURRENCY):
+                # 队头先出队，按先进先出的顺序跑
                 dev, name, old_status = self._todesk_queue.pop(0)
+                # 静默模式启动，由批量条统一报进度
+                # 启动后 self._todesk_workers 会多一台，下轮循环条件会重新卡 4 台上限
                 self._start_todesk_worker(dev, name, old_status, quiet=True)
         except RuntimeError:
-            # 页面 C++ 对象在窗口关闭销毁途中：丢弃剩余队列，不再启动新线程
+            # 窗口正在关、控件底层已经被销毁时别硬开新线程
             self._todesk_queue.clear()
+            # 计数一起清零，免得状态留半截
             self._todesk_queue_total = 0
             return
-        # 批次汇总提示用同 key 就地覆盖：有剩余报排队数，清空报全部启动完
+        # 没在跑批次汇总就直接返回
         total = self._todesk_queue_total
+        # 0 说明队列里也没活干，不用弹任何提示
         if not total:
             return
+        # 同一条提示共用一个 key，后面直接盖掉不用刷屏
         bar_key = f"todesk-batch:{id(self)}"
         if self._todesk_queue:
-            show_info_bar(
-                f"批量 ToDesk：已启动 {total - len(self._todesk_queue)}/{total} 台，"
-                f"其余 {len(self._todesk_queue)} 台排队中（并发上限 {_BATCH_TODESK_CONCURRENCY}）",
-                "info", title="批量 ToDesk", parent=self, duration=30000,
-                key=bar_key)
+            # 还有多少台没启动就拿总数减排队数算出来
+            launched = total - len(self._todesk_queue)
+            # 拼排队中的提示文字
+            text = (f"批量 ToDesk：已启动 {launched}/{total} 台，"
+                    f"还有 {len(self._todesk_queue)} 台排队，同时最多 {_BATCH_TODESK_CONCURRENCY} 台")
+            # 弹一个蓝色提示框报排队进度，同一个 key 不会叠着弹
+            show_info_bar(text, "info", title="批量 ToDesk",
+                          parent=self, duration=30000, key=bar_key)
         else:
+            # 队列排空了就把计数清零，下次再点从干净状态开始算
             self._todesk_queue_total = 0
-            show_info_bar(
-                f"批量 ToDesk：{total} 台指令已全部启动下发，收到开启回报后字体变绿",
-                "success", title="批量 ToDesk", parent=self, duration=8000,
-                key=bar_key)
+            # 拼一句完成提示，告诉用户剩下的就是等设备开机回报
+            done_text = f"批量 ToDesk：{total} 台指令已全部启动下发，等收到回报就会变绿"
+            # 绿色提示压过之前那条蓝色排队提示
+            show_info_bar(done_text, "success", title="批量 ToDesk",
+                          parent=self, duration=8000, key=bar_key)
 
     # 交互
 
     def _on_header_clicked(self, column):
-        """表头三态循环：升序 → 降序 → 还原默认排序。换列一律从升序开始，避免继承上一列降序出现「点了升序箭头却按降序排」；还原时清空排序字段并藏箭头，查询层回默认 id DESC；每次状态都变，排序变化回第一页重查。"""
+        """表头点三下走一圈：升序、降序、还原默认排序。"""
+        # 点到表格外的地方直接忽略
         if not (0 <= column < len(TABLE_COLUMNS)):
             return
+        # 取出这一列对应的字段名
         key = TABLE_COLUMNS[column][0]
+        # 已经是同一列且在降序，再点第三下就还原
         if key == self._sort_key and self._sort_desc:
+            # 排序字段清空，查询层拿到空串就会走默认 id DESC
             self._sort_key = ""
             self._sort_desc = False
+            # 表头小箭头也一起藏起来
             self._table.horizontalHeader().setSortIndicatorShown(False)
         else:
+            # 同列点就把升/降翻过来，换新列就从升序起步
             desc = (not self._sort_desc) if key == self._sort_key else False
+            # 箭头方向按升降序选
             order = (Qt.SortOrder.DescendingOrder if desc
                      else Qt.SortOrder.AscendingOrder)
+            # 先改箭头外观，这里不会触发客户端排序
             self._table.setSortIndicator(column, order)
+            # 记下当前按哪列、什么方向排
             self._sort_key = key
             self._sort_desc = desc
+        # 换了排序就回第一页
         self._page_no = 1
+        # 重查数据库让整页按新顺序排
         self._load_local()
 
     def _on_search_input(self, _=""):
@@ -1062,22 +1208,35 @@ class TablePage(QWidget):
         self._load_local()
 
     def _show_copy_menu(self, pos):
-        """右键菜单：单选给原整行菜单；多选且右键在选区内给批量菜单。右键点在未选中的行上：把选中切到该行，避免菜单作用行与用户点的不一致。"""
+        """右键菜单：多选且点在选区内给批量菜单，点在选区外就切到那一行。"""
+        # 看鼠标点在哪个格子上
         idx = self._table.indexAt(pos)
+        # 点在表格外空白处直接不管
         if not idx.isValid():
             return
+        # 取出所在行号
         row = idx.row()
-        if row not in self._selected_row_indices():
-            self._table.selectRow(row)
-            self._sync_selection_ui()
+        # 先看这一行在不在现有选区里
         sel_rows = self._selected_row_indices()
+        # 右键点在选区外时很多人其实是想操作这一行
+        if row not in sel_rows:
+            # 不在选区里就改成只选这一行，免得菜单动的不是用户点的那行
+            self._table.selectRow(row)
+            # selectRow 自己会发选区信号，这里手动同步一次保证批量菜单拿到最新数
+            self._sync_selection_ui()
+            # 既然刚切成了单行，后面肯定走单行分支
+            sel_rows = [row]
+        # 选了两行及以上弹批量菜单，只给对整批生效的动作
         if len(sel_rows) > 1:
             menu = self._build_batch_menu(len(sel_rows))
+            # 菜单位置换算成屏幕坐标再弹
             menu.exec_(self._table.viewport().mapToGlobal(pos),
                        aniType=_popup_ani_type())
+            # 弹完就不用再走单行逻辑了
             return
+        # 只有一行就照旧弹原来的单行菜单
         col = idx.column()
-        # 操作列不是数据列，右键按整行菜单处理
+        # 操作列不是数据列，对应键传 None 表示整行菜单
         col_key = (TABLE_COLUMNS[col][0]
                    if 0 <= col < len(TABLE_COLUMNS) else None)
         menu = self._build_row_menu(row, col_key)
@@ -1085,49 +1244,51 @@ class TablePage(QWidget):
                    aniType=_popup_ani_type())
 
     def _build_batch_menu(self, count):
-        """多选右键批量菜单：只放对选中集合整体生效的动作，避免误改最后一行。"""
+        """搭多选时右键弹的批量菜单，不放修改单行那些动作防误操作。"""
         menu = RoundMenu(parent=self._table)
+        # 第一行放灰字告诉用户这批有几个
         tip = Action(FluentIcon.INFO, f"已选 {count} 条记录", self._table)
         tip.setEnabled(False)
         menu.addAction(tip)
-        for text, kind in (
-                ("复制选中内容", "cells"),
-                ("复制选中整行", "rows"),
-                ("复制球桌号", "names"),
-                ("复制 ToDesk 号", "todesk"),
-                ("复制 SNK 标识", "snk")):
-            act = Action(FluentIcon.COPY, text, self._table)
-            act.triggered.connect(
-                lambda _=False, k=kind: self._copy_selected_text(k))
-            menu.addAction(act)
+        # 各种复制动作按列表一次加完
+        for kind in _MENU_COPY_KINDS:
+            # lambda 把 kind 绑在默认参数里，菜单点谁就给谁复制
+            self._add_batch_act(menu, FluentIcon.COPY, _COPY_LABELS[kind],
+                                lambda _=False, k=kind: self._copy_selected_text(k))
+        # 复制完画条分隔线跟导出隔开
         menu.addSeparator()
-        act_export = Action(FluentIcon.DOWNLOAD,
-                            f"导出选中为 Excel（{count} 条）", self._table)
-        act_export.triggered.connect(self._export_selected)
-        menu.addAction(act_export)
+        # 导出选中行，按钮文字带上具体条数
+        self._add_batch_act(
+            menu, FluentIcon.DOWNLOAD, f"导出选中为 Excel（{count} 条）",
+            lambda: self._export_selected())
+        # 批量开 ToDesk，能下几台写几台，0 台就灰掉
         targets = self._selected_todesk_targets()
-        act_td = Action(FluentIcon.PLAY,
-                        f"批量打开 ToDesk（{len(targets)} 台）", self._table)
+        # 单独建按钮是因为要单独设可用态，文案也带台数
+        act_td = Action(FluentIcon.PLAY, f"批量打开 ToDesk（{len(targets)} 台）", self._table)
+        # 有候选才允许点
         act_td.setEnabled(bool(targets))
-        act_td.triggered.connect(self._batch_open_todesk)
+        # 触发时调统一的批量下发入口，走同一个确认框
+        act_td.triggered.connect(lambda: self._batch_open_todesk())
         menu.addAction(act_td)
+        # 分隔线把动作和收尾操作分开
         menu.addSeparator()
-        act_all = Action(FluentIcon.CHECKBOX, "全选本页", self._table)
-        act_all.triggered.connect(lambda: self._select_all_page())
-        menu.addAction(act_all)
-        act_clear = Action(FluentIcon.CANCEL, "取消选择", self._table)
-        act_clear.triggered.connect(self._clear_selection)
-        menu.addAction(act_clear)
+        # 全选本页放到右键菜单里也能用
+        self._add_batch_act(menu, FluentIcon.CHECKBOX, "全选本页",
+                            lambda: self._set_page_selected(True))
+        # 取消选择放最底下
+        self._add_batch_act(menu, FluentIcon.CANCEL, "取消选择",
+                            self._clear_selection)
+        # 菜单交给调用方去弹
         return menu
 
-    def _select_all_page(self):
-        """选中本页全部行。"""
-        self._table.blockSignals(True)
-        try:
-            self._table.selectAll()
-        finally:
-            self._table.blockSignals(False)
-        self._sync_selection_ui()
+    def _add_batch_act(self, menu, icon, text, slot):
+        """往批量菜单加一条动作并接好槽，少写几行重复代码。"""
+        # 先按图标和文字建好动作
+        act = Action(icon, text, self._table)
+        # 菜单触发会带个 bool 参数，这里吃掉它再调 slot
+        act.triggered.connect(lambda _=False, s=slot: s())
+        # 加进菜单本体
+        menu.addAction(act)
 
     def _on_ops_clicked(self, row, col):
         """点击行尾「操作」列：弹出整行操作菜单。"""
@@ -1415,81 +1576,112 @@ class TablePage(QWidget):
             f"{tip}\nToDesk 状态：{_todesk_state_text(status)}{suffix}")
 
     def _toggle_todesk(self, row):
-        """右键打开 ToDesk：确认 → 后台异步下发开启指令 → 收到设备回报才置绿。"""
+        """右键开单台 ToDesk：先弹确认框再下发。"""
+        # 找到 ToDesk 列号
         col = self._todesk_col()
+        # 这版列配置要是没有 ToDesk 列就不用往下走了
         if col < 0:
             return
+        # 取那一行的 ToDesk 单元格
         item = self._table.item(row, col)
+        # 没号就没法下发
         if item is None or not item.text().strip():
             return
+        # 设备编码存在格子数据的 UserRole+1 里
         device_code = str(item.data(Qt.ItemDataRole.UserRole + 1) or "").strip()
         if not device_code:
+            # 编码缺了提示用户原因
             show_info_bar("该球桌无设备编码，无法下发指令", "warning",
                           title="无法操作", parent=self, duration=2500)
             return
-        name_item = self._table.item(row, 0)
-        table_name = name_item.text().strip() if name_item else ""
+        # 桌号在第 0 列，剥掉首尾空格
+        name_it = self._table.item(row, 0)
+        # 桌面上没格子就给空串兜底
+        table_name = name_it.text().strip() if name_it else ""
+        # 旧开关状态从 UserRole 里读，后面回报对比用
         old_status = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        turn_on = True
+        # 单台确认一次就行
         box = MessageBox(
             "确认打开 ToDesk",
             f"将对球桌「{table_name}」（设备 {device_code}）下发打开指令，"
             "收到设备开启回报后字体变绿。", self)
+        # 确认按钮写「打开」跟标题对应
         box.yesButton.setText("打开")
+        # 取消按钮写「取消」
         box.cancelButton.setText("取消")
+        # 用户点了取消就停在这，不发指令
         if not box.exec():
             return
+        # 单台不静默，该弹的提示照常弹
         self._start_todesk_worker(device_code, table_name, old_status, quiet=False)
 
     def _start_todesk_worker(self, device_code, table_name, old_status,
                              quiet=False):
-        """下发打开并启动后台轮询 worker。quiet=True 供批量模式：不逐台弹 InfoBar，仍照常更新单元格 tooltip/着色与回报回写；批量入口自己弹一条汇总提示。"""
+        """起后台 worker 下发并轮询回报，quiet 为 True 时不弹单台提示。"""
+        # 批量只开不关闭
         turn_on = True
+        # 提示条的 key 按设备编码拼，同一台重发就盖同一台的老提示
         bar_key = self._todesk_bar_key(device_code)
+        # 同一台旧 worker 还在跑就先停掉它
         old_worker = self._todesk_workers.get(device_code)
+        # 只有真在跑的才需要打断
         if old_worker and old_worker.isRunning():
-            # 确认重发后才打断旧轮询，取消确认框不影响在途任务；旧 worker 若正在 POST，也只会再发一次同为 20 的打开指令
+            # 只置打断标志让它自己收尾，旧指令也是开机不会把状态弄乱
             old_worker.requestInterruption()
+        # 代次加一，晚到的旧回调靠这个号认出来直接丢
         seq = getattr(self, '_todesk_seq', 0) + 1
+        # 存回页面属性里供下一台接着加
         self._todesk_seq = seq
-        # 上下文按设备编码存取，不存行号：下发到确认之间可能翻页
+        # 上下文按设备编码记，翻页后照样能找到格子
         self._todesk_ctx_map[device_code] = {
             "device_code": device_code, "old_status": old_status,
             "turn_on": turn_on, "name": table_name, "seq": seq, "quiet": quiet}
+        # 先把格子标成下发中，字体颜色不变等真回报
         self._set_todesk_cell(device_code, busy=True)
-        # 下发到设备回报最长轮询窗口约 2 分钟，先给受理前提示避免用户以为没点上
         if not quiet:
+            # 单台提示下发已经开始了
             show_info_bar(
                 f"球桌「{table_name}」打开指令下发中，等待设备回报…",
                 "info", title="ToDesk", parent=self, duration=20000,
                 key=bar_key)
+        # 真正干活的 worker 在这里建
         worker = TodeskToggleWorker(device_code, table_name, turn_on)
+        # 代次号挂在 worker 身上，回调里靠它认新旧
         worker._todesk_seq = seq
-        # 不能用 self.sender() 归属回调：PySide6 中 Python 侧 emit 时 sender() 恒为 None，连接时闭包捕获 worker 才可靠
-        worker.sent_ok.connect(lambda w=worker: self._on_todesk_sent(w))
-        worker.confirmed.connect(lambda s, w=worker: self._on_todesk_confirmed(s, w))
-        worker.unconfirmed.connect(
-            lambda s, w=worker: self._on_todesk_unconfirmed(s, w))
-        worker.error.connect(lambda m, w=worker: self._on_todesk_error(m, w))
-        # 线程结束后按代次清理池与上下文，避免只增不减的泄漏
+        # 四个信号统一用闭包绑上 worker 和回调，回调参数靠 *args 原样透传
+        for sig, cb in ((worker.sent_ok, self._on_todesk_sent),
+                        (worker.confirmed, self._on_todesk_confirmed),
+                        (worker.unconfirmed, self._on_todesk_unconfirmed),
+                        (worker.error, self._on_todesk_error)):
+            # 用默认参数接住 worker 和 cb，免得循环变量后绑定串号
+            # *a 是为了兼容有的信号带字符串有的不带参数
+            sig.connect(lambda *a, w=worker, f=cb: f(*a, w))
+        # 跑完自动清池并顺手补下一个排队的
         worker.finished.connect(
             lambda w=worker, d=device_code, s=seq:
             self._cleanup_todesk_worker(w, d, s))
+        # 放进池里再启动，池里有人排队判并发就按这个长度算
         self._todesk_workers[device_code] = worker
         worker.start()
 
     def _cleanup_todesk_worker(self, worker, device_code, seq):
-        """worker 收尾：按身份清池、按代次清上下文，并释放已结束的线程对象。身份比较防旧 worker 误删后继者；代次比较防旧 ctx 被新操作复用。"""
+        """worker 跑完后来收尾，清掉池和上下文再补下一个排队的。"""
+        # 只有当池里现在还是它自己才删，防止旧 worker 误删新接手的
         if self._todesk_workers.get(device_code) is worker:
+            # 删池之后长度减一，等下补位就能放进来一个
             self._todesk_workers.pop(device_code, None)
+        # 上下文同理，代次对得上才删
         ctx = self._todesk_ctx_map.get(device_code)
+        # 对得上说明这段上下文已经用完
         if ctx and ctx.get('seq') == seq:
             self._todesk_ctx_map.pop(device_code, None)
         try:
+            # 交给 Qt 后面回收对象
             worker.deleteLater()
         except RuntimeError:
+            # 控件已经销毁了就当它清过了
             pass
-        # 有 worker 退出即释放一个并发槽位，从批量队列里补位下一个
+        # 有 worker 退出就空出一个位置，马上拉下一个排队的
         self._pump_todesk_queue()
 
     def _todesk_ctx_for(self, worker):
