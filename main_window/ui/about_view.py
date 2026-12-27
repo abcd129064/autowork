@@ -17,6 +17,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, FluentIcon,
                             PrimaryPushButton, PushButton,
                             SingleDirectionScrollArea, Theme, TitleLabel,
                             TransparentToolButton, isDarkTheme, qconfig,
+                            setCustomStyleSheet,
                             themeColor as _qfw_theme_color)
 from qfluentwidgets.common.smooth_scroll import SmoothMode
 
@@ -30,16 +31,21 @@ from .about_data import (ABOUT_LINKS, ABOUT_OSS_LIBS, ABOUT_OSS_LICENSES,
 _S = UI_V2["space"]
 
 
-def _style_label(label, kind: str = "body", role: str = "body",
-                 weight_kind: str | None = None):
-    """按 UI_V2 排版 token 设置字号/字重/行高与双主题文字色。水平保持 Preferred：HBox 分配 sizeHint 宽度；不能用 Ignored 也不能用 Maximum+wordWrap。"""
-    # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
+def _apply_font_kind(label, kind: str, weight_kind: str | None = None):
+    """只按 token 恢复字号与字重：保留用户自选字体族，不动高度策略与文字色。"""
     spec = UI_V2["type"][kind]
     wspec = UI_V2["type"][weight_kind] if weight_kind else spec
     font = QFont(label.font())
     font.setPixelSize(spec["size"])
     font.setWeight(QFont.Weight(wspec["weight"]))
     label.setFont(font)
+
+
+def _style_label(label, kind: str = "body", role: str = "body",
+                 weight_kind: str | None = None):
+    """按 UI_V2 排版 token 设置字号/字重/行高与双主题文字色。水平保持 Preferred：HBox 分配 sizeHint 宽度；不能用 Ignored 也不能用 Maximum+wordWrap。"""
+    _apply_font_kind(label, kind, weight_kind)
+    spec = UI_V2["type"][kind]
     label.setMinimumWidth(0)
     label.setWordWrap(False)
     label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -145,12 +151,48 @@ def _make_group_title(text: str, parent=None) -> CaptionLabel:
     return label
 
 
+_MIN_LINK_CONTRAST = 4.5  # WCAG AA 正文最小对比度
+
+
+def _relative_luminance(color: QColor) -> float:
+    """WCAG 2.x 相对亮度（sRGB 通道线性化后加权）。"""
+    lin = []
+    for channel in (color.redF(), color.greenF(), color.blueF()):
+        lin.append(channel / 12.92 if channel <= 0.04045
+                   else ((channel + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast_ratio(a: QColor, b: QColor) -> float:
+    la, lb = _relative_luminance(a), _relative_luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def _accessible_link_color(dark: bool) -> QColor:
+    """保留主题色色相调整明暗，直到在卡片底色上对比度 ≥4.5，解决浅色下亮青看不清。"""
+    color = QColor(_qfw_theme_color())
+    # 浅色卡片接近纯白，拿纯白底计算对比度更严格；深色卡片取 token card 底色
+    bg = QColor(ui_color("control" if not dark else "card", dark))
+    for _ in range(40):
+        if _contrast_ratio(color, bg) >= _MIN_LINK_CONTRAST:
+            break
+        if dark:
+            # 深色向白色插值：纯深蓝单拉 HSV 的 v 到 1.0 亮度仍不足，必须同时降饱和
+            color = QColor(
+                int(round(color.red() + (255 - color.red()) * 0.12)),
+                int(round(color.green() + (255 - color.green()) * 0.12)),
+                int(round(color.blue() + (255 - color.blue()) * 0.12)),
+            )
+        else:
+            h, s, v, alpha = color.getHsvF()
+            color.setHsvF(h, s, max(0.0, v * 0.88), alpha)
+    return color
+
+
 def _grid_link_qss(compact: bool, dark: bool) -> str:
     """左对齐纯文本链接样式：R4、透明底、hover 下划线，不铺整列 hover 色块。"""
-    # 这几行连续准备后续要用的数据，中间变量都在这里算好
-    accent = QColor(_qfw_theme_color())
-    normal = accent
-    hover = accent.lighter(115) if dark else accent.darker(110)
+    normal = _accessible_link_color(dark)
+    hover = normal.lighter(115) if dark else normal.darker(115)
     disabled = ui_color("disabled", dark)
     radius = UI_V2["radius"]["control"]
     pad_h = _S["xs"] if compact else 0
@@ -184,10 +226,21 @@ QPushButton[aboutLink="true"]:disabled {{
 
 
 class _LinkStyleMixin:
-    """链接自身订阅主题/强调色变化，脱离 AboutView 单独实例化也能正确换色。"""
+    """链接样式走 qfw CustomStyleSheet 通道，切主题/换主题色后不被默认按钮 QSS 覆盖。"""
 
     def _refresh_link_style(self, *_args):
-        self.setStyleSheet(_grid_link_qss(self._link_compact, isDarkTheme()))
+        # 裸 setStyleSheet 不进 styleSheetManager 合并源，apply_stylesheet_once 会在
+        # themeChanged 之后把它冲回默认灰底 PushButton；CustomStyleSheet 随主题自动选 light/dark。
+        setCustomStyleSheet(self, _grid_link_qss(self._link_compact, False),
+                            _grid_link_qss(self._link_compact, True))
+
+
+def _apply_link_font(widget):
+    font = QFont(widget.font())
+    body_spec = UI_V2["type"]["body"]
+    font.setPixelSize(body_spec["size"])
+    font.setWeight(QFont.Weight(body_spec["weight"]))
+    widget.setFont(font)
 
 
 def _init_grid_link(widget, compact: bool = False):
@@ -199,15 +252,11 @@ def _init_grid_link(widget, compact: bool = False):
     # 网格内用 Ignored 防长库名撑出横向滚动条；行内 compact 链接用 Preferred 保住自然宽
     hpolicy = QSizePolicy.Policy.Preferred if compact else QSizePolicy.Policy.Ignored
     widget.setSizePolicy(hpolicy, QSizePolicy.Policy.Fixed)
-    font = QFont(widget.font())
-    body_spec = UI_V2["type"]["body"]
-    font.setPixelSize(body_spec["size"])
-    font.setWeight(QFont.Weight(body_spec["weight"]))
-    widget.setFont(font)
+    _apply_link_font(widget)
     widget._link_compact = compact
     widget._refresh_link_style()
-    # 绑定到 widget 自身方法：C++ 控件析构时 Qt 自动断开，不残留全局信号槽
-    qconfig.themeChanged.connect(widget._refresh_link_style)
+    # light/dark 两套字符串已由 CustomStyleSheet 托管，切深浅主题由 qfw 自动选用；
+    # 强调色变化时需重新拼入新色值，故只订阅 themeColorChanged。
     qconfig.themeColorChanged.connect(widget._refresh_link_style)
 
 
@@ -452,7 +501,11 @@ class AboutView(QWidget):
         self.btn_toggle_details.clicked.connect(self._toggle_details)
         qconfig.themeChanged.connect(self._apply_theme_styles)
         qconfig.themeColorChanged.connect(self._apply_theme_styles)
+        # apply_theme 先跑 apply_stylesheet_once 再跑全局 _apply_global_font，最后才发
+        # themeChangedFinished：必须在末尾恢复本页字排层级，否则标题/标签被压成统一字号。
+        qconfig.themeChangedFinished.connect(self._reapply_typography)
         self._apply_theme_styles()
+        self._reapply_typography()
 
     # 构建
 
@@ -748,10 +801,37 @@ class AboutView(QWidget):
             divider.setStyleSheet(
                 f"QFrame {{ background-color: {ui_color('line', dark)}; border: none; }}")
 
+    def _reapply_typography(self, *_args):
+        """恢复关于页 token 字排（字号/字重），与全局字体大小覆盖共存时保留层级。"""
+        _apply_font_kind(self.title_label, "number")
+        self.title_label.setMinimumHeight(UI_V2["type"]["number"]["line"])
+        _apply_font_kind(self.subtitle_label, "caption")
+        for label, kind, weight_kind in (
+                (self.app_name_label, "title", None),
+                (self.copyright_label, "caption", None),
+                (self.desc_label, "caption", None),
+                (self.version_label, "caption", None),
+                (self.edition_label, "caption", None),
+                (self.update_status, "caption", None),
+                (self.license_label, "body", None),
+                (self.powered_label, "caption", None)):
+            _apply_font_kind(label, kind, weight_kind)
+
+        group_px = UI_V2["type"]["caption"]["size"]
+        for title_label in (self.links_title, self.oss_title):
+            font = QFont(title_label.font())
+            font.setPixelSize(group_px)
+            font.setWeight(QFont.Weight.DemiBold)
+            title_label.setFont(font)
+
+        for link_widget in (self.btn_license, *self.link_buttons, *self.oss_buttons):
+            _apply_link_font(link_widget)
+
     def showEvent(self, event):
         # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._reflow_license_band()
         self._apply_theme_styles()
+        self._reapply_typography()
         super().showEvent(event)
 
     def resizeEvent(self, event):

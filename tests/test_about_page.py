@@ -526,3 +526,168 @@ def test_standalone_link_buttons_follow_theme_and_pyi_note(qapp):
         action.close()
         action.deleteLater()
         qapp.processEvents()
+
+
+def test_real_apply_theme_roundtrip_keeps_about_typography_and_link_style(qapp):
+    """真实 apply_theme（含用户 11pt 全局字体配置）深浅往返后，字排与链接样式不退化。
+
+    回归背景：apply_stylesheet_once 会按 styleSheetManager 重写 PushButton QSS，裸
+    setStyleSheet 的链接会被冲成灰底居中按钮；apply_global_font 会把 TitleLabel 等
+    递归压成统一字号。修复后链接走 CustomStyleSheet 通道、字排在 themeChangedFinished 恢复。
+    """
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QStackedWidget
+    from qfluentwidgets import setFontFamilies
+    from main_window.ui import appearance, qss_runtime
+    from qfluentwidgets.common.style_sheet import CustomStyleSheet
+
+    orig_mode = qconfig.get(qconfig.themeMode)
+    orig_color = QColor(qconfig.get(qconfig.themeColor))
+    orig_font = QFont(QApplication.font())
+    orig_families = list(qconfig.get(qconfig.fontFamilies))
+
+    class _HostAdapter:
+        """内存 settings 宿主适配器，apply_theme 全流程零磁盘写入。"""
+
+        def __init__(self, top_widget, stacked):
+            self._top = top_widget
+            self.stackedWidget = stacked
+            self.settings = {}
+
+        def _load_settings(self):
+            return dict(self.settings)
+
+        def _effective_is_dark(self, settings):
+            return settings.get("theme_mode") == "dark"
+
+        def _parse_theme_color(self, settings):
+            return settings.get("theme_color")
+
+        def _apply_business_qss(self):
+            return qss_runtime.apply_business_qss(self)
+
+        def _apply_global_font(self):
+            return appearance.apply_global_font(self)
+
+        def _enforce_toolbar_radio_height(self):
+            pass
+
+        def _enforce_toolbar_button_height(self):
+            pass
+
+        def isVisible(self):
+            return self._top.isVisible()
+
+    top = QWidget()
+    top.setObjectName("aboutThemeRoundtripHost")
+    top.resize(1200, 860)
+    stack = QStackedWidget(top)
+    stack.setObjectName("stackedWidget")
+    from PySide6.QtWidgets import QVBoxLayout
+    lay = QVBoxLayout(top)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(stack)
+    page = None
+    host = _HostAdapter(top, stack)
+    accent_hex = QColor(qconfig.get(qconfig.themeColor)).name()
+
+    def _probe():
+        link_btns = (page.url_link_buttons
+                     + [page.btn_license, page.btn_license_dir, page.btn_copy_version]
+                     + page.oss_buttons)
+        return {
+            "title_px": page.title_label.font().pixelSize(),
+            "app_name_px": page.app_name_label.font().pixelSize(),
+            "copyright_px": page.copyright_label.font().pixelSize(),
+            "desc_px": page.desc_label.font().pixelSize(),
+            "link_px": page.url_link_buttons[0].font().pixelSize(),
+            "all_links_have_custom_qss": all(
+                "aboutLink" in b.styleSheet()
+                and "text-align: left" in b.styleSheet()
+                and b.property(CustomStyleSheet.LIGHT_QSS_KEY)
+                and b.property(CustomStyleSheet.DARK_QSS_KEY)
+                for b in link_btns
+            ),
+            "card_alpha": page.summary_card.backgroundColor.alpha(),
+        }
+
+    try:
+        host.settings = {"theme_mode": "dark", "theme_color": accent_hex,
+                         "font_size": 11, "font_family": orig_font.family()}
+        appearance.apply_theme(host)
+
+        # 与主窗口懒加载一致：先跑启动主题，再创建关于页
+        page = AboutPage(top)
+        stack.addWidget(page)
+        stack.setCurrentWidget(page)
+        top.show()
+        page.show()
+        for _ in range(8):
+            qapp.processEvents()
+        initial_dark = _probe()
+
+        host.settings["theme_mode"] = "light"
+        appearance.apply_theme(host)
+        for _ in range(8):
+            qapp.processEvents()
+        light = _probe()
+
+        host.settings["theme_mode"] = "dark"
+        appearance.apply_theme(host)
+        qss_runtime.reset_qss_compose_trees()
+        for _ in range(8):
+            qapp.processEvents()
+        back_dark = _probe()
+
+        size_keys = ("title_px", "app_name_px", "copyright_px", "desc_px", "link_px")
+        assert {k: light[k] for k in size_keys} == {k: initial_dark[k] for k in size_keys}
+        assert light["all_links_have_custom_qss"] is True
+        assert light["card_alpha"] != initial_dark["card_alpha"], "未真正切到浅色卡片底"
+        assert back_dark == initial_dark, (
+            f"深浅往返后样式与初始深色不一致: {back_dark} != {initial_dark}")
+    finally:
+        if page is not None:
+            page.copy_timer.stop()
+            page.close()
+            page.deleteLater()
+        top.close()
+        top.deleteLater()
+        setTheme(orig_mode, save=False)
+        setThemeColor(orig_color, save=False, lazy=False)
+        QApplication.setFont(orig_font)
+        setFontFamilies(orig_families, save=False)
+        qapp.processEvents()
+
+
+def test_link_contrast_meets_wcag_aa_for_light_and_dark(qapp, monkeypatch):
+    """链接颜色在浅/深卡片底上对比度均 ≥4.5，且保持主题色色相不变。"""
+    from core.design_tokens import ui_color
+
+    # 默认主题色下：浅色加深到 ≥4.5，深色保持在 ≥4.5
+    base = QColor(av._qfw_theme_color())
+    light_link = av._accessible_link_color(False)
+    dark_link = av._accessible_link_color(True)
+    light_bg = QColor(ui_color("control", False))
+    dark_bg = QColor(ui_color("card", True))
+    assert av._contrast_ratio(light_link, light_bg) >= av._MIN_LINK_CONTRAST
+    assert av._contrast_ratio(dark_link, dark_bg) >= av._MIN_LINK_CONTRAST
+    assert abs(light_link.hueF() - base.hueF()) < 0.03, "浅色加深不应偏移主题色相"
+
+    # 极端亮色（纯黄）在浅色底、极暗紫在深色底同样被自动拉到 ≥4.5
+    monkeypatch.setattr(av, "_qfw_theme_color", lambda: QColor.fromHsvF(0.16, 1.0, 1.0))
+    assert av._contrast_ratio(av._accessible_link_color(False), light_bg) >= av._MIN_LINK_CONTRAST
+    monkeypatch.setattr(av, "_qfw_theme_color", lambda: QColor.fromHsvF(0.75, 1.0, 0.2))
+    assert av._contrast_ratio(av._accessible_link_color(True), dark_bg) >= av._MIN_LINK_CONTRAST
+
+    # 实际落到按钮上的 lightCustomQss / darkCustomQss 必须分别包含各自的高对比色值
+    monkeypatch.setattr(av, "_qfw_theme_color", lambda: base)
+    link = av.AboutUrlLink("https://example.com", "对比测试")
+    try:
+        from qfluentwidgets.common.style_sheet import CustomStyleSheet
+        light_qss = str(link.property(CustomStyleSheet.LIGHT_QSS_KEY))
+        dark_qss = str(link.property(CustomStyleSheet.DARK_QSS_KEY))
+        assert av._accessible_link_color(False).name() in light_qss
+        assert av._accessible_link_color(True).name() in dark_qss
+    finally:
+        link.deleteLater()
+        qapp.processEvents()
