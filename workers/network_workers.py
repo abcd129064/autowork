@@ -34,8 +34,11 @@ from core.transfer_verify import (
 )
 from core.utils import (
     classify_conn_error, safe_close_transport, close_ssh_client,
-    RETRYABLE_KEYWORDS, RETRY_MAX, RETRY_DELAY,
+    RETRYABLE_KEYWORDS, RETRY_MAX, RETRY_DELAY, install_paramiko_console_filter,
 )
+
+# 惰性导入 paramiko 时 logger 已存在，提前挂好安静 Handler 不引入 paramiko 本体
+install_paramiko_console_filter()
 
 
 # ─── 共享连接/校验辅助（纯函数，惰性导入 paramiko） ───────────────────────
@@ -660,12 +663,22 @@ class _BaseConnectWorker(QThread):
                 transport = client.get_transport()
             except Exception:
                 transport = None
-        try:
-            sock = getattr(transport, 'sock', None) if transport is not None else None
-            if sock is not None:
-                sock.close()
-        except Exception:
-            pass
+        # 优先走 transport.close() 先停 packetizer 再关 socket：直接裸关底层 sock
+        # 会让 paramiko 读线程抛 WinError 10038 并按 ERROR 打大段 banner traceback
+        closed_cleanly = False
+        if transport is not None:
+            try:
+                transport.close()
+                closed_cleanly = True
+            except Exception:
+                closed_cleanly = False
+        if not closed_cleanly:
+            try:
+                sock = getattr(transport, 'sock', None) if transport is not None else None
+                if sock is not None:
+                    sock.close()
+            except Exception:
+                pass
 
     # ---- 子类必须覆盖 ----
     @property

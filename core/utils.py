@@ -2,6 +2,7 @@
 """通用工具函数：网络异常分类、自然排序、Transport 安全关闭、日志目录闭环清理"""
 
 import importlib.util
+import logging
 import os
 import re
 import socket
@@ -164,6 +165,79 @@ def release_qthread(worker, pending_set) -> None:
     worker.finished.connect(_release)
     if worker.isFinished():
         _release()
+
+
+def qobject_alive(obj) -> bool:
+    """判断 PySide6 包装对象对应的 C++ 对象是否仍存活（deleteLater 后安全返回 False）。
+
+    顶层不 import Qt：shiboken6 惰性导入；纯 Python 测试替身没有 shiboken 包装时返回 True，
+    交回调用方自身的异常保护处理，避免 Mock 测试误判为已销毁。
+    """
+    if obj is None:
+        return False
+    try:
+        from shiboken6 import isValid
+    except ImportError:
+        return True
+    try:
+        return bool(isValid(obj))
+    except Exception:
+        return False
+
+
+def qthread_running(w) -> bool:
+    """安全判断 QThread 是否在运行：C++ 已销毁时返回 False，绝不抛 RuntimeError。"""
+    if w is None or not qobject_alive(w):
+        return False
+    try:
+        return bool(w.isRunning())
+    except (RuntimeError, AttributeError):
+        return False
+
+
+class _ParamikoQuietBannerHandler(logging.Handler):
+    """接管 paramiko.transport 的 stderr 输出，只压住 banner 断连的多行 traceback。
+
+    paramiko 把每次 banner 读取失败（含取消/关闭 socket 的 WinError 10038、远端未发
+    banner 直接断 TCP 的 EOF）拆成多行 record 打 ERROR，无人接管时走 Python lastResort
+    刷屏。真实的连接结果已由 worker 捕获后经 conn_logger 和 InfoBar 反馈给用户，
+    因此这里只抑制 banner 异常行及紧随其后的堆栈行，其余日志原样输出。
+    """
+
+    def __init__(self):
+        super().__init__(level=logging.WARNING)
+        self._tail_budget = 0
+        self.setFormatter(logging.Formatter('%(message)s'))
+
+    def emit(self, record):
+        import sys
+        try:
+            msg = self.format(record)
+            # Handler.handle 调用 emit 时持有 handler 锁，多线程下状态修改串行安全
+            if self._tail_budget > 0:
+                self._tail_budget -= 1
+                if msg.startswith((' ', 'Traceback', 'paramiko.', 'EOFError', 'OSError',
+                                   'TimeoutError', 'ConnectionError', 'socket.')):
+                    return
+                self._tail_budget = 0  # 不像堆栈行立即停止抑制，不误吞正常日志
+            if 'Error reading SSH protocol banner' in msg:
+                self._tail_budget = 20  # 覆盖后续 util.tb_strings() 拆行发出的堆栈
+                return
+            sys.stderr.write(msg + '\n')
+            sys.stderr.flush()
+        except Exception:
+            self.handleError(record)
+
+
+def install_paramiko_console_filter() -> bool:
+    """给 paramiko.transport 挂安静 Handler（纯 stdlib logging 操作，不触发 paramiko 导入）。"""
+    logger = logging.getLogger('paramiko.transport')
+    for h in logger.handlers:
+        if isinstance(h, _ParamikoQuietBannerHandler):
+            return False
+    logger.addHandler(_ParamikoQuietBannerHandler())
+    logger.propagate = False  # 阻止 lastResort 再补打一遍堆栈
+    return True
 
 
 def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):

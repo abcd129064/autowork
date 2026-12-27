@@ -36,7 +36,7 @@ from PySide6.QtGui import (QFont, QFontMetricsF, QKeyEvent, QAction, QActionGrou
                            QTextCursor, QTextDocument, QTextCharFormat,
                            QTextBlockFormat, QColor, QPainter, QPen,
                            QDesktopServices)
-from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QRectF, QUrl
+from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QPoint, QRectF, QUrl
 
 from core.vt_screen import (COLORS, DEFAULT_ATTRS, DEFAULT_BG, DEFAULT_FG,
                             VTScreen, WIDE_SENTINEL)
@@ -947,8 +947,13 @@ class ANSITerminalWidget(QTextEdit):
     # ─── 词 / 行选择、URL 定位、剪贴板 ─────────────────────────────────────
 
     def _block_and_index_at(self, pos):
-        """鼠标位置 → (QTextBlock, render_row_index, 块内 UTF-16 字符偏移)；无效返回 (None,-1,0)。"""
-        tc = self.cursorForPosition(pos.toPoint())
+        """位置（QPoint 或 QPointF）→ (QTextBlock, 渲染行号, 块内 UTF-16 偏移)；无效返回 (None,-1,0)。
+
+        右键 QContextMenuEvent.pos() 给的是 QPoint（无 toPoint()），鼠标事件
+        position() 给的是 QPointF——两种都必须兼容，否则右键菜单直接抛异常。
+        """
+        pt = pos if isinstance(pos, QPoint) else pos.toPoint()
+        tc = self.cursorForPosition(pt)
         if tc is None:
             return None, -1, 0
         b = tc.block()

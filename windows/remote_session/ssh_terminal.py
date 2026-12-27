@@ -41,7 +41,7 @@ from core.conn_logger import conn_logger
 from core.ssh_session import SSHShellSession
 from core.theme_qss import apply_window_qss
 from core.utils import (close_ssh_client, cleanup_log_dir, release_qthread,
-                        show_info_bar)
+                        show_info_bar, qobject_alive, qthread_running)
 from workers.network_workers import SSHConnectWorker, SSHShellOpenWorker
 from windows.remote_session.ansi_terminal import ANSITerminalWidget
 from windows.remote_session.forensic_report import ForensicWorker, get_forensic_dir
@@ -216,7 +216,7 @@ class SSHTerminalPanel(QWidget):
     def busy_state(self):
         """(busy, 描述)：只有后台取证算 busy，交互式 shell 关标签即正常关闭。"""
         w = self._forensic_worker
-        if w is not None and w.isRunning():
+        if qthread_running(w):
             return True, '取证任务运行中'
         return False, ''
 
@@ -278,6 +278,21 @@ class SSHTerminalPanel(QWidget):
             return
         self._log(f"[SSH] 在 SFTP 中打开: {cwd}")
         self.open_sftp_here.emit(cwd)
+
+    def _open_sftp_any(self):
+        """工具条「SFTP 打开」入口：有已知目录带过去，没上报就传空串让上层用默认路径。"""
+        cwd = self.remote_path or ''
+        self._log(f"[SSH] 打开 SFTP: {cwd or '默认目录'}")
+        self.open_sftp_here.emit(cwd)
+
+    def change_directory(self, path: str):
+        """供会话复用时切目录：会话可写就发 cd，同时更新本地缓存目录供下次跳 SFTP 用。"""
+        target = str(path or '').strip()
+        if not target or not self._can_send_input():
+            return
+        self._on_key_input(f"cd {shlex.quote(target)}\r")
+        self._last_cwd = target
+        self._refresh_cwd_label()
 
     # ─── UI 构建 ──────────────────────────────────────────────────────────
 
@@ -418,6 +433,13 @@ class SSHTerminalPanel(QWidget):
         self._forensic_dir_btn.setToolTip("在资源管理器中打开取证报告目录（logs/forensic）")
         self._forensic_dir_btn.clicked.connect(self._open_forensic_dir)
         btn_layout.addWidget(self._forensic_dir_btn)
+
+        # 带文字的常驻 SFTP 入口：旁边的小图标按钮依赖 OSC 7 才亮，很多 shell 不上报
+        self._btn_open_sftp = PushButton(FluentIcon.FOLDER, "SFTP 打开", self)
+        self._btn_open_sftp.setFocusPolicy(Qt.NoFocus)
+        self._btn_open_sftp.setToolTip("在 SFTP 中打开当前远端目录（未上报目录时打开默认路径）")
+        self._btn_open_sftp.clicked.connect(self._open_sftp_any)
+        btn_layout.addWidget(self._btn_open_sftp)
 
         self._cmd_btn = PushButton("CMD 打开")
         self._cmd_btn.setFocusPolicy(Qt.NoFocus)
@@ -566,6 +588,13 @@ class SSHTerminalPanel(QWidget):
         self._reconnect_bar.show()
         self._set_health('red', '连接失败')
         self._schedule_auto_reconnect()
+        # 用固定 key 复用同一条 InfoBar：自动重连/反复失败只在原地更新内容，不叠一屏提示
+        try:
+            show_info_bar(str(error)[:160], 'error', title='SSH 连接失败',
+                          duration=5000, parent=self,
+                          key=f'ssh_conn_err_{id(self)}')
+        except RuntimeError:
+            pass
 
     def _reconnect_clicked(self):
         """手动重连入口：取消待触发的自动重连倒计时并重置退避次数。"""
@@ -616,17 +645,17 @@ class SSHTerminalPanel(QWidget):
             return
         try:
             w.connected.disconnect()
-        except (TypeError, RuntimeError):
+        except (TypeError, RuntimeError, AttributeError):
             pass
         try:
             w.error.disconnect()
-        except (TypeError, RuntimeError):
+        except (TypeError, RuntimeError, AttributeError):
             pass
-        if w.isRunning():
+        if qthread_running(w):
             if hasattr(w, 'abort'):
                 w.abort()
             _safe_release_worker(w)
-        else:
+        elif qobject_alive(w):
             w.deleteLater()
 
     def _cleanup_shell_worker(self):
@@ -636,17 +665,17 @@ class SSHTerminalPanel(QWidget):
             return
         try:
             w.opened.disconnect()
-        except (TypeError, RuntimeError):
+        except (TypeError, RuntimeError, AttributeError):
             pass
         try:
             w.error.disconnect()
-        except (TypeError, RuntimeError):
+        except (TypeError, RuntimeError, AttributeError):
             pass
-        if w.isRunning():
+        if qthread_running(w):
             if hasattr(w, 'abort'):
                 w.abort()
             _safe_release_worker(w)
-        else:
+        elif qobject_alive(w):
             w.deleteLater()
 
     def _close_client_nonblocking(self):
@@ -857,7 +886,7 @@ class SSHTerminalPanel(QWidget):
                 or self._channel is None or self._channel.closed):
             return
         w = self._forensic_worker
-        if w is not None and w.isRunning():
+        if qthread_running(w):
             w.cancel()
             self._forensic_btn.setEnabled(False)
             self._forensic_btn.setText("正在取消...")
@@ -1335,7 +1364,7 @@ class SSHTerminalPanel(QWidget):
                     sig.disconnect()
                 except (TypeError, RuntimeError):
                     pass
-            if fw.isRunning() and hasattr(fw, 'cancel'):
+            if qthread_running(fw) and hasattr(fw, 'cancel'):
                 try:
                     fw.cancel()
                 except Exception:
@@ -1418,6 +1447,17 @@ class SSHTerminalWindow(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._panel)
+        # 独立窗口壳不在会话标签容器里，得自己把 SFTP 跳转信号接到会话管理器
+        self._panel.open_sftp_here.connect(self._open_sftp_for_panel)
+
+    def _open_sftp_for_panel(self, cwd: str):
+        """独立窗口壳接到 SFTP 请求时，经全局会话管理器打开同目标 SFTP 会话。"""
+        from core.frp_remote import get_session_manager
+        p = self._panel
+        get_session_manager().open_panel_session(
+            "sftp", p._host, p._port, p._username, p._password,
+            server_name=p._server_name, default_remote_path=cwd or None,
+        )
 
     def focusNextPrevChild(self, next_: bool) -> bool:
         # 独立窗口同样把 Tab 留给终端补全

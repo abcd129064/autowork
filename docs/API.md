@@ -68,6 +68,9 @@ SSH/SFTP 连接统一文件日志 + Qt 消息处理器。
 | `safe_close_transport(transport, join_timeout=3)` | `(Transport, float) -> None` | 安全关闭 paramiko Transport：close + 有界 join；仍未退出（判活看线程 is_alive）时放入 `_retired_transports` 保活到线程结束。GUI 线程调用请传 `join_timeout=0` 避免阻塞事件循环 |
 | `close_ssh_client(client, join_timeout=0)` | `(SSHClient, float) -> None` | 幂等关闭 `paramiko.SSHClient` 及其 Transport（默认 GUI 非阻塞 `join_timeout=0`，不向外抛异常） |
 | `release_qthread(worker, pending_set)` | `(QThread, set) -> None` | 把运行中的 QThread 挂入 `pending_set` 强引用保活，线程 finished 后自动摘除并 deleteLater（含已结束分流与连接后复核，防 QThread 运行中被析构触发 0xC0000409）；纯鸭子类型实现 |
+| `qobject_alive(obj)` | `(object) -> bool` | 用 `shiboken6.isValid` 判断包装器对应的 C++ 对象是否仍存活（`deleteLater` 后返回 False 不抛错；纯 Python 测试替身返回 True），顶层不 import Qt |
+| `qthread_running(w)` | `(QThread?) -> bool` | 安全判断线程是否在运行：先过 `qobject_alive` 再调 `isRunning()`，C++ 已销毁时返回 False 绝不抛 RuntimeError；清理 `_health_worker`/`_connect_worker` 等缓存引用时应优先用它，并在 `finished` 回调里同步清空实例属性 |
+| `install_paramiko_console_filter()` | `() -> bool` | 给 `paramiko.transport` logger 装安静 Handler（纯 stdlib logging，不触发 paramiko 导入，幂等）：只吞掉 banner 握手断连的多行 traceback（真实连接失败已由 worker 走 `conn_logger` 与 InfoBar 反馈），其余日志照常输出到 stderr |
 | `cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log')` | `(str, int, int, str) -> int` | 日志目录闭环清理（超龄/超量），返回删除文件数，失败静默降级 |
 | `show_info_bar(message, message_type="info", title=None, duration=2500, parent=None, bottom_offset=0, key=None, action=None)` | `(...) -> InfoBar` | **统一 InfoBar 提示**：位置固定 BOTTOM_RIGHT，标题按类型自动映射（success→成功/info→提示/warning→警告/error→错误），默认时长 2500ms（<=0 常驻）；parent 缺省取当前活动窗口；返回 bar 实例供追加 Action/Widget。`action=(文案, 回调)` 给新建提示条挂右侧按钮，点击先执行回调再关闭；`key` 复用同业务提示条时只原地更新标题与正文（沿用首次时长及动作）；`bottom_offset` 为向上抬升的像素数 |
 | `launch_sibling_app(exe_name, args=None)` | `(str, list?) -> bool` | 拉起同包分发的独立 exe（如 aftersale.exe），开发环境自动映射到 dist/，失败返回 False |

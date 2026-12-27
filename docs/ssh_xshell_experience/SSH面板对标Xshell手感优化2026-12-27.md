@@ -318,3 +318,41 @@ if rx_space and self._safe_recv_ready():
 > 说明：修复后表内本机回路约 25ms 里有一大半是 Windows `socketpair` + paramiko 封包的固定收发开销；真机局域网或 frp 隧道的物理 RTT
 > 会叠加在此之上。若真机仍偶发感到慢，可在同一台机器执行 `tools/perf/perf_ssh_typing_latency.py` 先测纯客户端回路，再对比
 > 外网链路：本机脚本若 p95 `<2ms` 即说明客户端上行与渲染链路已经无阻塞。
+
+---
+
+## 九、追加：真机运行四类报错的根因修复与 InfoBar 策略（2026-12-27 深夜）
+
+### 1. 用户真机运行反馈的 4 类报错拆解
+
+用户在 `miniconda3\python.exe main.py` 下运行后贴出控制台报错，并询问「能否直接 try catch 出来然后弹 InfoBar」。结论：**不能一刀切 try/except 弹 InfoBar**——4 类报错成因和归属完全不同：
+
+| # | 报错现象 | 真实根因 | 为什么不能用 try/except+InfoBar 糊过去 |
+| --- | --- | --- | --- |
+| 1 | `QTextEdit::contextMenuEvent` → `AttributeError: 'PySide6.QtCore.QPoint' object has no attribute 'toPoint'` | 本轮新增右键菜单里 `_block_and_index_at` 调了 `pos.toPoint()`，但右键 `QContextMenuEvent.pos()` 返回 `QPoint`（鼠标 `position()` 才返回 `QPointF`）——我们自己的 bug | 这是功能坏了（右击直接弹不出菜单），修代码即可恢复右键菜单；每次右击都弹错误 InfoBar 是骚扰 |
+| 2 | `libshiboken: Internal C++ object (_HealthCheckWorker) already deleted` | `_health_worker` 经 `release_qthread` 在 finished 时 `deleteLater()`，原注释声称「finished 回调会置空引用」但实际没有任何地方清空 `self._health_worker`；C++ 对象销毁后 Python 属性仍指死包装器，下次切到 SFTP 页 `showEvent` → `_check_connection_health` 调 `.isRunning()` 即炸 | 生命周期竞态是代码 bug；切标签/关标签时异常还会嵌套进 Qt 事件分发器，触发后续那一长串几十层重复的 `Error calling Python override of QObject::eventFilter`（不是几十个独立 bug，是同一异常在嵌套事件循环里的层层重包装） |
+| 3 | `Exception (client): Error reading SSH protocol banner [WinError 10038]` / `EOFError` 大段 traceback | 两处叠加：① `_BaseConnectWorker.abort()` 直接 `sock.close()` 裸关底层 socket，paramiko 读线程正在 `recv` 读 banner，Windows 下抛 WinError 10038；② 连不到目标时 `RETRYABLE_KEYWORDS` 含 `Error reading SSH protocol banner` 会最多重试 5 次（间隔 2s），每次 paramiko 内部线程都把 banner 失败按 ERROR 拆行打 traceback。这些异常在 paramiko 内部线程已被 `except` 捕获并经 `logging` 输出 | **我们的 try/except 根本接不住**（异常不逃出 paramiko 线程，是 logging 日志）；而且真正的连接失败 worker 已经发出 `error` 信号，外层再弹就是重复报错 |
+| 4 | 几十层重复的 `Error calling Python override of QObject::eventFilter` | 第 2 项的 `_HealthCheckWorker` 异常在关标签 `removeTab` → 切标签 `showEvent` → qfluentwidgets 事件过滤器链里抛出，shiboken 在每一层嵌套 Python override 上各加一层包装打印 | 修好第 2 项源头，这一整串自动消失，无需也无处单独 try |
+
+### 2. 修复与 InfoBar 策略（按用户诉求分层落地）
+
+- **真 bug 直接根治**：
+  - `windows/remote_session/ansi_terminal.py`：`_block_and_index_at` 兼容 `QPoint` 与 `QPointF`，右键菜单（含 URL「打开链接」子项）恢复正常。
+  - `windows/remote_session/sftp_window.py`：`_health_worker` 在 `finished` 信号里用 `_clear_health_worker` 真正清空引用（先于保活回调注册）；`_check_connection_health`、`shutdown` 及 `_list_worker`/`_connect_worker`/`_transfer_workers`/`busy_state` 全部走 `qthread_running()`/`qobject_alive()` 安全判断与清理。
+  - `windows/remote_session/ssh_terminal.py`：`_cleanup_connect_worker`/`_cleanup_shell_worker`/`_forensic_worker` 同样接入安全判断并补 `AttributeError` 断信号保护。
+- **后台线程存活安全工具（`core/utils.py`）**：新增 `qobject_alive(obj)`（基于 `shiboken6.isValid`，纯 Python 测试替身返回 True）与 `qthread_running(w)`（C++ 已销毁返回 False 不抛 RuntimeError），纯鸭子类型、顶层零 Qt 导入。
+- **paramiko banner 噪声治理（`workers/network_workers.py` + `core/utils.py`）**：
+  - `abort()` 改为先 `transport.close()`（先停 packetizer 再关 socket，读线程走干净 EOF 分支不再报 WinError 10038），异常时才回退 `sock.close()`；已移交所有权（`_succeeded`）的连接保持不动。
+  - 新增 `install_paramiko_console_filter()` 给 `paramiko.transport` logger 挂安静 Handler（纯 stdlib logging 实现，不触发 paramiko 导入，幂等）：只抑制「banner 读中断」异常行及其紧随的堆栈行，其余 paramiko 日志照常输出到 stderr；真实连接失败继续由 worker 的 `conn_logger`（含 host/port）记录完整信息。用户关标签主动取消时也不再刷失败 traceback。
+- **InfoBar 按用户要求加上，但只加在用户需要感知的失败上、且防刷屏**：
+  - **SSH 连接失败**（`ssh_terminal._on_connect_error`）和 **SFTP 连接失败**（`sftp_window._on_sftp_connect_error`）原先只在终端/状态栏写字不出弹窗，现补上 `show_info_bar(..., 'error', title='SSH 连接失败'/'SFTP 连接失败', duration=5000, key='ssh_conn_err_<id>'/'sftp_conn_err_<id>')`——借助 `core.utils.show_info_bar` 的 key 原地更新机制，同一面板反复失败也只更新右下角同一条，绝不叠一屏。
+  - **后台健康采样不弹 InfoBar**：周期采样失败只把状态灯转红（tooltip「连接状态: 连接异常」），避免每几秒弹一次窗。内部编程异常不以 InfoBar 作为补丁掩盖，由测试和日志兜底。
+
+### 3. 验证结果
+
+- 新增 `tests/test_remote_lifecycle_guards.py`（11 个离线用例）：覆盖 `QContextMenuEvent(QPoint)` 右键弹菜单与 URL 子项、真实 `deleteLater` 后的死 C++ 包装器防护、`SFTP` 健康 worker 死引用恢复并自动清空、`SSH`/`SFTP` 各类 worker 清理存活保护、连接失败 InfoBar key 去重与真实 `show_info_bar` 同实例复用、健康失败不弹窗、paramiko banner Handler 压堆栈但保留其它日志、Handler 幂等、`abort` 优先 `transport.close` 与回退分支及已移交保护。
+- 相关 8 个测试文件联跑：**128 passed，精确 `rc=0`**；新测试单跑 11 passed（1.12s）且 `config/`、`.db` 前后 mtime+SHA-256 **零变化**。
+- 全量 `pytest tests/ -q`：**`2224 passed, 1 skipped, 2 failed`，精确 `rc=1` 干净退出，stderr 为空**；仅有的 2 个失败仍是已知 RSS 护栏（全量单进程高内存触发，单独运行 4/4 通过）。全量期间的 `config/misc.json` mtime 变化经进程核查为用户本机同时开着的真实 `main.py` 自己写入（`app_settings` 写前自动备份 `.bak`），非测试写入。
+
+> 注意：用户在测试时正在运行的 `main.py` 进程是较早启动的，**不加载本节的代码改动**，需关闭并重新启动 `main.py` 后才能看到右键修复、无 `_HealthCheckWorker` 报错和连接失败 InfoBar 的效果。
+> 本节改动截至记录时**尚未 commit**（前 4 轮提交 `583af8d` / `7b16b36` / `4223656` / `c59ab61` 已入库）。

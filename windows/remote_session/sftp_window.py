@@ -34,7 +34,8 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, BodyLabel, CaptionLab
 from core.perf import is_animation_enabled
 from core.theme_qss import apply_window_qss
 from core import transfer_queue as _tq
-from core.utils import safe_close_transport, release_qthread
+from core.utils import (safe_close_transport, release_qthread, qobject_alive,
+                        qthread_running, show_info_bar)
 from workers.network_workers import (
     SFTPConnectWorker, SFTPListWorker, SFTPOperationWorker, SFTPDirTransferWorker,
 )
@@ -484,7 +485,7 @@ class SFTPPanel(QWidget):
             state = info.get('state')
             worker = info.get('worker')
             if state in ('running', 'paused', 'queued') or (
-                    state is None and worker is not None and worker.isRunning()):
+                    state is None and qthread_running(worker)):
                 running += 1
         if running:
             return True, f'{running} 个传输任务进行中'
@@ -1044,13 +1045,19 @@ class SFTPPanel(QWidget):
         self._cleanup_connect_worker()
 
     def _on_sftp_connect_error(self, error):
-        """连接失败：状态栏展示原因 + 重连条（可直接重连，不必关标签重开）。"""
+        """连接失败：状态栏 + 重连条 + 按 key 复用的 InfoBar（重复失败不堆叠提示条）。"""
         self._cleanup_connect_worker()
         if self._closing:
             return
         self._log(f'[SFTP] 连接失败: {error}')
         self._lbl_status.setText(f'连接失败: {error}')
         self._show_reconnect_bar(f'连接失败: {error}')
+        try:
+            show_info_bar(str(error)[:160], 'error', title='SFTP 连接失败',
+                          duration=5000, parent=self,
+                          key=f'sftp_conn_err_{id(self)}')
+        except RuntimeError:
+            pass
 
     def _show_reconnect_bar(self, text: str = '连接已断开'):
         """显示断线重连条（P1-3，与 SSH 终端同构）"""
@@ -1102,6 +1109,14 @@ class SFTPPanel(QWidget):
         self.open_terminal_here.emit(path)
         self._log(f'[SFTP] 请求在终端中打开目录: {path}')
 
+    def change_remote_directory(self, path: str):
+        """外部请求切目录（如复用已有 SFTP 标签）：直接复用路径框回车的跳转逻辑。"""
+        target = str(path or '').strip()
+        if not target or self._closing:
+            return
+        self._edit_remote_path.setText(target)
+        self._on_remote_path_entered()
+
     def _cleanup_connect_worker(self):
         """非阻塞释放连接 worker：先断信号防迟到回写，再 abort 并按运行状态保活/销毁。"""
         w, self._connect_worker = self._connect_worker, None
@@ -1112,11 +1127,11 @@ class SFTPPanel(QWidget):
                 getattr(w, sig).disconnect()
             except (TypeError, RuntimeError, AttributeError):
                 pass
-        if w.isRunning():
+        if qthread_running(w):
             if hasattr(w, 'abort'):
                 w.abort()
             _safe_release_worker(w)
-        else:
+        elif qobject_alive(w):
             w.deleteLater()
 
     # ------------------------------------------------------------------ 连接健康检测
@@ -1141,19 +1156,30 @@ class SFTPPanel(QWidget):
             self._set_health_indicator('red', '未连接')
             return
 
-        if self._health_worker is not None and self._health_worker.isRunning():
+        # deleteLater 已销毁 C++ 对象但属性还留着旧 Python 包装器时，先清引用再判运行态，
+        # 防止直接 .isRunning() 抛 Internal C++ object already deleted
+        if self._health_worker is not None and not qobject_alive(self._health_worker):
+            self._health_worker = None
+        if qthread_running(self._health_worker):
             # 上一个还没完成就跳过本轮：健康检测是采样，不是排队任务
             return
 
         worker = _HealthCheckWorker(self._transport)
         worker.result.connect(self._on_health_check_result)
+        # 在注册保活回调之前接上引用清理：线程一结束立即放开 self._health_worker
+        worker.finished.connect(lambda w=worker: self._clear_health_worker(w))
         self._health_worker = worker
         # 保活必须在 start() 之前挂上：防 worker 运行中被 GC 触发 qFatal(0xC0000409)
         _safe_release_worker(worker)
         worker.start()
 
+    def _clear_health_worker(self, worker):
+        """只清理仍指向自己的 _health_worker 引用（不访问 worker 方法，死包装器也安全）。"""
+        if self._health_worker is worker:
+            self._health_worker = None
+
     def _on_health_check_result(self, latency_ms):
-        """健康检测结果回调（_health_worker 置空由 finished 保活回调负责，这里不动引用）"""
+        """健康检测结果回调（不弹 InfoBar：周期采样失败只把指示灯转红，避免定时刷屏）"""
         if self._closing:
             return
         if latency_ms < 0:
@@ -1201,10 +1227,10 @@ class SFTPPanel(QWidget):
                 pass
             # 还在跑就交给全局强引用集合等它收尾（直接 deleteLater 会 qFatal），
             # 同时立刻解锁 _listing：旧 worker 已放弃，不解锁后续列目录会一直被压成待办
-            if w.isRunning():
+            if qthread_running(w):
                 _safe_release_worker(w)
                 self._listing = False
-            else:
+            elif qobject_alive(w):
                 w.deleteLater()
 
     def _safe_delete_transfer_worker(self, tid):
@@ -1214,9 +1240,9 @@ class SFTPPanel(QWidget):
         info = self._transfer_workers.pop(tid, None)
         if info:
             w = info['worker']
-            if w.isRunning():
+            if qthread_running(w):
                 _safe_release_worker(w)
-            else:
+            elif qobject_alive(w):
                 w.deleteLater()
 
     # ------------------------------------------------------------------ 远程列目录
@@ -1258,8 +1284,9 @@ class SFTPPanel(QWidget):
         w = self.sender()
         if w is not None and w is not self._list_worker:
             return
-        if self._list_worker is not None and not self._list_worker.isRunning():
-            self._list_worker.deleteLater()
+        if self._list_worker is not None and not qthread_running(self._list_worker):
+            if qobject_alive(self._list_worker):
+                self._list_worker.deleteLater()
             self._list_worker = None
 
     def _on_list_result(self, path, entries):
@@ -2849,10 +2876,10 @@ class SFTPPanel(QWidget):
         if health_worker is not None:
             try:
                 health_worker.result.disconnect()
-                if health_worker.isRunning():
+                if qthread_running(health_worker):
                     # 最多等 1s：健康检测只是 open_session/close 的短操作
                     health_worker.wait(1000)
-                else:
+                elif qobject_alive(health_worker):
                     health_worker.deleteLater()
             except (TypeError, RuntimeError):
                 pass
@@ -2896,6 +2923,17 @@ class SFTPWindow(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._panel)
+        # 独立窗口壳同样把「终端」按钮信号接到全局会话管理器，避免点击无响应
+        self._panel.open_terminal_here.connect(self._open_terminal_for_panel)
+
+    def _open_terminal_for_panel(self, path: str):
+        """独立窗口壳接到「终端」请求时，经全局会话管理器打开同目标 SSH 终端。"""
+        from core.frp_remote import get_session_manager
+        p = self._panel
+        get_session_manager().open_panel_session(
+            "ssh", p._host, p._port, p._username, p._password,
+            server_name=p._server_name, start_dir=path,
+        )
 
     def closeEvent(self, event):
         """关窗前先关闭 panel 内的线程与 transport，顺序反了会留下野指针回调"""
