@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""视频/日志批量整理对话框（从 ui_mixin.py 迁出）。
-
-弹窗自身不碰 Worker：开始整理 / 打包上传 / 取消上传都由主窗口以回调注入，
-因此上传可以在弹窗关闭后继续，弹窗也能脱离主窗口做离屏冒烟。
-"""
+"""视频/日志批量整理对话框。弹窗自身不碰 Worker：开始整理 / 打包上传 / 取消上传都由主窗口以回调注入，因此上传可以在弹窗关闭后继续，弹窗也能脱离主窗口做离屏冒烟。"""
 
 import os
 
@@ -14,26 +10,16 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, LineEdit,
 
 
 class NewLogDialog(MessageBoxBase):
-    """视频/日志批量整理对话框（Task #40 / #57）
-
-    署名输入 + 运行输出实时展示；整理完成后可一键打包上传（复用运维
-    面板 ZipUploadWorker）。
-
-    yesButton 状态机：开始整理 → 整理中（禁用）→ 打包上传 →
-    上传中（按钮变为「取消上传」，二次确认）。上传进行中可最小化
-    （worker 由主窗口持有，后台继续，完成后 InfoBar 提示并重新激活）。
-    整理中禁止关闭（Worker 输出直写本对话框文本区）；上传中允许关闭。
-    """
+    """视频/日志批量整理对话框。署名输入 + 运行输出实时展示；整理完成后可一键打包上传。yesButton 状态机：开始整理 → 整理中→ 打包上传 →上传中。上传进行中可最小化。整理中禁止关闭；上传中允许关闭。"""
 
     def __init__(self, parent, default_target):
         super().__init__(parent)
         self._phase = "idle"  # idle/organizing/organized/uploading
         self._out_path = ""          # 每次进入 organized 覆盖，重试不会误用上一次的路径
-        # 三个回调由主窗口注入而非本类自建：Worker 归主窗口持有，才能在上传中
-        # 关掉弹窗而任务继续（「最小化」的语义就靠这一点成立）。
+        # 三个回调由主窗口注入而非本类自建：Worker 归主窗口持有，才能在上传中关掉弹窗而任务继续
         self.on_start = None          # 由主窗口注入：启动整理
         self.on_upload = None         # 由主窗口注入：发起打包上传
-        self.on_cancel_upload = None  # 由主窗口注入：取消上传（含二次确认）
+        self.on_cancel_upload = None  # 由主窗口注入：取消上传
 
         self.titleLabel = BodyLabel("视频/日志批量整理", self)
         self.viewLayout.addWidget(self.titleLabel)
@@ -58,7 +44,7 @@ class NewLogDialog(MessageBoxBase):
         self.log_view.setFont(mono)
         self.viewLayout.addWidget(self.log_view)
 
-        # 上传字节进度条（仅打包上传阶段显示）
+        # 上传字节进度条
         self.progress_bar = ProgressBar(self)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -67,12 +53,11 @@ class NewLogDialog(MessageBoxBase):
         self.progress_bar.hide()
         self.viewLayout.addWidget(self.progress_bar)
 
-        # 底部按钮区补充：打开结果目录 + 最小化（初始隐藏/禁用）
+        # 底部按钮区补充：打开结果目录 + 最小化
         self.btn_open_out = PushButton(FluentIcon.FOLDER, "打开结果目录", self)
         self.btn_open_out.clicked.connect(self._on_open_out)
         self.btn_open_out.hide()
-        # 隐藏而非关闭：close() 会走 closeEvent 被「整理中禁止关闭」拦下，
-        # 且上传中关掉自己与「后台继续」的设计相冲突。
+        # 隐藏而非关闭：close() 会走 closeEvent 被「整理中禁止关闭」拦下，且上传中关掉自己与「后台继续」的设计相冲突
         self.btn_min = PushButton(FluentIcon.MINIMIZE, "最小化", self)
         self.btn_min.setToolTip("上传后台继续进行，完成后主窗口弹出提示")
         self.btn_min.setEnabled(False)
@@ -80,15 +65,13 @@ class NewLogDialog(MessageBoxBase):
         self.buttonLayout.insertWidget(0, self.btn_min)
         self.buttonLayout.insertWidget(0, self.btn_open_out)
 
-        # 断开 qfw 基类「点击即 accept 关闭」的默认连接，改由 _on_yes_clicked
-        # 按阶段分发；否则一点开始整理弹窗就关，Worker 日志将无处可写。
+        # 断开 qfw 基类「点击即 accept 关闭」的默认连接，改由 _on_yes_clicked 按阶段分发；否则一点开始整理弹窗就关，Worker 日志将无处可写
         self.yesButton.clicked.disconnect()
         self.yesButton.clicked.connect(self._on_yes_clicked)
 
     def _on_yes_clicked(self):
-        """yesButton 状态分发：上传中=取消上传，整理完=打包上传，空闲=开始整理"""
-        # 先判 uploading/organized 再落到 idle：这两个阶段已有产物，不能被当成
-        # 空闲再启动一次整理（会把上一次的结果目录覆盖掉）。
+        """yesButton 状态分发：上传中=取消上传，整理完=打包上传，空闲=开始整理。"""
+        # 先判 uploading/organized 再落到 idle：这两个阶段已有产物，不能被当成空闲再启动一次整理
         if self._phase == "uploading":
             if self.on_cancel_upload:
                 # 确认框在回调内部弹出：本类只有阶段状态，不知道已传多少、中断是否安全
@@ -102,7 +85,7 @@ class NewLogDialog(MessageBoxBase):
             self.on_start()
 
     def _on_open_out(self):
-        """资源管理器打开整理结果目录"""
+        """资源管理器打开整理结果目录。"""
         if self._out_path:
             # 目录可能已被用户手动清理；打不开只是提示不到，不值得弹错误框
             try:
@@ -111,14 +94,13 @@ class NewLogDialog(MessageBoxBase):
                 pass
 
     def append_line(self, text):
-        """向运行输出区追加一行（Worker 日志直写）"""
+        """向运行输出区追加一行。"""
         # 可能由 Worker 的跨线程信号触发，这里只做一次 append，不碰任何控件状态
         self.log_view.append(text)
 
     def enter_running(self):
-        """进入整理中：禁用输入与全部按钮防中途关闭"""
-        # 文案保留「整理中...」而不是只置灰：日志在滚动，用户要能看出没卡死
-        # cancelButton 一起禁用：中途退出会让 Worker 信号打到已销毁的文本区
+        """进入整理中：禁用输入与全部按钮防中途关闭。"""
+        # 文案保留「整理中...」而不是只置灰：日志在滚动，用户要能看出没卡死 cancelButton 一起禁用：中途退出会让 Worker 信号打到已销毁的文本区
         self._phase = "organizing"
         self.target_edit.setEnabled(False)
         self.yesButton.setEnabled(False)
@@ -126,7 +108,7 @@ class NewLogDialog(MessageBoxBase):
         self.cancelButton.setEnabled(False)
 
     def enter_organized(self, out_path):
-        """整理完成待打包上传（上传取消/失败后也回到此状态，可再次发起）"""
+        """整理完成待打包上传。"""
         self._phase = "organized"
         self._out_path = out_path
         self.target_edit.setEnabled(True)
@@ -142,9 +124,8 @@ class NewLogDialog(MessageBoxBase):
         self.progress_bar.setValue(0)
 
     def enter_uploading(self):
-        """进入上传中：主按钮变取消上传，启用最小化与进度条"""
-        # 取消上传由 yesButton 承接（不另加按钮），所以它必须保持可点；
-        # 同时关掉「打开结果目录」，避免上传中删改正在被读取的产物。
+        """进入上传中：主按钮变取消上传，启用最小化与进度条。"""
+        # 取消上传由 yesButton 承接，所以它必须保持可点；同时关掉「打开结果目录」，避免上传中删改正在被读取的产物
         self._phase = "uploading"
         self.target_edit.setEnabled(False)
         self.yesButton.setEnabled(True)
@@ -156,14 +137,14 @@ class NewLogDialog(MessageBoxBase):
         self.progress_bar.show()
 
     def set_upload_percent(self, p):
-        """更新上传字节进度（首次自动显示进度条）"""
+        """更新上传字节进度。"""
         # 兜底显示：进度回调可能早于按钮切到上传态，否则头几个百分点看不见
         if self.progress_bar.isHidden():
             self.progress_bar.show()
         self.progress_bar.setValue(p)
 
     def enter_failed(self):
-        """整理失败：回到空闲态可重新发起"""
+        """整理失败：回到空闲态可重新发起。"""
         # 只回滚按钮状态、不清空日志：失败原因留在输出区，用户可直接复制上报
         self._phase = "idle"
         self.target_edit.setEnabled(True)
@@ -172,8 +153,7 @@ class NewLogDialog(MessageBoxBase):
         self.cancelButton.setEnabled(True)
 
     def closeEvent(self, e):
-        # 整理中禁止关闭，防止 Worker 信号打到已销毁的文本区；上传中允许关闭，worker 归主窗口
-        # 持有会继续跑。其余状态放行：此刻没有在跑的任务，拦下来只会让用户关不掉窗口。
+        # 整理中禁止关闭，防止 Worker 信号打到已销毁的文本区；上传中允许关闭，worker 归主窗口持有会继续跑。其余状态放行：此刻没有在跑的任务，拦下来只会让用户关不掉窗口
         if self._phase == "organizing":
             e.ignore()
             return

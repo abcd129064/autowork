@@ -1,15 +1,5 @@
 # -*- coding: utf-8 -*-
-"""G4：跨页面复用的菜单 Action 与菜单栏空壳。
-
-背景：菜单栏自 2026-09-06 起不再插入工作台顶部，但设置页的
-「主题模式」「布局模式」下拉仍直接复用 `_act_theme_*` / `_act_layout_*`
-五个 QAction 对象（main_window/hub_pages.py:341-342、413-415）。
-这些属性名属于跨文件隐式契约，不能改名。
-
-分层约定：不可见的菜单 QWidget/QMenu/按钮不再搬入本模块，只保留
-五个 QAction 与 `_menubar_widget` 空壳。空壳必须无父无子无布局，回归见
-tests/test_menu_actions.py::test_menubar_shell_is_empty_and_unparented。
-"""
+"""G4：跨页面复用的菜单 Action 与菜单栏空壳。这些属性名属于跨文件隐式契约，不能改名。"""
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import QWidget
 
@@ -17,14 +7,8 @@ from qfluentwidgets import Action, FluentIcon
 
 
 def init_menubar(host):
-    """初始化 `_menubar_widget` 空壳与五个跨页面复用 Action。
-
-    调用方：UIMixin._init_menubar（MainWindow 构建期调用一次）。
-    host 需提供 `_load_settings()`、`_get_theme_mode(settings)`、
-    `_on_theme_selected(action)`、`_on_layout_selected(action)`。
-    """
-    # 空壳保留原 objectName / 高度：QSS 的 QWidget#menubar_widget 仍可命中，
-    # 后续若恢复顶部菜单栏也有稳定挂载点。
+    """初始化 `_menubar_widget` 空壳与五个跨页面复用 Action。"""
+    # 空壳保留原 objectName / 高度：QSS 的 QWidget#menubar_widget 仍可命中，后续若恢复顶部菜单栏也有稳定挂载点
     host._menubar_widget = QWidget()
     host._menubar_widget.setObjectName("menubar_widget")
     host._menubar_widget.setFixedHeight(26)
@@ -66,13 +50,8 @@ def init_menubar(host):
 
 
 class MenuBarMixin:
-    """UIMixin 的菜单栏入口：方法体仍转交本模块的函数，入口名保持不变。
-
-    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
-    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
-    子 mixin 之间不互相 import。
-    """
+    """UIMixin 的菜单栏入口：方法体仍转交本模块的函数，入口名保持不变。"""
 
     def _init_menubar(self):
-        """初始化顶部菜单栏 Action 与空壳（实现见 ui.menu_actions）。"""
+        """初始化顶部菜单栏 Action 与空壳。"""
         return init_menubar(self)

@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""帮助 → 关于 对话框与依赖清单 re-export。
-
-视觉与数据分别与底部「关于」页同源（about_view / about_data）；从 ui_mixin
-迁出后旧导入路径（含 APP_VERSION 惰性属性、_links_html、ABOUT_* 常量）保持可用。
-"""
+"""帮助 → 关于对话框与依赖清单 re-export。视觉与数据分别与底部「关于」页同源；从 ui_mixin 迁出后旧导入路径保持可用。"""
 
 from qfluentwidgets import MessageBoxBase
 
@@ -28,7 +24,7 @@ def __getattr__(name):
 
 
 class AboutDialog(MessageBoxBase):
-    """关于弹窗：复用 Watt Toolkit 式 AboutView（紧凑模式）展示版本与开源信息。"""
+    """关于弹窗：复用 Watt Toolkit 式 AboutView 展示版本与开源信息。"""
 
     def __init__(self, parent=None):
         # MessageBoxBase 构造会读 parent.width()，parent 为空时调用方需先包一层宿主

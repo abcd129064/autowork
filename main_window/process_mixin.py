@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MainWindow 的进程管理 Mixin：单端播放、三端启动、detect.json 解码、暂停恢复。
-
-状态全挂在宿主窗口实例上（running_process、_three_running 等），本类不定义
-__init__；宿主必须先把这些属性初始化好，否则方法会直接抛 AttributeError。
-"""
+"""MainWindow 的进程管理 Mixin：单端播放、三端启动、detect.json 解码、暂停恢复。状态全挂在宿主窗口实例上，本类不定义 __init__；宿主必须先把这些属性初始化好，否则方法会直接抛 AttributeError。"""
 
 import os
 import sys
@@ -26,14 +22,9 @@ if sys.platform == 'win32':
 
 
 class ProcessMixin:
-    """把 QProcess 的生命周期与界面状态绑在一起的一组方法。
+    """把 QProcess 的生命周期与界面状态绑在一起的一组方法。约定：进程引用一律挂到 self 上，不放局部变量。Qt 的进程对象一旦被 GC 回收就再也发不出退出信号，界面会永远停在「结束」态。"""
 
-    约定：进程引用一律挂到 self 上，不放局部变量。Qt 的进程对象一旦被 GC
-    回收就再也发不出退出信号，界面会永远停在「结束」态。
-    """
-
-    # “结束”状态红底样式（播放中）；深色主题用更亮的红，
-    # 浅色主题压深一档，保证两种背景下白字都够对比
+    # “结束”状态红底样式；深色主题用更亮的红，浅色主题压深一档，保证两种背景下白字都够对比
     _END_BTN_QSS_DARK = (
         "QPushButton#start { background-color: #d13438; color: white; }"
         "QPushButton#start:pressed { background-color: #a1282b; }"
@@ -47,11 +38,7 @@ class ProcessMixin:
     )
 
     def _update_play_btn(self, running):
-        """在「播放」与红底「结束」两种外观之间切换。
-
-        命中样式写成自定义样式表而不是改全局 QSS：同一个按钮还要跟随
-        Fluent 主题，全局覆盖后切主题就不再变。
-        """
+        """在「播放」与红底「结束」两种外观之间切换。命中样式写成自定义样式表而不是改全局 QSS：同一个按钮还要跟随 Fluent 主题，全局覆盖后切主题就不再变。"""
         # 主题在点击时实时取，不缓存：切完主题按钮要立刻跟着变色
         if running:
             self.ui.start.setText("结束")
@@ -62,16 +49,11 @@ class ProcessMixin:
             # 传空串即清掉自定义样式，回到 Fluent 默认外观
             setCustomStyleSheet(self.ui.start, "", "")
 
-    # ==================== 启动阶段状态机 ====================
-    # 启动识别端不是瞬时动作：detect.json 解码/复制可能持续数十秒。界面必须
-    # 把「准备中」和「运行中」分开，否则按钮已红成「结束」、状态栏写「运行中」
-    # 时程序其实还没起来，失败后也找不到可操作的出口。
+    # 启动阶段状态机
+    # 启动识别端不是瞬时动作：detect.json 解码/复制可能持续数十秒。界面必须把「准备中」和「运行中」分开，否则按钮已红成「结束」、状态栏写「运行中」时程序其实还没起来，失败后也找不到可操作的出口
 
     def _play_phase(self):
-        """当前启动阶段：preparing（解码/复制配置）/ running / idle。
-
-        只从挂起路径与进程引用派生，不读按钮文字：文字会被其他流程改写。
-        """
+        """当前启动阶段：preparing/ running / idle。只从挂起路径与进程引用派生，不读按钮文字：文字会被其他流程改写。"""
         if getattr(self, "_pending_exe_path", None):
             return "preparing"
         if getattr(self, "running_process", None) is not None:
@@ -79,14 +61,14 @@ class ProcessMixin:
         return "idle"
 
     def _set_pause_enabled(self, enabled):
-        """暂停按钮只在识别端真正运行时可用；禁用时用 tooltip 说明原因"""
+        """暂停按钮只在识别端真正运行时可用；禁用时用 tooltip 说明原因。"""
         btn = self.ui.pause_btn
         btn.setEnabled(bool(enabled))
         btn.setToolTip("暂停/恢复识别端进程" if enabled
                        else "仅在识别端运行时可用")
 
     def _apply_play_phase(self):
-        """按当前阶段统一刷新播放/暂停按钮，状态只从 _play_phase 派生"""
+        """按当前阶段统一刷新播放/暂停按钮，状态只从 _play_phase 派生。"""
         phase = self._play_phase()
         if phase == "preparing":
             # 准备中不套红底「结束」：程序尚未启动，红底会让人以为已在运行
@@ -103,11 +85,7 @@ class ProcessMixin:
             self.ui.pause_btn.setText("暂停")
 
     def _abort_pending_start(self, message):
-        """准备阶段失败/取消的统一收尾：清挂起态、释放占位进程并复位界面。
-
-        _start_program 在准备开始前就建了 running_process 占位，不释放的话
-        按钮会一直停在可结束状态，再点「结束」还会提示「程序已终止」。
-        """
+        """准备阶段失败/取消的统一收尾：清挂起态、释放占位进程并复位界面。_start_program 在准备开始前就建了 running_process 占位，不释放的话按钮会一直停在可结束状态，再点「结束」还会提示「程序已终止」。"""
         self._pending_exe_path = None
         self._pending_detect_json = None
         self.running_process = None
@@ -119,11 +97,7 @@ class ProcessMixin:
             self._show_info_bar(message, "error", duration=4000)
 
     def _cancel_pending_start(self):
-        """准备阶段点「取消启动」：丢弃挂起启动并终止解码进程。
-
-        迟到的 decode finished / copy_finished 回调靠 sender 与当前引用比对
-        丢弃，避免取消后马上重新启动时，上一轮回调被当成新一轮的结果。
-        """
+        """准备阶段点「取消启动」：丢弃挂起启动并终止解码进程。迟到的 decode finished / copy_finished 回调靠 sender 与当前引用比对丢弃，避免取消后马上重新启动时，上一轮回调被当成新一轮的结果。"""
         self._append_log("\n[播放] 已取消启动")
         self._pending_exe_path = None
         self._pending_detect_json = None
@@ -157,11 +131,7 @@ class ProcessMixin:
 
     @Slot()
     def on_start_clicked(self):
-        """播放/结束/取消启动三态切换按钮。
-
-        用阶段判断而不是读按钮文字：准备中点它是取消，运行中点它是结束，
-        空闲点它才是启动。
-        """
+        """播放/结束/取消启动三态切换按钮。用阶段判断而不是读按钮文字：准备中点它是取消，运行中点它是结束，空闲点它才是启动。"""
         phase = self._play_phase()
         if phase == "preparing":
             self._cancel_pending_start()
@@ -171,11 +141,7 @@ class ProcessMixin:
             self._start_program()
 
     def _start_program(self):
-        """启动工具栏选中的识别端程序，必要时先等 detect.json 就绪。
-
-        拆成「先备配置、再起进程」两段：detect.json 解码是异步的，没等它
-        落盘就启动，程序会读到上一台设备的标定。
-        """
+        """启动工具栏选中的识别端程序，必要时先等 detect.json 就绪。拆成「先备配置、再起进程」两段：detect.json 解码是异步的，没等它落盘就启动，程序会读到上一台设备的标定。"""
         exe_name = self.ui.choose_exe.currentText()
         if not exe_name:
             self._show_info_bar("请先选择程序！", "warning")
@@ -185,8 +151,7 @@ class ProcessMixin:
         if not os.path.exists(exe_path):
             self._show_info_bar(f"程序不存在: {exe_path}", "warning")
             return
-        # 不挂父对象：进程归本窗口独占管理，挂进 Qt 父子树反而可能在窗口
-        # 重建时被连带析构
+        # 不挂父对象：进程归本窗口独占管理，挂进 Qt 父子树反而可能在窗口重建时被连带析构
         self.running_process = QProcess()
         self.running_process.setWorkingDirectory(exe_dir)
         self.running_process.readyReadStandardOutput.connect(self._on_program_output)
@@ -208,11 +173,7 @@ class ProcessMixin:
             self._launch_program(exe_path, exe_name, exe_dir)
 
     def _on_program_error_occurred(self, error):
-        """QProcess 启动失败（路径失效/权限不足）：复位并明确报错，不再静默。
-
-        被 kill 触发的 Crashed 等错误由 finished 链路收尾，这里只处理
-        FailedToStart，否则主动结束会被误报成启动失败。
-        """
+        """QProcess 启动失败：复位并明确报错，不再静默。被 kill 触发的 Crashed 等错误由 finished 链路收尾，这里只处理 FailedToStart，否则主动结束会被误报成启动失败。"""
         if error != QProcess.ProcessError.FailedToStart:
             return
         proc = self.sender()
@@ -223,24 +184,15 @@ class ProcessMixin:
         self._abort_pending_start(f"识别端程序启动失败: {exe_name}")
 
     def _on_program_output(self):
-        """把识别端 stdout 转发到日志区。
-
-        逐块读取而非按行切：QProcess 不保证按行到达，按行处理会把半行
-        日志拆成两条。
-        """
+        """把识别端 stdout 转发到日志区。逐块读取而非按行切：QProcess 不保证按行到达，按行处理会把半行日志拆成两条。"""
         if self.running_process:
-            # 识别端是 C++ 程序，控制台固定 GB2312；ignore 是为了不让个别
-            # 乱码字节把整段日志吞掉
+            # 识别端是 C++ 程序，控制台固定 GB2312；ignore 是为了不让个别乱码字节把整段日志吞掉
             output = self.running_process.readAllStandardOutput().data().decode('gb2312', errors='ignore')
             if output.strip():
                 self._append_log(output.strip())
 
     def _on_program_error(self):
-        """把识别端 stderr 转发到日志区。
-
-        加 [程序错误] 前缀：stdout 与 stderr 混在同一屏，不标记就分不清
-        哪句是异常。
-        """
+        """把识别端 stderr 转发到日志区。加 [程序错误] 前缀：stdout 与 stderr 混在同一屏，不标记就分不清哪句是异常。"""
         if self.running_process:
             # stderr 同样按 GB2312 解，个别非 GBK 字节直接丢弃
             error = self.running_process.readAllStandardError().data().decode('gb2312', errors='ignore')
@@ -248,11 +200,7 @@ class ProcessMixin:
                 self._append_log(f"[程序错误] {error.strip()}")
 
     def _on_program_finished(self, exit_code, exit_status):
-        """程序自然退出后把界面复位到空闲态。
-
-        不复用 on_end_clicked：那条路径是用户主动结束，会写「已强制终止」
-        并弹提示；自然退出只需静默清状态。
-        """
+        """程序自然退出后把界面复位到空闲态。不复用 on_end_clicked：那条路径是用户主动结束，会写「已强制终止」并弹提示；自然退出只需静默清状态。"""
         proc = self.sender()
         if proc is not None and proc is not getattr(self, "running_process", None):
             return  # 已由「结束/启动失败」链路收尾的进程，迟到的 finished 不再重复复位
@@ -265,18 +213,13 @@ class ProcessMixin:
 
     @Slot()
     def on_end_clicked(self):
-        """用户主动结束识别端，并把界面复位到空闲态。
-
-        先 kill 再清引用：窗口销毁时若还握着运行中的进程，退出后会留下
-        孤儿进程继续占着摄像头。
-        """
+        """用户主动结束识别端，并把界面复位到空闲态。先 kill 再清引用：窗口销毁时若还握着运行中的进程，退出后会留下孤儿进程继续占着摄像头。"""
         if self.running_process is None:
             self._append_log("\n[提示] 没有正在运行的程序")
             self._show_info_bar("没有正在运行的程序", "warning")
             return
         self._append_log("\n[结束] 正在终止程序...")
-        # 用 kill 而非 terminate：识别端跑长任务时可能不响应温和退出，
-        # terminate 会留下一个窗口还在、取流已停的僵尸进程
+        # 用 kill 而非 terminate：识别端跑长任务时可能不响应温和退出，terminate 会留下一个窗口还在、取流已停的僵尸进程
         self.running_process.kill()
         self._append_log("[结束] 程序已强制终止")
         self._show_info_bar("程序已终止", "info")
@@ -285,27 +228,24 @@ class ProcessMixin:
         self._apply_play_phase()
         self._update_status_idle()
 
-    # ==================== 三端启动 ====================
+    # 三端启动
 
     @Slot()
     def on_start_three_clicked(self):
-        """启动三端/关闭三端 切换入口。
-
-        开关语义由 _three_running 决定，按钮文字只是它的显示，不作为状态源。
-        """
+        """启动三端/关闭三端切换入口。开关语义由 _three_running 决定，按钮文字只是它的显示，不作为状态源。"""
         if self._three_running:
             self._stop_three_programs()
         else:
             self._start_three_programs()
 
     def _start_three_programs(self):
-        """依次启动识别端/后端/前端（间隔 3 秒），启动前捕获分辨率供关闭时恢复"""
+        """依次启动识别端/后端/前端，启动前捕获分辨率供关闭时恢复。"""
         exe_name = self.ui.choose_exe.currentText()
         if not exe_name:
             self._show_info_bar('请先在工具栏“程序”下拉框中选择识别端程序！', "warning")
             return
         tracking_path = os.path.join(self.exe_dir, exe_name)
-        # 顺序即启动顺序：识别端先起（初始化摄像头与配置），前后端依赖它的输出
+        # 顺序即启动顺序：识别端先起，前后端依赖它的输出
         programs = [
             ("识别端", tracking_path),
             ("后端", self.backend_exe),
@@ -339,7 +279,7 @@ class ProcessMixin:
         self._show_info_bar("三端程序将依次启动（间隔 3 秒）", "success")
 
     def _stop_three_programs(self):
-        """逐个结束三端进程，恢复启动前分辨率并还原 skip_ready_check"""
+        """逐个结束三端进程，恢复启动前分辨率并还原 skip_ready_check。"""
         self._three_running = False
         self.ui.start_three_btn.setText("启动三端")
         self._append_log("\n[关闭三端] 正在结束三端程序...")
@@ -365,11 +305,7 @@ class ProcessMixin:
         self._show_info_bar("三端程序已关闭", "success")
 
     def _start_one_program(self, name, path, attr_name):
-        """启动三端中的一个进程，并把引用挂到 attr_name 指定的属性。
-
-        属性名以字符串传入，是因为定时器回调里不便再持有宿主状态；由本方法
-        统一落地，避免三处重复写 setattr。
-        """
+        """启动三端中的一个进程，并把引用挂到 attr_name 指定的属性。属性名以字符串传入，是因为定时器回调里不便再持有宿主状态；由本方法统一落地，避免三处重复写 setattr。"""
         # 用户可能在 3 秒间隔内取消：定时器已经排好，回调里必须复查开关
         if not self._three_running:
             return
@@ -384,13 +320,8 @@ class ProcessMixin:
         self._append_log(f"[启动三端] 已启动 {name}: {path}")
 
     def _on_three_process_finished(self, name, attr_name, exit_code, exit_status):
-        """三端进程退出回调：区分「用户主动关闭」与「意外退出」。
-
-        主动关闭时 _stop_three_programs 已清过引用并复位过界面，这里直接
-        返回，否则会重复弹提示、重复恢复分辨率。
-        """
-        # 区分主动关闭与意外退出：_stop_three_programs 会先把 _three_running 置 False
-        # 再 kill，所以这里仍为 True 说明进程是自己退出的，属于意外退出
+        """三端进程退出回调：区分「用户主动关闭」与「意外退出」。主动关闭时 _stop_three_programs 已清过引用并复位过界面，这里直接返回，否则会重复弹提示、重复恢复分辨率。"""
+        # 区分主动关闭与意外退出：_stop_three_programs 会先把 _three_running 置 False 再 kill，所以这里仍为 True 说明进程是自己退出的，属于意外退出
         if not self._three_running:
             return  # 用户主动关闭，_stop_three_programs 已处理
         # 仍在“运行中”状态 → 属于意外退出
@@ -412,15 +343,11 @@ class ProcessMixin:
             if saved:
                 QTimer.singleShot(500, lambda checked=False, m=saved: self._restore_resolution(m))
 
-    # ==================== 分辨率捕获/恢复 ====================
-    # 三端可能把显示器切到别的模式：启动前存快照、关闭后按三级回退恢复，
-    # 避免用户回到桌面时发现分辨率被改坏。
+    # 分辨率捕获/恢复
+    # 三端可能把显示器切到别的模式：启动前存快照、关闭后按三级回退恢复，避免用户回到桌面时发现分辨率被改坏
 
     def _capture_current_resolution(self):
-        """捕获当前显示器分辨率快照，用于三端关闭后自动恢复。
-
-        返回 (snapshot, (w, h, freq, bits)) 元组；失败返回 None。
-        snapshot 是 DEVMODE 的原始内存拷贝，恢复时直接回写以保证字段精确一致。"""
+        """捕获当前显示器分辨率快照，用于三端关闭后自动恢复。"""
         if sys.platform != 'win32':
             return None
         try:
@@ -438,12 +365,8 @@ class ProcessMixin:
             return None
 
     def _restore_resolution(self, mode):
-        """将显示器分辨率恢复到 _capture_current_resolution 捕获的状态。
-
-        优先使用原始 snapshot 精确恢复；若失败则枚举支持模式寻找最佳匹配；
-        最终回退到仅设置宽高 + 系统默认刷新率。"""
-        # 为什么需要多级回退：三端程序可能改过显示模式，驱动不一定接受原样回写，
-        # 逐级降级保证至少能恢复到相近分辨率，不至于留在错误分辨率上
+        """将显示器分辨率恢复到 _capture_current_resolution 捕获的状态。优先使用原始 snapshot 精确恢复；若失败则枚举支持模式寻找最佳匹配；最终回退到仅设置宽高 + 系统默认刷新率。"""
+        # 为什么需要多级回退：三端程序可能改过显示模式，驱动不一定接受原样回写，逐级降级保证至少能恢复到相近分辨率，不至于留在错误分辨率上
         if sys.platform != 'win32' or not mode:
             return
         try:
@@ -484,15 +407,12 @@ class ProcessMixin:
             self._append_log(f"[分辨率] 恢复失败: {e}")
 
     def _find_best_mode(self, width, height, bits, freq):
-        """在显示器支持的模式中，查找与目标宽高率/色深最接近的显示模式。
-
-        按刷新率差值最小、刷新率最高优先排序；返回 DEVMODE 或 None。"""
+        """在显示器支持的模式中，查找与目标宽高率/色深最接近的显示模式。按刷新率差值最小、刷新率最高优先排序；返回 DEVMODE 或 None。"""
         try:
             best = None
             best_score = None
             i = 0
-            # 按索引递增枚举直到返回 0：Win32 没有「模式总数」接口，
-            # 只能这样把整张模式表走完
+            # 按索引递增枚举直到返回 0：Win32 没有「模式总数」接口，只能这样把整张模式表走完
             while True:
                 dm = DEVMODE()
                 dm.dmSize = ctypes.sizeof(DEVMODE)
@@ -514,11 +434,7 @@ class ProcessMixin:
             return None
 
     def _set_skip_ready_check(self, value):
-        """改写识别端 cfg.json 的 sys.skip_ready_check 开关。
-
-        三端启动前置 False 跳过硬件就绪检查：不跳过的话识别端会一直等到
-        摄像头全部就绪，而前端早已超时报错。
-        """
+        """改写识别端 cfg.json 的 sys.skip_ready_check 开关。三端启动前置 False 跳过硬件就绪检查：不跳过的话识别端会一直等到摄像头全部就绪，而前端早已超时报错。"""
         cfg_path = os.path.join(self.exe_dir, "cfg.json")
         if not os.path.exists(cfg_path):
             self._append_log(f"[警告] cfg.json 不存在: {cfg_path}")
@@ -528,28 +444,18 @@ class ProcessMixin:
                 cfg = json.load(f)
             # 三端启动依赖识别端跳过硬件就绪检查，置 False 避免卡在等待；关闭时恢复 True
             cfg.setdefault("sys", {})["skip_ready_check"] = value
-            # indent=2 与识别端自己写出的格式保持一致，避免整文件 diff 让人
-            # 工排查配置变更时看不出真正改了哪一行
+            # indent=2 与识别端自己写出的格式保持一致，避免整文件 diff 让人工排查配置变更时看不出真正改了哪一行
             with open(cfg_path, 'w', encoding='utf-8') as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=2)
             self._append_log(f"[配置] cfg.json skip_ready_check 已设为 {str(value).lower()}")
         except Exception as e:
             self._append_log(f"[错误] 修改 skip_ready_check 失败: {e}")
 
-    # ==================== detect.json / cfg.json ====================
-    # 识别端配置有两个来源：设备的 detect.bin（需解码）与程序目录的 cfg.json；
-    # 下面一组方法负责把前者搬到后者，并写入本次要播放的视频与起始帧。
+    # detect.json / cfg.json
+    # 识别端配置有两个来源：设备的 detect.bin 与程序目录的 cfg.json；下面一组方法负责把前者搬到后者，并写入本次要播放的视频与起始帧
 
     def _prepare_detect_json(self):
-        """准备 detect.json：根据文件存在情况决定是否从 detect.bin 异步解码。
-
-        解码触发条件：
-        - detect.json 不存在且 detect.bin 存在 → 立即解码
-        - detect.bin 修改时间晚于 detect.json → 重新解码
-        跳过条件：
-        - detect.json 已存在且不比 detect.bin 旧 → 直接复制到程序目录
-        - 未选中设备 → 跳过
-        返回 True 表示正在异步解码（需等待完成后再启动程序），False 表示可立即启动。"""
+        """准备 detect.json：根据文件存在情况决定是否从 detect.bin 异步解码。"""
         # 未选设备就没有目标目录，直接放行：播放旧视频时并不需要 detect.json
         if not self.ui.id_list.currentItem():
             self._append_log("[detect] 未选中设备，跳过 detect.json 处理")
@@ -604,31 +510,21 @@ class ProcessMixin:
         return 'copy'
 
     def _on_decode_output(self):
-        """把解码工具的 stdout 转发到日志区。
-
-        解码可能持续数十秒，没有输出用户会以为程序卡死。
-        """
+        """把解码工具的 stdout 转发到日志区。解码可能持续数十秒，没有输出用户会以为程序卡死。"""
         if self._decode_process:
             output = self._decode_process.readAllStandardOutput().data().decode('gb2312', errors='ignore')
             if output.strip():
                 self._append_log(f"[detect] {output.strip()}")
 
     def _on_decode_error(self):
-        """把解码工具的 stderr 转发到日志区。
-
-        解码失败时真正的报错只在 stderr 里，stdout 通常只有进度信息。
-        """
+        """把解码工具的 stderr 转发到日志区。解码失败时真正的报错只在 stderr 里，stdout 通常只有进度信息。"""
         if self._decode_process:
             error = self._decode_process.readAllStandardError().data().decode('gb2312', errors='ignore')
             if error.strip():
                 self._append_log(f"[detect] {error.strip()}")
 
     def _on_detect_copy_finished(self):
-        """detect.json 复制完成：清掉 worker 引用并启动等待中的程序。
-
-        复制走 FileCopyWorker 而不是 shutil：目标目录可能在另一块盘上，
-        同步复制会卡住 UI 线程。
-        """
+        """detect.json 复制完成：清掉 worker 引用并启动等待中的程序。复制走 FileCopyWorker 而不是 shutil：目标目录可能在另一块盘上，同步复制会卡住 UI 线程。"""
         worker = self.sender()
         if worker is not None and worker is not getattr(self, "_file_copy_worker", None):
             return  # 已取消/被替换的旧复制任务，迟到的完成回调不能再触发启动
@@ -638,11 +534,7 @@ class ProcessMixin:
         self._do_launch_after_detect()
 
     def _on_detect_copy_error(self, err):
-        """detect.json 复制失败：记录原因后仍然启动程序。
-
-        不中断启动：程序会退回读自己目录下的旧 detect.json，比完全不起
-        更容易让用户看出问题出在配置上。
-        """
+        """detect.json 复制失败：记录原因后仍然启动程序。不中断启动：程序会退回读自己目录下的旧 detect.json，比完全不起更容易让用户看出问题出在配置上。"""
         worker = self.sender()
         if worker is not None and worker is not getattr(self, "_file_copy_worker", None):
             return
@@ -651,7 +543,7 @@ class ProcessMixin:
         self._do_launch_after_detect()
 
     def _on_decode_finished(self, exit_code, exit_status):
-        """解码完成：失败复位待启动状态；成功则把 detect.json 复制到程序目录后启动"""
+        """解码完成：失败复位待启动状态；成功则把 detect.json 复制到程序目录后启动。"""
         proc = self.sender()
         # 取消后立刻重新启动时，上一轮解码进程迟到的 finished 不能动新一轮状态
         if proc is not None and proc is not getattr(self, "_decode_process", None):
@@ -681,11 +573,7 @@ class ProcessMixin:
         worker.start()
 
     def _do_launch_after_detect(self):
-        """detect.json 就绪后启动先前挂起的程序。
-
-        解码与复制两条异步路径都汇到这里，保证「写配置」与「起进程」只有
-        一份实现，不会一处改了另一处忘。
-        """
+        """detect.json 就绪后启动先前挂起的程序。解码与复制两条异步路径都汇到这里，保证「写配置」与「起进程」只有一份实现，不会一处改了另一处忘。"""
         exe_path = self._pending_exe_path
         self._pending_exe_path = None
         self._pending_detect_json = None
@@ -697,10 +585,7 @@ class ProcessMixin:
         self._launch_program(exe_path, exe_name, exe_dir)
 
     def _launch_program(self, exe_path, exe_name, exe_dir):
-        """启动识别端程序。
-
-        启动前将当前视频路径和起始帧写入 cfg.json，
-        然后通过 QProcess.start 启动 exe 并更新 UI 状态。"""
+        """启动识别端程序。启动前将当前视频路径和起始帧写入 cfg.json，然后通过 QProcess.start 启动 exe 并更新 UI 状态。"""
         # 只有选了视频且知道当前帧才写 cfg：否则会用空值覆盖程序里已有的配置
         if self.current_video and self.current_frame is not None:
             video_start_frame = self._compute_video_start_frame(self.current_frame)
@@ -713,10 +598,7 @@ class ProcessMixin:
         self._update_status_running(exe_name)
 
     def _update_cfg_json(self, video_path, frame):
-        """更新程序目录下的 cfg.json，写入当前视频路径和起始帧。
-
-        将 cap.file.path 设为 video_path、cap.file.video_start_frame 设为 frame，
-        同时清理顶层残留的 path / video_start_frame 旧字段。"""
+        """更新程序目录下的 cfg.json，写入当前视频路径和起始帧。"""
         cfg_path = os.path.join(self.exe_dir, "cfg.json")
         if not os.path.exists(cfg_path):
             self._append_log(f"[警告] cfg.json 不存在: {cfg_path}")
@@ -745,24 +627,16 @@ class ProcessMixin:
             self._append_log(traceback.format_exc())
             return False
 
-    # ==================== 暂停/恢复 ====================
-    # 挂起走 Win32 的 SuspendThread/ResumeThread：QProcess 没有跨平台挂起接口，
-    # 而识别端被挂起时，它的取流线程也会一起停住。
+    # 暂停/恢复
+    # 挂起走 Win32 的 SuspendThread/ResumeThread：QProcess 没有跨平台挂起接口，而识别端被挂起时，它的取流线程也会一起停住
 
     @Slot()
     def _on_pause_clicked(self):
-        """暂停/恢复按钮的入口。
-
-        只做转发不判断状态：挂起是否成功要以 Win32 API 的返回值为准，按钮
-        文字不是可靠的状态源。
-        """
+        """暂停/恢复按钮的入口。只做转发不判断状态：挂起是否成功要以 Win32 API 的返回值为准，按钮文字不是可靠的状态源。"""
         self._toggle_process_suspend()
 
     def _toggle_process_suspend(self):
-        """切换识别端进程的挂起/恢复状态。
-
-        通过 Windows API SuspendThread/ResumeThread 对进程所有线程
-        执行挂起或恢复操作，并同步更新暂停按钮文字和状态栏。"""
+        """切换识别端进程的挂起/恢复状态。通过 Windows API SuspendThread/ResumeThread 对进程所有线程执行挂起或恢复操作，并同步更新暂停按钮文字和状态栏。"""
         phase = self._play_phase()
         if phase == "preparing":
             # 准备阶段线程还没起来，点暂停只会静默无效；明确告诉用户还要等

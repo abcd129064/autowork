@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""与设置页同款 UI 的「关于」视图：标题/副标题 + 概要卡 + 分组卡片网格。
-
-头部与分组标题对齐 SettingsHubPage / SettingGroup；供底部 AboutPage 与
-AboutDialog 共用。样式值取 UI_V2 / ui_color / ui_qss 与设置页同源文字色，
-不在本文件写硬编码十六进制颜色或视觉像素字面量。
-"""
+"""与设置页同款 UI 的「关于」视图：标题/副标题 + 概要卡 + 分组卡片网格。"""
 
 from __future__ import annotations
 
@@ -37,11 +32,7 @@ _S = UI_V2["space"]
 
 def _style_label(label, kind: str = "body", role: str = "body",
                  weight_kind: str | None = None):
-    """按 UI_V2 排版 token 设置字号/字重/行高与双主题文字色（默认单行固定高）。
-
-    水平保持 Preferred：HBox 分配 sizeHint 宽度；不能用 Ignored（零 stretch 会被
-    分到近零宽）也不能用 Maximum+wordWrap（sizeHint 高度滞后于实际宽度会截断换行）。
-    """
+    """按 UI_V2 排版 token 设置字号/字重/行高与双主题文字色。水平保持 Preferred：HBox 分配 sizeHint 宽度；不能用 Ignored 也不能用 Maximum+wordWrap。"""
     spec = UI_V2["type"][kind]
     wspec = UI_V2["type"][weight_kind] if weight_kind else spec
     font = QFont(label.font())
@@ -57,11 +48,7 @@ def _style_label(label, kind: str = "body", role: str = "body",
 
 
 class _AutoHeightLabel(CaptionLabel):
-    """可换行标签：sizeHint/heightForWidth 始终按当前宽度实时测量行数。
-
-    不能对 wordWrap 标签调 setFixedHeight：它会改写 QLabel 内部缓存并让后续
-    heightForWidth 返回旧固定值。用临时 QLabel 测量可避开 C++ 虚函数重入递归。
-    """
+    """可换行标签：sizeHint/heightForWidth 始终按当前宽度实时测量行数。"""
 
     def __init__(self, text: str, parent=None):
         # 只走基础 overload (parent)：避免 qfw singledispatch 回调 self.__init__(parent)
@@ -217,11 +204,10 @@ def _init_grid_link(widget, compact: bool = False):
 
 
 class AboutUrlLink(_LinkStyleMixin, PushButton):
-    """打开外部 URL 的文本链接按钮（与 HyperlinkButton 同语义，样式对齐本页 R4 链接）。"""
+    """打开外部 URL 的文本链接按钮。"""
 
     def __init__(self, url: str, text: str, parent=None, compact: bool = False):
-        # 必须调基础 overload (parent)：qfw singledispatch 的其他 overload 内部会
-        # 回调 self.__init__(parent)，子类签名不同时会误把 parent 当 url 再缺 text
+        # 必须调基础 overload (parent)：qfw singledispatch 的其他 overload 内部会回调 self.__init__(parent)，子类签名不同时会误把 parent 当 url 再缺 text
         super().__init__(parent)
         self.setText(text)
         self._url = QUrl(url)
@@ -242,7 +228,7 @@ class AboutUrlLink(_LinkStyleMixin, PushButton):
 
 
 class AboutActionLink(_LinkStyleMixin, PushButton):
-    """链接区里的本地动作项（样式与 URL 链接一致，不跳转浏览器）。"""
+    """链接区里的本地动作项。"""
 
     def __init__(self, text: str, callback, parent=None, feedback_text: str = ""):
         super().__init__(parent)
@@ -341,7 +327,7 @@ def _make_divider(parent=None) -> QFrame:
 
 
 def _app_icon_pixmap(px: int) -> QPixmap:
-    """读取随包分发的应用图标（ico 优先，兼容打包资源目录），缺失回退 Fluent 图标。"""
+    """读取随包分发的应用图标，缺失回退 Fluent 图标。"""
     resource_dir = app_paths.get_resource_dir()
     candidates = (
         os.path.join(resource_dir, "app_icon.ico"),
@@ -378,10 +364,7 @@ def _metadata_version(names) -> str:
 
 
 class AboutView(QWidget):
-    """完整「关于」内容视图（自带纵向滚动区，兼容窄窗口与独立弹窗）。
-
-    检查更新仅转发外部注入的 on_check_update 回调，不在 UI 层持有 worker 或发请求。
-    """
+    """完整「关于」内容视图。检查更新仅转发外部注入的 on_check_update 回调，不在 UI 层持有 worker 或发请求。"""
 
     versionInfoCopied = Signal(str)
 
@@ -443,7 +426,7 @@ class AboutView(QWidget):
         qconfig.themeColorChanged.connect(self._apply_theme_styles)
         self._apply_theme_styles()
 
-    # ---------- 构建 ----------
+    # 构建
 
     def _build_header(self, lay: QVBoxLayout) -> None:
         """与 SettingsHubPage 头部完全一致：左大标题 + 一行灰色副标题，无图标块与背景卡。"""
@@ -692,7 +675,7 @@ class AboutView(QWidget):
         target_lay.addWidget(divider)
         return divider
 
-    # ---------- 主题与样式 ----------
+    # 主题与样式
 
     def _apply_theme_styles(self, *_args) -> None:
         dark = isDarkTheme()
@@ -721,7 +704,7 @@ class AboutView(QWidget):
         return super().eventFilter(obj, event)
 
     def _reflow_license_band(self) -> None:
-        """宽屏单行许可证带（同 Watt Toolkit）；窄屏把 Powered by 独立成整行防挤压。"""
+        """宽屏单行许可证带；窄屏把 Powered by 独立成整行防挤压。"""
         vp_w = self.scroll_area.viewport().width() or self.width()
         # 不用 details_widget.width()：本函数在子布局重排前执行，子控件宽度是旧值
         width = max(0, vp_w - 2 * self._body_margin)
@@ -739,7 +722,7 @@ class AboutView(QWidget):
             self._powered_box.setVisible(False)
         self.details_widget.updateGeometry()
 
-    # ---------- 数据与交互 ----------
+    # 数据与交互
 
     @staticmethod
     def _read_version() -> str:
@@ -762,7 +745,7 @@ class AboutView(QWidget):
         return path if os.path.isdir(path) else ""
 
     def _open_local_licenses(self) -> None:
-        """优先打开 exe 旁（开发期为仓库根）的 licenses/，缺失回退 GitHub 仓库。"""
+        """优先打开 exe 旁的 licenses/，缺失回退 GitHub 仓库。"""
         local_dir = self._local_licenses_dir()
         if local_dir:
             QDesktopServices.openUrl(QUrl.fromLocalFile(local_dir))
@@ -787,7 +770,7 @@ class AboutView(QWidget):
     def _reset_copy_feedback(self) -> None:
         self.btn_copy_version.setText(self.btn_copy_version._base_text)
 
-    # ---------- 检查更新接线（由主窗口驱动状态，契约保持原样） ----------
+    # 检查更新接线
 
     def _on_check_update(self):
         """转发到主窗口注入的回调；未注入时静默无操作。"""

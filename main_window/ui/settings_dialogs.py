@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""设置对话框与内联外观回调（G5/G6）。
-
-从 main_window.ui_mixin 下沉：快捷键修改对话框、主题强调色选择/还原，
-以及设置页外观行的三个内联回调（字号/字体/缩放）。
-
-所有函数只通过 host 的属性/方法工作，不 import 主窗口；UIMixin 保留同名
-薄委托，外部回调与旧属性路径不变。G7/G12 的旧弹窗仍是死代码，未迁入本模块。
-"""
+"""设置对话框与内联外观回调：从 main_window.ui_mixin 下沉：快捷键修改对话框、主题强调色选择/还原，以及设置页外观行的三个内联回调。"""
 
 from PySide6.QtWidgets import QHBoxLayout
 from qfluentwidgets import MessageBoxBase, BodyLabel, ColorDialog
@@ -17,11 +10,7 @@ from .shortcut_edit import _ShortcutKeyEdit
 
 
 def modify_shortcuts(host):
-    """弹出快捷键修改对话框（Fluent MessageBoxBase）。
-
-    只有点「确定」才写配置：快捷键是全局副作用，边改边生效会在用户还没
-    想好时就顶掉旧键位。
-    """
+    """弹出快捷键修改对话框。只有点「确定」才写配置：快捷键是全局副作用，边改边生效会在用户还没想好时就顶掉旧键位。"""
 
     class ShortcutDialog(MessageBoxBase):
         def __init__(self, parent, fields):
@@ -53,7 +42,7 @@ def modify_shortcuts(host):
         ("查看CPP日志", "shortcut_open_daily", sc["shortcut_open_daily"]),
         ("打开配置", "shortcut_open_config", sc["shortcut_open_config"]),
         ("P2P面板", "shortcut_p2p_panel", sc["shortcut_p2p_panel"]),
-        # 需求21：跑视频与售后面板的快捷入口
+        # 需求 21：跑视频与售后面板的快捷入口
         ("跑视频面板", "shortcut_ledger_panel", sc["shortcut_ledger_panel"]),
         ("售后面板", "shortcut_aftersale_panel", sc["shortcut_aftersale_panel"]),
         ("运维面板", "shortcut_table_panel", sc["shortcut_table_panel"]),
@@ -71,7 +60,7 @@ def modify_shortcuts(host):
 
 
 def theme_color(host):
-    """弹出主题强调色选择对话框（Fluent ColorDialog）：选择后全局即时生效并持久化。"""
+    """弹出主题强调色选择对话框：选择后全局即时生效并持久化。"""
     # 局部导入 QColor：其余路径用不到它，放顶层会拖慢设置页的导入
     from PySide6.QtGui import QColor
     current = QColor(host._theme_color)
@@ -92,23 +81,19 @@ def theme_color_reset(host):
 
 
 def apply_theme_color_set(host, color):
-    """应用主题强调色：持久化 + 原子全局即时生效 + 日志/通知（选色与还原默认共用）。"""
-    # 先更新内存值再落盘：_apply_theme 会读配置拼 QSS，顺序反了会应用旧色。
+    """应用主题强调色：持久化 + 原子全局即时生效 + 日志/通知。"""
+    # 先更新内存值再落盘：_apply_theme 会读配置拼 QSS，顺序反了会应用旧色
     host._theme_color = color
     host._save_settings({"theme_color": color})
-    # 不再单独先调 setThemeColor（它会先全量刷一遍 QSS，随后 _apply_theme 再刷一遍）：
-    # _apply_theme 在一次冻结绘制事务内同时应用新强调色与当前主题模式，只刷一次。
+    # 不再单独先调 setThemeColor：
+    # _apply_theme 在一次冻结绘制事务内同时应用新强调色与当前主题模式，只刷一次
     host._apply_theme()
     host._append_log(f"[配置] 已更新主题强调色: {color}")
     host._show_info_bar(f"[配置] 已更新主题强调色: {color}")
 
 
 def set_font_size_inline(host, val):
-    """内联字号回调（设置页 SpinBox 直接改动；字号弹窗确定也走此单源逻辑）。
-
-    入参统一 int() 强转：SpinBox 的信号在部分 Qt 版本会带出 float，直接写进
-    配置会让下次启动拼出 "12.0pt" 这类非法 QSS。
-    """
+    """内联字号回调。入参统一 int() 强转：SpinBox 的信号在部分 Qt 版本会带出 float，直接写进配置会让下次启动拼出 "12.0pt" 这类非法 QSS。"""
     val = int(val)
     host._save_settings({"font_size": val})
     host._apply_font_size()
@@ -117,7 +102,7 @@ def set_font_size_inline(host, val):
 
 
 def set_font_family_inline(host, family):
-    """内联字体回调（family 传空串 = 恢复默认字体族；字体弹窗确定同源）。"""
+    """内联字体回调。"""
     # 空串是合法值，代表「跟随系统默认字体」，不能当非法输入拦掉
     host._save_settings({"font_family": family})
     host._apply_font_family()
@@ -128,11 +113,7 @@ def set_font_family_inline(host, family):
 
 
 def set_dpi_scale_inline(host, val):
-    """内联缩放回调：持久化并提示重启后生效。
-
-    缩放只在启动时读入并据此重建布局，运行中改值不会重排已有控件，所以
-    必须显式提示重启，避免用户误以为设置没保存而反复点击。
-    """
+    """内联缩放回调：持久化并提示重启后生效。缩放只在启动时读入并据此重建布局，运行中改值不会重排已有控件，所以必须显式提示重启，避免用户误以为设置没保存而反复点击。"""
     val = int(val)
     host._save_settings({"dpi_scale": val})
     host._append_log(f"[配置] 已设置缩放: {val}%（重启后生效）")
@@ -140,40 +121,34 @@ def set_dpi_scale_inline(host, val):
 
 
 class SettingsDialogsMixin:
-    """UIMixin 的设置对话框入口：方法体仍转交本模块的函数，入口名保持不变。
+    """UIMixin 的设置对话框入口：方法体仍转交本模块的函数，入口名保持不变。"""
 
-    2026-11-30 由 main_window/ui_mixin.py 下沉，直接调用本模块的同名函数，
-    既有测试对模块函数的 monkeypatch 照常生效；跨职责调用仍走 self，
-    子 mixin 之间不互相 import。
-    """
-
-    # 下面这批入口的实现都在本模块，菜单 Action 按方法名连接；
-    # 改名或删方法会让菜单项静默失效，Qt 连不上槽是不抛异常的
+    # 下面这批入口的实现都在本模块，菜单 Action 按方法名连接；改名或删方法会让菜单项静默失效，Qt 连不上槽是不抛异常的
 
     def _on_modify_shortcuts(self):
-        """弹出快捷键修改对话框（实现见 ui.settings_dialogs）。"""
+        """弹出快捷键修改对话框。"""
         return modify_shortcuts(self)
 
     def _on_theme_color(self):
-        """弹出主题强调色选择对话框（实现见 ui.settings_dialogs）。"""
+        """弹出主题强调色选择对话框。"""
         return theme_color(self)
 
     def _on_theme_color_reset(self):
-        """还原默认主题强调色（实现见 ui.settings_dialogs）。"""
+        """还原默认主题强调色。"""
         return theme_color_reset(self)
 
     def _apply_theme_color_set(self, color):
-        """应用主题强调色（实现见 ui.settings_dialogs）。"""
+        """应用主题强调色。"""
         return apply_theme_color_set(self, color)
 
     def _set_font_size_inline(self, val):
-        """内联字号回调（实现见 ui.settings_dialogs）。"""
+        """内联字号回调。"""
         return set_font_size_inline(self, val)
 
     def _set_font_family_inline(self, family):
-        """内联字体回调（实现见 ui.settings_dialogs）。"""
+        """内联字体回调。"""
         return set_font_family_inline(self, family)
 
     def _set_dpi_scale_inline(self, val):
-        """内联缩放回调（实现见 ui.settings_dialogs）。"""
+        """内联缩放回调。"""
         return set_dpi_scale_inline(self, val)

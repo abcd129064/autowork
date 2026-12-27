@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""「关于」页与「关于」弹窗共用的链接、开放源代码库与许可证数据。
-
-纯数据模块：不 import Qt 控件、不触发 core.version 的 git 子进程，保证
-主窗口启动懒加载与离线单测都可以安全导入。URL 口径以仓库既有常量、各包
-METADATA（Project-URL / Home-page）、licenses/INDEX.md 与上游 package.json 为准。
-"""
+"""「关于」页与「关于」弹窗共用的链接、开放源代码库与许可证数据。"""
 
 from __future__ import annotations
 
@@ -13,8 +8,7 @@ from html import escape
 GITHUB_REPO = "https://github.com/abcd129064/autowork"
 GPLV3_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
 
-# 链接区 URL 条目（保持 (标题, url) 二元组兼容 ui_mixin re-export 与旧测试）；
-# 页内「许可证目录」「复制版本信息」属于本地动作，由视图单独追加，不混进本表。
+# 链接区 URL 条目；页内「许可证目录」「复制版本信息」属于本地动作，由视图单独追加，不混进本表
 ABOUT_LINKS = [
     ("源代码 (GitHub)", GITHUB_REPO),
     ("问题反馈 (Issues)", f"{GITHUB_REPO}/issues"),
@@ -24,8 +18,7 @@ ABOUT_LINKS = [
     ("Qt for Python 文档", "https://doc.qt.io/qtforpython"),
 ]
 
-# (名称, 上游地址, 许可证标识)：许可证以 licenses/INDEX.md 为准，
-# 版本相关组件的实测版本不在此处写死，由视图运行时读取。
+# (名称, 上游地址, 许可证标识)：许可证以 licenses/INDEX.md 为准，版本相关组件的实测版本不在此处写死，由视图运行时读取
 _OSS_SOURCE = [
     ("PySide6 (Qt for Python)", "https://www.qt.io/qt-for-python", "GPL-3.0"),
     ("PySide6-Fluent-Widgets (GPLv3)",
@@ -62,7 +55,7 @@ ABOUT_OSS_LICENSES = {title: lic for title, _url, lic in _OSS_SOURCE}
 
 
 def links_html(links) -> str:
-    """把 [(标题, url), ...] 拼成竖线分隔的富文本链接串（兼容旧 AboutDialog）。"""
+    """把 [(标题, url), ...] 拼成竖线分隔的富文本链接串。"""
     items = [
         f'<a href="{escape(str(url), quote=True)}">{escape(str(title))}</a>'
         for title, url in links

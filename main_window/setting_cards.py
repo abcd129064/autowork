@@ -1,17 +1,5 @@
 # -*- coding: utf-8 -*-
-"""统一设置页的卡片式设置组件（2026-09-07 重构）
-
-视觉规格（对齐售后运维面板成熟卡片样式 + Watt Toolkit 内联控件）：
-  - SettingGroup：组标题（小号加粗）+ 纵向容器，组内**每项设置一张独立
-    圆角卡片**（CardWidget），卡片间距 10px（此前为整组一张大卡+行间
-    分隔线，用户反馈改为逐项卡片）
-  - SettingRow：一张卡片。左=线性图标 + 标题（加粗）+ 副标题说明（灰色
-    小字）；右=操作控件（开关 / 下拉 / SpinBox / 按钮 / 组合），控件
-    **直接内联**（字号/字体/缩放等不再走「更改…」弹窗）
-
-所有行控件均为松耦合：由统一设置页（hub_pages.SettingsHubPage）负责把
-控件信号接到主窗口既有回调（_on_theme_selected 等），业务逻辑零重复。
-"""
+"""统一设置页的卡片式设置组件：SettingGroup：组标题+ 纵向容器，组内每项设置一张独立圆角卡片，卡片间距 10px。"""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame,
@@ -25,8 +13,7 @@ from core.spin_fit_patch import FittedSpinBox
 
 
 class SubRow(QWidget):
-    """折叠卡（ExpandSettingCard）内部的轻量行：标题 + 右侧控件，
-    无卡片背景（避免卡中卡）"""
+    """折叠卡内部的轻量行：标题 + 右侧控件，无卡片背景。"""
 
     def __init__(self, title, control, parent=None):
         super().__init__(parent)
@@ -40,13 +27,12 @@ class SubRow(QWidget):
             lay.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)
 
 
-# 按 (icon 对象, 是否深色) 缓存 18x18 pixmap：FluentIcon 是枚举单例，全部设置行
-# 共享同一批图标，切主题时不必每个行各重建一次 QIcon 再 render（实测 230 行可省 ~20ms）。
+# 按 (icon 对象, 是否深色) 缓存 18x18 pixmap：FluentIcon 是枚举单例，全部设置行共享同一批图标，切主题时不必每个行各重建一次 QIcon 再 render
 _ICON_PIXMAP_CACHE = {}
 
 
 class _IconLabel(QWidget):
-    """设置行左侧线性图标（随主题切换明暗）"""
+    """设置行左侧线性图标。"""
 
     def __init__(self, icon: FluentIconBase, parent=None):
         super().__init__(parent)
@@ -58,7 +44,7 @@ class _IconLabel(QWidget):
         lay.setAlignment(Qt.AlignCenter)
         lay.addWidget(self._label)
         self._repaint_icon()
-        # 原先只在 showEvent 换图标：已显示页面切主题时图标保持旧明暗色（浅色下白图标不可见）。
+        # 原先只在 showEvent 换图标：已显示页面切主题时图标保持旧明暗色
         qconfig.themeChanged.connect(self._on_theme_changed)
 
     def _repaint_icon(self):
@@ -85,12 +71,7 @@ class _IconLabel(QWidget):
 
 
 class SettingRow(CardWidget):
-    """单张设置卡片：图标 + 标题/描述 + 右侧内联控件区
-
-    control 可以是单个 widget 或 widget 列表（横排，如「色块 + 更改 +
-    还原默认」）。此前为组内无边框行（整组一卡），2026-09-07 起每项
-    一张独立卡片（对齐售后运维面板样式）。
-    """
+    """单张设置卡片：图标 + 标题/描述 + 右侧内联控件区。control 可以是单个 widget 或 widget 列表。每项一张独立卡片。"""
 
     def __init__(self, icon, title, desc="", control=None, parent=None):
         super().__init__(parent)
@@ -114,11 +95,10 @@ class SettingRow(CardWidget):
         if desc:
             d = CaptionLabel(desc, self)
             d.setWordWrap(True)
-            # 副标题显式次级灰（浅色深灰 / 深色浅灰），themeChanged 自动切换。
-            # 2026-09-07 用户反馈：依赖默认色在真机深色模式下显示为黑看不清。
+            # 副标题显式次级灰，themeChanged 自动切换。用户反馈：依赖默认色在真机深色模式下显示为黑看不清
             d.setTextColor(QColor(0, 0, 0, 170), QColor(255, 255, 255, 170))
             text_col.addWidget(d)
-            # 暴露描述标签引用（动态更新场景，如 AI 接口地址随厂商切换）
+            # 暴露描述标签引用
             self.desc_label = d
         lay.addLayout(text_col, 0)
 
@@ -129,15 +109,11 @@ class SettingRow(CardWidget):
             for c in ctrls:
                 lay.addWidget(c, 0, Qt.AlignRight | Qt.AlignVCenter)
 
-        # 主题切换立即落位卡片背景（2026-09-07 用户真机反馈：切换后卡片
-        # 停在旧主题色，深色下浅白卡/浅色下深灰卡）。qfw 默认走 120ms
-        # QPropertyAnimation，widget 不可见时动画可能被跳过导致终点色丢失；
-        # 此处在 qfw 之后连接，动画启动后立即停止并直接写入终点色。
+        # 主题切换立即落位卡片背景。qfw 默认走 120ms QPropertyAnimation，widget 不可见时动画可能被跳过导致终点色丢失；此处在 qfw 之后连接，动画启动后立即停止并直接写入终点色
         qconfig.themeChanged.connect(self._on_theme_changed_direct)
 
     def _on_theme_changed_direct(self, _theme=None):
-        """themeChanged 直落回调：按当前 hover/pressed 状态选色后直接
-        落位（setBackgroundColor 内部自带 update()），不经过动画。"""
+        """themeChanged 直落回调：按当前 hover/pressed 状态选色后直接落位，不经过动画。"""
         if not self.isEnabled():
             color = self._disabledBackgroundColor()
         elif self.isPressed:
@@ -150,16 +126,12 @@ class SettingRow(CardWidget):
         self.setBackgroundColor(color)
 
     def add_stretch_hint(self):
-        """文本列允许换行拉宽（长描述行用）"""
+        """文本列允许换行拉宽。"""
         pass
 
 
 def make_switch(checked, on_change, text=True):
-    """Watt 式开关：左侧带「开/关」文字的 SwitchButton。
-
-    中文状态文本由 core/switch_cn_patch 全局 patch 维护（checked 翻转
-    时 qfw _updateText 自动刷新），此处不再手动 setText 同步。
-    """
+    """Watt 式开关：左侧带「开/关」文字的 SwitchButton。中文状态文本由 core/switch_cn_patch 全局 patch 维护，此处不再手动 setText 同步。"""
     sw = SwitchButton()
     sw.setChecked(checked)
     sw.checkedChanged.connect(on_change)
@@ -167,10 +139,7 @@ def make_switch(checked, on_change, text=True):
 
 
 def make_combo(items, index, on_change, width=170):
-    """下拉选择：items=[(文本, data)]，on_change(data)。
-
-    先 setCurrentIndex 再 connect：初始化回显不误触发 on_change。
-    """
+    """下拉选择：items=[(文本, data)]，on_change(data)。先 setCurrentIndex 再 connect：初始化回显不误触发 on_change。"""
     cb = ComboBox()
     for label, data in items:
         cb.addItem(label, userData=data)
@@ -183,14 +152,13 @@ def make_combo(items, index, on_change, width=170):
 
 
 def make_spinbox(value, lo, hi, suffix="", on_change=None, width=110):
-    """内联数字调节（字号等）：先 setValue 再 connect，回显不误触发。"""
+    """内联数字调节：先 setValue 再 connect，回显不误触发。"""
     sb = FittedSpinBox(sample=f"{hi}{suffix}")
     sb.setRange(lo, hi)
     if suffix:
         sb.setSuffix(suffix)
     sb.setValue(value)
-    # width 为设计稿定宽下限；实际取「字体算出的够宽值」与它的较大者，
-    # 否则大字号下数字会被右侧自绘按钮压住（core.spin_fit_patch 说明）
+    # width 为设计稿定宽下限；实际取「字体算出的够宽值」与它的较大者，否则大字号下数字会被右侧自绘按钮压住
     sb.refit(min_width=width)
     if on_change is not None:
         sb.valueChanged.connect(on_change)
@@ -198,7 +166,7 @@ def make_spinbox(value, lo, hi, suffix="", on_change=None, width=110):
 
 
 def make_button(text, on_click, icon=None, width=None, primary=False):
-    """普通/主按钮"""
+    """普通/主按钮。"""
     btn = ToolButton(icon) if (icon is not None and not text) else (
         PushButton(icon, text) if icon is not None else PushButton(text))
     if primary:
@@ -213,8 +181,7 @@ def make_button(text, on_click, icon=None, width=None, primary=False):
 
 
 class SettingGroup(QWidget):
-    """一组设置：组标题 + 逐项独立卡片（2026-09-07 由「整组一卡+分隔线」
-    改为每项一卡，卡片间距 10px，对齐售后运维面板成熟样式）"""
+    """一组设置：组标题 + 逐项独立卡片。"""
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
@@ -226,9 +193,7 @@ class SettingGroup(QWidget):
         if title:
             t = CaptionLabel(title, self)
             t.setStyleSheet("font-weight: 600; padding: 2px 4px;")
-            # 组标题与卡片副标题同款次级灰双槽（深色模式可读，2026-09-07
-            # 用户反馈依赖默认/调色板色真机显示为黑）；color 必须留在
-            # setTextColor 双槽，styleSheet 内联 color 会覆盖 custom 槽
+            # 组标题与卡片副标题同款次级灰双槽；color 必须留在 setTextColor 双槽，styleSheet 内联 color 会覆盖 custom 槽
             t.setTextColor(QColor(0, 0, 0, 200), QColor(255, 255, 255, 200))
             outer.addWidget(t, 0, Qt.AlignLeft)
             outer.addSpacing(2)
@@ -237,25 +202,20 @@ class SettingGroup(QWidget):
         self._rows = []
 
     def addRow(self, row: SettingRow):
-        """追加一张设置卡片"""
+        """追加一张设置卡片。"""
         self._body.addWidget(row)
         self._rows.append(row)
         return row
 
     def addWidget(self, w):
-        """嵌入整卡组件（如 AdminSettingsPage / 周期设置卡 / 署名卡）"""
+        """嵌入整卡组件。"""
         self._body.addWidget(w)
         return w
 
 
 def make_line_edit(value="", on_change=None, placeholder="", width=220,
                    password=False):
-    """内联文本/密码输入（2026-09-07 弹窗配置域迁入统一设置页）。
-
-    editingFinished（回车或失焦）才触发 on_change(完整文本)，
-    输入过程不写盘；密码用 PasswordLineEdit + 圆点遮蔽，
-    回显明文（门面已解密），落盘由调用方走门面自动 DPAPI。
-    """
+    """内联文本/密码输入。editingFinished 才触发 on_change(完整文本)，输入过程不写盘；密码用 PasswordLineEdit + 圆点遮蔽，回显明文，落盘由调用方走门面自动 DPAPI。"""
     edit = PasswordLineEdit() if password else LineEdit()
     edit.setText(value)
     if placeholder:
@@ -270,11 +230,7 @@ def make_line_edit(value="", on_change=None, placeholder="", width=220,
 
 
 def make_path_row(key, title, value, mode, win, desc=""):
-    """路径配置卡片行：LineEdit + 浏览按钮，编辑即存（config/paths.json）。
-
-    编辑结束或浏览选定后经 win._save_settings 落盘并刷新主窗口路径缓存；
-    mode="dir" 选目录，"file" 选文件，浏览起始目录取当前值。
-    """
+    """路径配置卡片行：LineEdit + 浏览按钮，编辑即存。编辑结束或浏览选定后经 win._save_settings 落盘并刷新主窗口路径缓存；mode="dir" 选目录，"file" 选文件，浏览起始目录取当前值。"""
     from PySide6.QtWidgets import QFileDialog
 
     edit = LineEdit()

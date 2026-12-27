@@ -1,17 +1,5 @@
 # -*- coding: utf-8 -*-
-"""业务域容器页（Hub）—— 把原独立 FluentWindow 面板降层嵌入主窗口
-
-导航形态：
-    ⌂ 工作台 │ ▤ 运维管理 │ ☺ 售后 │ ▶ 跑视频        底部：⚙ 设置 │ ⓘ 关于
-
-  - ManagementHub / AftersaleHub / LedgerHub：Pivot 二级容器，
-    **不再包含各自设置页**（设置统一迁入底部 SettingsHubPage）
-  - 远程会话页面：二期实现（设计稿 design/remote_session_v2.html），
-    本期不注册导航；SSH/SFTP/RDP 仍从工作台远程面板/会话中心进入
-  - 统计图表：不单独建页，记录页工具栏按钮直开（与重构前一致）
-  - SettingsHubPage：Watt Toolkit 式分组卡片设置页，收编原菜单栏全部
-    Action + 三个面板的设置项
-"""
+"""业务域容器页—— 把原独立 FluentWindow 面板降层嵌入主窗口。"""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFontDatabase, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame,
@@ -28,21 +16,16 @@ from main_window.setting_cards import (SettingGroup, SettingRow, make_switch,
 from main_window.ui.about_view import AboutView
 
 
-# ==================== 运维管理 ====================
+# 运维管理
 
 class ManagementHub(PivotPage):
-    """运维管理 Hub：球桌、安装清单、设备、健康度、组件测试、小游戏六个子页。
-
-    设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；
-    「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。
-    """
+    """运维管理 Hub：球桌、安装清单、设备、健康度、组件测试、小游戏六个子页。设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("managementHub")
 
-        # 子页延迟导入：windows.* 会反向依赖主窗口服务，顶层导入直接成环；
-        # 顺带把图表组件的导入开销摊到首次进入运维页
+        # 子页延迟导入：windows.* 会反向依赖主窗口服务，顶层导入直接成环；顺带把图表组件的导入开销摊到首次进入运维页
         from windows.management.table_page import TablePage
         from windows.management.install_page import InstallPage
         from windows.management.device_page import DevicePage
@@ -52,7 +35,7 @@ class ManagementHub(PivotPage):
 
         self.table_page = TablePage(self)
         self.table_page.setObjectName("tablePage")
-        # 安装清单页（球桌 createTime 视角，2026-10-11）
+        # 安装清单页
         self.install_page = InstallPage(self)
         self.install_page.setObjectName("installPage")
         self.device_page = DevicePage(self)
@@ -64,8 +47,7 @@ class ManagementHub(PivotPage):
         self.game_page = GamePage(self)
         self.game_page.setObjectName("gamePage")
 
-        # 注册顺序即标签顺序；lock_pivot_width 固定标签宽度，否则各页标题
-        # 字数不同会让导航条在切换时左右抖动
+        # 注册顺序即标签顺序；lock_pivot_width 固定标签宽度，否则各页标题字数不同会让导航条在切换时左右抖动
         self.addPage(self.table_page, "球桌管理", FluentIcon.LIBRARY)
         self.addPage(self.install_page, "安装清单", FluentIcon.CALENDAR)
         self.addPage(self.device_page, "设备状态", FluentIcon.IOT)
@@ -75,11 +57,7 @@ class ManagementHub(PivotPage):
         self.lock_pivot_width()
 
     def _apply_table_smooth_all(self):
-        """刷新各子页表格滚动模式（按 覆盖→全局 生效）。
-
-        子页只有部分实现该钩子，故按可选方法探测；单个子页抛错不能拦住
-        其余页面，否则一处异常就让整批表格停在旧滚动模式上。
-        """
+        """刷新各子页表格滚动模式。子页只有部分实现该钩子，故按可选方法探测；单个子页抛错不能拦住其余页面，否则一处异常就让整批表格停在旧滚动模式上。"""
         for page in (self.table_page, self.install_page, self.device_page,
                      self.health_page):
             fn = getattr(page, "_apply_smooth_mode", None)
@@ -90,11 +68,7 @@ class ManagementHub(PivotPage):
                     pass
 
     def _apply_remote_table_smooth(self):
-        """刷新已打开的远程会话窗口表格（隧道列表/连接诊断）。
-
-        这些窗口不在主窗口导航树里，只能遍历顶层窗口去找；按类名判型
-        而不是 import，避免本模块反向依赖远程会话包。
-        """
+        """刷新已打开的远程会话窗口表格。这些窗口不在主窗口导航树里，只能遍历顶层窗口去找；按类名判型而不是 import，避免本模块反向依赖远程会话包。"""
         from PySide6.QtWidgets import QApplication
         for w in QApplication.topLevelWidgets():
             if type(w).__name__ in ("TunnelPanelWindow", "ConnDiagPanel"):
@@ -106,23 +80,16 @@ class ManagementHub(PivotPage):
                         pass
 
 
-# ==================== 售后 ====================
+# 售后
 
 class AftersaleHub(PivotPage):
-    """售后：三页 Pivot（填写录入/记录与统计/售后排行）
-
-    「设置」页已迁入统一设置界面；周期保存后的刷新由主窗口把
-    settings_hub.aftersale_cycle_saved 转发到 :meth:`reload_cycles`。
-    排行页与独立弹出的 AftersalePanelWindow 同组件（windows/aftersale/
-    rank.py RankPage）；「明细」跳转在本 Pivot 内切记录页预筛选。
-    """
+    """售后：三页 Pivot。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("aftersaleHub")
 
-        # 三个子页共享同一批数据库连接与筛选状态，因此跳转只在本 Pivot
-        # 内切页；独立弹出的 AftersalePanelWindow 是另一套实例
+        # 三个子页共享同一批数据库连接与筛选状态，因此跳转只在本 Pivot 内切页；独立弹出的 AftersalePanelWindow 是另一套实例
         from windows.aftersale.entry import EntryPage
         from windows.aftersale.rank import RankPage
         from windows.aftersale.records import RecordsPage
@@ -137,19 +104,14 @@ class AftersaleHub(PivotPage):
         self.addPage(self.entry_page, "填写录入", FluentIcon.EDIT)
         self.addPage(self.records_page, "记录与统计", FluentIcon.LIBRARY)
         self.addPage(self.rank_page, "售后排行", FluentIcon.CERTIFICATE)
-        # 明细跳转走结构化精确筛选（TRIM 球房/桌号等值 + 排行上下文口径），
-        # 避免纯桌号在 8 字段 LIKE 里跨球房串数据；字符串入口保留兼容旧调用。
+        # 明细跳转走结构化精确筛选，避免纯桌号在 8 字段 LIKE 里跨球房串数据；字符串入口保留兼容旧调用
         self.rank_page.use_structured_jump = True
         self.rank_page.jump_to_records_filtered.connect(self._on_rank_jump_records)
         self.rank_page.jump_to_records.connect(self._on_rank_jump_records)
         self.lock_pivot_width()
 
     def _on_rank_jump_records(self, payload):
-        """排行页「明细」跳转：dict 走精确筛选，字符串按关键词搜。
-
-        必须先把条件写进记录页再切页，不然切页先按旧条件查一遍全量白闪一下。
-        dict 分支的 apply_external_filter 内部已经查过一次，这里不用再刷新。
-        """
+        """排行页「明细」跳转：dict 走精确筛选，字符串按关键词搜。必须先把条件写进记录页再切页，不然切页先按旧条件查一遍全量白闪一下。dict 分支的 apply_external_filter 内部已经查过一次，这里不用再刷新。"""
         if isinstance(payload, dict):
             self.records_page.apply_external_filter(payload)
             self.switchTo(self.records_page)
@@ -159,21 +121,13 @@ class AftersaleHub(PivotPage):
         self.records_page.refresh_async()
 
     def reload_cycles(self):
-        """周期设置保存成功：记录页重建周期下拉并重查，排行页选项重置。
-
-        必须先清 _cycles_loaded 再调加载：只有该标志为 False 才会重新拉
-        周期列表，否则新周期进了下拉、表格却还停在旧账期。
-        """
+        """周期设置保存成功：记录页重建周期下拉并重查，排行页选项重置。必须先清 _cycles_loaded 再调加载：只有该标志为 False 才会重新拉周期列表，否则新周期进了下拉、表格却还停在旧账期。"""
         self.records_page._cycles_loaded = False
         self.records_page._load_cycles_then_data()
         self.rank_page.reload_options()
 
     def apply_auto_refresh(self):
-        """自动刷新开关/间隔变更：记录页即时启停定时器。
-
-        记录页可能晚于设置页构建完成，这里吞掉异常，保证设置开关本身
-        永远不会因为子页未就绪而报错。
-        """
+        """自动刷新开关/间隔变更：记录页即时启停定时器。记录页可能晚于设置页构建完成，这里吞掉异常，保证设置开关本身永远不会因为子页未就绪而报错。"""
         try:
             self.records_page._sync_auto_timer()
         except Exception:
@@ -188,27 +142,20 @@ class AftersaleHub(PivotPage):
                 pass
 
     def _apply_table_smooth_all(self):
-        """主窗口平滑开关广播协议同名入口（与 LedgerHub / ManagementHub 对齐）。"""
+        """主窗口平滑开关广播协议同名入口。"""
         self.refresh_smooth()
 
     def open_records_for_table(self, table_no: str):
-        """球桌管理右键入口：跳转记录页并按桌号预筛选。
-
-        复用记录页的通用关键词过滤而不新增筛选参数：右键只传桌号，
-        记录页不必知道调用方来自球桌页还是排行页。
-        """
+        """球桌管理右键入口：跳转记录页并按桌号预筛选。复用记录页的通用关键词过滤而不新增筛选参数：右键只传桌号，记录页不必知道调用方来自球桌页还是排行页。"""
         self.records_page.set_keyword(table_no)
         self.switchTo(self.records_page)
         self.records_page.refresh_async()
 
 
-# ==================== 跑视频 ====================
+# 跑视频
 
 class LedgerHub(PivotPage):
-    """跑视频：两页 Pivot（填写录入 / 记录与统计）。
-
-    设置项已迁到统一设置界面，本类只留业务页，不再自建配置卡片。
-    """
+    """跑视频：两页 Pivot。设置项已迁到统一设置界面，本类只留业务页，不再自建配置卡片。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -227,44 +174,29 @@ class LedgerHub(PivotPage):
         self.lock_pivot_width()
 
     def _apply_table_smooth_all(self):
-        """刷新记录页表格滚动模式；与其他 Hub 同名，供主窗口统一回调。
-
-        主窗口只按方法名广播，同名是这套协议的约定，改名会让该页静默漏刷。
-        """
+        """刷新记录页表格滚动模式；与其他 Hub 同名，供主窗口统一回调。主窗口只按方法名广播，同名是这套协议的约定，改名会让该页静默漏刷。"""
         try:
             self.records_page._apply_smooth_mode()
         except Exception:
             pass
 
     def apply_auto_refresh(self):
-        """自动刷新开关/间隔变更：记录页即时启停定时器。
-
-        与售后页同名方法保持同一套计时口径，改一处时另一处要跟着改。
-        """
+        """自动刷新开关/间隔变更：记录页即时启停定时器。与售后页同名方法保持同一套计时口径，改一处时另一处要跟着改。"""
         try:
             self.records_page._sync_auto_timer()
         except Exception:
             pass
 
     def open_entry_with_context(self, ctx: dict):
-        """主界面「跑视频」入口：切到填写录入页并预填会话上下文。
-
-        空 ctx 也要走 prefill：录入页靠这次调用清掉上一条记录的桌面号等
-        残留字段，跳过会在换入口时把旧上下文带进新记录。
-        """
+        """主界面「跑视频」入口：切到填写录入页并预填会话上下文。空 ctx 也要走 prefill：录入页靠这次调用清掉上一条记录的桌面号等残留字段，跳过会在换入口时把旧上下文带进新记录。"""
         self.switchTo(self.entry_page)
         self.entry_page.prefill(ctx or {})
 
 
-# ==================== 设置（底部，Watt Toolkit 式分组卡片） ====================
+# 设置底部，Watt Toolkit 式分组卡片
 
 class _PersistentCheckableMenu(CheckableMenu):
-    """点击勾选项后不关闭菜单的多选菜单
-
-    qfw RoundMenu._onItemClicked 无差别先 _hideMenu(False) 再触发
-    action（原版点一下就关，无法连续勾选）；checkable 场景重写为只
-    trigger（QAction 自动翻转 checked 并发 toggled），菜单维持打开。
-    """
+    """点击勾选项后不关闭菜单的多选菜单。qfw RoundMenu._onItemClicked 无差别先 _hideMenu(False) 再触发 action；checkable 场景重写为只 trigger，菜单维持打开。"""
 
     def _onItemClicked(self, item):
         from PySide6.QtCore import Qt as _Qt
@@ -275,47 +207,26 @@ class _PersistentCheckableMenu(CheckableMenu):
 
 
 class SettingsHubPage(QWidget):
-    """统一设置页：左标题 + 右 SegmentedWidget 分页切换（Watt Toolkit 式）
-
-    页签：
-        应用配置 │ 远程连接 │ 工具 │ 性能 │ 数据库 │ 面板设置 │ 外观
-        - 应用配置 = 路径 / 启动（默认启动页面）/ 日志高亮 /
-          配置文件（自工具页迁入）
-        - 远程连接 = SSH/SFTP/FRP（为二期远程会话页预留落点）
-        - 工具 = 快捷键与工具
-        - 性能 = 亚克力 / 动画 / 表格平滑滚动（范围下拉 + 开关）
-        - 数据库 = 数据源/双接口/MySQL（收集上传与手动添加已迁出）
-        - 面板设置 = 售后（周期）+ 跑视频（署名）+ 运维（手动添加球桌记录）
-
-    信号：
-        aftersale_cycle_saved —— 周期设置保存成功（主窗口转发售后记录页刷新）
-        aftersale_auto_refresh_changed —— 自动刷新开关/间隔变更（主窗口
-            转发售后记录页即时启停定时器，2026-09-16）
-        table_smooth_changed —— 任意表格平滑开关变更（主窗口转发各 Hub 刷新）
-
-    本页不持有任何 Hub 引用：跨页刷新一律发信号交给主窗口转发。这样设置页
-    能独立构建，也不会和业务页形成双向依赖。
-    """
+    """统一设置页：左标题 + 右 SegmentedWidget 分页切换。"""
 
     aftersale_cycle_saved = Signal()
     aftersale_auto_refresh_changed = Signal()
-    # 跑视频自动刷新开关/间隔变更（主窗口转发 LedgerHub.apply_auto_refresh，需求4）
+    # 跑视频自动刷新开关/间隔变更
     ledger_auto_refresh_changed = Signal()
     table_smooth_changed = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("settingsHub")
-        # 父对象就是主窗口：读写配置、触发菜单 Action 全走主窗口门面，
-        # 本页不自持配置句柄，保证「改完即存」只有一条落盘路径
+        # 父对象就是主窗口：读写配置、触发菜单 Action 全走主窗口门面，本页不自持配置句柄，保证「改完即存」只有一条落盘路径
         self._win = parent
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(28, 24, 28, 24)
         outer.setSpacing(12)
 
-        # --- 头部：「设置」标题 + 单行描述；右侧分段切换 ---
-        # 2026-09-07 用户反馈：删除左侧图标块，「设置」即标题；副标题一行
+        # 头部：「设置」标题 + 单行描述；右侧分段切换
+        # 用户反馈：删除左侧图标块，「设置」即标题；副标题一行
         header = QHBoxLayout()
         header.setSpacing(16)
 
@@ -329,19 +240,16 @@ class SettingsHubPage(QWidget):
         header.addLayout(title_col)
         header.addStretch(1)
 
-        # --- 右侧 SegmentedWidget：切换下方内容页 ---
+        # 右侧 SegmentedWidget：切换下方内容页
         self._seg = SegmentedWidget(self)
         self._stack = QStackedWidget(self)
         pages = (
-            # 2026-09-07 二期反馈：顺序 应用配置→工具→性能→数据库→面板设置→外观；
-            # 配置文件自工具页迁入应用配置；手动添加球桌记录自数据库页迁入面板设置；
-            # 2026-09-07：收集与上传自应用配置迁入面板设置「运维」组内
+            # 二期反馈：顺序应用配置→工具→性能→数据库→面板设置→外观；配置文件自工具页迁入应用配置；手动添加球桌记录自数据库页迁入面板设置；：收集与上传自应用配置迁入面板设置「运维」组内
             ("config", "应用配置", (self._group_paths, self._group_startup,
                                     self._group_log_rules, self._group_files)),
-            # 2026-09-07 三期衔接：远程连接独立分页（SSH/SFTP/FRP），
-            # 为二期远程会话页（design/remote_session_v2.html）预留落点
+            # 三期衔接：远程连接独立分页，为二期远程会话页预留落点
             ("remote", "远程连接", (self._group_remote,)),
-            # 2026-09-07：AI 分析自应用配置迁入工具页
+            # ：AI 分析自应用配置迁入工具页
             ("tools", "工具", (self._group_tools, self._group_ai)),
             ("perf", "性能", (self._group_perf,)),
             ("database", "数据库", (self._group_database,)),
@@ -349,16 +257,13 @@ class SettingsHubPage(QWidget):
                                     self._group_management)),
             ("appearance", "外观", (self._group_appearance,)),
         )
-        # key 只作 SegmentedWidget 的路由标识，页面位置由 pages 顺序决定；
-        # 调整分页顺序不需要动路由名
+        # key 只作 SegmentedWidget 的路由标识，页面位置由 pages 顺序决定；调整分页顺序不需要动路由名
         self._keys = []
         for index, (key, text, builders) in enumerate(pages):
             self._keys.append(key)
 
             def _go(*_args, i=index):
-                # SegmentedItem 继承 PivotItem，itemClicked 以位置参数回传
-                # bool（版本相关），必须 *args 吞掉，否则默认值 i 被覆盖
-                # → setCurrentIndex(True) → TypeError（与 hub 二级切换同坑）
+                # SegmentedItem 继承 PivotItem，itemClicked 以位置参数回传 bool，必须 *args 吞掉，否则默认值 i 被覆盖→ setCurrentIndex(True) → TypeError
                 self._stack.setCurrentIndex(i)
 
             self._seg.addItem(routeKey=key, text=text, onClick=_go)
@@ -370,11 +275,7 @@ class SettingsHubPage(QWidget):
         outer.addWidget(self._stack, 1)
 
     def _make_page(self, builders):
-        """一组构建函数 → 独立滚动页（各页高度不同，互不牵拉）。
-
-        每页一个 QScrollArea：共用滚动条时，切到更高的页会把滚动位置带
-        过去，短页立刻露出大片空白。
-        """
+        """一组构建函数 → 独立滚动页。每页一个 QScrollArea：共用滚动条时，切到更高的页会把滚动位置带过去，短页立刻露出大片空白。"""
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -385,7 +286,7 @@ class SettingsHubPage(QWidget):
         scroll.setStyleSheet("QScrollArea { background: transparent; }")
         body = QWidget(scroll)
         scroll.setWidget(body)
-        # setWidget() 会重建视口，透明设置必须在其后补（否则深色主题下视口呈黑块）
+        # setWidget() 会重建视口，透明设置必须在其后补
         set_transparent_bg(scroll.viewport())
         lay = QVBoxLayout(body)
         lay.setContentsMargins(0, 8, 8, 8)
@@ -395,15 +296,14 @@ class SettingsHubPage(QWidget):
         lay.addStretch(1)
         return scroll
 
-    # ---------- 组构建 ----------
+    # 组构建
 
     def _group_appearance(self, parent):
         win = self._win
         settings = win._load_settings()
         g = SettingGroup("外观", parent)
 
-        # 主题模式下拉复用菜单栏的 Action 回调，不另写一套；两处入口共用
-        # 同一个 Action 对象，勾选状态才不会一处改、另一处还停在旧值
+        # 主题模式下拉复用菜单栏的 Action 回调，不另写一套；两处入口共用同一个 Action 对象，勾选状态才不会一处改、另一处还停在旧值
         mode = win._get_theme_mode(settings)
         acts = {"auto": win._act_theme_auto, "light": win._act_theme_light,
                 "dark": win._act_theme_dark}
@@ -414,8 +314,7 @@ class SettingsHubPage(QWidget):
                        list(acts).index(mode if mode in acts else "auto"),
                        lambda m: win._on_theme_selected(acts[m]))))
 
-        # 主题色用「色块 + 按钮」而非内联控件：选色必须弹系统取色器，
-        # 色块只负责回显，避免用户改完看不到结果
+        # 主题色用「色块 + 按钮」而非内联控件：选色必须弹系统取色器，色块只负责回显，避免用户改完看不到结果
         self._color_chip = QFrame(parent)
         self._color_chip.setFixedSize(22, 22)
         self._color_chip.setStyleSheet(
@@ -428,8 +327,7 @@ class SettingsHubPage(QWidget):
              make_button("更改…", win._on_theme_color, width=76),
              make_button("还原默认", win._on_theme_color_reset, width=88)]))
 
-        # 字号限定 10-20pt：更小中文会糊，更大设置页自身排版先溢出，
-        # 上下限是实测结论而不是随手取的
+        # 字号限定 10-20pt：更小中文会糊，更大设置页自身排版先溢出，上下限是实测结论而不是随手取的
         self._spin_font_size = make_spinbox(
             int(settings.get("font_size", 10)), 10, 20, " pt",
             win._set_font_size_inline)
@@ -437,13 +335,12 @@ class SettingsHubPage(QWidget):
             FluentIcon.FONT_SIZE, "字号大小", "界面文字大小",
             self._spin_font_size))
 
-        # 字体：ComboBox 内联（默认 + 系统全部字体族，同上内联化）
+        # 字体：ComboBox 内联
         families = sorted(set(QFontDatabase.families()))
         current_family = settings.get("font_family", "")
         font_items = [("默认", "")]
         cur_idx = 0
-        # 首位「默认」代表空串（跟随主题字体），所以字体族下标要 +1，
-        # 否则回显会错位到上一个字体
+        # 首位「默认」代表空串，所以字体族下标要 +1，否则回显会错位到上一个字体
         for i, fam in enumerate(families):
             font_items.append((fam, fam))
             if fam == current_family:
@@ -455,12 +352,10 @@ class SettingsHubPage(QWidget):
             FluentIcon.FONT, "字体", "界面文字使用的字体",
             self._combo_font_family))
 
-        # 缩放只给固定档位：Qt 在非整数比例下会出现半像素边框错位，
-        # 档位制是绕过该渲染缺陷最省事的做法
+        # 缩放只给固定档位：Qt 在非整数比例下会出现半像素边框错位，档位制是绕过该渲染缺陷最省事的做法
         dpi = int(settings.get("dpi_scale", 100))
         dpi_options = [100, 125, 150, 175, 200]
-        # 系统缩放 ≥150% 且同时设了应用内缩放时，说明文案里加一句告警
-        # （告警在 apply_dpi_scale 启动时经注册表探测写入，见 core/perf.py）
+        # 系统缩放 ≥150% 且同时设了应用内缩放时，说明文案里加一句告警告警在 apply_dpi_scale 启动时经注册表探测写入，见 core/perf.py
         dpi_desc = "整体缩放界面，重启后生效"
         try:
             from core.perf import get_dpi_stack_warning
@@ -496,15 +391,11 @@ class SettingsHubPage(QWidget):
                                set_animation_enabled, set_table_smooth,
                                is_bigscreen_mode, set_bigscreen_mode,
                                is_table_blit_enabled, set_table_blit_enabled)
-        # 2026-09-07 用户反馈定稿：三项 亚克力 / 动画 / 表格平滑滚动。
-        # 平滑滚动方案演进：ExpandSettingCard 折叠卡（渲染挤压错乱）→
-        # 范围下拉+开关（两段式操作割裂）→ 本版单一下拉控件：点开
-        # CheckableMenu 列出各面板勾选子项，勾选即写所选范围（全部面板=
-        # 全局，具体面板=单独覆盖），按钮文本为状态摘要
+        # 用户反馈定稿：三项亚克力 / 动画 / 表格平滑滚动
+        # 平滑滚动方案演进：ExpandSettingCard 折叠卡范围下拉+开关→ 本版单一下拉控件：点开 CheckableMenu 列出各面板勾选子项，勾选即写所选范围，按钮文本为状态摘要
         g = SettingGroup("性能", parent)
 
-        # 效果类开关一律即改即生效、不设「应用」按钮：看不到结果就无法
-        # 判断该不该开，也让调参变成反复开关的试错
+        # 效果类开关一律即改即生效、不设「应用」按钮：看不到结果就无法判断该不该开，也让调参变成反复开关的试错
         g.addRow(SettingRow(
             FluentIcon.TRANSPARENT, "亚克力效果",
             "导航栏背景模糊效果，低配电脑建议关闭",
@@ -513,29 +404,26 @@ class SettingsHubPage(QWidget):
             FluentIcon.QUIET_HOURS, "动画效果",
             "菜单和弹窗的过渡动画，关闭后立即显示",
             make_switch(is_animation_enabled(), set_animation_enabled)))
-        # 大屏性能模式（P1-4，2026-09-25）：像素阈值自动降级的手动覆盖
+        # 大屏性能模式：像素阈值自动降级的手动覆盖
         g.addRow(SettingRow(
             FluentIcon.SPEED_HIGH, "大屏性能模式",
             "4K/高缩放大屏卡顿时开启：动画自动降级保流畅"
             "（默认按分辨率智能判定，此开关强制生效）",
             make_switch(is_bigscreen_mode(), set_bigscreen_mode)))
-        # 位块搬移实验项默认关闭（原生 Windows 下对平滑/程序化滚动收益有限且预留边距
-        # 易与表头布局互相覆盖），保留开关供纯色背景页面显式开启与回退。
+        # 位块搬移实验项默认关闭，保留开关供纯色背景页面显式开启与回退
         g.addRow(SettingRow(
             FluentIcon.SPEED_HIGH, "表格滚动加速（实验）",
             "默认关闭。开启后预留滚动条边距并填充实测底色尝试条带重绘；"
             "复杂布局/云母背景下可能不生效或出现底色差，异常时关闭即可恢复",
             make_switch(is_table_blit_enabled(), set_table_blit_enabled)))
 
-        # 表格平滑滚动：「全部面板」为主控——勾选=全部开启并清空面板覆盖，
-        # 取消=全部关闭并清空覆盖；单独勾选某面板则只写该面板的覆盖
+        # 表格平滑滚动：「全部面板」为主控——勾选=全部开启并清空面板覆盖，取消=全部关闭并清空覆盖；单独勾选某面板则只写该面板的覆盖
         scopes = (("全部面板", None), ("售后面板", "aftersale"),
                   ("跑视频面板", "video"), ("运维管理", "management"),
                   ("远程会话", "remote"))
 
         def _summary_text():
-            # 只统计各面板的生效值，不把主控的全局值算进来：面板覆盖优先
-            # 于全局，主控开而面板关时摘要必须显示「自定义」而不是「全部开启」
+            # 只统计各面板的生效值，不把主控的全局值算进来：面板覆盖优先于全局，主控开而面板关时摘要必须显示「自定义」而不是「全部开启」
             n = sum(get_table_smooth(p) for _l, p in scopes[1:])
             if n == 0:
                 return "全部关闭"
@@ -545,21 +433,19 @@ class SettingsHubPage(QWidget):
 
         def _apply(panel, on):
             if panel is None:
-                # 主控联动：全局开/关 + 清空全部面板覆盖（回到纯全局态）
+                # 主控联动：全局开/关 + 清空全部面板覆盖
                 set_table_smooth(None, on)
                 for _label, p in scopes[1:]:
                     set_table_smooth(p, None)
             else:
                 set_table_smooth(panel, on)
-            # 单独勾选面板后同样刷新：主控按 all(全局+各面板生效值) 判定
-            # 自动翻转（全开→回勾，任一关→取消），消除主控与子项状态脱节
+            # 单独勾选面板后同样刷新：主控按 all(全局+各面板生效值) 判定自动翻转，消除主控与子项状态脱节
             _refresh_checked()
             self.table_smooth_changed.emit("all")
             smooth_btn.setText(_summary_text())
 
         def _refresh_checked():
-            """按当前配置回显：主控=全局开且全部面板生效开；blockSignals
-            防程序性 setChecked 触发 toggled 造成递归写盘"""
+            """按当前配置回显：主控=全局开且全部面板生效开；blockSignals 防程序性 setChecked 触发 toggled 造成递归写盘。"""
             master = (get_table_smooth(None) and all(
                 get_table_smooth(p) for _l, p in scopes[1:]))
             for a, (_label, panel) in zip(smooth_menu.actions(), scopes):
@@ -577,18 +463,13 @@ class SettingsHubPage(QWidget):
         for label, panel in scopes:
             act = Action(label, smooth_menu)
             act.setCheckable(True)
-            # 初值只求近似：菜单每次弹出前都会按最新配置重刷，这里不特意
-            # 读盘，避免构建设置页时反复访问配置文件
+            # 初值只求近似：菜单每次弹出前都会按最新配置重刷，这里不特意读盘，避免构建设置页时反复访问配置文件
             act.setChecked(get_table_smooth(panel))
             act.toggled.connect(lambda on, p=panel: _apply(p, on))
             smooth_menu.addAction(act)
 
-        # PySide6/Shiboken 劫持：实例级 menu.exec 会解析到 C++ QMenu.exec()，
-        # 子类 Python exec（CheckableMenu→RoundMenu.exec）永不执行——
-        # _showMenu 内 menu.exec(pd, aniType=...) 直接报
-        # "unsupported keyword 'aniType'"，菜单弹不出。同
-        # ui_mixin._patch_acrylic_exec 结论：实例绑定 Python 级 exec
-        # 属性即可绕过劫持（Python 属性优先于 C++ 方法解析）
+        # PySide6/Shiboken 劫持：实例级 menu.exec 会解析到 C++ QMenu.exec()，子类 Python exec 永不执行 _showMenu 内 menu.exec(pd, aniType=...) 直接报"unsupported keyword 'aniType'"，菜单弹不出
+        # 同 ui_mixin._patch_acrylic_exec 结论：实例绑定 Python 级 exec 属性即可绕过劫持
         from qfluentwidgets import MenuAnimationType, RoundMenu
 
         def _menu_exec(pos, ani=True, aniType=None):
@@ -597,9 +478,7 @@ class SettingsHubPage(QWidget):
 
         smooth_menu.exec = _menu_exec
 
-        # 刷新挂菜单 Show 事件（QMenu.aboutToShow 只在 popup() 路径发射，
-        # qfw RoundMenu.exec 走 show() 不触发——eventFilter 必然命中）。
-        # PySide6 installEventFilter 只收 QObject，函数式过滤器不可用
+        # 刷新挂菜单 Show 事件。PySide6 installEventFilter 只收 QObject，函数式过滤器不可用
         from PySide6.QtCore import QObject, QEvent
 
         class _MenuShowFilter(QObject):
@@ -616,17 +495,14 @@ class SettingsHubPage(QWidget):
             _MenuShowFilter(smooth_menu, _refresh_checked, smooth_menu))
         smooth_btn.setMenu(smooth_menu)  # mouseReleaseEvent 自动弹出
 
-        # 按钮定宽 170：摘要文本在「全部关闭 / 自定义　N 项」之间变长变短，
-        # 不定宽会让整行在每次勾选时左右跳动
+        # 按钮定宽 170：摘要文本在「全部关闭 / 自定义　N 项」之间变长变短，不定宽会让整行在每次勾选时左右跳动
         g.addRow(SettingRow(
             FluentIcon.SPEED_HIGH, "表格平滑滚动",
             "下拉勾选各面板的平滑滚动，可多选；全部面板为总控",
             smooth_btn))
 
         # 渲染加速状态：把两处「静默生效」的机制
-        # 摊开——自适应降级阈值（本机光栅速率标定值、是否被配置/大屏模式
-        # 接管）与表格滚动加速的实际命中张数。按钮点开时实时读取，避免
-        # 静态文本随页面切换过期（命中数随当前打开的表格变化）。
+        # 摊开——自适应降级阈值与表格滚动加速的实际命中张数。按钮点开时实时读取，避免静态文本随页面切换过期
         def _show_render_status():
             from core.perf import (degrade_diagnostics_text,
                                    table_blit_status_text)
@@ -657,15 +533,11 @@ class SettingsHubPage(QWidget):
         g = SettingGroup("快捷键与工具", parent)
 
         def row(icon, title, desc, btn_text, cb):
-            """同形状的动作行；按钮定宽 76 让左侧图标列纵向对齐。
-
-            按钮列宽度不一致时，右侧按钮的左边线会参差，整组看起来像没对齐。
-            """
+            """同形状的动作行；按钮定宽 76 让左侧图标列纵向对齐。按钮列宽度不一致时，右侧按钮的左边线会参差，整组看起来像没对齐。"""
             return g.addRow(SettingRow(
                 icon, title, desc, make_button(btn_text, cb, width=76)))
 
-        # 单杆视频/端口占用/上传清单/批量整理已迁到独立的「工具」页
-        # （main_window.tool_hub），这里只留纯动作入口，不再重复造按钮
+        # 单杆视频/端口占用/上传清单/批量整理已迁到独立的「工具」页这里只留纯动作入口，不再重复造按钮
         row(FluentIcon.EDIT, "修改快捷键", "自定义全局快捷键",
             "修改…", win._on_modify_shortcuts)
         row(FluentIcon.DEVELOPER_TOOLS, "连接诊断", "查看连接日志与失败记录",
@@ -674,12 +546,11 @@ class SettingsHubPage(QWidget):
             "单杆视频 / 端口占用 / 上传清单 / 批量整理 / 视频修复 / 切帧训练集 / 画质提升",
             "前往", win._on_open_tool_hub)
 
-        # 工具页行为开关（单杆视频工作区读取，2026-09-07 二期需求）
+        # 工具页行为开关
         settings = win._load_settings()
 
         def _persist(key, value):
-            # 统一转 bool：SwitchButton 部分版本回传 int，直接落盘会让配置里
-            # 出现 1/0，读回时类型与开关语义对不上
+            # 统一转 bool：SwitchButton 部分版本回传 int，直接落盘会让配置里出现 1/0，读回时类型与开关语义对不上
             win._save_settings({key: bool(value)})
 
         g.addRow(SettingRow(
@@ -696,9 +567,7 @@ class SettingsHubPage(QWidget):
 
     def _group_database(self, parent):
         g = SettingGroup("数据库与接口", parent)
-        # 内嵌原管理设置页，复用同一份表单实现；embedded=True 时它不构建收集
-        # 上传与手动添加球桌两张卡——这两张已挂在面板设置页，重复构建会出现
-        # 两个控件写同一个配置键，互相覆盖
+        # 内嵌原管理设置页，复用同一份表单实现；embedded=True 时它不构建收集上传与手动添加球桌两张卡——这两张已挂在面板设置页，重复构建会出现两个控件写同一个配置键，互相覆盖
         from windows.management.settings_page import AdminSettingsPage
         self.admin_settings = AdminSettingsPage(parent, embedded=True)
         self.admin_settings.table_smooth_changed.connect(
@@ -722,8 +591,7 @@ class SettingsHubPage(QWidget):
             "而不是回到当天（关闭后恢复默认当日）",
             make_switch(aftersale_db.remember_occurred_enabled(),
                         aftersale_db.set_remember_occurred)))
-        # 自动刷新：定时比对全表指纹，有变化即静默重查，
-        # 免手动点同步即可看到他人新填记录；开关/间隔变更即时转发记录页生效
+        # 自动刷新：定时比对全表指纹，有变化即静默重查，免手动点同步即可看到他人新填记录；开关/间隔变更即时转发记录页生效
         def _apply():
             self.aftersale_auto_refresh_changed.emit()
         g.addRow(SettingRow(
@@ -735,8 +603,7 @@ class SettingsHubPage(QWidget):
                                     _apply()))))
         _interval_items = [("15 秒", 15), ("30 秒", 30),
                            ("1 分钟", 60), ("5 分钟", 300)]
-        # 配置里存了预设之外的间隔（旧版本或手改）时回落到 30 秒：比 15 秒
-        # 更接近历史默认，也少一份数据库轮询压力
+        # 配置里存了预设之外的间隔时回落到 30 秒：比 15 秒更接近历史默认，也少一份数据库轮询压力
         _cur_iv = aftersale_db.auto_refresh_interval()
         _iv_idx = next((i for i, (_l, v) in enumerate(_interval_items)
                         if v == _cur_iv), 1)
@@ -754,15 +621,14 @@ class SettingsHubPage(QWidget):
         from windows.run_video.settings import SignerSettingsCard
         self.signer_card = SignerSettingsCard(parent)
         g.addWidget(self.signer_card)
-        # 记住上次视频日期（需求3）：连续补录同一天的多条记录免重复拨日期
+        # 记住上次视频日期：连续补录同一天的多条记录免重复拨日期
         g.addRow(SettingRow(
             FluentIcon.CALENDAR, "记住上次视频日期",
             "新增跑视频记录时，「日期」默认沿用上一条填写的日期，"
             "而不是回到当天（关闭后恢复默认当日）",
             make_switch(ledger_db.remember_occurred_enabled(),
                         ledger_db.set_remember_occurred)))
-        # 自动刷新（需求4）：定时比对全表指纹，有变化即静默重查，
-        # 免手动点刷新即可看到他人新填记录；开关/间隔变更即时转发记录页生效
+        # 自动刷新：定时比对全表指纹，有变化即静默重查，免手动点刷新即可看到他人新填记录；开关/间隔变更即时转发记录页生效
         def _apply():
             self.ledger_auto_refresh_changed.emit()
         g.addRow(SettingRow(
@@ -787,10 +653,7 @@ class SettingsHubPage(QWidget):
         return g
 
     def _group_management(self, parent):
-        """运维组：手动添加球桌记录与收集上传。
-
-        两者都是运维跑现场的即时动作，放在一组便于与只读的设备数据分开找。
-        """
+        """运维组：手动添加球桌记录与收集上传。两者都是运维跑现场的即时动作，放在一组便于与只读的设备数据分开找。"""
         from windows.management.settings_page import AddTableRecordCard
         g = SettingGroup("运维", parent)
         self.add_record_card = AddTableRecordCard(parent)
@@ -803,8 +666,7 @@ class SettingsHubPage(QWidget):
         g = SettingGroup("配置文件", parent)
 
         def row(icon, title, desc, name):
-            # 只提供「用外部程序打开」：这些配置里混有 DPAPI 密文，
-            # 内嵌编辑器改坏一行就会让整域配置读回失败
+            # 只提供「用外部程序打开」：这些配置里混有 DPAPI 密文，内嵌编辑器改坏一行就会让整域配置读回失败
             return g.addRow(SettingRow(
                 icon, title, desc,
                 make_button("打开", lambda: win._open_config_file(name),
@@ -818,26 +680,18 @@ class SettingsHubPage(QWidget):
             "frpc_xtcp_panel.toml")
         return g
 
-    # ---------- 应用配置（原独立设置弹窗的配置域迁入） ----------
+    # 应用配置
 
     @staticmethod
     def _safe_int(value, default):
-        """安全整数转换，失败时返回默认值。
-
-        端口字段允许随手输入，抛异常会中断整个编辑结束回调，连带丢掉
-        同一次写回里的其他字段。
-        """
+        """安全整数转换，失败时返回默认值。端口字段允许随手输入，抛异常会中断整个编辑结束回调，连带丢掉同一次写回里的其他字段。"""
         try:
             return int(value)
         except (TypeError, ValueError):
             return default
 
     def _group_paths(self, parent):
-        """路径配置：程序/视频/工具路径与批量整理目录，编辑即存。
-
-        默认值取自主窗口 DEFAULT_PATHS：没存过也要显示真实可用路径，
-        否则首次打开是一排空行，用户不知道该填什么。
-        """
+        """路径配置：程序/视频/工具路径与批量整理目录，编辑即存。默认值取自主窗口 DEFAULT_PATHS：没存过也要显示真实可用路径，否则首次打开是一排空行，用户不知道该填什么。"""
         from main_window.setting_cards import make_path_row
         win = self._win
         settings = win._load_settings()
@@ -851,8 +705,7 @@ class SettingsHubPage(QWidget):
             ("backend_exe", "后端程序", "file"),
             ("newlog_excel_dir", "整理Excel目录", "dir"),
             ("newlog_out_dir", "整理输出目录", "dir"),
-            # 画质提升（2026-11-06）：留空即用 PATH 里的 ffmpeg，
-            # 工具页「环境检测」也有同样两个输入框，这里只是给全局设置一个入口
+            # 画质提升：留空即用 PATH 里的 ffmpeg，工具页「环境检测」也有同样两个输入框，这里只是给全局设置一个入口
             ("ffmpeg_path", "ffmpeg", "file"),
             ("ffprobe_path", "ffprobe", "file"),
         ]
@@ -862,11 +715,7 @@ class SettingsHubPage(QWidget):
         return g
 
     def _group_remote(self, parent):
-        """远程连接：会话恢复开关 + SSH/SFTP 凭据 + FRP 穿透服务器
-
-        凭据写 credentials 域，落盘由门面自动 DPAPI 加密（UI 只接触明文）；
-        FRP 为嵌套 dict，三个控件任一编辑结束都整副本写回。
-        """
+        """远程连接：会话恢复开关 + SSH/SFTP 凭据 + FRP 穿透服务器。凭据写 credentials 域，落盘由门面自动 DPAPI 加密；FRP 为嵌套 dict，三个控件任一编辑结束都整副本写回。"""
         from main_window.setting_cards import make_line_edit
         win = self._win
         settings = win._load_settings()
@@ -900,7 +749,7 @@ class SettingsHubPage(QWidget):
                                {"sftp_default_remote_path": t.strip()}),
                            "如 /home/user/project")))
 
-        # FRP 穿透服务器（嵌套 dict：任一控件编辑结束整副本写回）
+        # FRP 穿透服务器
         frpc = dict(settings.get("frpc_server", {}) or {})
         e_addr = make_line_edit(str(frpc.get("serverAddr", "") or ""),
                                 placeholder="服务器 IP")
@@ -910,8 +759,7 @@ class SettingsHubPage(QWidget):
                                  placeholder="认证 Token", password=True)
 
         def _save_frpc():
-            # 三个控件共用一份 frpc_server 嵌套 dict：任一控件编辑结束都基于
-            # 原副本整份写回，只写当前键会把另外两个键抹掉
+            # 三个控件共用一份 frpc_server 嵌套 dict：任一控件编辑结束都基于原副本整份写回，只写当前键会把另外两个键抹掉
             merged = dict(frpc)
             merged.update({
                 "serverAddr": e_addr.text().strip(),
@@ -933,13 +781,7 @@ class SettingsHubPage(QWidget):
         return g
 
     def _group_ai(self, parent):
-        """AI 分析：总开关 + 厂商/Key/模型联动
-
-        联动规则沿用原弹窗 _apply_ai_vendor：切换厂商 → 刷新该厂商已存
-        Key、重置官方默认模型并更新接口地址提示；首次回显保留已保存的
-        自定义模型。Key 按厂商分别保存在 ai_api_keys 嵌套 dict（清空即
-        删除该厂商条目），落盘门面自动 DPAPI。
-        """
+        """AI 分析：总开关 + 厂商/Key/模型联动。"""
         from core.ai_providers import AI_PROVIDERS, get_provider
         from main_window.setting_cards import make_line_edit
         win = self._win
@@ -977,8 +819,7 @@ class SettingsHubPage(QWidget):
         url_row = SettingRow(FluentIcon.GLOBE, "接口地址",
                              provider["base_url"])
 
-        # initial 区分「首次回显」与「用户手动切厂商」：两种情况都要刷新 Key，
-        # 但只有后者才该把模型重置成官方默认值
+        # initial 区分「首次回显」与「用户手动切厂商」：两种情况都要刷新 Key，但只有后者才该把模型重置成官方默认值
         state = {"vendor": provider["id"], "initial": True}
 
         def _apply_vendor(vendor_id):
@@ -1023,11 +864,7 @@ class SettingsHubPage(QWidget):
         return g
 
     def _add_upload_rows(self, g):
-        """收集与上传行：精度/问题文件打包上传的 SFTP 目标。
-
-        沿用旧卡的 upload_* 键，独立窗口模式的管理设置页仍在写同一批键；
-        换键名会让老用户已存好的服务器与密码全部读回空值。
-        """
+        """收集与上传行：精度/问题文件打包上传的 SFTP 目标。沿用旧卡的 upload_* 键，独立窗口模式的管理设置页仍在写同一批键；换键名会让老用户已存好的服务器与密码全部读回空值。"""
         from main_window.setting_cards import make_line_edit
         win = self._win
         settings = win._load_settings()
@@ -1072,11 +909,7 @@ class SettingsHubPage(QWidget):
                            "上传密码", password=True)))
 
     def _group_startup(self, parent):
-        """启动：设定打开程序时默认展示的界面。
-
-        持久值存页面 objectName 而不是索引或标题：改名、换序、插新页都
-        不会把用户上次的选择指到别的页面上。
-        """
+        """启动：设定打开程序时默认展示的界面。持久值存页面 objectName 而不是索引或标题：改名、换序、插新页都不会把用户上次的选择指到别的页面上。"""
         win = self._win
         settings = win._load_settings()
         g = SettingGroup("启动", parent)
@@ -1103,23 +936,18 @@ class SettingsHubPage(QWidget):
                        lambda v: win._save_settings(
                            {"startup_default_page": v}),
                        width=180)))
-        # 2026-12-21：「面板入口默认弹出」开关随双入口收敛下线——工作台入口
-        # 按钮一律切到主窗口内同一个 Hub，需要独立窗口时用 Hub 右上角「弹出面板」
+        # ：「面板入口默认弹出」开关随双入口收敛下线——工作台入口按钮一律切到主窗口内同一个 Hub，需要独立窗口时用 Hub 右上角「弹出面板」
         return g
 
     def _group_log_rules(self, parent):
-        """日志高亮规则：列表 + 添加/编辑/删除，变更即时落盘并重编译生效。
-
-        列表顺序就是匹配优先级，顺序一变同样输入的高亮结果也会变。
-        """
+        """日志高亮规则：列表 + 添加/编辑/删除，变更即时落盘并重编译生效。列表顺序就是匹配优先级，顺序一变同样输入的高亮结果也会变。"""
         from PySide6.QtWidgets import QListWidget, QListWidgetItem, QDialog
         from PySide6.QtWidgets import QFormLayout as _QForm
         from core.log_rules import DEFAULT_LOG_RULES, compile_log_rules
         win = self._win
         settings = win._load_settings()
         g = SettingGroup("日志高亮", parent)
-        # 首页日志工作台可单独排除 frp 日志：frpc 进程输出噪音量大，会淹没
-        # 业务日志；该开关只影响首页展示，不改日志文件也不影响远程页状态
+        # 首页日志工作台可单独排除 frp 日志：frpc 进程输出噪音量大，会淹没业务日志；该开关只影响首页展示，不改日志文件也不影响远程页状态
         g.addRow(SettingRow(
             FluentIcon.REMOVE, "排除 frp 日志",
             "首页日志工作台不再显示 [frpc] 进程输出与 [远程会话] 操作日志"
@@ -1136,8 +964,7 @@ class SettingsHubPage(QWidget):
         tip.setTextColor(QColor(0, 0, 0, 170), QColor(255, 255, 255, 170))
         g.addWidget(tip)
 
-        # 编辑副本而不是配置里的原列表：弹窗取消或正则非法时要能回到改动前，
-        # 直接改配置对象会让半成品规则立刻参与匹配
+        # 编辑副本而不是配置里的原列表：弹窗取消或正则非法时要能回到改动前，直接改配置对象会让半成品规则立刻参与匹配
         self._log_rules_state = list(
             settings.get("log_highlight_rules") or DEFAULT_LOG_RULES)
         rules_list = QListWidget(parent)
@@ -1156,10 +983,7 @@ class SettingsHubPage(QWidget):
         g.addWidget(btn_host)
 
         def _persist():
-            """规则变更落盘 + 重编译（渲染与通知共用，不刷新则旧规则仍生效）。
-
-            重编译不能省：渲染与通知各自缓存了一份编译后的规则对象。
-            """
+            """规则变更落盘 + 重编译。重编译不能省：渲染与通知各自缓存了一份编译后的规则对象。"""
             win._save_settings(
                 {"log_highlight_rules": list(self._log_rules_state)})
             win._log_rules = compile_log_rules(
@@ -1211,10 +1035,7 @@ class SettingsHubPage(QWidget):
             _persist()
 
         def _edit_rule_dialog(rule):
-            """规则编辑弹窗：确定返回新规则 dict，取消或正则非法返回 None。
-
-            非法正则返回 None 而不是抛错：调用方据此保持原规则，不会清空已有高亮。
-            """
+            """规则编辑弹窗：确定返回新规则 dict，取消或正则非法返回 None。非法正则返回 None 而不是抛错：调用方据此保持原规则，不会清空已有高亮。"""
             import re as _re
             from qfluentwidgets import ColorDialog
             dlg = QDialog(self)
@@ -1255,9 +1076,7 @@ class SettingsHubPage(QWidget):
             h.addStretch(1)
             form.addRow("颜色:", h)
 
-            # 语义由 form 行标签「命中通知:」承载；SwitchButton 自身
-            # 只作状态指示（patch 后构造会覆盖初始 text 为中文开/关，
-            # 语义文本放这里会在首次翻转时丢失）
+            # 语义由 form 行标签「命中通知:」承载；SwitchButton 自身只作状态指示
             notify_sw = SwitchButton(dlg)
             notify_sw.setChecked(bool(rule.get("notify")))
             form.addRow("命中通知:", notify_sw)
@@ -1291,14 +1110,10 @@ class SettingsHubPage(QWidget):
         return g
 
 
-# ==================== 关于（底部） ====================
+# 关于底部
 
 class AboutPage(AboutView):
-    """关于：概要卡 + 许可证带 + 链接与开放源代码库网格。
-
-    「检查更新」由主窗口注入的 on_check_update 回调执行（主窗口持有 worker
-    与安装/退出能力）；本类继承视图提供的按钮状态与结果文案接口，不持有更新逻辑。
-    """
+    """关于：概要卡 + 许可证带 + 链接与开放源代码库网格。「检查更新」由主窗口注入的 on_check_update 回调执行；本类继承视图提供的按钮状态与结果文案接口，不持有更新逻辑。"""
 
     def __init__(self, parent=None):
         super().__init__(parent, compact=False, show_update=True)

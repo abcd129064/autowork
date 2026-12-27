@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""窗口 QSS 运行时原语（无 UIMixin 依赖）。
-
-从 main_window.ui_mixin 下沉；调用方传入显式 widget，模块本身不持有窗口状态。
-业务 QSS 必须挂到 stackedWidget（不要挂窗口）以保住 DWM 云母，原因见
-apply_business_qss 的 docstring；apply_stylesheet_once 负责在主题/强调色切换时
-一次性下发干净的样式合并源，reset_qss_compose_trees 复用同一干净化逻辑兜底。
-"""
+"""窗口 QSS 运行时原语。"""
 
 import os
 
@@ -33,15 +27,7 @@ def load_qss(theme_name):
 
 
 def apply_business_qss(window):
-    """把业务 QSS 挂到 window.stackedWidget 上，并保证后续主题刷新也不丢样式。
-
-    窗口本身千万别 setStyleSheet：一旦挂窗口级 QSS，原生表面的合成格式就变了，
-    DWM 云母背景直接失效，而且清空样式也救不回来。业务页都在 stackedWidget 里，
-    挂它身上子控件效果一样、云母也保得住。
-
-    走 setCustomStyleSheet 是为了让 qfw 后续切主题、updateStyleSheet 时自动带上
-    这份业务 QSS，不会被覆盖掉。强调色没变就不重复挂，避免触发多余属性刷新。
-    """
+    """把业务 QSS 挂到 window.stackedWidget 上，并保证后续主题刷新也不丢样式。"""
     accent = current_accent_hex()
     already = bool(getattr(window, "_business_qss_applied", False))
     last_accent = getattr(window, "_business_qss_accent", accent)
@@ -83,13 +69,7 @@ def _flatten_sources(source, out, seen):
 
 
 def _build_clean_compose(widget, source):
-    """重建扁平的 Compose([原生源..., CustomStyleSheet])，CustomStyleSheet 恒在最后。
-
-    旧树是 Compose([上一轮 Compose, CustomStyleSheet]) 的层层套娃：套娃不仅让
-    QSS 文本随切换次数线性膨胀，还会让 updateStyleSheet 把上一轮整棵旧树再包一层。
-    这里直接取全部非 Compose 叶子源并去重，末尾统一放一个动态读取自定义属性的
-    CustomStyleSheet，保证树深恒为 1 且 setCustomStyleSheet 写的业务/行内 QSS 都在。
-    """
+    """重建扁平的 Compose([原生源..., CustomStyleSheet])，CustomStyleSheet 恒在最后。"""
     leaves = []
     _flatten_sources(source, leaves, set())
     clean_sources = [s for s in leaves if not isinstance(s, CustomStyleSheet)]
@@ -98,7 +78,7 @@ def _build_clean_compose(widget, source):
 
 
 def _leaf_content(leaf, theme):
-    """按显式 theme 取叶子源的原始 QSS 文本（不把 Theme.AUTO 透传给不确定分支）。"""
+    """按显式 theme 取叶子源的原始 QSS 文本。"""
     t = qconfig.theme if theme == Theme.AUTO else theme
     if isinstance(leaf, CustomStyleSheet):
         return leaf.lightStyleSheet() if t == Theme.LIGHT else leaf.darkStyleSheet()
@@ -106,19 +86,7 @@ def _leaf_content(leaf, theme):
 
 
 def apply_stylesheet_once(theme=None):
-    """单次干净下发全部已注册控件的 Fluent + 自定义 QSS，返回 (写入数, 总数)。
-
-    相对 qfw 原生 setTheme/setThemeColor + updateStyleSheet(lazy=True) 的区别：
-    1. 不做 lazy 跳过：不可见控件也当场拿到目标主题 QSS，不靠 Paint 时的
-       DirtyStyleSheetWatcher 补写（补写发生在 paintEvent 前，会闪旧主题色）。
-    2. 清理并清零 dirty-qss 标记，杜绝后续 Paint 再触发一次 setStyleSheet。
-    3. qrc QSS 文件内容与 renderQss 结果只在本次调用内按内容缓存：原实现每个
-       控件都要重新 QFile 打开 qrc 并对整串 QSS 做模板正则替换（几百次 HSV 转换）。
-    4. 只有 widget.styleSheet() 与目标文本不同才调用 setStyleSheet（每次
-       setStyleSheet 在 Qt 内部都会触发解析 + unpolish/polish 子树，是切换耗时大头）。
-    5. 顺手把 manager.widgets[widget] 重置为扁平 Compose，不再需要事后
-       再用 _reset_qss_compose_trees 全量重刷一遍。
-    """
+    """单次干净下发全部已注册控件的 Fluent + 自定义 QSS，返回 (写入数, 总数)。"""
     manager = styleSheetManager
     t = qconfig.theme if theme is None or theme == Theme.AUTO else theme
     content_cache = {}
@@ -159,7 +127,7 @@ def apply_stylesheet_once(theme=None):
                 widget.setStyleSheet(qss_text)
                 applied += 1
         except RuntimeError:
-            # 控件 C++ 侧已销毁（WeakKeyDictionary 尚未回收 Python 包装）
+            # 控件 C++ 侧已销毁
             removes.append(widget)
     for widget in removes:
         try:
@@ -170,20 +138,12 @@ def apply_stylesheet_once(theme=None):
 
 
 def reset_qss_compose_trees():
-    """清理 qfw 样式合并树嵌套膨胀（保留旧入口名，内部走幂等的单次干净下发）。
-
-    历史实现无条件对 manager.widgets 里每个控件调用 setStyleSheet，即使 QSS
-    字符串一字不差也会触发整棵子树的 unpolish/polish。现在只在文本变化时写入。
-    """
+    """清理 qfw 样式合并树嵌套膨胀：历史实现无条件对 manager.widgets 里每个控件调用 setStyleSheet，即使 QSS 字符串一字不差也会触发整棵子树的 unpolish/polish。"""
     apply_stylesheet_once()
 
 
 def enforce_toolbar_radio_height(ui):
-    """工具栏 RadioButton 固定 32px 行高（与按钮中线对齐）。
-
-    使用 setCustomStyleSheet 注册到主题管理器，setTheme 后自动重应用，
-    不会被库内部 QSS (min/max-height: 24px) 覆盖。已写入相同自定义 QSS 时跳过。
-    """
+    """工具栏 RadioButton 固定 32px 行高。"""
     qss = "QRadioButton { min-height: 32px; max-height: 32px; }"
     for rb in (ui.input_frame_before, ui.input_frame_set, ui.input_frame_custom):
         prop = getattr(rb, "property", None)
@@ -198,15 +158,7 @@ def enforce_toolbar_radio_height(ui):
 
 
 def enforce_toolbar_button_height(ui):
-    """工具栏 qfluentwidgets 按钮/输入控件固定 32px 行高。
-
-    qfw 全局按钮 QSS 的 min-height 会在 polish 时把 minimumHeight 覆盖为 35，
-    而 setupUi 里 setFixedHeight(32) 只设了 maximumHeight=32，形成
-    min(35)>max(32) 矛盾，sizeHint=35 被 FlowLayout 按 sizeHint 拉伸，
-    按钮底部 1-2px 露出背景色。setTheme/polish 完成后重新 setFixedHeight(32)，
-    min=max=32、geometry 被 clamp 到 32，与同行的 32px 控件完全平齐。
-    已是 min=max=32 的控件跳过，避免无意义地触发布局失效。
-    """
+    """工具栏 qfluentwidgets 按钮/输入控件固定 32px 行高。"""
     for name in ("write_table", "btn_write_table", "choose_exe",
                  "open_daily", "start", "pause_btn", "start_three_btn",
                  "btn_aftersale", "table_panel_btn", "p2p_btn",

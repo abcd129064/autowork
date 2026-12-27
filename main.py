@@ -1,22 +1,12 @@
-"""AutoWork 入口文件 - 所有业务逻辑已拆分到模块化包中：
-    core/         - 路径、日志、工具函数
-    win_api/      - Windows ctypes 声明
-    workers/      - QThread Worker 类
-    windows/      - SFTP/SSH/RDP 独立窗口
-    main_window/  - MainWindow 主窗口（Mixin 拆分）
-    styles/       - QSS 主题样式文件
-"""
+"""AutoWork 入口文件 - 所有业务逻辑已拆分到模块化包中：core/ - 路径、日志、工具函数 win_api/ - Windows ctypes 声明 workers/ - QThread Worker 类 windows/ - SFTP/SSH/RDP 独立窗口 main_window/ - MainWindow 主窗口 styles/ - QSS 主题样式文件。"""
 
 import os
 import sys
 import threading
 import traceback
 
-# ---- Qt 运行时引导 ----
-# 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL（qtbase/qtwebengine 等，位于
-# <conda>\Library\bin），它们与 PySide6 自带的 Qt 二进制冲突，导致 Qt 平台插件加载失败
-# （qt.qpa.plugin / DLL load failed）。必须在 import PySide6 之前用 os.add_dll_directory
-# 固定 PySide6 自身的 Qt 搜索路径，并让其使用自带的插件目录。
+# Qt 运行时引导
+# 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL，它们与 PySide6 自带的 Qt 二进制冲突，导致 Qt 平台插件加载失败。必须在 import PySide6 之前用 os.add_dll_directory 固定 PySide6 自身的 Qt 搜索路径，并让其使用自带的插件目录
 import os as _os
 import importlib.util as _qt_iu
 _qt_handles = []
@@ -39,28 +29,21 @@ try:
 except Exception:
     pass
 
-# 【关键】在 qfluentwidgets 导入前注入亚克力 PIL 补丁（打包环境无 numpy/scipy 时生效）
+# 【关键】在 qfluentwidgets 导入前注入亚克力 PIL 补丁
 import core.acrylic_patch  # noqa: F401
 
 from PySide6.QtWidgets import QApplication, QSplashScreen
 from PySide6.QtCore import Qt, QRect, qInstallMessageHandler
 from PySide6.QtGui import QFont, QIcon, QColor, QPainter, QPixmap
 
-# 启动关键路径只留轻量导入：qfw / 性能 patch / MainWindow 全部挪进
-# run_app 的闪屏之后（重导入 ~0.5s 曾让用户双击后无任何反馈）。
-# conn_logger/app_paths/design_tokens 无重依赖，异常钩子与闪屏要用。
+# 启动关键路径只留轻量导入：qfw / 性能 patch / MainWindow 全部挪进 run_app 的闪屏之后。conn_logger/app_paths/design_tokens 无重依赖，异常钩子与闪屏要用
 from core.app_paths import get_resource_dir
 from core.conn_logger import conn_logger, qt_message_handler
 from core.design_tokens import pt_to_px
 
 
 def _make_splash(app, is_dark):
-    """启动闪屏：遮住主窗口首帧布局/样式预热过程，避免用户看到半成品界面
-
-    主窗口 show 后第一帧 FlowLayout 工具栏尚未完成布局、qfw polish 与
-    按钮高度强制（singleShot(0)）也未执行，直接暴露会出现控件错位/半样式
-    的闪乱帧。闪屏在预热期间常驻前台，预热完成后随主窗口首帧一起撤掉。
-    """
+    """启动闪屏：遮住主窗口首帧布局/样式预热过程，避免用户看到半成品界面。"""
     try:
         pm = QPixmap(420, 150)
         pm.fill(QColor("#202124") if is_dark else QColor("#ffffff"))
@@ -91,7 +74,7 @@ def _make_splash(app, is_dark):
 
 
 def run_app():
-    """启动入口：装异常钩子/敏感配置迁移/主题字体，再创建主窗口进事件循环"""
+    """启动入口：装异常钩子/敏感配置迁移/主题字体，再创建主窗口进事件循环。"""
     # 全局异常钩子：主线程/后台线程未捕获异常先落盘日志，确保崩溃可追踪
     def _global_exception_hook(exc_type, exc_value, exc_tb):
         try:
@@ -115,16 +98,14 @@ def run_app():
     sys.excepthook = _global_exception_hook
     threading.excepthook = _thread_exception_hook
 
-    # DPI 缩放系数必须先落到环境变量、再实例化 QApplication，晚一步就不生效；
-    # 启动时自动迁移：旧整文件 settings.json 按域拆分到 config/ + 明文敏感字段 DPAPI 加密，用户无感
+    # DPI 缩放系数必须先落到环境变量、再实例化 QApplication，晚一步就不生效；启动时自动迁移：旧整文件 settings.json 按域拆分到 config/ + 明文敏感字段 DPAPI 加密，用户无感
     try:
         from core import app_settings
         app_settings.migrate_legacy()
         _settings = app_settings.get_merged()
     except Exception:
         _settings = {}
-    # 与 MainWindow.apply_dpi_scale 同源（实现本就在 core.ui_scale），
-    # 直调纯函数，避免闪屏前牵入主窗口导入链
+    # 与 MainWindow.apply_dpi_scale 同源，直调纯函数，避免闪屏前牵入主窗口导入链
     from core.ui_scale import apply_dpi_scale
     apply_dpi_scale(_settings)
 
@@ -137,24 +118,22 @@ def run_app():
     _style_base = "Fusion"
     app.setStyle(_style_base)
 
-    # 设置应用图标（窗口标题栏/任务栏，.ico 内含多尺寸）
+    # 设置应用图标
     _icon_path = os.path.join(get_resource_dir(), "app_icon.ico")
     if os.path.isfile(_icon_path):
         app.setWindowIcon(QIcon(_icon_path))
 
-    # 主题判定走 core.theme_policy 纯函数（与 UIMixin 静态委托同源），
-    # 不依赖 qfw/主窗口——闪屏才能在重导入之前亮起来
+    # 主题判定走 core.theme_policy 纯函数，不依赖 qfw/主窗口——闪屏才能在重导入之前亮起来
     from core import theme_policy
     _is_dark = theme_policy.effective_is_dark(_settings, theme_policy.system_is_dark)
 
-    # 闪屏尽早 show：遮住后续重导入 + 主窗口构建 + 首帧预热。
-    # 此前重导入（qfw/主窗口链）在闪屏之前跑，用户双击后约 1s 无任何反馈。
+    # 闪屏尽早 show：遮住后续重导入 + 主窗口构建 + 首帧预热。此前重导入在闪屏之前跑，用户双击后约 1s 无任何反馈
     splash = _make_splash(app, _is_dark)
     if splash is not None:
         splash.show()
         app.processEvents()
 
-    # ---- 重导入区（闪屏已亮，导入成本对用户可见为「正在启动…」）----
+    # 重导入区
     from qfluentwidgets import setTheme, setThemeColor, Theme, setFontFamilies
     # 【关键】在创建任何 Fluent 控件之前设定主题
     setTheme(Theme.DARK if _is_dark else Theme.LIGHT)
@@ -185,10 +164,7 @@ def run_app():
     except Exception:
         pass
 
-    # 中央性能 patch（必须在 MainWindow 构建前；亚克力 PIL 补丁已在模块
-    # 顶层先于 qfw 注入）。各 patch 语义与降级阈值见 core/perf 文档串：
-    # 菜单/弹窗动画拦截、云母兜底、亚克力降采样、hover 条带重绘、
-    # 轻量表格委托、位块搬移（默认关，仅显式开启才挂 updateGeometries 包装）、Switch 中文。
+    # 中央性能 patch。各 patch 语义与降级阈值见 core/perf 文档串：菜单/弹窗动画拦截、云母兜底、亚克力降采样、hover 条带重绘、轻量表格委托、位块搬移、Switch 中文
     from core.perf import (patch_menu_animation, patch_dialog_animation,
                            patch_table_hover_repaint,
                            patch_lean_table_delegate,
@@ -220,14 +196,11 @@ def run_app():
     except Exception:
         pass
 
-    # 主窗口导入 + 构建（Hub 懒构建：启动只注册导航占位，真面板按需构建）
+    # 主窗口导入 + 构建
     from main_window import MainWindow
     main_window = MainWindow()
-    # offscreen 预热：强制完成首帧布局（FlowLayout 工具栏/按钮高度强制/
-    # qfw polish 的 singleShot(0) 任务），用户不会看到半成品第一帧。
-    # ⚠️ WA_DontShowOnScreen 下 show() 已把 isVisible 置 True，撤属性后
-    # 再 show() 是空操作（原生窗口不会创建）——必须先 hide() 复位可见态；
-    # try/finally 保证预热异常也一定走到真 show，闪屏不会把程序"带走"。
+    # offscreen 预热：强制完成首帧布局，用户不会看到半成品第一帧
+    # ⚠️ WA_DontShowOnScreen 下 show() 已把 isVisible 置 True，撤属性后再 show() 是空操作——必须先 hide() 复位可见态；try/finally 保证预热异常也一定走到真 show，闪屏不会把程序"带走"
     try:
         main_window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         main_window.show()
@@ -247,8 +220,7 @@ def run_app():
     if splash is not None:
         splash.finish(main_window)
 
-    # 自动更新（S3）：先消费上次安装的回执（成功/失败都给用户交代），
-    # 再按配置静默自检新版本。两者都延后到事件循环起来之后，不抢启动资源。
+    # 自动更新：先消费上次安装的回执，再按配置静默自检新版本。两者都延后到事件循环起来之后，不抢启动资源
     try:
         from PySide6.QtCore import QTimer as _QTimer
         _QTimer.singleShot(0, main_window.consume_update_receipt_on_startup)
