@@ -355,4 +355,38 @@ if rx_space and self._safe_recv_ready():
 - 全量 `pytest tests/ -q`：**`2224 passed, 1 skipped, 2 failed`，精确 `rc=1` 干净退出，stderr 为空**；仅有的 2 个失败仍是已知 RSS 护栏（全量单进程高内存触发，单独运行 4/4 通过）。全量期间的 `config/misc.json` mtime 变化经进程核查为用户本机同时开着的真实 `main.py` 自己写入（`app_settings` 写前自动备份 `.bak`），非测试写入。
 
 > 注意：用户在测试时正在运行的 `main.py` 进程是较早启动的，**不加载本节的代码改动**，需关闭并重新启动 `main.py` 后才能看到右键修复、无 `_HealthCheckWorker` 报错和连接失败 InfoBar 的效果。
-> 本节改动截至记录时**尚未 commit**（前 4 轮提交 `583af8d` / `7b16b36` / `4223656` / `c59ab61` 已入库）。
+> 本节改动已单独提交为 **`8173270 fix(remote): 修复终端右键异常、SFTP 健康线程死引用与连接失败提示`**（未 push）。
+
+
+---
+
+## 十、追加：SFTP 自动重连 5 次后断开、手动重连补齐（2026-12-27 深夜）
+
+### 1. 现象与根因
+
+用户反馈：「sftp 只能自动重连 5 次后断开，没有 ssh 中的手动重连」。
+
+SFTP 代码里其实已有一个顶部重连条（`_reconnect_bar` 和「重新连接」按钮，样式与 SSH 相同），但实际存在三个体验缺口导致用户看不到或没法用手动重连：
+
+1. **中途掉线只把指示灯涂红，不弹重连条**：`_check_connection_health` 每 5s 发现 `_transport` 失效时只调 `_set_health_indicator('red', ...)` 就 return，不更新状态文字、不弹 `_reconnect_bar`；`_on_health_check_result` 收到探测失败（`latency_ms < 0`）同理只涂红点。底部按钮栏原本只有「上传/下载/删除/新建目录/终端/Xftp」，没有任何重连按钮——用户不手动点目录触发 `_list_remote`，永远看不到手动重连按钮。
+2. **手动点重连也会傻等内部 5 次退避**：`SFTPConnectWorker` 继承 `_BaseConnectWorker`，写死走 `RETRY_MAX=5`（`RETRY_DELAY=2s`，加上每次 10~15s 连接/banner 超时，手动点一下最坏等一分多钟才报错），且顶部重连条按钮点击后禁用为「重连中...」，期间用户无法打断。
+3. 列目录遇到断线失败时只在底部状态栏写「列表失败」，不亮出重连条。
+
+### 2. 修复内容（改动仅 2 个运行文件 + 1 个测试文件）
+
+| 文件 | 改动 |
+| --- | --- |
+| `workers/network_workers.py` | `_BaseConnectWorker` 与 `SFTPConnectWorker` 新增可选 `max_retries=None`（默认 `None` 仍取全局 `RETRY_MAX`，原默认行为与报错文案完全不变）；显式传 `1` 时单次尝试立即返回结果、零退避等待 |
+| `windows/remote_session/sftp_window.py` | ① 底部按钮行在 `Xftp` 后新增常驻 **`手动重连`** 按钮（`_btn_reconnect`，原有按钮位置不动，始终可点、可在后台自动重试期间随时打断重发）；② `_manual_reconnect()` 作为顶部「重新连接」和底部「手动重连」的统一入口：清理旧 transport 后走 `_connect_and_list(single_attempt=True)`（`max_retries=1`）；③ 健康轮询发现 transport 失效（且当前无连接 worker 在跑）自动显示顶部重连条并更新状态为「连接已断开」，探测失败（`latency_ms<0`）显示「连接异常，可手动重连」条（不弹 InfoBar）；④ 列目录因 transport 断线失败时也亮出重连条；⑤ 加 `_ever_connect_started` 防止开标签前 100ms 自动连接尚未发起时被 `showEvent` 误判掉线闪出重连条，建连进行中健康轮询不覆盖「重连中...」按钮状态 |
+| `tests/test_remote_lifecycle_guards.py` | 新增 `TestSFTPManualReconnect` 5 个离线用例：单次 `max_retries=1` 不重试 / 默认仍按 `RETRY_MAX` 重试并带原文案；断线自动亮条且首次连接前不误弹、重连中不被健康轮询抢按钮；探测失败亮条不弹 InfoBar；底部按钮常亮可点与单次参数传递；按钮布局无重叠 |
+
+### 3. 验证与界面效果
+
+- 相关 7 个测试文件（`test_remote_lifecycle_guards`、`test_ssh_session_io`、`test_ssh_terminal_refactor`、`test_session_lifecycle`、`test_remote_cred_split`、`test_ansi_terminal_render`、`test_ssh_xshell_features`）联跑：**120 passed，精确 `rc=0`**（更早一次 5 文件联跑 81 passed 亦为 `rc=0`）。
+- 全量 `pytest tests/ -q`：`2234 passed, 1 skipped, 3 failed`，真实退出码 **`rc=1` 干净退出，stderr 为空**；3 个失败中 2 个为既有 RSS 护栏，另 1 个 `test_nav_transition::test_main_inner_pivot_table_to_install_and_rapid` 单独跑实测 **PASS**（全量执行期间并行会话正在编辑 `table_page.py`/`main_window.py` 等文件导致的并发干扰，与本节改动无关）。
+- 全仓 `check_refs.py --all` 报出的 2 处断链全部位于并行会话新放入的未跟踪文件 `docs/overview.md`，本节新增图片与文档引用零断链；`api_doc_audit.py` 与 AGENTS 范围 `compileall -q tools design tests` 均 `rc=0`。
+- 离屏真实字体截图验证（1100px 与 860px 两种宽度）：顶部重连条与底部「手动重连」按钮位置清晰，与右侧健康圆点、状态文字互不重叠（断言 `btn.right < health.left` 通过）。
+
+![SFTP 断线手动重连界面](assets/06_sftp_manual_reconnect.png)
+
+> 本节 SFTP 手动重连改动截至记录时**尚未 commit**（未 push），交由用户重开 `main.py` 真机验证后再决定提交。
