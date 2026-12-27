@@ -297,7 +297,7 @@ def test_records_page_batch_bar_and_resolve(qapp, db, monkeypatch):
                 Qt.CheckState.Checked)
         assert page._batch_bar.isVisible() is True
         assert page._lbl_selected.text() == "已选 2 项"
-        assert page._chk_all.checkState() == Qt.CheckState.Unchecked
+        assert page._chk_all.checkState() == Qt.CheckState.PartiallyChecked
         # 全选本页 → 3 项
         page._on_toggle_all(Qt.CheckState.Checked)
         assert page._lbl_selected.text() == "已选 3 项"

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """工作留痕后台 Worker。"""
 
-from workers.aftersale_worker import AftersaleDBWorker as WorklogDBWorker
+from workers.db_worker import DBWorker as WorklogDBWorker
 
 
 def spawn(func, on_result, on_error, *args, **kwargs) -> WorklogDBWorker:

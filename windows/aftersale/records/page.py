@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QLabel, QFileDialog, QApplication, QStackedWidget,
-    QDialog, QPushButton as _QPushButton, QStyle,
+    QDialog, QPushButton as _QPushButton, QStyle, QFrame,
 )
 from PySide6.QtCore import (
     Qt, QTimer, QPoint, QEvent, QUrl, QRectF, QRect,
@@ -26,11 +26,12 @@ from qfluentwidgets import (
 )
 from qfluentwidgets.components.widgets.menu import (
     CheckableMenu, CheckIndicatorMenuItemDelegate, MenuIndicatorType)
+from qfluentwidgets.common.style_sheet import CustomStyleSheet
 
 import json
 
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC
+from core.design_tokens import SEMANTIC, lighten
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import (
@@ -60,6 +61,10 @@ _RO_FLAGS = None
 
 # 线上售后面板兜底地址
 _WEB_FALLBACK_URL = "http://49.235.34.253/"
+
+# 批量条悬浮时的表格底部预留片段：通过 qfw setCustomStyleSheet 注入，
+# 主题切换时随 StyleSheetManager 自动重放，不会被整表重算 QSS 冲掉
+_BATCH_PAD_QSS = "\nQTableView{padding-bottom:64px}\n"
 
 
 def _web_entry_url():
@@ -748,32 +753,62 @@ class RecordsPage(QWidget):
         return make_overview_card(self, layout)
 
     def _make_batch_bar(self) -> QWidget:
-        """批量操作条：勾选行后浮现。"""
+        """批量操作条：勾选后浮现的实底卡片。"""
         bar = QWidget(self)
         bar.setObjectName("batchBar")
-        bar.setStyleSheet(
-            "QWidget#batchBar { background: "
-            f"{_hex_rgba(SEMANTIC['info'], 20)};"
-            f" border: 1px solid {_hex_rgba(SEMANTIC['info'], 90)};"
-            " border-radius: 6px; }")
+        # 开启样式自绘背景，防止透出下层表格
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         lay = QHBoxLayout(bar)
-        lay.setContentsMargins(12, 6, 12, 6)
+        lay.setContentsMargins(16, 8, 16, 8)
         lay.setSpacing(8)
         self._chk_all = CheckBox("全选本页", bar)
+        # 先关三态避免新建时状态循环
+        self._chk_all.setTristate(False)
+        self._chk_all.setToolTip("全选本页")
         self._chk_all.stateChanged.connect(self._on_toggle_all)
         lay.addWidget(self._chk_all)
         self._lbl_selected = BodyLabel("已选 0 项", bar)
+        f = self._lbl_selected.font()
+        f.setWeight(QFont.Weight.DemiBold)
+        self._lbl_selected.setFont(f)
+        self._lbl_selected.setToolTip("仅当前页有效，翻页或重新查询后清空")
         lay.addWidget(self._lbl_selected)
-        lay.addWidget(CaptionLabel("仅当前页，翻页或重查后清空", bar))
-        btn_resolve = _row_btn(
-            "批量标记已解决", "primary", self._on_batch_resolve, bar)
-        lay.addWidget(btn_resolve)
-        btn_delete = _row_btn("批量删除", "danger", self._on_batch_delete, bar)
-        lay.addWidget(btn_delete)
-        btn_clear = _row_btn("取消选择", "ghost", self._on_clear_selection, bar)
-        lay.addWidget(btn_clear)
-        lay.addStretch(1)
+        self._batch_sep = QFrame(bar)
+        self._batch_sep.setObjectName("batchSep")
+        self._batch_sep.setFixedSize(1, 20)
+        lay.addWidget(self._batch_sep)
+        for attr, cls, text, slot in (
+            ("_btn_batch_resolve", PrimaryPushButton, "标记已解决", self._on_batch_resolve),
+            ("_btn_batch_delete", PushButton, "批量删除", self._on_batch_delete),
+            ("_btn_batch_clear", PushButton, "取消选择", self._on_clear_selection),
+        ):
+            btn = cls(text, bar)
+            btn.setFixedHeight(32)
+            btn.clicked.connect(slot)
+            setattr(self, attr, btn)
+            lay.addWidget(btn)
+        self._refresh_batch_bar_style(bar)
         return bar
+
+    def _refresh_batch_bar_style(self, bar):
+        """按当前深浅主题刷新批量条和删除按钮配色。"""
+        if bar is None:
+            return
+        dark = isDarkTheme()
+        bg, bd, sep = ("#2C2C2C", "#383838", "#454545") if dark else ("#FFFFFF", "#E0E0E0", "#E0E0E0")
+        bar.setStyleSheet(
+            f"QWidget#batchBar {{ background-color: {bg};"
+            f" border: 1px solid {bd}; border-radius: 8px; }}"
+            f"QFrame#batchSep {{ background-color: {sep}; }}")
+        # 深色卡片上提亮危险按钮文字保证对比度
+        danger = lighten(SEMANTIC["danger"], 0.22) if dark else SEMANTIC["danger"]
+        self._btn_batch_delete.setStyleSheet(
+            f"QPushButton {{ color: {danger};"
+            f" border: 1px solid {_hex_rgba(danger, 130)};"
+            " border-radius: 4px; background: transparent; }"
+            f"QPushButton:hover {{ background: {_hex_rgba(danger, 36)};"
+            f" border-color: {danger}; }}"
+            f"QPushButton:pressed {{ background: {_hex_rgba(danger, 60)}; }}")
 
     def _make_error_banner(self) -> QWidget:
         """查询失败常驻错误条：带原因、旧数据时间与重试按钮。右下角 InfoBar 几秒就消失，失败后用户只剩底部一行小字可看；把失败原因固定在表格上方，既不用回想刚才闪过的提示，也能一眼看出表格里残留的是旧数据。"""
@@ -1630,15 +1665,57 @@ class RecordsPage(QWidget):
             self._sync_batch_bar()
 
     def _position_batch_bar(self):
-        """把批量条贴到表格区底部。"""
+        """批量条居中贴底，窄宽时逐级收起全选文字或全选框。"""
         bar = getattr(self, "_batch_bar", None)
         stack = getattr(self, "_table_stack", None)
         if bar is None or stack is None:
             return
+        avail_w = max(120, stack.width() - 24)
+        # 先恢复完整再判断，保证由窄变宽能复原
+        self._chk_all.setText("全选本页")
+        self._chk_all.setVisible(True)
+        self._batch_sep.setVisible(True)
+        bar.adjustSize()
+        if bar.sizeHint().width() > avail_w:
+            # 先收起文字保留勾选框
+            self._chk_all.setText("")
+            self._chk_all.setToolTip("全选本页")
+            self._batch_sep.setVisible(False)
+            bar.adjustSize()
+        if bar.sizeHint().width() > avail_w:
+            # 仍放不下再藏全选框
+            self._chk_all.setVisible(False)
+            bar.adjustSize()
+        w = min(bar.sizeHint().width(), avail_w)
         h = max(40, bar.sizeHint().height())
-        margin = 16
-        w = max(120, stack.width() - margin * 2)
-        bar.setGeometry(margin, max(0, stack.height() - h - margin), w, h)
+        x = max(0, min((stack.width() - w) // 2, stack.width() - w))
+        y = max(0, stack.height() - h - 12)
+        bar.setGeometry(x, y, w, h)
+
+    def _set_batch_viewport_reserve(self, on: bool):
+        """用表格底部 padding 给浮条让位，走 setCustomStyleSheet 防主题切换覆盖。"""
+        table = getattr(self, "_table", None)
+        if table is None:
+            return
+        cs = CustomStyleSheet(table)
+        light_qss = cs.lightStyleSheet() or ""
+        dark_qss = cs.darkStyleSheet() or ""
+        has_pad = ("QTableView{padding-bottom:64px}" in light_qss
+                   or "QTableView{padding-bottom:64px}" in dark_qss)
+        # 已是目标状态直接返回，避免重复重算样式表
+        if on == has_pad:
+            return
+        strip_pad = lambda s: (s or "").replace(_BATCH_PAD_QSS, "").replace("QTableView{padding-bottom:64px}", "")
+        light_qss, dark_qss = strip_pad(light_qss), strip_pad(dark_qss)
+        sb = table.verticalScrollBar()
+        v = sb.value() if (sb is not None and on) else 0
+        if on:
+            light_qss += _BATCH_PAD_QSS
+            dark_qss += _BATCH_PAD_QSS
+        setCustomStyleSheet(table, light_qss, dark_qss)
+        if on and sb is not None:
+            # 夹回滚动值防开启预留瞬间跳动
+            sb.setValue(min(v, sb.maximum()))
 
     def eventFilter(self, obj, event):
         """表格区尺寸变化时贴齐悬浮批量条；记录滚轮时间供静默刷新避让。"""
@@ -1650,20 +1727,32 @@ class RecordsPage(QWidget):
         return super().eventFilter(obj, event)
 
     def _sync_batch_bar(self):
-        """按勾选数显示/隐藏批量操作条，更新计数与全选状态。"""
+        """同步批量条显隐、计数、底部预留与全选三态。"""
         n = len(self._checked_ids())
-        self._batch_bar.setVisible(n > 0)
+        total_rows = self._table.rowCount()
+        self._lbl_selected.setText(f"已选 {n} 项")
+        # 屏蔽信号防回写勾选反向触发 _on_toggle_all
+        self._chk_all.blockSignals(True)
+        try:
+            # 设半选后不能再调 setTristate(False)，否则会被 Qt 掰回全选
+            if total_rows > 0 and n == total_rows:
+                state = Qt.CheckState.Checked
+            elif n > 0:
+                state = Qt.CheckState.PartiallyChecked
+            else:
+                state = Qt.CheckState.Unchecked
+            self._chk_all.setCheckState(state)
+        finally:
+            self._chk_all.blockSignals(False)
         if n > 0:
+            self._refresh_batch_bar_style(self._batch_bar)
+            self._set_batch_viewport_reserve(True)
+            self._batch_bar.setVisible(True)
             self._position_batch_bar()
             self._batch_bar.raise_()
-        self._lbl_selected.setText(f"已选 {n} 项")
-        total_rows = self._table.rowCount()
-        self._chk_all.blockSignals(True)
-        if total_rows and n == total_rows:
-            self._chk_all.setCheckState(Qt.CheckState.Checked)
         else:
-            self._chk_all.setCheckState(Qt.CheckState.Unchecked)
-        self._chk_all.blockSignals(False)
+            self._batch_bar.setVisible(False)
+            self._set_batch_viewport_reserve(False)
 
     def _on_toggle_all(self, state):
         """全选/取消全选本页。"""
@@ -1681,22 +1770,36 @@ class RecordsPage(QWidget):
         self._sync_batch_bar()
 
     def _on_clear_selection(self):
-        """清空本页勾选，复用全选逻辑并传「未勾选」。另写一遍循环容易漏掉「循环结束后统一同步批量条」这一步，表现是勾选没了、批量条还挂着。"""
+        """清空本页勾选。"""
         self._on_toggle_all(Qt.CheckState.Unchecked)
 
+    @staticmethod
+    def _focus_cancel_on_box(dlg):
+        """确认弹窗默认停在取消按钮，防误敲回车。"""
+        cb = getattr(dlg, "cancelButton", None)
+        yb = getattr(dlg, "yesButton", None)
+        if cb is not None and hasattr(cb, "setDefault"):
+            cb.setDefault(True)
+            cb.setFocus()
+        if yb is not None and hasattr(yb, "setDefault"):
+            yb.setDefault(False)
+
     def _on_batch_resolve(self):
-        """批量标记已解决：确认后只改 resolved 字段。走最小化更新而不是整行重写，免得把别人同时改的其他字段覆盖掉。"""
+        """批量标记已解决，只改 resolved 字段。"""
         ids = self._checked_ids()
         if not ids:
             return
         if self._controller.is_running("_batch_worker"):
             return
-        if not MessageBox("批量标记已解决",
-                          f"确定将本页选中的 {len(ids)} 条记录标记为已解决？\n"
-                          "完成后 8 秒内可在提示条上撤销",
-                          self.window()).exec():
+        dlg = MessageBox("批量标记已解决",
+                         f"确定将本页选中的 {len(ids)} 条记录标记为已解决？\n"
+                         "完成后 8 秒内可在提示条上撤销\n"
+                         "若当前筛选为未解决，完成后这些记录将从本列表移除。",
+                         self.window())
+        self._focus_cancel_on_box(dlg)
+        if not dlg.exec():
             return
-        # 记录原值供撤销：只改 resolved 字段，撤销时按原值恢复
+        # 记录原值供撤销
         self._resolve_backup = {
             rid: (self._rec_by_id.get(rid) or {}).get("resolved") or "否"
             for rid in ids}
@@ -1704,15 +1807,17 @@ class RecordsPage(QWidget):
             "batch_resolve", aftersale_db.mark_resolved_batch, ids)
 
     def _on_batch_delete(self):
-        """批量删除：二次确认后按 id 一起删。确认文案里必须写明条数，删除不可恢复，用户还有机会发现勾错了。"""
+        """批量删除，确认后按 id 删除。"""
         ids = self._checked_ids()
         if not ids:
             return
         if self._controller.is_running("_batch_worker"):
             return
-        if not MessageBox("批量删除",
-                          f"确定删除选中的 {len(ids)} 条售后记录？\n删除后不可恢复",
-                          self.window()).exec():
+        dlg = MessageBox("批量删除",
+                         f"确定删除选中的 {len(ids)} 条售后记录？\n删除后不可恢复",
+                         self.window())
+        self._focus_cancel_on_box(dlg)
+        if not dlg.exec():
             return
         self._controller.batch_mutate(
             "batch_delete", aftersale_db.delete_records, ids)
