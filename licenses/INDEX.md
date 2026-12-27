@@ -69,6 +69,7 @@ PyInstaller 打包出来的产物不受 GPL 约束）。因此它只出现在开
 | Conduit | https://github.com/paulwenzlaff/conduit | MIT（Copyright (c) 2026 Paul Wenzlaff） | `licenses/conduit/conduit.LICENSE` | `windows/remote_session/ansi_terminal.py`（快捷键归属、光标 overlay、双击选词、滚轮与按键编码） |
 | SSLTool | https://github.com/Urtaome0211/SSLTool | MIT（Copyright (c) 2026 Urtaome） | `licenses/ssltool/ssltool.LICENSE` | `windows/remote_session/ansi_terminal.py`（终端内搜索循环/计数与 URL 识别） |
 | xshell-like | https://pypi.org/project/xshell-like/（https://gitcode.com/weixin_53700778/xshell） | MIT（Copyright (c) 2026 weixin_53700778） | `licenses/xshell_like/xshell-like.LICENSE` | `core/ssh_session.py`（编码切换）、`windows/remote_session/ansi_terminal.py`（字体缩放、复制空白规范化） |
+| PYTRIS | https://github.com/injekim/PYTRIS（固定提交 `6563f14abafc92ec5dbc4ee5c53375aae478fcb5`） | MIT（Copyright (c) 2017 INJE ™） | `licenses/pytris/pytris.LICENSE` | `windows/management/tetris_game.py`（7 种四格方块 4 态矩阵、碰撞判定合并逻辑、踢墙偏移序列、消行计分与升级目标参数、Hold 交换机制） |
 
 ## 四、待补原文
 

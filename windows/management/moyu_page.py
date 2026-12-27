@@ -1,142 +1,169 @@
 # -*- coding: utf-8 -*-
 """摸鱼中心页面：小说阅读、2048、贪吃蛇、扫雷四个页签的容器。"""
 
-import csv
-import difflib
-import json
-import logging
-import math
-import os
-import re
-import shutil
-import subprocess
-from datetime import datetime
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFontMetrics
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget,
+                               QSizePolicy)
+from qfluentwidgets import Pivot, CaptionLabel
 
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-    QTableWidgetItem, QHeaderView, QAbstractItemView, QLabel, QApplication,
-    QTextEdit, QDialog, QPushButton, QCheckBox, QTextBrowser, QTreeWidgetItem,
-    QFileDialog, QToolTip, QFrame, QListWidget, QListWidgetItem, QAbstractScrollArea,
-    QStackedWidget)
-from PySide6.QtCore import (Qt, QItemSelectionModel, QDate, QPoint, QPropertyAnimation,
-    QEasingCurve, QTimer, QEvent, QThread, Signal, QRectF, QSize, QDateTime)
-from PySide6.QtGui import (QColor, QShortcut, QKeySequence, QPalette, QCursor,
-    QPainter, QPen, QFont, QFontMetrics, QBrush)
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
-    PrimaryPushButton, ToolButton, FluentIcon, ComboBox, RoundMenu, CheckBox,
-    Action, TransparentDropDownPushButton, LineEdit, PlainTextEdit,
-    FluentWindow, NavigationItemPosition, ProgressBar, TitleLabel,
-    BodyLabel, CaptionLabel, CalendarPicker, Pivot, PasswordLineEdit, ScrollArea,
-    CardWidget, setCustomStyleSheet, qconfig, isDarkTheme, MessageBox, TreeWidget,
-    MessageBoxBase, MenuAnimationType, SwitchButton)
-from qfluentwidgets.components.widgets.table_view import TableItemDelegate
-
-from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC
-from core.frp_remote import get_session_manager
-from core.perf import is_acrylic_enabled, is_animation_enabled
-from core.secrets import decrypt_settings, encrypt_settings
-from core.utils import launch_sibling_app, show_info_bar
-from workers.table_worker import (TableFetchWorker, DevicesFetchWorker,
-                                  SnookerOmFetchWorker, MigrateImageWorker,
-                                  LoginTestWorker, get_active_api_source,
-                                  CATEGORY_DIRS)
-from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
-                                    clip_base_name, date_from_base,
-                                    resolve_device_dir,
-                                    fuzzy_match_device_dir, norm_device_suffix)
-from database import table_db
-from windows.mysql_sync_card import MysqlSyncCard
 from windows.management.moyu_widgets import (Game2048Widget, SnakeWidget,
-                                                  MinesweeperWidget,
-                                                  MoyuReaderWidget)
-from windows.management.image_viewer import is_image_file
+                                             MinesweeperWidget,
+                                             MoyuReaderWidget)
 
-logger = logging.getLogger(__name__)
+_HINTS = {
+    "reader": "Ctrl+` 老板键　滚轮翻页",
+    "2048": "方向键 / WASD 移动　Z 撤销　R 重开　支持鼠标滑动",
+    "snake": "方向键 / WASD 转向　空格 暂停或继续　R 重开",
+    "mines": "左键翻开　右键标记　双击数字展开　R 重开　T 同图重试",
+    "tetris": "左右移动　上/Z 旋转　空格硬降　C 暂存　P 暂停",
+}
 
-from windows.management.common import *  # noqa: F401,F403
 
 class GamePage(QWidget):
-    """摸鱼中心入口页：小说、2048、贪吃蛇、扫雷四个页签的容器。只维护页签与内容堆栈的对应关系，玩法逻辑全部在 moyu_widgets。"""
+    """摸鱼中心入口页：顶部 Pivot 与当前页快捷键提示、下方直接放游戏堆栈。
 
-    # (routeKey, 页签标题, 控件属性名)，顺序即 Pivot 与堆栈的展示顺序
+    外层不再套 ScrollArea：QStackedWidget 的宽度提示会取所有子页的最大值，
+    某一款游戏的工具栏一宽就会把所有页签撑出横向滚动条并裁掉右侧按钮。
+    """
+
     _TABS = (("reader", "小说阅读", "reader"),
              ("2048", "2048", "game_2048"),
              ("snake", "贪吃蛇", "game_snake"),
-             ("mines", "扫雷", "game_mines"))
+             ("mines", "扫雷", "game_mines"),
+             ("tetris", "俄罗斯方块", "game_tetris"))
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # 懒构建：打开面板只建壳，首次 showEvent 才装配 4 个游戏。全建约 38ms，占 ManagementPanelWindow 构造 96ms 的四成，是构造期最大可削减项
         self._lazy_built = False
         self._pages = {}
+        self.pivot = None
+        self.stack = None
+        self._lbl_hint = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-    def showEvent(self, event):
-        """首次显示时才装配 Pivot 与游戏堆栈；置位后不再重复装配。放在 showEvent 而不是 __init__，是因为页面切换前不可见，提前装配等于把构造开销转嫁给所有打开管理面板的用户。"""
-        super().showEvent(event)
+    def ensure_built(self):
+        """首次需要时装配一次内容，供外部路由或测试主动触发。"""
         if not self._lazy_built:
-            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._lazy_built = True
             self._build_content()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.ensure_built()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_hint_width()
+
     def _build_content(self):
-        """装配 ScrollArea、Pivot 与游戏堆栈，由 showEvent 触发且只执行一次。与触发点分开是为了让懒构建只依赖 _lazy_built 一个布尔位，装配细节的改动不会牵动显示逻辑。"""
         layout = self.layout()
+        self.pivot = Pivot(self)
+        self.stack = QStackedWidget(self)
+        # 垂直 Ignored 避免单个子页最小高度把容器顶出窗口，多余高度由棋盘自己居中消化
+        self.stack.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                 QSizePolicy.Policy.Ignored)
+        from windows.management.tetris_game import TetrisWidget
 
-        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
-        area = ScrollArea(self)
-        area.setWidgetResizable(True)
-        area.setStyleSheet("QScrollArea { border: none; background: transparent; }")
-
-        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
-        container = QWidget()
-        box = QVBoxLayout(container)
-        box.setContentsMargins(10, 6, 10, 10)
-
-        # 页面切换用 Pivot + QStackedWidget 替换原生 QTabWidget 注：游戏控件必须真正 addWidget 进堆栈，只建实例不入栈会被叠着画出来
-        self.pivot = Pivot(container)
-        self.stack = QStackedWidget(container)
         self.reader = MoyuReaderWidget(self.stack)
         self.game_2048 = Game2048Widget(self.stack)
         self.game_snake = SnakeWidget(self.stack)
         self.game_mines = MinesweeperWidget(self.stack)
-        # lambda 必须用 k=key 绑定当前值：否则所有回调都读循环结束后的 key，点哪个页签都会跳到最后一个
+        self.game_tetris = TetrisWidget(self.stack)
+
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(16, 10, 16, 2)
+        top_row.setSpacing(12)
+        top_row.addWidget(self.pivot, 0, Qt.AlignmentFlag.AlignVCenter)
+        top_row.addStretch(1)
+
+        self._lbl_hint = CaptionLabel("", self)
+        self._lbl_hint.setTextColor(QColor(0x6b, 0x72, 0x80),
+                                    QColor(0x9c, 0xa3, 0xaf))
+        top_row.addWidget(self._lbl_hint, 0, Qt.AlignmentFlag.AlignVCenter)
+
         for key, title, attr in self._TABS:
-            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             page = getattr(self, attr)
             self._pages[key] = page
-            self.pivot.addItem(routeKey=key, text=title,
-                               onClick=lambda *_, k=key: self._switch_game(k))
+            self.pivot.addItem(
+                routeKey=key, text=title,
+                onClick=lambda *_, k=key: self._switch_game(k))
             self.stack.addWidget(page)
-        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         self.pivot.setCurrentItem("reader")
-        box.addWidget(self.pivot, 0, Qt.AlignmentFlag.AlignLeft)
-        box.addWidget(self.stack, 1)
-
-        # 先把业务方法调用准备好，再接着处理布局和间距，几步连着做完
-        area.setWidget(container)
-        layout.addWidget(area)
-        # 点击页签与代码切换都会走 currentChanged，暂停/恢复只在这一处处理
+        layout.addLayout(top_row)
+        layout.addWidget(self.stack, 1)
         self.stack.currentChanged.connect(self._on_tab_changed)
+        self._sync_hint_text("reader")
+
+    def switch_game(self, key: str):
+        """公开切页入口：同步 Pivot 高亮与堆栈当前页。"""
+        self.ensure_built()
+        self._switch_game(key)
 
     def _switch_game(self, key):
-        """页签点击：同时切 Pivot 高亮与内容堆栈，只改一个会显示错页。Pivot 自身的 onClick 只管高亮、不设置堆栈当前页；懒构建前 _pages 为空，直接返回而不是抛 KeyError。"""
+        if self.stack is None:
+            return
         page = self._pages.get(key)
         if page is None:
             return
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.pivot.setCurrentItem(key)
         self.stack.setCurrentWidget(page)
+        self._sync_hint_text(key)
+
+    def _current_key(self):
+        cur = self.stack.currentWidget() if self.stack is not None else None
+        for key, page in self._pages.items():
+            if page is cur:
+                return key
+        return ""
+
+    def _sync_hint_text(self, key):
+        self._hint_full = _HINTS.get(key, "")
+        self._sync_hint_width()
+
+    def _sync_hint_width(self):
+        if self._lbl_hint is None:
+            return
+        full = getattr(self, "_hint_full", "")
+        pivot_w = self.pivot.sizeHint().width() if self.pivot is not None else 320
+        avail = max(80, self.width() - pivot_w - 64)
+        # 同时限制 maximumWidth，否则标签的完整宽度提示会在窄容器里把 Pivot 顶宽
+        self._lbl_hint.setMaximumWidth(avail)
+        shown = QFontMetrics(self._lbl_hint.font()).elidedText(
+            full, Qt.TextElideMode.ElideRight, avail)
+        self._lbl_hint.setText(shown)
+        self._lbl_hint.setToolTip(full if shown != full else "")
 
     def _on_tab_changed(self, index):
-        """页签切换：切走的游戏暂停、切回的恢复，其余页再接手键盘焦点。贪吃蛇与扫雷靠定时器推进，切走后不停会继续吃 CPU 且画面与计时不同步；小说页没有定时器，不需要这套暂停处理。"""
         current = self.stack.widget(index)
-        for game in (self.game_snake, self.game_mines):
-            if current is game:
-                game.auto_resume()
-            else:
-                game.auto_pause()
-        # 不转移焦点时键盘事件仍落在 Pivot 上，游戏收不到方向键
-        if current is not self.reader:
+        for game in self._pages.values():
+            pause_fn = getattr(game, "auto_pause", None)
+            resume_fn = getattr(game, "auto_resume", None)
+            if game is current:
+                if callable(resume_fn):
+                    resume_fn()
+            elif callable(pause_fn):
+                pause_fn()
+        self._sync_hint_text(self._current_key())
+        # 焦点交给当前游戏棋盘，否则方向键仍留在 Pivot 标签上
+        if current is not None and current is not self.reader:
             current.setFocus()
+
+    def detach_workers(self):
+        """主窗口或弹窗关闭时停掉游戏定时器与阅读抓取线程回调。"""
+        for game in self._pages.values():
+            fn = getattr(game, "auto_pause", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+        if self._lazy_built:
+            w = getattr(self.reader, "_fetch_worker", None)
+            if w is not None and w.isRunning():
+                try:
+                    w.requestInterruption()
+                except RuntimeError:
+                    pass

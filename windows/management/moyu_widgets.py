@@ -12,19 +12,22 @@ from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont,
-                           QIntValidator, QKeySequence, QPainter, QPen,
-                           QPolygon, QShortcut)
+                           QFontMetrics, QIntValidator, QKeySequence,
+                           QPainter, QPen, QPolygon, QShortcut)
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout,
                                QListWidget, QListWidgetItem, QSizePolicy,
                                QStackedWidget, QTextBrowser, QVBoxLayout,
                                QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon,
-                            LineEdit, MessageBoxBase, PlainTextEdit,
+from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox,
+                            FluentIcon, LineEdit, MessageBoxBase, PlainTextEdit,
                             PushButton, TitleLabel, ToolButton)
 
 from core.app_paths import get_app_dir
+from core.design_tokens import SEMANTIC
+from core.flow_widgets import make_flow_toolbar
+from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 
 logger = logging.getLogger(__name__)
@@ -168,51 +171,94 @@ _TILE_COLORS = {
 
 
 class _Board2048(QWidget):
-    """2048 棋盘：QPainter 绘制 + 键盘操作 + 合并逻辑。必须拿 StrongFocus，否则方向键会被外层滚动容器当成滚屏操作吃掉。"""
+    """2048 棋盘：QPainter 绘制 + 键盘/滑动操作 + 合并与撤销逻辑。必须拿 StrongFocus，否则方向键会被外层容器当成滚屏操作吃掉。"""
 
-    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     SIZE = 4
-    score_changed = Signal(int)  # 本次合并新增分数
-    round_reset = Signal()       # 重开一局
+    SIZES = (3, 4, 5)
+    UNDO_LIMIT = 50
+    score_changed = Signal(int)      # 本次合并新增分数，控件侧累加
+    score_restored = Signal(int)     # 撤销回写到指定总分，控件侧直接覆盖
+    round_reset = Signal()           # 重开一局
+    stats_changed = Signal()         # 步数、最大块或撤销可用态变化
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, size=4):
         """初始化空盘：棋盘内容全部交给 reset 生成，避免两处初始化漂移。"""
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        # 420 是 4x4 布局的下限，再小单格不足 90px，四位数会挤出格子
-        self.setMinimumSize(420, 420)
-        self._grid = [[0] * self.SIZE for _ in range(self.SIZE)]
+        self._size = size if size in self.SIZES else self.SIZE
+        self.setMinimumSize(320, 320)
+        self._score = 0
+        self._moves = 0
+        self._undo_stack = deque(maxlen=self.UNDO_LIMIT)
+        self._flash_cells = set()
+        self._drag_start = None
+        self._flash_timer = QTimer(self)
+        self._flash_timer.setSingleShot(True)
+        self._flash_timer.setInterval(650)
+        self._flash_timer.timeout.connect(self._clear_flash)
+        self._grid = [[0] * self._size for _ in range(self._size)]
         self._over = False
-        self._won = False       # 曾达成 2048
-        self._won_cont = False  # 达成后选择继续
-        # reset 内部已经落子并 update，这里不再重复初始化
+        self._won = False
+        self._won_cont = False
         self.reset()
 
     # 游戏逻辑
 
+    def size_value(self):
+        """当前棋盘边格数。"""
+        return self._size
+
+    def moves(self):
+        """本局有效移动步数。"""
+        return self._moves
+
+    def can_undo(self):
+        """撤销栈非空时允许撤销。"""
+        return bool(self._undo_stack)
+
+    def max_tile(self):
+        """盘面最大方块数值。"""
+        return max((v for row in self._grid for v in row), default=0)
+
+    def set_size(self, size):
+        """切换棋盘边长并重开一局，旧盘面的撤销栈一并作废。"""
+        if size not in self.SIZES or size == self._size:
+            return
+        self._size = size
+        self.reset()
+
+    def _clear_flash(self):
+        self._flash_cells.clear()
+        self.update()
+
     def reset(self):
-        """重开一局：清盘并预置两个方块。R 键与「重新开始」按钮共用这一入口，胜利/结束遮罩的状态也在这里一并清掉。"""
-        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
-        self._grid = [[0] * self.SIZE for _ in range(self.SIZE)]
+        """重开一局：清盘并预置两个方块，得分归零经 round_reset 通知控件侧，R 键与按钮共用此路径才不会漏清零。"""
+        self._flash_timer.stop()
+        self._flash_cells.clear()
+        self._undo_stack.clear()
+        self._score = 0
+        self._moves = 0
+        self._grid = [[0] * self._size for _ in range(self._size)]
         self._over = False
         self._won = False
         self._won_cont = False
-        self._spawn()
-        self._spawn()
-        # 分数归零由控件侧监听此信号完成：R 键不经过按钮，不清就累加
+        self._spawn(mark=False)
+        self._spawn(mark=False)
         self.round_reset.emit()
+        self.stats_changed.emit()
         self.update()
 
-    def _spawn(self):
-        """随机空格生成新方块。4 的比例比原版低：高比例会让开局期望分虚高，节奏也更容易崩。"""
-        empty = [(r, c) for r in range(self.SIZE) for c in range(self.SIZE)
+    def _spawn(self, mark=True):
+        """随机空格生成新方块，4 占 10% 保持原版节奏；新块记入闪光集合做短暂描边。"""
+        empty = [(r, c) for r in range(self._size) for c in range(self._size)
                  if self._grid[r][c] == 0]
         if not empty:
             return
         r, c = random.choice(empty)
-        # 4 的出现率压到 10%，否则开局期望分虚高，节奏也更容易崩
         self._grid[r][c] = 4 if random.random() < 0.1 else 2
+        if mark:
+            self._flash_cells = {(r, c)}
+            self._flash_timer.start()
 
     @staticmethod
     def _merge_line(line, gained_box):
@@ -231,17 +277,16 @@ class _Board2048(QWidget):
                 # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
                 out.append(vals[i])
                 i += 1
-        return out + [0] * (4 - len(out))
+        return out + [0] * (len(line) - len(out))
 
     def _move(self, direction):
         """四方向移动：行/列归一为向左压缩合并，返回是否发生移动。右/下方向先把序列反转，复用同一套向左逻辑，合并优先级才不会反。"""
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         g = self._grid
+        snapshot = [row[:] for row in g]
         moved = False
         box = [0]
         if direction in ("left", "right"):
-            for r in range(self.SIZE):
-                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+            for r in range(self._size):
                 line = g[r] if direction == "left" else list(reversed(g[r]))
                 new = self._merge_line(line, box)
                 if direction == "right":
@@ -250,31 +295,65 @@ class _Board2048(QWidget):
                     moved = True
                 g[r] = new
         else:
-            for c in range(self.SIZE):
-                col = [g[r][c] for r in range(self.SIZE)]
+            for c in range(self._size):
+                col = [g[r][c] for r in range(self._size)]
                 if direction == "down":
                     col = list(reversed(col))
                 new = self._merge_line(col, box)
                 if direction == "down":
                     new = list(reversed(new))
-                if new != [g[r][c] for r in range(self.SIZE)]:
+                if new != [g[r][c] for r in range(self._size)]:
                     moved = True
-                for r in range(self.SIZE):
+                for r in range(self._size):
                     g[r][c] = new[r]
-        if moved and box[0]:
-            self.score_changed.emit(box[0])
+        if moved:
+            self._undo_stack.append((snapshot, self._score))
+            self._score += box[0]
+            self._moves += 1
+            if box[0]:
+                self.score_changed.emit(box[0])
         return moved
+
+    def undo(self):
+        """撤回上一步：恢复盘面与总分并解除失败遮罩。终局后同样允许撤销，避免死局只能重开。"""
+        if not self._undo_stack:
+            return False
+        grid, score = self._undo_stack.pop()
+        self._grid = [row[:] for row in grid]
+        self._score = score
+        self._moves = max(0, self._moves - 1)
+        self._over = False
+        self._flash_timer.stop()
+        self._flash_cells.clear()
+        self.score_restored.emit(self._score)
+        self.stats_changed.emit()
+        self.update()
+        return True
+
+    def _apply_move(self, move):
+        """执行一次方向移动：成功后落新块并检查胜利与死局，键盘与鼠标滑动共用此入口。"""
+        if self._over or (self._won and not self._won_cont):
+            return
+        if not self._move(move):
+            return
+        self._spawn()
+        if not self._won and self.max_tile() >= 2048:
+            self._won = True
+        if not self._moves_available():
+            self._over = True
+        self.stats_changed.emit()
+        self.update()
 
     def _moves_available(self):
         """是否还能移动：有空格或任意相邻同值即未终局。只查右/下两个方向即可覆盖全部四邻：左/上相邻的情况会被对方的右/下检查命中，省掉一半比较。"""
         g = self._grid
-        for r in range(self.SIZE):
-            for c in range(self.SIZE):
+        for r in range(self._size):
+            for c in range(self._size):
                 if g[r][c] == 0:
                     return True
-                if c + 1 < self.SIZE and g[r][c] == g[r][c + 1]:
+                if c + 1 < self._size and g[r][c] == g[r][c + 1]:
                     return True
-                if r + 1 < self.SIZE and g[r][c] == g[r + 1][c]:
+                if r + 1 < self._size and g[r][c] == g[r + 1][c]:
                     return True
         return False
 
@@ -282,19 +361,19 @@ class _Board2048(QWidget):
 
     def keyPressEvent(self, e):
         """键盘入口：R 重开优先于一切状态，其次是移动与胜利遮罩确认。判断顺序就是优先级，先处理 over/won 会把 R 键吞掉。"""
-        # R 在任何状态下都可用，包括结算遮罩显示时
         key = e.key()
         if key == Qt.Key.Key_R:
             self.reset()
             return
+        # 撤销放在终局判断之前，踩死之后按 Z 也能退回上一步
+        if key == Qt.Key.Key_Z:
+            self.undo()
+            return
         if self._over:
             return
-        # 胜利遮罩期间只认「继续」键，避免误触直接改盘
         if self._won and not self._won_cont:
-            # 达成 2048 提示覆盖层：回车/空格继续游戏
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter,
                        Qt.Key.Key_Space):
-                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._won_cont = True
                 self.update()
             return
@@ -307,62 +386,76 @@ class _Board2048(QWidget):
         if not move:
             super().keyPressEvent(e)
             return
-        if self._move(move):
-            # 只有真的发生移动才落新块，否则按一下方向键就白送一个方块
-            self._spawn()
-            if not self._won and any(v >= 2048 for row in self._grid
-                                     for v in row):
-                self._won = True
-            if not self._moves_available():
-                self._over = True
-            self.update()
+        self._apply_move(move)
+
+    def mousePressEvent(self, e):
+        self.setFocus()
+        self._drag_start = (e.position().x(), e.position().y())
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        start, self._drag_start = self._drag_start, None
+        if start is not None and e.button() == Qt.MouseButton.LeftButton:
+            dx = e.position().x() - start[0]
+            dy = e.position().y() - start[1]
+            # 位移阈值挡住误点抖动，主位移轴决定方向
+            if max(abs(dx), abs(dy)) >= 32:
+                if abs(dx) >= abs(dy):
+                    move = "left" if dx < 0 else "right"
+                else:
+                    move = "up" if dy < 0 else "down"
+                self._apply_move(move)
+        super().mouseReleaseEvent(e)
 
     # 绘制
 
     def paintEvent(self, _e):
-        """绘制棋盘、方块与结算遮罩。所有坐标由 margin/gap/cell 现算，窗口缩放时格子等比变化；数字字号单独按位数调整，四位数才塞得进同一格。"""
+        """绘制棋盘、方块、新块高亮描边与结算遮罩。所有坐标由 margin/gap/cell 现算，窗口缩放时格子等比变化；数字字号按位数收放。"""
         p = QPainter(self)
-        # 圆角与数字在 125% 缩放下锯齿明显，抗锯齿必须开
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        # 棋盘取短边做正方形，宽高不等时居中留白，不拉伸格子
         margin = 12
         side = min(self.width(), self.height()) - margin * 2
         if side <= 0:
+            p.end()
             return
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         x0 = (self.width() - side) // 2
         y0 = (self.height() - side) // 2
         gap = 10
-        cell = (side - gap * (self.SIZE + 1)) / self.SIZE
+        cell = (side - gap * (self._size + 1)) / self._size
 
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor("#bbada0")))
         p.drawRoundedRect(x0, y0, side, side, 10, 10)
 
-        for r in range(self.SIZE):
-            for c in range(self.SIZE):
-                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        for r in range(self._size):
+            for c in range(self._size):
                 v = self._grid[r][c]
                 cx = x0 + gap + c * (cell + gap)
                 cy = y0 + gap + r * (cell + gap)
-                # 超过 2048 的方块走默认深色，不为此在色表里无限补值
                 bg, fg = _TILE_COLORS.get(v, ("#3c3a32", "#f9f6f2"))
                 p.setBrush(QBrush(QColor(bg)))
                 p.drawRoundedRect(int(cx), int(cy), int(cell), int(cell),
                                   6, 6)
                 if v:
-                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     p.setPen(QPen(QColor(fg)))
                     f = QFont("Segoe UI", 10, QFont.Weight.Bold)
                     digits = len(str(v))
-                    # 位数越多字越小，四位数挤进同一格才不会溢出
                     f.setPixelSize(int(cell * (0.42 if digits <= 2
                                                else 0.34 if digits == 3
                                                else 0.27)))
                     p.setFont(f)
                     p.drawText(int(cx), int(cy), int(cell), int(cell),
                                Qt.AlignmentFlag.AlignCenter, str(v))
+
+        # 新块外圈主题色描边 650ms 后由单次定时器撤掉，不做常驻循环动画
+        if self._flash_cells:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(current_accent_hex()), 3))
+            for r, c in self._flash_cells:
+                cx = x0 + gap + c * (cell + gap)
+                cy = y0 + gap + r * (cell + gap)
+                p.drawRoundedRect(int(cx - 2), int(cy - 2),
+                                  int(cell + 4), int(cell + 4), 7, 7)
 
         # 覆盖层：胜利 / 游戏结束
         overlay = None
@@ -391,70 +484,108 @@ class _Board2048(QWidget):
 
 
 class Game2048Widget(QWidget):
-    """2048 游戏：信息栏+ 棋盘。视图片签切进来时由 GamePage 调 setFocus，焦点必须落到棋盘，否则方向键没有接收者。"""
+    """2048 游戏：流式信息栏 + 棋盘，支持撤销、多尺寸模式与鼠标滑动。焦点落到棋盘后方向键、Z 撤销与 R 重开才收得到。"""
 
     def __init__(self, parent=None):
-        """信息栏在上、棋盘占满剩余高度；最高分直接读持久化值。"""
-        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
+        """信息栏在上、棋盘占满剩余高度；最高分与模式从持久化恢复。"""
         super().__init__(parent)
+        st = load_moyu_state()
         self._score = 0
-        # 历史最高分是裸整数；读坏了按 0 处理，不让坏值带崩整页
-        self._best = int(load_moyu_state().get("best_2048") or 0)
+        try:
+            self._best = int(st.get("best_2048") or 0)
+        except (TypeError, ValueError):
+            self._best = 0
+        size = st.get("board_2048_size") or 4
+        self._size = size if size in _Board2048.SIZES else 4
 
-        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(12, 6, 12, 10)
+        layout.setSpacing(6)
 
-        # 信息栏固定高度，剩余空间全部交给棋盘
-        bar = QHBoxLayout()
-        self._lbl_score = BodyLabel("得分：0", self)
-        self._lbl_best = BodyLabel(f"最高分：{self._best}", self)
+        # 工具栏走项目统一流式容器，窄窗口自动折行，右侧按钮不会被挤出视口
+        bar_scroll, bar_host, bar = make_flow_toolbar(self, max_height=84)
+        bar.setHorizontalSpacing(12)
+        self._lbl_score = BodyLabel("得分：0", bar_host)
+        self._lbl_best = BodyLabel(f"最高分：{self._best}", bar_host)
+        self._lbl_moves = CaptionLabel("步数：0", bar_host)
+        self._lbl_max = CaptionLabel("最大：0", bar_host)
         bar.addWidget(self._lbl_score)
-        bar.addSpacing(16)
         bar.addWidget(self._lbl_best)
-        bar.addStretch(1)
-        hint = CaptionLabel("方向键 / WASD 移动　R 重开", self)
-        hint.setStyleSheet("color: #8a8f98;")
-        bar.addWidget(hint)
-        bar.addSpacing(12)
-        self._btn_restart = PushButton("重新开始", self)
-        self._btn_restart.clicked.connect(self._restart)
-        bar.addWidget(self._btn_restart)
-        layout.addLayout(bar)
+        bar.addWidget(self._lbl_moves)
+        bar.addWidget(self._lbl_max)
 
-        # 连续完成信号回调以及实例字段赋值，每一步都在为下一句做铺垫
-        self._board = _Board2048(self)
+        self._combo_size = ComboBox(bar_host)
+        self._combo_size.setFixedWidth(112)
+        for label, val in (("3×3 挑战", 3), ("4×4 经典", 4), ("5×5 休闲", 5)):
+            self._combo_size.addItem(label, userData=val)
+        self._combo_size.setCurrentIndex(self._size - 3)
+        self._combo_size.currentIndexChanged.connect(self._on_size)
+        bar.addWidget(CaptionLabel("模式", bar_host))
+        bar.addWidget(self._combo_size)
+
+        self._btn_undo = PushButton("撤销", bar_host)
+        self._btn_undo.setToolTip("撤回上一步（Z 或 Ctrl+Z）")
+        self._btn_undo.clicked.connect(self._undo)
+        self._btn_restart = PushButton("重新开始", bar_host)
+        self._btn_restart.clicked.connect(self._restart)
+        bar.addWidget(self._btn_undo)
+        bar.addWidget(self._btn_restart)
+        layout.addWidget(bar_scroll, 0)
+
+        self._board = _Board2048(self, size=self._size)
         self._board.score_changed.connect(self._on_score)
+        self._board.score_restored.connect(self._on_score_restored)
         self._board.round_reset.connect(self._on_round_reset)
+        self._board.stats_changed.connect(self._refresh_stats)
         layout.addWidget(self._board, 1)
+        self._refresh_stats()
 
     def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
-        """页签切入时由 GamePage 调用，把键盘焦点转给棋盘。容器本身不接收按键，必须显式转交一次。"""
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
+        """页签切入时把焦点转给棋盘。"""
         super().setFocus(reason)
         self._board.setFocus(reason)
 
     def _on_score(self, gained):
-        """累加得分，刷新最高分并落盘。只在刷新纪录时写文件；得分每步都变，落盘次数因此被压到很少。"""
-        # 这一段连着处理数值累计和显示文案，前后顺序接起来看更清楚
+        """累加得分并刷新最高分，仅在破纪录时写盘。"""
         self._score += gained
         self._lbl_score.setText(f"得分：{self._score}")
         if self._score > self._best:
-            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._best = self._score
             self._lbl_best.setText(f"最高分：{self._best}")
             save_moyu_state({"best_2048": self._best})
 
+    def _on_score_restored(self, total):
+        """撤销回写总分：覆盖当前分数而不走累加，也不会把回退值写成新纪录。"""
+        self._score = total
+        self._lbl_score.setText(f"得分：{self._score}")
+
     def _on_round_reset(self):
-        """棋盘重开：同步清零本局得分。R 键直接作用在棋盘上，不经过按钮回调；分数归零只听这一个信号，两条重开路径才不会漏掉任何一条。"""
-        # 先把运行字段收进实例字段，后面的方法直接读这些成员
+        """棋盘重开：同步清零本局得分。分数归零只听 round_reset 一个信号。"""
         self._score = 0
         self._lbl_score.setText("得分：0")
 
+    def _refresh_stats(self):
+        self._lbl_moves.setText(f"步数：{self._board.moves()}")
+        self._lbl_max.setText(f"最大：{self._board.max_tile()}")
+        self._btn_undo.setEnabled(self._board.can_undo())
+
+    def _on_size(self, _index):
+        """切换 3×3 / 4×4 / 5×5 规格：清盘重开并记住模式选择。"""
+        size = self._combo_size.currentData()
+        if size not in _Board2048.SIZES:
+            return
+        self._size = size
+        self._board.set_size(size)
+        save_moyu_state({"board_2048_size": size})
+        self._board.setFocus()
+
+    def _undo(self):
+        """撤销按钮与快捷键入口：动作结束后焦点还给棋盘。"""
+        self._board.undo()
+        self._board.setFocus()
+
     def _restart(self):
         """重新开始：只清棋盘，得分随 round_reset 信号归零。"""
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._board.reset()
         self._board.setFocus()
 
@@ -471,8 +602,16 @@ _SNAKE_LEVELS = {
 _SNAKE_DEFAULT_LEVEL = "normal"
 
 
+def _lerp_color(c1: str, c2: str, t: float) -> QColor:
+    """两种颜色按 0~1 比例线性插值，用于蛇身从头到尾的颜色过渡。"""
+    a, b = QColor(c1), QColor(c2)
+    return QColor(int(a.red() + (b.red() - a.red()) * t),
+                  int(a.green() + (b.green() - a.green()) * t),
+                  int(a.blue() + (b.blue() - a.blue()) * t))
+
+
 class _SnakeBoard(QWidget):
-    """贪吃蛇棋盘：QTimer 驱动 + QPainter 绘制，难度决定走格节奏。"""
+    """贪吃蛇棋盘：QTimer 驱动 + QPainter 绘制，难度决定走格节奏；支持穿墙模式与限时奖励金果。"""
 
     # 这段连续算出几个关键变量备用，后面几步直接引用结果
     COLS, ROWS = 24, 17
@@ -480,6 +619,9 @@ class _SnakeBoard(QWidget):
     score_changed = Signal(int)
     state_changed = Signal(str)  # idle / running / paused / over
     round_reset = Signal()       # 换局重置
+    stats_changed = Signal()
+    BONUS_EVERY = 4
+    BONUS_SECONDS = 3.6
 
     def __init__(self, parent=None, level=_SNAKE_DEFAULT_LEVEL):
         """按难度建盘：格子尺寸交给 _grid_geom，蛇身与食物由 _reset 生成。难度只决定速度与初始长度，不改变盘面尺寸，切档无需重建控件。"""
@@ -497,9 +639,26 @@ class _SnakeBoard(QWidget):
         self._timer.timeout.connect(self._tick)
         self._queue = deque()          # 待执行转向，最多缓存两拍
         self._resume_on_show = False   # 因切页导致的暂停，切回时恢复
+        self._wrap = False
+        self._bonus_food = None
+        self._bonus_ttl = 0
+        self._bonus_total = 0
+        self._foods_eaten = 0
         self._reset()
 
     # 状态机
+
+    def set_wrap(self, on: bool):
+        """开关穿墙模式：开启后撞墙从对面穿出，撞自己规则不变。"""
+        self._wrap = bool(on)
+
+    def length(self):
+        """当前蛇身格数。"""
+        return len(self._snake)
+
+    def step_ms(self):
+        """当前走格间隔毫秒数。"""
+        return self._step
 
     def _reset(self):
         """重置蛇身/方向/食物与节奏，回到待开始态。蛇身用 deque 且头在左端，走格只需 appendleft/pop，代价恒为 O(1)。"""
@@ -512,17 +671,36 @@ class _SnakeBoard(QWidget):
         self._dir = (1, 0)
         self._queue.clear()
         self._state = "idle"
+        self._bonus_food = None
+        self._bonus_ttl = 0
+        self._bonus_total = 0
+        self._foods_eaten = 0
         self._food = self._spawn_food()
-        # 新局起点：控件侧监听此信号清零得分。结束后按方向键/「开始」开新局也走这里，不清则上一局的分数会累加进新局与最高分判定
+        # 得分清零统一听 round_reset，重开、切难度和终局重开三条路不会漏
         self.round_reset.emit()
+        self.stats_changed.emit()
 
     def _spawn_food(self):
-        """在非蛇身格随机放食物；占满全场返回 None。None 是「没有空格」的合法状态，调用方据此判定通关，不按异常处理。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
+        """在非蛇身且非奖励果的格子上放普通食物，避免两种食物叠在同一格。"""
         occupied = set(self._snake)
+        if self._bonus_food is not None:
+            occupied.add(self._bonus_food)
         free = [(x, y) for x in range(self.COLS) for y in range(self.ROWS)
                 if (x, y) not in occupied]
         return random.choice(free) if free else None
+
+    def _spawn_bonus(self):
+        """挑一颗限时奖励果的位置，有效期按当前走格间隔折算成拍数。"""
+        occupied = set(self._snake)
+        if self._food is not None:
+            occupied.add(self._food)
+        free = [(x, y) for x in range(self.COLS) for y in range(self.ROWS)
+                if (x, y) not in occupied]
+        if not free:
+            return
+        self._bonus_food = random.choice(free)
+        self._bonus_total = max(15, int(round(self.BONUS_SECONDS * 1000 / self._step)))
+        self._bonus_ttl = self._bonus_total
 
     def state(self):
         """当前状态机状态。"""
@@ -583,36 +761,56 @@ class _SnakeBoard(QWidget):
     # 游戏逻辑
 
     def _tick(self):
-        """单步走格：消费方向队列，撞墙/撞自己判死；吃到食物加分并换食物。"""
-        # 每拍只消费一个转向，连续按键不会在同一拍内拐两次弯
+        """单步走格：方向队列、穿墙回绕、普通与奖励食物判定及金果倒计时。"""
         if self._queue:
             self._dir = self._queue.popleft()
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         hx, hy = self._snake[0]
         nx, ny = hx + self._dir[0], hy + self._dir[1]
-        eating = self._food is not None and (nx, ny) == self._food
-        # 撞墙
+        if self._wrap:
+            nx %= self.COLS
+            ny %= self.ROWS
         if not (0 <= nx < self.COLS and 0 <= ny < self.ROWS):
             self._die()
             return
-        # 撞自己不吃时尾格会让出，允许蛇头进入
+
+        # 回绕后再判食物与身体，跨边界那一格的行为与非穿墙完全一致
+        eat_normal = self._food is not None and (nx, ny) == self._food
+        eat_bonus = self._bonus_food is not None and (nx, ny) == self._bonus_food
+        eating = eat_normal or eat_bonus
+        # 不吃时尾格本拍让出，蛇头允许进入原尾格
         body = set(self._snake) if eating else set(list(self._snake)[:-1])
         if (nx, ny) in body:
             self._die()
             return
-        # 新头先入队；吃到食物时不弹尾，等效于长一格
+
         self._snake.appendleft((nx, ny))
-        if eating:
-            # 把结果通知和业务方法调用放在一起做，处理完的结果直接给后面用
-            self.score_changed.emit(_SNAKE_LEVELS[self._level]["gain"])
+        gain = _SNAKE_LEVELS[self._level]["gain"]
+        if eat_bonus:
+            # 金果给三倍普通食物分，不长普通食物计数也不刷新的普通食物
+            self._bonus_food = None
+            self._bonus_ttl = 0
+            self.score_changed.emit(gain * 3)
+            self._speed_up()
+        elif eat_normal:
+            self._foods_eaten += 1
+            self.score_changed.emit(gain)
             self._speed_up()
             self._food = self._spawn_food()
-            # 棋盘被蛇占满即通关；没有单独的 win 态，复用 over 遮罩
             if self._food is None:
                 self._die()
                 return
+            if self._foods_eaten % self.BONUS_EVERY == 0 and self._bonus_food is None:
+                self._spawn_bonus()
         else:
             self._snake.pop()
+
+        # 本拍刚吃掉的金果已清 None；只有未吃到的金果才扣一拍存活时间
+        if self._bonus_food is not None:
+            self._bonus_ttl -= 1
+            if self._bonus_ttl <= 0:
+                self._bonus_food = None
+                self._bonus_ttl = 0
+        self.stats_changed.emit()
         self.update()
 
     def _speed_up(self):
@@ -645,17 +843,29 @@ class _SnakeBoard(QWidget):
     # 事件
 
     def keyPressEvent(self, e):
-        """键盘入口：方向键/WASD 转向，回车/空格在待开始或结束时开局。转向键在 idle/over 下先开局再入队，省掉「先按开始」这一步。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
+        """键盘入口：方向键/WASD 转向，空格控制开局/暂停/继续，R 重开。"""
+        key = e.key()
+        # 提示里一直写着 R 重开，旧代码漏绑了 R 键，这里补上
+        if key == Qt.Key.Key_R:
+            self.restart()
+            return
+        if key == Qt.Key.Key_Space:
+            if self._state == "running":
+                self.pause()
+            elif self._state == "paused":
+                self.resume()
+            else:
+                self.start()
+            return
         dirs = {
             Qt.Key.Key_Up: (0, -1), Qt.Key.Key_W: (0, -1),
             Qt.Key.Key_Down: (0, 1), Qt.Key.Key_S: (0, 1),
             Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_A: (-1, 0),
             Qt.Key.Key_Right: (1, 0), Qt.Key.Key_D: (1, 0),
         }
-        d = dirs.get(e.key())
+        d = dirs.get(key)
         if d is None:
-            if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Space) \
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) \
                     and self._state in ("idle", "over"):
                 self.start()
                 return
@@ -710,25 +920,79 @@ class _SnakeBoard(QWidget):
             # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             gy = y0 + i * cell
             p.drawLine(x0, gy, x0 + w, gy)
-        # 食物与蛇身的内缩/圆角按边长等比，否则大格下看着挤成一团
         inset = max(3, cell // 5)
         if self._food:
-            # 下面几步连续调用方法把这段流程走完，顺序有先后
+            fx, fy = self._food
+            bx = x0 + fx * cell + inset
+            by = y0 + fy * cell + inset
+            d = cell - inset * 2
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(QColor("#ff6b6b")))
-            fx, fy = self._food
-            p.drawEllipse(x0 + fx * cell + inset, y0 + fy * cell + inset,
-                          cell - inset * 2, cell - inset * 2)
-        # 蛇身
-        pad = max(1, cell // 11)
-        radius = max(3, cell // 6)
-        for i, (x, y) in enumerate(self._snake):
-            # 这组调用配合完成一段连贯处理，结果留给后面接着用
-            color = "#86efac" if i == 0 else "#4ade80"
+            p.drawEllipse(bx, by, d, d)
+            # 左上小高光让食物更像果实而不是扁平圆点
+            p.setBrush(QBrush(QColor(255, 255, 255, 150)))
+            p.drawEllipse(bx + d // 5, by + d // 6, max(2, d // 4), max(2, d // 4))
+
+        # 限时金果：琥珀金菱形配外圈倒计时弧，剩余时间一眼可读
+        if self._bonus_food is not None and self._bonus_total:
+            fx, fy = self._bonus_food
+            cx = x0 + fx * cell + cell / 2
+            cy = y0 + fy * cell + cell / 2
+            r = max(4, cell // 2 - 3)
+            p.setPen(QPen(QColor(SEMANTIC["warning"]), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            span = int(360 * 16 * max(0, self._bonus_ttl) / self._bonus_total)
+            p.drawArc(int(cx - r - 2), int(cy - r - 2), int((r + 2) * 2),
+                      int((r + 2) * 2), 90 * 16, span)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(QColor(color)))
+            p.setBrush(QBrush(QColor("#f5b942")))
+            p.drawPolygon(QPolygon([
+                QPoint(int(cx), int(cy - r)),
+                QPoint(int(cx + r), int(cy)),
+                QPoint(int(cx), int(cy + r)),
+                QPoint(int(cx - r), int(cy))]))
+
+        # 相邻节之间先画桥接块消除断缝，再叠圆角节，蛇身是一条连续整体
+        snake = list(self._snake)
+        pad = max(1, cell // 12)
+        radius = max(3, cell // 5)
+        seg_colors = [_lerp_color("#4ade80", "#15803d", i / max(1, len(snake) - 1))
+                      for i in range(len(snake))]
+        if snake:
+            seg_colors[0] = QColor("#86efac")
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(len(snake) - 1):
+            x1, y1 = snake[i]
+            x2, y2 = snake[i + 1]
+            # 曼哈顿距离为 1 才是真相邻，穿墙跨边界的头尾不能直接连
+            if abs(x1 - x2) + abs(y1 - y2) != 1:
+                continue
+            p.setBrush(QBrush(seg_colors[i + 1]))
+            rx = x0 + min(x1, x2) * cell + pad
+            ry = y0 + min(y1, y2) * cell + pad
+            if y1 == y2:
+                p.drawRect(rx, ry, int(cell), int(cell - pad * 2))
+            else:
+                p.drawRect(rx, ry, int(cell - pad * 2), int(cell))
+        for i, (x, y) in enumerate(snake):
+            p.setBrush(QBrush(seg_colors[i]))
             p.drawRoundedRect(x0 + x * cell + pad, y0 + y * cell + pad,
                               cell - pad * 2, cell - pad * 2, radius, radius)
+
+        # 蛇头两只朝前的眼睛：眼睛位置随移动方向偏移，朝向一眼能看出来
+        if snake:
+            hx, hy = snake[0]
+            cx = x0 + hx * cell + cell / 2
+            cy = y0 + hy * cell + cell / 2
+            dx, dy = self._dir
+            fwd = cell * 0.2
+            side = cell * 0.2
+            er = max(1.6, cell * 0.09)
+            p.setBrush(QBrush(QColor("#0f172a")))
+            for sx, sy in ((-dy * side, dx * side), (dy * side, -dx * side)):
+                ex = cx + dx * fwd + sx
+                ey = cy + dy * fwd + sy
+                p.drawEllipse(QRectF(ex - er, ey - er, er * 2, er * 2))
         # 覆盖层：idle/paused/over 各一句提示，running 时不挡视野
         overlay = {
             "idle": ("贪吃蛇", "方向键 / WASD 开始并控制方向"),
@@ -751,54 +1015,65 @@ class SnakeWidget(QWidget):
         self._score = 0
         self._best = _level_bests("best_snake", _SNAKE_DEFAULT_LEVEL).get(
             self._level, 0)
-        # 只有页签切换引起的暂停才自动恢复，手动暂停必须由用户自己继续
         self._auto_paused = False
+        self._wrap = bool(load_moyu_state().get("snake_wrap"))
 
-        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(12, 6, 12, 10)
+        layout.setSpacing(6)
 
-        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
-        bar = QHBoxLayout()
-        self._lbl_score = BodyLabel("得分：0", self)
-        self._lbl_best = BodyLabel(f"最高分：{self._best}", self)
+        bar_scroll, bar_host, bar = make_flow_toolbar(self, max_height=84)
+        bar.setHorizontalSpacing(12)
+        self._lbl_score = BodyLabel("得分：0", bar_host)
+        self._lbl_best = BodyLabel(f"最高分：{self._best}", bar_host)
+        self._lbl_len = CaptionLabel("长度：3", bar_host)
+        self._lbl_speed = CaptionLabel("速度：120ms", bar_host)
         bar.addWidget(self._lbl_score)
-        bar.addSpacing(16)
         bar.addWidget(self._lbl_best)
-        bar.addSpacing(16)
-        bar.addWidget(CaptionLabel("难度", self))
-        self._combo_level = ComboBox(self)
+        bar.addWidget(self._lbl_len)
+        bar.addWidget(self._lbl_speed)
+
+        self._combo_level = ComboBox(bar_host)
         self._combo_level.setFixedWidth(88)
         for key, cfg in _SNAKE_LEVELS.items():
-            # qfw 的 addItem 第二参是图标，userData 只能关键字传；位置传参会把字符串当图标用并抛类型错
             self._combo_level.addItem(cfg["label"], userData=key)
-        # 先回显再连接，初始化不误触发切换逻辑
         self._combo_level.setCurrentIndex(
             list(_SNAKE_LEVELS).index(self._level))
         self._combo_level.currentIndexChanged.connect(self._on_level)
+        bar.addWidget(CaptionLabel("难度", bar_host))
         bar.addWidget(self._combo_level)
-        bar.addStretch(1)
-        hint = CaptionLabel("方向键 / WASD 移动　R 重开　难度越高节奏越快",
-                            self)
-        hint.setStyleSheet("color: #8a8f98;")
-        bar.addWidget(hint)
-        bar.addSpacing(12)
-        self._btn_toggle = PushButton("开始", self)
+
+        self._chk_wrap = CheckBox("穿墙模式", bar_host)
+        self._chk_wrap.setToolTip("撞墙后从另一侧穿出")
+        self._chk_wrap.setChecked(self._wrap)
+        self._chk_wrap.toggled.connect(self._on_wrap)
+        self._btn_toggle = PushButton("开始", bar_host)
         self._btn_toggle.clicked.connect(self._toggle)
-        self._btn_restart = PushButton("重开", self)
+        self._btn_restart = PushButton("重开", bar_host)
         self._btn_restart.clicked.connect(self._restart)
+        bar.addWidget(self._chk_wrap)
         bar.addWidget(self._btn_toggle)
         bar.addWidget(self._btn_restart)
-        layout.addLayout(bar)
+        layout.addWidget(bar_scroll, 0)
 
-        # 统一接好这组信号槽，后面用户点按钮或状态变化会自动触发处理
         self._board = _SnakeBoard(self, level=self._level)
+        self._board.set_wrap(self._wrap)
         self._board.score_changed.connect(self._on_score)
         self._board.state_changed.connect(self._on_state)
         self._board.round_reset.connect(self._on_round_reset)
-        # 棋盘自己会按可用宽高算格边长，给满 stretch 让它吃掉页高；不留弹性项的话多余高度会被可拉伸的信息栏子布局吞掉，标签在拉高的格子里居中——就是信息栏上方那条通栏空白
+        self._board.stats_changed.connect(self._on_stats)
         layout.addWidget(self._board, 1)
+        self._on_stats()
+
+    def _on_wrap(self, on):
+        self._wrap = bool(on)
+        self._board.set_wrap(self._wrap)
+        save_moyu_state({"snake_wrap": self._wrap})
+        self._board.setFocus()
+
+    def _on_stats(self):
+        self._lbl_len.setText(f"长度：{self._board.length()}")
+        self._lbl_speed.setText(f"速度：{self._board.step_ms()}ms")
 
     def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
         """页签切入时把焦点转给棋盘，保证方向键立即可用。"""
@@ -894,8 +1169,9 @@ _MINES_DEFAULT_LEVEL = "easy"
 # 格子边长区间：小面板压到下限仍可点，大屏放大到上限即止
 _MINES_CELL_MIN, _MINES_CELL_MAX = 18, 42
 
-# 单元格状态：FLAG 是「隐藏 + 用户声称有雷」，所以取消插旗要回到 HIDDEN，而不是再多一个空状态
+# 单元格状态：FLAG 是用户插旗，QUESTION 是问号存疑标记，都不计入已翻开安全格
 _HIDDEN, _OPEN, _FLAG = 0, 1, 2
+_QUESTION = 3
 # 八邻域偏移
 _MINES_ADJ = ((-1, -1), (0, -1), (1, -1), (-1, 0),
               (1, 0), (-1, 1), (0, 1), (1, 1))
@@ -929,7 +1205,12 @@ class _MinesBoard(QWidget):
         self._timer.setInterval(1000)   # 秒表按 1s 走，与界面显示精度一致
         self._timer.timeout.connect(self._on_second)
         self._resume_on_show = False
+        self._question_mode = False
         self._reset()
+
+    def set_question_mode(self, on: bool):
+        """开关问号标记模式：开启后右键按 隐藏、旗、问号 三态循环。"""
+        self._question_mode = bool(on)
 
     # 状态机
 
@@ -1105,16 +1386,21 @@ class _MinesBoard(QWidget):
                     stack.append((nx, ny))
 
     def toggle_flag(self, x, y):
-        """右键插旗/取消旗：只在未翻开的格上生效。"""
+        """右键标记：默认两态循环，开启问号模式后按 隐藏、旗、问号 三态循环；问号不计入插旗数。"""
         if self._state in ("over", "win") or not self._in_board(x, y):
             return
         st = self._grid[y][x]
         if st == _OPEN:
             return
         self._begin()
-        # FLAG 与 HIDDEN 只差一个标记位，翻转时同步维护剩余雷数
-        self._grid[y][x] = _HIDDEN if st == _FLAG else _FLAG
-        self._flags += -1 if st == _FLAG else 1
+        if st == _HIDDEN:
+            nxt = _FLAG
+        elif st == _FLAG:
+            nxt = _QUESTION if self._question_mode else _HIDDEN
+        else:
+            nxt = _HIDDEN
+        self._grid[y][x] = nxt
+        self._flags += (1 if nxt == _FLAG else -1 if st == _FLAG else 0)
         self.left_changed.emit(self._mines - self._flags)
         self.update()
 
@@ -1143,11 +1429,8 @@ class _MinesBoard(QWidget):
         self._check_win()
         self.update()
 
-    def auto_flag(self):
-        """自动标雷：单格推理标出必然是雷的格子。规则：已翻开数字格的「未翻开邻格数」恰好等于「剩余雷数提示」时，这些邻格必然全是雷，逐一插旗。只做一轮全盘扫描，标完顺手检查是否收尾胜利；已标对的旗不会重复计，返回本轮新插旗数。"""
-        # idle 时棋盘还没布雷，任何推理都没有依据，直接返回 0
-        if self._state not in ("running", "paused"):
-            return 0
+    def _deduce_flags(self):
+        """单格标雷推理：数字格剩余雷数恰好等于未开邻格数时全部插旗。批量改完只发一次信号。"""
         added = 0
         for y in range(self._rows):
             for x in range(self._cols):
@@ -1156,7 +1439,6 @@ class _MinesBoard(QWidget):
                 n = self._numbers[y][x]
                 if not n:
                     continue
-                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 around = self._neighbors(x, y)
                 hidden = [(nx, ny) for nx, ny in around
                           if self._grid[ny][nx] == _HIDDEN]
@@ -1164,16 +1446,51 @@ class _MinesBoard(QWidget):
                             if self._grid[ny][nx] == _FLAG)
                 if hidden and n - flags == len(hidden):
                     for nx, ny in hidden:
-                        # 先把运行字段收进实例字段，后面的方法直接读这些成员
                         self._grid[ny][nx] = _FLAG
                         added += 1
         if added:
-            # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
             self._flags += added
             self.left_changed.emit(self._mines - self._flags)
+        return added
+
+    def auto_flag(self):
+        """自动标雷：单格推理标出必然是雷的格子，返回本轮新插旗数。行为与旧版保持一致。"""
+        if self._state not in ("running", "paused"):
+            return 0
+        added = self._deduce_flags()
+        if added:
             self._check_win()
             self.update()
         return added
+
+    def smart_step(self):
+        """智能一步：先标出必然的雷，再翻开旗数已凑齐的数字格周围安全格。
+
+        返回 (新插旗数, 新翻开格数)；未开局还没布雷时返回 (0, 0)，防止没线索乱猜。
+        展开直接复用 reveal 的洪水与判胜逻辑，不另写第二套翻开规则。
+        """
+        if self._state not in ("running", "paused"):
+            return (0, 0)
+        added = self._deduce_flags()
+        to_open = set()
+        for y in range(self._rows):
+            for x in range(self._cols):
+                if self._grid[y][x] != _OPEN or not self._numbers[y][x]:
+                    continue
+                around = self._neighbors(x, y)
+                flags = sum(1 for nx, ny in around
+                            if self._grid[ny][nx] == _FLAG)
+                if flags == self._numbers[y][x]:
+                    for nx, ny in around:
+                        if self._grid[ny][nx] == _HIDDEN:
+                            to_open.add((nx, ny))
+        before = self._opened
+        for nx, ny in sorted(to_open):
+            if self._state in ("over", "win"):
+                break
+            self.reveal(nx, ny)
+        self.update()
+        return (added, max(0, self._opened - before))
 
     def _lose(self):
         """踩雷：停表并摊开全盘雷与错旗。"""
@@ -1218,7 +1535,7 @@ class _MinesBoard(QWidget):
         return gx // cell, gy // cell
 
     def keyPressEvent(self, e):
-        """快捷键：R 重开、T 同图重试、A 自动标雷，其余交回 Qt 默认处理。"""
+        """快捷键：R 重开、T 同图重试、A 智能一步，其余交回 Qt 默认处理。"""
         if e.key() == Qt.Key.Key_R:
             self._reset()
             return
@@ -1226,7 +1543,7 @@ class _MinesBoard(QWidget):
             self.retry()
             return
         if e.key() == Qt.Key.Key_A:
-            self.auto_flag()
+            self.smart_step()
             return
         super().keyPressEvent(e)
 
@@ -1299,6 +1616,17 @@ class _MinesBoard(QWidget):
         size = cell - 2
         st = self._grid[y][x]
         is_mine = (x, y) in self._mineset
+        if st == _QUESTION:
+            # 问号格画在未开方块底上，终局后保留存疑标记，不混入数字或雷的摊开区
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(QColor("#3b4553")))
+            p.drawRoundedRect(px, py, size, size, 3, 3)
+            f = QFont("Segoe UI", 10, QFont.Weight.Bold)
+            f.setPixelSize(max(11, cell * 15 // 26))
+            p.setFont(f)
+            p.setPen(QPen(QColor("#60a5fa")))
+            p.drawText(px, py, size, size, Qt.AlignmentFlag.AlignCenter, "?")
+            return
         if st == _HIDDEN and not (dead and is_mine):
             # 下面几步连续调用方法把这段流程走完，顺序有先后
             p.setPen(Qt.PenStyle.NoPen)
@@ -1436,63 +1764,69 @@ class MinesweeperWidget(QWidget):
         self._best = _level_bests("best_mines", _MINES_DEFAULT_LEVEL).get(
             self._level)
 
-        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(12, 6, 12, 10)
+        layout.setSpacing(6)
+        self._question_mode = bool(load_moyu_state().get("mines_question"))
 
-        # 信息栏从左到右按使用频率排：剩余雷数、用时、纪录、难度、操作
-        bar = QHBoxLayout()
+        # 流式信息栏：窗口窄时自动折行，右侧操作按钮始终可见
+        bar_scroll, bar_host, bar = make_flow_toolbar(self, max_height=84)
+        bar.setHorizontalSpacing(12)
         self._lbl_left = BodyLabel(f"剩余雷数：{self._mines_of(self._level)}",
-                                   self)
-        self._lbl_time = BodyLabel("用时：0 秒", self)
-        self._lbl_best = BodyLabel(self._best_text(), self)
+                                   bar_host)
+        self._lbl_time = BodyLabel("用时：0 秒", bar_host)
+        self._lbl_best = BodyLabel(self._best_text(), bar_host)
         bar.addWidget(self._lbl_left)
-        bar.addSpacing(16)
         bar.addWidget(self._lbl_time)
-        bar.addSpacing(16)
         bar.addWidget(self._lbl_best)
-        bar.addSpacing(16)
-        bar.addWidget(CaptionLabel("难度", self))
-        self._combo_level = ComboBox(self)
+
+        self._combo_level = ComboBox(bar_host)
         self._combo_level.setFixedWidth(88)
         for key, cfg in _MINES_LEVELS.items():
-            # qfw addItem 第二参是 icon，userData 必须关键字传参
             self._combo_level.addItem(cfg[0], userData=key)
-        # 先回显再连接，初始化不误触发切换逻辑
         self._combo_level.setCurrentIndex(
             list(_MINES_LEVELS).index(self._level))
         self._combo_level.currentIndexChanged.connect(self._on_level)
+        bar.addWidget(CaptionLabel("难度", bar_host))
         bar.addWidget(self._combo_level)
-        bar.addStretch(1)
-        hint = CaptionLabel("左键翻开　右键插旗　双击数字展开邻域　R 重开　T 同图重试　A 自动标雷", self)
-        hint.setStyleSheet("color: #8a8f98;")
-        bar.addWidget(hint)
-        bar.addSpacing(12)
-        self._btn_toggle = PushButton("暂停", self)
+
+        self._chk_question = CheckBox("问号标记", bar_host)
+        self._chk_question.setToolTip("开启后右键三态循环")
+        self._chk_question.setChecked(self._question_mode)
+        self._chk_question.toggled.connect(self._on_question_mode)
+        self._btn_toggle = PushButton("暂停", bar_host)
         self._btn_toggle.setEnabled(False)
         self._btn_toggle.clicked.connect(self._toggle)
-        self._btn_restart = PushButton("重开", self)
+        self._btn_auto = PushButton("智能一步", bar_host)
+        self._btn_auto.setToolTip("标雷并翻开安全格（A）")
+        self._btn_auto.clicked.connect(self._smart_step)
+        self._btn_restart = PushButton("重开", bar_host)
         self._btn_restart.clicked.connect(self._restart)
-        self._btn_auto = PushButton("自动标雷", self)
-        # 说明推理强度，避免用户以为它能解整盘
-        self._btn_auto.setToolTip("单格推理插旗：数字格的未开邻格数恰等于剩余雷数提示时全标（也可按 A）")
-        self._btn_auto.clicked.connect(self._auto_flag)
+        bar.addWidget(self._chk_question)
         bar.addWidget(self._btn_toggle)
         bar.addWidget(self._btn_auto)
         bar.addWidget(self._btn_restart)
-        layout.addLayout(bar)
+        layout.addWidget(bar_scroll, 0)
 
-        # 集中连接这批信号，后面不用在每个按钮点下去时手动分派
         self._board = _MinesBoard(self, level=self._level)
+        self._board.set_question_mode(self._question_mode)
         self._board.time_changed.connect(self._on_time)
         self._board.left_changed.connect(self._on_left)
         self._board.state_changed.connect(self._on_state)
         if self._level == "custom":
-            # 按上次规格重建棋盘；_reset 会经 left_changed 刷新剩余雷数，这里不需要再手动改标签
             self._board.set_custom(*self._custom)
-        # 同贪吃蛇：棋盘自适配格边长，给满 stretch 把页高交给盘面
         layout.addWidget(self._board, 1)
+
+    def _on_question_mode(self, on):
+        self._question_mode = bool(on)
+        self._board.set_question_mode(self._question_mode)
+        save_moyu_state({"mines_question": self._question_mode})
+        self._board.setFocus()
+
+    def _smart_step(self):
+        """智能一步按钮：推理标雷并展开确定安全的格子。"""
+        self._board.smart_step()
+        self._board.setFocus()
 
     def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
         """页签切入时由 GamePage 调用，把键盘焦点转给棋盘。"""
@@ -2056,6 +2390,9 @@ class _FetchWorker(QThread):
                     result["prev_url"] = result["chapters"][idx - 1][1]
                 if not result["next_url"] and idx + 1 < len(result["chapters"]):
                     result["next_url"] = result["chapters"][idx + 1][1]
+            # 关窗或切走已请求中断时不再向界面投递结果
+            if self.isInterruptionRequested():
+                return
             # 正文过短基本等于被反爬拦了，明确提示而不是给用户一篇空白
             if len(result["text"]) < 50:
                 self.failed.emit("未能提取到有效正文（可能触发站点反爬）")
@@ -2114,66 +2451,63 @@ class MoyuReaderWidget(QWidget):
         self._prev_url = ""
         self._next_url = ""
         self._chapters = []
+        self._paper_mode = bool(st.get("reader_paper"))
 
-        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(4)
+        layout.setContentsMargins(12, 6, 12, 10)
+        layout.setSpacing(6)
 
-        # 工具栏
-        bar = QHBoxLayout()
-        self._btn_open = PushButton("打开 TXT", self)
+        # 流式工具栏保证「老板键」和字号按钮在窄窗口下不被挤走，必要时自动折行
+        bar_scroll, bar_host, bar = make_flow_toolbar(self, max_height=84)
+        bar.setHorizontalSpacing(8)
+        self._btn_open = PushButton("打开 TXT", bar_host)
         self._btn_open.clicked.connect(self._open_txt)
-        self._btn_paste = PushButton("粘贴阅读", self)
+        self._btn_paste = PushButton("粘贴阅读", bar_host)
         self._btn_paste.clicked.connect(self._paste_read)
-        # 章节导航要等抓到网页才有目标，初始一律禁用，避免空点击
-        self._btn_prev = PushButton(FluentIcon.UP, "上一章", self)
+        self._btn_prev = PushButton(FluentIcon.UP, "上一章", bar_host)
         self._btn_prev.setEnabled(False)
         self._btn_prev.setToolTip("跳转到上一章（自动解析）")
         self._btn_prev.clicked.connect(self._go_prev)
-        self._btn_next = PushButton(FluentIcon.DOWN, "下一章", self)
+        self._btn_next = PushButton(FluentIcon.DOWN, "下一章", bar_host)
         self._btn_next.setEnabled(False)
         self._btn_next.setToolTip("跳转到下一章（自动解析）")
         self._btn_next.clicked.connect(self._go_next)
-        self._btn_toc = PushButton(FluentIcon.LIBRARY, "目录", self)
+        self._btn_toc = PushButton(FluentIcon.LIBRARY, "目录", bar_host)
         self._btn_toc.setEnabled(False)
-        self._btn_toc.setToolTip("当前页解析到的章节列表（目录页最佳）")
+        self._btn_toc.setToolTip("当前页解析到的章节列表")
         self._btn_toc.clicked.connect(self._show_toc)
-        self._btn_font_minus = ToolButton(FluentIcon.REMOVE, self)
+        self._btn_font_minus = ToolButton(FluentIcon.REMOVE, bar_host)
         self._btn_font_minus.setToolTip("缩小字号")
         self._btn_font_minus.clicked.connect(lambda: self._adjust_font(-1))
-        self._btn_font_plus = ToolButton(FluentIcon.ADD, self)
+        self._btn_font_plus = ToolButton(FluentIcon.ADD, bar_host)
         self._btn_font_plus.setToolTip("放大字号")
         self._btn_font_plus.clicked.connect(lambda: self._adjust_font(1))
-        self._lbl_font = BodyLabel(f"{self._font_size}pt", self)
-        bar.addWidget(self._btn_open)
-        bar.addWidget(self._btn_paste)
-        bar.addWidget(self._btn_prev)
-        bar.addWidget(self._btn_next)
-        bar.addWidget(self._btn_toc)
-        bar.addSpacing(12)
-        bar.addWidget(self._btn_font_minus)
-        bar.addWidget(self._lbl_font)
-        bar.addWidget(self._btn_font_plus)
-        bar.addStretch(1)
-        self._lbl_source = CaptionLabel("", self)
-        self._lbl_source.setStyleSheet("color: #8a8f98;")
-        bar.addWidget(self._lbl_source)
-        bar.addSpacing(12)
-        self._btn_boss = PushButton(FluentIcon.HIDE, "老板键", self)
+        self._lbl_font = BodyLabel(f"{self._font_size}pt", bar_host)
+        self._lbl_source = CaptionLabel("", bar_host)
+        self._lbl_source.setMaximumWidth(200)
+        self._lbl_progress = CaptionLabel("0%", bar_host)
+        self._chk_paper = CheckBox("纸色模式", bar_host)
+        self._chk_paper.setToolTip("切换护眼纸张底色")
+        self._chk_paper.setChecked(self._paper_mode)
+        self._chk_paper.toggled.connect(self._on_paper)
+        self._btn_boss = PushButton(FluentIcon.HIDE, "老板键", bar_host)
         self._btn_boss.setToolTip("切换伪装视图（Ctrl+`）")
         self._btn_boss.clicked.connect(self.toggle_boss)
-        bar.addWidget(self._btn_boss)
-        layout.addLayout(bar)
+        for w in (self._btn_open, self._btn_paste, self._btn_prev, self._btn_next,
+                  self._btn_toc, self._btn_font_minus, self._lbl_font,
+                  self._btn_font_plus, self._lbl_source, self._lbl_progress,
+                  self._chk_paper, self._btn_boss):
+            bar.addWidget(w)
+        layout.addWidget(bar_scroll, 0)
 
-        # 网页抓取行
         url_row = QHBoxLayout()
         self._url_edit = LineEdit(self)
+        self._url_edit.setFixedHeight(32)
         self._url_edit.setPlaceholderText(
             "输入小说章节/目录页 URL，回车或点「抓取」；自动解析上下章与目录")
-        # 回车与「抓取」按钮走同一入口，URL 校验逻辑只保留一份
         self._url_edit.returnPressed.connect(self._fetch_web)
         self._btn_fetch = PushButton("抓取", self)
+        self._btn_fetch.setFixedHeight(32)
         self._btn_fetch.clicked.connect(self._fetch_web)
         url_row.addWidget(self._url_edit, 1)
         url_row.addWidget(self._btn_fetch)
@@ -2239,13 +2573,26 @@ class MoyuReaderWidget(QWidget):
     # 字号
 
     def _apply_font(self):
-        """把当前字号套到正文样式并同步按钮可用态。setDefaultStyleSheet 只对之后解析出的 document 生效，所以每次 setPlainText 之后都要重新调用一次。"""
-        # 先把控件状态准备好，再接着处理业务方法调用，几步连着做完
-        self._browser.document().setDefaultStyleSheet(
-            f"body {{ font-size: {self._font_size}pt; line-height: 1.6; }}")
+        """把字号与纸色模式套到正文样式并同步按钮可用态。setPlainText 会重建 document，载入后必须重套一次。"""
+        if self._paper_mode:
+            # 纸色模式加深色字并放宽行距到 1.8，适合长文阅读
+            self._browser.setStyleSheet(
+                "QTextBrowser { background: #f7f1e3; border: 1px solid #e2d8c5;"
+                " border-radius: 6px; }")
+            body_css = (f"body {{ background-color: #f7f1e3; color: #3b332b; "
+                        f"font-size: {self._font_size}pt; line-height: 1.8; }}")
+        else:
+            self._browser.setStyleSheet("")
+            body_css = f"body {{ font-size: {self._font_size}pt; line-height: 1.6; }}"
+        self._browser.document().setDefaultStyleSheet(body_css)
         self._lbl_font.setText(f"{self._font_size}pt")
         self._btn_font_minus.setEnabled(self._font_size > self._FONT_MIN)
         self._btn_font_plus.setEnabled(self._font_size < self._FONT_MAX)
+
+    def _on_paper(self, on):
+        self._paper_mode = bool(on)
+        save_moyu_state({"reader_paper": self._paper_mode})
+        self._apply_font()
 
     def _adjust_font(self, delta):
         """字号增减，变更后落盘。到达边界时直接返回，避免每次点击都写一遍状态文件。"""
@@ -2265,7 +2612,9 @@ class MoyuReaderWidget(QWidget):
         # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._browser.setPlainText(text)
         self._apply_font()  # setPlainText 重建 document 后需重新套用字号
-        self._lbl_source.setText(source)
+        self._lbl_source.setText(QFontMetrics(self._lbl_source.font()).elidedText(
+            source, Qt.TextElideMode.ElideMiddle, 200))
+        QTimer.singleShot(0, self._update_progress_label)
 
     @staticmethod
     def _read_text_file(path):
@@ -2506,8 +2855,15 @@ class MoyuReaderWidget(QWidget):
                 bar.setValue(bar.minimum() + int(ratio * span))
         QTimer.singleShot(0, _do)
 
+    def _update_progress_label(self):
+        """按滚动比例刷新右上角百分比，纯内存显示不写盘。"""
+        if hasattr(self, "_lbl_progress"):
+            pct = int(round(self._scroll_ratio() * 100))
+            self._lbl_progress.setText(f"{pct}%")
+
     def _schedule_save(self, *_):
-        """滚动停止 1.2s 后落盘进度，避免高频写文件。_save_pending 做防抖：连续滚动只登记一个定时器，期间的事件全部忽略，停止后才真正写一次。"""
+        """滚动时即时刷新百分比，停止滚动 1.2s 后再防抖落盘进度。"""
+        self._update_progress_label()
         if self._save_pending:
             return
         # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
@@ -2519,6 +2875,7 @@ class MoyuReaderWidget(QWidget):
         # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._save_pending = False
         self._current_ratio = round(self._scroll_ratio(), 4)
+        self._update_progress_label()
         save_moyu_state({
             "reader_scroll_ratio": self._current_ratio,
             "reader_font_size": self._font_size,

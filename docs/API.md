@@ -2018,7 +2018,7 @@ SingleVideoDialog(parent, settings=None)
 
 #### 类 `Game2048Widget(QWidget)` / `SnakeWidget(QWidget)` / `MinesweeperWidget(QWidget)`
 
-小游戏控件（信息栏 + 棋盘）：`Game2048Widget`（得分/最高分/重开）、`SnakeWidget`（得分/最高分/难度/控制按钮）、`MinesweeperWidget`（雷数/用时/最快纪录/难度/控制）；成绩按难度分档存 `moyu_state.json`。
+小游戏控件（流式工具栏 + 棋盘，均带 `auto_pause`/`auto_resume` 钩子；工具栏经 core.flow_widgets 统一流式装配避免窄宽裁切）：`Game2048Widget`（得分/最高分/步数/最大块，Z 撤销、3×3/4×4/5×5 模式切换持久化于 `board_2048_size`、新块主题色描边、鼠标滑动）、`SnakeWidget`（得分/最高分/长度/速度，难度选择，`snake_wrap` 穿墙循环开关，每 4 个食物限时奖励金果三倍得分，空格暂停/继续、R 重开；蛇身连续渐变、蛇头朝向眼睛、金果倒计时环）、`MinesweeperWidget`（雷数/用时/最快纪录/难度，`mines_question` 问号三态标记开关，「智能一步」标必然雷并翻开安全格，A 键触发）；阅读器新增纸色模式（`reader_paper`）与实时阅读百分比，工具栏改流式避免「老板键」被挤出。成绩与偏好均存 `moyu_state.json`。
 
 | 模块级函数 | 说明 |
 |------|------|
@@ -2026,6 +2026,16 @@ SingleVideoDialog(parent, settings=None)
 | `save_moyu_state(patch)` | 读-改-写合并落盘，失败静默（摸鱼状态丢失不影响主业务） |
 
 ---
+
+### windows.management.tetris_game（俄罗斯方块新游戏页签）
+
+在摸鱼中心 `GamePage` 内作为第五个独立子页签「俄罗斯方块」注册（routeKey `tetris`，属性 `game_tetris`），不在 `ManagementHub` 与一级导航额外占位。规则核心复用自 GitHub 开源项目 **injekim/PYTRIS**（MIT License，固定提交 `6563f14abafc92ec5dbc4ee5c53375aae478fcb5`），许可证原文逐字收录于 `licenses/pytris/pytris.LICENSE` 并登记在 `licenses/INDEX.md` §三之二；模块 docstring 逐项写明复用范围与自研范围。纯逻辑引擎与 Qt 控件解耦，引擎本身不依赖 Qt 与 pygame。
+
+| 类 | 说明 |
+|------|------|
+| `TetrisEngine` | 纯 Python 规则引擎：10×20 棋盘，上游 7 种四格矩阵与色值索引、统一碰撞 `_collides`、旋转踢墙偏移序列、落地 `10×level` 与消行 `50/150/350/1000×level` 计分、`level×5` 升级目标与 15 级上限、300ms 起步每级乘 0.8 间隔；7-bag 随机袋（项目增强，支持传入 seed 复现）。落地锁定为毫秒级 `LOCK_DELAY_MS`（500ms），贴地后横移或旋转成功会重置锁定等待（每块上限 `MAX_MOVE_RESETS`=15 次防无限拖延），20ms 心跳按 `tick(dt_ms)` 推进 |
+| `TetrisBoard` | QPainter 棋盘与固定 20ms 心跳定时器（运行中不因按键重启定时器，避免连按时重力被推迟）：圆角高光方块、Ghost 虚线投影、四消金色描边提示（450ms 单次定时器撤除）、键盘左右移动/上下或 Z 旋转/软降/空格硬降/C 或 Shift 暂存/P 或 Esc 暂停/R 重开，`auto_pause` 由外层 `auto_pause`/`auto_resume` 协议驱动 |
+| `TetrisWidget` | 页签容器：流式工具栏（得分/最高分/等级/消行/起档 1、5、10 级下拉/开始暂停/重开）+ 棋盘 + 右侧 Next 与 Hold 预览画布及升级目标提示；最高分 `best_tetris` 与起档 `tetris_start_level` 存 `moyu_state.json` |
 
 ### windows.management.window（ManagementPanelWindow 运维管理面板）
 
@@ -2048,7 +2058,7 @@ ManagementPanelWindow(parent=None)
 | 设备健康度管理 | `HealthPage` | 健康度异常告警：每 30 分钟全量拉取 health（`TableFetchWorker` → `sync_health_alerts` 落库），每 1 小时重载展示；阈值 4000/5000/40 万；支持标记已处理 |
 | 安装清单 | `InstallPage` | 与球桌管理共用 billiard_tables 同步链路，按安装维度查看清单 |
 | 管理设置 | `AdminSettingsPage` | 数据源选择（kd/xqzg）、双接口账号密码、测试连接，合并写入 `settings.json` |
-| 小游戏 | `GamePage` | 摸鱼中心（小说阅读 / 2048 / 贪吃蛇 / 扫雷）；后两者带难度选择，成绩按难度分档存 `moyu_state.json` |
+| 小游戏 | `GamePage` | 摸鱼中心（小说阅读 / 2048 / 贪吃蛇 / 扫雷 / 俄罗斯方块五个内嵌 Pivot 子页）；实现于 `windows/management/moyu_page.py`：首次显示懒构建，顶部 Pivot 右侧随页展示快捷键速览（按 Pivot 实宽限宽省略），子页栈直接铺满剩余空间（不套外层 ScrollArea），切页自动暂停/恢复带钩子的游戏，关闭时经 detach_workers 钩子请求中断阅读抓取 worker |
 | （隐藏）健康趋势 | `TrendPage` | 健康度趋势看板（C3）：突增预警 + 单设备趋势折线 + TOP N 排行，仅 kd 数据源可用；导航入口已注释隐藏，恢复取消注释即可 |
 
 **图片迁移交互（DevicePage，实现于 `windows/management/device_page.py`）**：
