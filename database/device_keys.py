@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""设备业务码规范化与占位码识别（KD 局部 upsert 唯一性口径）。"""
+"""设备业务码规范化与占位码识别。"""
 
-# 这些值在上游代表“退单/无有效设备码”，同一日期会挂在大量不同 table_id 上。
+# 这些值在上游代表“退单/无有效设备码”，同一日期会挂在大量不同 table_id 上
 NON_UNIQUE_DEVICE_CODES = frozenset({"TUIDANSHEBEI", "退单"})
 
 

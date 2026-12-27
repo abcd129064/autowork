@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""售后查询执行层（A3 queries 第二步）。
-
-从 database/aftersale_db.py 下沉：周期筛选拼接、分页/统计/排行/周期下拉。
-查询 SQL 构造在 database/aftersale_query_sql.py；本模块只负责执行与结果整形。
-周期物化/模式读取仍由 aftersale_db 持有，函数内延迟取用，保证既有
-monkeypatch 点（adb.load_cycle_mode / adb.recalc_cycle_starts）继续生效，
-避免顶层循环 import。
-"""
+"""售后查询执行层。"""
 
 from datetime import datetime
 
@@ -16,32 +9,23 @@ from database.table_db import clamp_page
 
 
 def _adb():
-    """延迟取 aftersale_db（避免顶层循环 import）。"""
+    """延迟取 aftersale_db。"""
     from database import aftersale_db
     return aftersale_db
 
 
 def _conn():
-    """连接由 aftersale_db 注入（测试/压测 monkeypatch adb._conn 继续生效）。"""
+    """连接由 aftersale_db 注入。"""
     return _adb()._conn()
 
 
 def _record_fields():
-    """记录字段元组（由 aftersale_db 单一维护）。"""
+    """记录字段元组。"""
     return _adb().RECORD_FIELDS
 
 
 def _append_cycle_where(where: str, params: list, cycle_start: str) -> tuple:
-    """把周期筛选并入 WHERE，返回 (where, params)
-
-    S3（2026-09-06）：由 _RECORD_DATE_EXPR 表达式范围过滤（索引失效，
-    EXPLAIN=SCAN，每次加载 3 条全表扫）改为 cycle_start 物化列等值过滤，
-    idx_aftersale_cycle 两端索引直接可用。传入非当前模式真实周期起点
-    时追加 1=0（与旧实现「非起点返回 0 条」等价，防止周/月口径混用），
-    无法解析的串不追加过滤（与旧实现一致）；物化列由 insert_record
-    落库维护 + 周期保存/首次加载重算保证一致，存量空值行先经
-    _ensure_cycle_materialized 幂等回填，旧数据不漏。
-    """
+    """把周期筛选并入 WHERE，返回 (where, params)。"""
     cyc = str(cycle_start or "").strip()
     if not cyc:
         return where, params
@@ -49,7 +33,7 @@ def _append_cycle_where(where: str, params: list, cycle_start: str) -> tuple:
     if valid is None:
         return where, params
     if not valid:
-        # 非本模式真实周期起点 → 无记录命中（与旧实现 total=0 等价）
+        # 非本模式真实周期起点 → 无记录命中
         where += (" AND " if where else " WHERE ") + " 1 = 0"
         return where, params
     _adb()._ensure_cycle_materialized()
@@ -62,15 +46,7 @@ def _append_cycle_where(where: str, params: list, cycle_start: str) -> tuple:
 
 
 def _append_external_where(where: str, params: list, extra: dict) -> tuple:
-    """拼接排行明细/统计联动等外部精确筛选条件（全部可选，空值跳过）。
-
-    - room_name_eq / table_no_eq：TRIM 精确相等，与 query_rank 的 TRIM 分组键
-      完全同口径；球桌明细同时给 room_name_eq + table_no_eq 即锁定「某球房的
-      某号桌」，不会像 8 字段 LIKE '%1%' 那样跨球房串数据。
-    - region_eq：TRIM(region) = ? 精确地区，替代统计弹窗原先塞关键词 LIKE。
-    - start / end：按 _RECORD_DATE_EXPR（YYYY-MM-DD 前 10 位）区间过滤，
-      与 query_rank 的 start/end 完全同一表达式，保证「排行数字 = 明细条数」。
-    """
+    """拼接排行明细/统计联动等外部精确筛选条件：region_eq：TRIM(region) = ? 精确地区，替代统计弹窗原先塞关键词 LIKE。"""
     if not extra:
         return where, params
     conds = []
@@ -101,21 +77,14 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
                resolved: str = "", is_initiative: str = "",
                is_our_problem: str = "", sort_key: str = "",
                sort_order: str = "desc", extra: dict = None) -> tuple:
-    """分页查询售后记录，返回 (total, rows)
-
-    周期筛选走 cycle_start 物化列等值过滤，COUNT + LIMIT/OFFSET 在
-    数据库侧完成；排序也下沉到 SQL，跨页排序才与全量数据一致。
-    sort_key/sort_order 见 _LIST_SORT，未知键按 id DESC 返回。
-    分页参数经 clamp_page 夹逼（页码≥1、页大小 1..500，与球桌/Web 同口径）。
-    """
+    """分页查询售后记录，返回 (total, rows)。"""
     page_no, page_size = clamp_page(page_no, page_size)
     conn = _conn()
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
     where, params = _append_cycle_where(where, params, cycle_start)
     where, params = _append_external_where(where, params, extra)
-    # P2-9：COUNT 按筛选哈希短 TTL 缓存（写操作经 _invalidate_field_cands_cache 失效）；
-    # 翻页只重跑当前页 SELECT，不重复全表 COUNT，也不使用更慢的 COUNT(*) OVER()。
+    # COUNT 按筛选哈希短 TTL 缓存；翻页只重跑当前页 SELECT，不重复全表 COUNT，也不使用更慢的 COUNT(*) OVER()
     from database.query_cache import count_cache, make_filter_hash
     total = count_cache.get_or_compute(
         "aftersale", make_filter_hash(where, params),
@@ -137,20 +106,12 @@ def query_with_stats(page_no: int, page_size: int, keyword: str = "",
                      resolved: str = "", is_initiative: str = "",
                      is_our_problem: str = "", sort_key: str = "",
                      sort_order: str = "desc", extra: dict = None) -> tuple:
-    """分页查询 + 同口径统计，返回 (total, rows, stats)
-
-    列表与统计共用筛选口径；排序参数只影响列表，统计恒为全量聚合。
-    统计不带 resolved/is_* 筛选，否则已解决/未解决计数会退化；外部精确
-    条件（extra 的球房/桌号/地区/日期区间）同时作用于列表与概览统计，
-    保证从排行/弹窗跳转后四张概览卡也跟着目标范围走。
-    """
+    """分页查询 + 同口径统计，返回 (total, rows, stats)。"""
     total, rows = query_page(page_no, page_size, keyword, cycle_start,
                              issue_type, resolved, is_initiative,
                              is_our_problem, sort_key, sort_order, extra=extra)
     conn = _conn()
-    # 统计与列表同口径（keyword/issue_type/周期/extra；不带 resolved/initiative/
-    # our_problem 筛选）。单次 SQL 聚合替代旧实现的「二次全表取回 + Python
-    # 逐条 sum」——压测 100k 下该路径 439.5ms → 毫秒级。
+    # 统计与列表同口径。单次 SQL 聚合替代旧实现的「二次全表取回 + Python 逐条 sum」——压测 100k 下该路径 439.5ms → 毫秒级
     where, params = _build_where(keyword, issue_type, "")
     where, params = _append_cycle_where(where, params, cycle_start)
     where, params = _append_external_where(where, params, extra)
@@ -172,23 +133,7 @@ def query_with_stats(page_no: int, page_size: int, keyword: str = "",
 def query_stats_detail(keyword: str = "", cycle_start: str = "",
                        issue_type: str = "", trend_start: str = "",
                        trend_end: str = "") -> dict:
-    """售后统计弹窗详细统计（与四卡片/列表完全同口径）
-
-    与 query_with_stats 一致：统计不带 resolved/is_initiative/
-    is_our_problem 筛选（否则已解决/未解决计数退化），仅按
-    keyword + issue_type + cycle_start（按记录时间动态归属）过滤。
-    返回：
-    - summary: {total, resolved, unresolved, rate, initiative, our_problem}
-    - daily  : [{"date": "2026-08-18", "count": n, "resolved": n}, ...]
-               按日升序；trend_start/trend_end（"YYYY-MM-DD"）仅过滤该序列
-    - regions: [{"region": "广东", "count": n}, ...] 按数量降序
-    - types  : [{"issue_type": "硬件问题", "count": n, "resolved": n,
-                 "unresolved": n}, ...] 按数量降序
-
-    性能（P2，2026-08-28）：summary/daily/regions/types 全部 SQL 聚合
-    （GROUP BY + SUM(CASE)），周期筛选 SQL 化（_append_cycle_where）——
-    旧实现全表取回 7 字段 + Python 逐条聚合，100k 下每次弹窗打开数百毫秒。
-    """
+    """售后统计弹窗详细统计：summary: {total, resolved, unresolved, rate, initiative, our_problem}。"""
     conn = _conn()
     where, params = _build_where(keyword, issue_type, "")
     where, params = _append_cycle_where(where, params, cycle_start)
@@ -208,8 +153,7 @@ def query_stats_detail(keyword: str = "", cycle_start: str = "",
                "initiative": n_init, "our_problem": n_our}
 
     date_col = _RECORD_DATE_EXPR
-    # 每日趋势：按记录日期聚合（occurred_at 优先回退 created_at），
-    # trend_start/trend_end 仅作用于 daily 序列
+    # 每日趋势：按记录日期聚合，trend_start/trend_end 仅作用于 daily 序列
     daily_where, daily_params = where, list(params)
     if trend_start:
         daily_where += (" AND " if daily_where else " WHERE ") + \
@@ -226,14 +170,14 @@ def query_stats_detail(keyword: str = "", cycle_start: str = "",
     daily = [{"date": str(d or ""), "count": int(c), "resolved": int(r or 0)}
              for d, c, r in rows if d]
 
-    # 按地区聚合（数量降序；count 并列时按地区名稳定排序）
+    # 按地区聚合
     rows = conn.execute(
         "SELECT region, COUNT(*) FROM aftersale_records" + where +
         " GROUP BY region ORDER BY COUNT(*) DESC, region ASC", params).fetchall()
     regions = [{"region": str(r or "").strip() or "未填地区", "count": int(c)}
                for r, c in rows]
 
-    # 按问题类型聚合（数量降序；count 并列时按类型名稳定排序）
+    # 按问题类型聚合
     rows = conn.execute(
         "SELECT issue_type, COUNT(*), SUM(resolved = '是') "
         "FROM aftersale_records" + where +
@@ -247,10 +191,9 @@ def query_stats_detail(keyword: str = "", cycle_start: str = "",
             "regions": regions, "types": types}
 
 
-# ==================== 球房/球桌售后排行 ====================
+# 球房/球桌售后排行
 
-# 排行排序白名单：sort 键 → ORDER BY 片段（SELECT 别名排序，SQLite/MySQL
-# 均支持；与 Web 端 /api/stats/rank 的 _RANK_SORT 同口径，并列时按名称稳定排序）
+# 排行排序白名单：sort 键 → ORDER BY 片段
 _RANK_SORT = {
     "total": "total DESC, rn ASC",
     "total_asc": "total ASC, rn ASC",
@@ -265,27 +208,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
                resolved: str = "", is_initiative: str = "",
                is_our_problem: str = "", region: str = "",
                room_name: str = "", keyword: str = "") -> dict:
-    """球房/球桌售后排行（与 Web 端 /api/stats/rank 同口径）
-
-    口径：
-    - WHERE 复用 _build_where（keyword/resolved/is_initiative/is_our_problem
-      + deleted=0 软删除隔离）+ _append_cycle_where（账期物化列），追加
-      region / room_name（下钻，TRIM 精确）/ start~end（记录日期区间，
-      _RECORD_DATE_EXPR 字符串比较，跨 SQLite/MySQL 一致）
-    - 排行排除未填球房（球桌级同时排除未填桌号）的记录；球桌级联合名
-      「球房 · 桌号」在 Python 侧拼装（避开 CONCAT/|| 双后端方言差异）
-    - 每组一次 SQL 算齐 总量/未解决/我方问题/主动发起/最近发生
-      （SUM 布尔表达式 + MAX 日期，与 query_stats_detail 同范式）
-    - summary 反映同 WHERE 全量口径（不受 TOP N 截断影响）：
-      total/unresolved/覆盖球房（DISTINCT 非空球房）/覆盖球桌
-      （DISTINCT 非空球房+桌号对，经去重子查询——COUNT(DISTINCT) 多表达式
-      与 CONCAT 均为 MySQL 专属，子查询形式两端通用）
-    - share = 组总量 × 100 ÷ summary.total（整数百分比，四舍五入）
-
-    返回 {"rows": [{rank, room_name, table_no, name, total, share,
-    unresolved, our_problem, initiative, last_occurred}, ...],
-    "summary": {total, unresolved, rooms, tables}}。
-    """
+    """球房/球桌售后排行：WHERE 复用 _build_where+ _append_cycle_where，追加 region / room_name/ start~end。"""
     if level not in ("room", "table"):
         raise ValueError("level 仅支持 room/table")
     order = _RANK_SORT.get(sort) or _RANK_SORT["total"]
@@ -310,7 +233,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
         where += f" AND {_RECORD_DATE_EXPR} <= ?"
         params.append(end_v)
 
-    # 排行：排除未填球房（球桌级再排除未填桌号）
+    # 排行：排除未填球房
     where_rank = where + " AND TRIM(room_name) != ''"
     if level == "table":
         where_rank += " AND TRIM(table_no) != ''"
@@ -330,7 +253,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
         f"GROUP BY {group} ORDER BY {order} LIMIT ?",
         list(params) + [max(1, int(limit))])
 
-    # summary：同 WHERE 全量口径（三条轻量聚合，均不受 TOP N 截断影响）
+    # summary：同 WHERE 全量口径
     row = conn.execute(
         "SELECT COUNT(*), SUM(resolved = '否'), "
         "COUNT(DISTINCT CASE WHEN TRIM(room_name) != '' "
@@ -366,15 +289,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
 
 
 def get_cycle_options() -> list:
-    """周期下拉选项：库中记录实际归属的周期（按 occurred_at 动态计算，
-
-    缺失回退 created_at），按起始日降序。仅返回库中确实存在数据的周期，
-    不额外插入库中不存在的当前周期（当前周期无数据则不出现）。
-
-    性能（P2，2026-08-28）：周期是记录日期的函数，故只需取 DISTINCT 日期
-    （最多几百个唯一值）再逐个映射周期——旧实现全表取回 (occurred_at,
-    created_at) 两列并在 Python 逐行算周期，100k 下每次面板加载数百毫秒。
-    """
+    """周期下拉选项：库中记录实际归属的周期（按 occurred_at 动态计算，。"""
     from datetime import datetime
     conn = _conn()
     cur = conn.execute(
@@ -398,17 +313,12 @@ def query_page_cursor(page_size: int = 50, cursor: str = "", keyword: str = "",
                       cycle_start: str = "", issue_type: str = "",
                       resolved: str = "", is_initiative: str = "",
                       is_our_problem: str = "", extra: dict = None) -> dict:
-    """keyset 游标顺序翻页（按 created_at DESC, id DESC，走 idx_aftersale_deleted_created）。
-
-    用于顺序翻下一页，不做 OFFSET 也不跑 COUNT(*)；跳第 N 页仍用 query_page。
-    cursor 格式为 "<created_at>|<id>"，空串表示从头开始；非法游标视为从头拉取以便自愈。
-    返回 {rows, next_cursor, has_more, page_size}。
-    """
+    """keyset 游标顺序翻页。"""
     ps = clamp_page(1, page_size)[1]
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
     where, params = _append_cycle_where(where, params, cycle_start)
-    # 内联可选外部精确筛选（自包含实现，不依赖其他未提交模块辅助函数）
+    # 内联可选外部精确筛选
     if extra:
         conds = []
         for key, col in (("room_name_eq", "TRIM(room_name)"),

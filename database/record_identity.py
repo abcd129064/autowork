@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""售后/跑视频的稳定同步身份与存量回填（双后端共用）。"""
+"""售后/跑视频的稳定同步身份与存量回填。"""
 import hashlib
 import json
 import uuid
@@ -18,11 +18,7 @@ def new_record_uuid() -> str:
 
 
 def legacy_record_uuid(table: str, values) -> str:
-    """按旧业务键生成跨端一致的 64 位身份，供既有行一次性回填。
-
-    values 可为旧键序列或包含旧键的 dict；JSON 数组避免分隔符注入，
-    None 与空串统一为历史 SQL 匹配时的空值口径。
-    """
+    """按旧业务键生成跨端一致的 64 位身份，供既有行一次性回填。values 可为旧键序列或包含旧键的 dict；JSON 数组避免分隔符注入，None 与空串统一为历史 SQL 匹配时的空值口径。"""
     cols = LEGACY_KEY_COLS[table]
     if isinstance(values, dict):
         items = [values.get(c) for c in cols]
@@ -45,11 +41,7 @@ def ensure_new_uuid(table: str, record: dict) -> str:
 
 
 def backfill_record_uuids(conn, table: str, column: str = "record_uuid") -> int:
-    """为空身份列的存量行做幂等回填；重复旧键在写任何行前 fail fast。
-
-    同一旧键在 SQLite/MySQL 会得到同一哈希。`column` 仅允许本模块登记过
-    身份表的固定列名（record_uuid / log_uuid），防止拼接受外部输入影响。
-    """
+    """为空身份列的存量行做幂等回填；重复旧键在写任何行前 fail fast。同一旧键在 SQLite/MySQL 会得到同一哈希。`column` 仅允许本模块登记过身份表的固定列名，防止拼接受外部输入影响。"""
     if column not in ("record_uuid", "log_uuid"):
         raise ValueError(f"非法身份列: {column}")
     key_cols = LEGACY_KEY_COLS[table]

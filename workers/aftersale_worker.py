@@ -1,25 +1,16 @@
 # -*- coding: utf-8 -*-
-"""售后数据后台 Worker
-
-通用封装：将 aftersale_db / table_db 的同步 DB 操作移到工作线程，
-避免阻塞 GUI。result_ready 信号返回结果，error 信号返回异常信息。
-"""
+"""售后数据后台 Worker。通用封装：将 aftersale_db / table_db 的同步 DB 操作移到工作线程，避免阻塞 GUI。result_ready 信号返回结果，error 信号返回异常信息。"""
 
 from PySide6.QtCore import QThread, Signal
 
-# 运行中的 worker 保活集合：QThread 对象在 run() 结束前保持强引用，
-# 防止频繁刷新时旧 worker 被 GC 销毁导致 `QThread: Destroyed while thread is still running` 崩溃
+# 运行中的 worker 保活集合：QThread 对象在 run() 结束前保持强引用，防止频繁刷新时旧 worker 被 GC 销毁导致 `QThread: Destroyed while thread is still running` 崩溃
 _running = set()
 
 
 class AftersaleDBWorker(QThread):
-    """后台数据库查询/保存 Worker（通用 fn(*args, **kwargs) 封装）。
+    """后台数据库查询/保存 Worker。"""
 
-    默认保持旧的“中断即丢弃”语义；_cooperative=True 时额外向长任务注入
-    progress 与 is_cancelled，任务返回 None 表示取消，返回非 None 表示结果已提交。
-    """
-
-    result_ready = Signal(object)  # 查询/保存结果（不能命名为 finished，会遮蔽 Qt 原生 finished）
+    result_ready = Signal(object)  # 查询/保存结果
     error = Signal(str)
     progress = Signal(int, int)
     cancelled = Signal()
@@ -31,13 +22,12 @@ class AftersaleDBWorker(QThread):
         self.kwargs = kwargs
         self._cooperative = bool(_cooperative)
         _running.add(self)  # 保活：线程退出前不被 GC
-        # 用 Qt 原生 finished 做清理：它由 Qt 在 run() 返回后（线程已标记结束）发射，
-        # Queued 到主线程执行 _release 时销毁是安全的。
+        # 用 Qt 原生 finished 做清理：它由 Qt 在 run() 返回后发射，Queued 到主线程执行 _release 时销毁是安全的
         # 注意：PySide6 中 super().finished 会被子类同名信号遮蔽，不能用于此目的
         self.finished.connect(self._release)
 
     def _release(self):
-        """线程已退出，可安全释放保活引用（Queued 到主线程执行）"""
+        """线程已退出，可安全释放保活引用。"""
         _running.discard(self)
 
     def _report_progress(self, done, total):
@@ -47,9 +37,7 @@ class AftersaleDBWorker(QThread):
 
     def run(self):
         try:
-            # 开跑前检查点（与 management _DBQueryWorker 同口径）：已被取代
-            # 但尚未开跑的任务直接放弃，否则快速切换筛选时陈旧查询照样打库，
-            # MySQL 降级窗口里每个都挂到读超时，堆积成连接风暴
+            # 开跑前检查点：已被取代但尚未开跑的任务直接放弃，否则快速切换筛选时陈旧查询照样打库，MySQL 降级窗口里每个都挂到读超时，堆积成连接风暴
             if self.isInterruptionRequested():
                 self.cancelled.emit()
                 return
@@ -61,8 +49,7 @@ class AftersaleDBWorker(QThread):
             else:
                 result = self.func(*self.args, **self.kwargs)
             if self._cooperative:
-                # None 专指未提交即取消；非 None 说明文件或事务已提交，
-                # 此后才到的中断不能把成功改判成取消
+                # None 专指未提交即取消；非 None 说明文件或事务已提交，此后才到的中断不能把成功改判成取消
                 if result is None:
                     self.cancelled.emit()
                 else:

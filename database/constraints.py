@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""第二批数据约束的幂等迁移（MySQL 8.0 CHECK/FK 与 SQLite 表重建）。"""
+"""第二批数据约束的幂等迁移。"""
 from database import record_identity, schema
 
 
@@ -23,7 +23,7 @@ def _mysql_constraint_exists(conn, table: str, name: str, ctype: str) -> bool:
 
 
 def _check_data_preclean_counts(conn) -> dict:
-    """返回各类脏数据计数（只读），供 MySQL/SQLite 迁移前统一阻断。"""
+    """返回各类脏数据计数，供 MySQL/SQLite 迁移前统一阻断。"""
     result = {}
     for table, checks in schema.TABLE_CHECKS.items():
         for name, expr in checks:
@@ -51,11 +51,7 @@ def _check_data_preclean_counts(conn) -> dict:
 
 
 def ensure_mysql_constraints(conn) -> None:
-    """幂等施加 MySQL NOT NULL、CHECK、FK；前置违规非 0 时一条 DDL 都不执行。
-
-    conn 为 MysqlConnectionAdapter（SQL 用 ? 占位符，DDL 逐条独立隐式提交）。
-    先全量预检，再 NOT NULL，再 CHECK，最后 FK，避免补约束中途才发现数据违规。
-    """
+    """幂等施加 MySQL NOT NULL、CHECK、FK；前置违规非 0 时一条 DDL 都不执行。"""
     dirty = _check_data_preclean_counts(conn)
     if dirty:
         raise RuntimeError(f"MySQL 约束上线前数据预检未通过: {dirty}")
@@ -80,7 +76,7 @@ def ensure_mysql_constraints(conn) -> None:
                 conn.execute(
                     f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({expr})")
             except Exception:
-                # 多客户端同时首次启动可能并发补同名约束；只有确认已存在才忽略。
+                # 多客户端同时首次启动可能并发补同名约束；只有确认已存在才忽略
                 if not _mysql_constraint_exists(conn, table, name, "CHECK"):
                     raise
 
@@ -142,8 +138,7 @@ def _preclean_sqlite_values(conn) -> None:
                 "strftime('%Y-%m-%d %H:%M:%S', 'now')) "
                 "WHERE deleted=1 AND (deleted_at IS NULL OR CAST(deleted_at AS TEXT)='')")
         if table == "aftersale_records":
-            # 早期直插/外部写入可能没有走 INSERT 列默认值；只规范化 NULL/空串，
-            # 非空非法取值仍交给下面预检报错，不静默篡改业务含义。
+            # 早期直插/外部写入可能没有走 INSERT 列默认值；只规范化 NULL/空串，非空非法取值仍交给下面预检报错，不静默篡改业务含义
             for col, default in (("resolved", "否"), ("is_initiative", "否"),
                                  ("is_our_problem", "是")):
                 conn.execute(f"UPDATE {table} SET {col}=? WHERE {col} IS NULL OR {col}=''",
@@ -170,7 +165,7 @@ def ensure_sqlite_constraints(conn) -> list:
         conn.execute("PRAGMA foreign_keys=ON")
         return []
 
-    # PRAGMA foreign_keys 在事务中无效，必须在 BEGIN 前关闭，结束后恢复并做全库检查。
+    # PRAGMA foreign_keys 在事务中无效，必须在 BEGIN 前关闭，结束后恢复并做全库检查
     conn.execute("PRAGMA foreign_keys=OFF")
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -180,7 +175,7 @@ def ensure_sqlite_constraints(conn) -> list:
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                     (legacy,)).fetchone():
                 raise RuntimeError(f"发现未清理的迁移临时表: {legacy}")
-            # 先取旧列再改名，避免依赖 sqlite 版本对 rename 后 pragma 的兼容差异。
+            # 先取旧列再改名，避免依赖 sqlite 版本对 rename 后 pragma 的兼容差异
             legacy_cols = {r[1] for r in conn.execute(
                 f"PRAGMA table_info({table})").fetchall()}
             conn.execute(f"ALTER TABLE {table} RENAME TO {legacy}")
@@ -210,14 +205,10 @@ def ensure_sqlite_constraints(conn) -> list:
     return rebuilt_needed
 
 
-# ==================== 第四批字段类型与旧索引收敛 ====================
+# 第四批字段类型与旧索引收敛
 
 def ensure_mysql_type_narrowing(conn) -> list:
-    """收敛 aftersale 是/否标志列 VARCHAR(255) → VARCHAR(8)（幂等，返回修改列名）。
-
-    值域已由 chk_aftersale_flags 强制为 '是'/'否'，生产实测最大长度 1；
-    用 schema.mysql_column_ddl 保留原默认值与空值属性，不触碰历史 UUID/时间列。
-    """
+    """收敛 aftersale 是/否标志列 VARCHAR(255) → VARCHAR(8)。"""
     changed = []
     target_cols = {c.name: c for c in schema.TABLE_COLUMNS["aftersale_records"]
                    if c.name in ("resolved", "is_initiative", "is_our_problem")}
@@ -238,7 +229,7 @@ def ensure_mysql_type_narrowing(conn) -> list:
 
 
 def drop_obsolete_mysql_indexes(conn) -> list:
-    """确认替代新索引已存在后再删除旧索引（按 OBSOLETE_INDEXES 幂等执行）。"""
+    """确认替代新索引已存在后再删除旧索引。"""
     dropped = []
     for table, mapping in schema.OBSOLETE_INDEXES.items():
         for old_name, new_name in mapping.items():
@@ -260,7 +251,7 @@ def drop_obsolete_mysql_indexes(conn) -> list:
 
 
 def drop_obsolete_sqlite_indexes(conn) -> list:
-    """SQLite 侧在替代索引已存在后幂等删除旧索引（DROP INDEX 不带表名）。"""
+    """SQLite 侧在替代索引已存在后幂等删除旧索引。"""
     dropped = []
     for table, mapping in schema.OBSOLETE_INDEXES.items():
         for old_name, new_name in mapping.items():

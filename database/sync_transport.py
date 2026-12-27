@@ -1,16 +1,10 @@
 # -*- coding: utf-8 -*-
-"""桌面端 /api/sync HTTP 传输层（步骤 3 客户端骨架，默认关闭）。
-
-不替换既有 MySQL 直连链路：开关打开后由调用方按表逐步接入，未接入的
-路径仍走 database/backend.py。用标准库 urllib，且显式绕开系统代理——
-打本机隧道端口/自建服务时 HTTP_PROXY 会把请求带偏。
-"""
+"""桌面端 /api/sync HTTP 传输层。"""
 import json
 import urllib.error
 import urllib.request
 
-# 与服务端 sync_core.CONTRACT_VERSION 对齐；服务端升级语义时两处同步改，
-# 客户端启动时先 check_contract()，版本不一致拒绝同步而不是猜字段。
+# 与服务端 sync_core.CONTRACT_VERSION 对齐；服务端升级语义时两处同步改，客户端启动时先 check_contract()，版本不一致拒绝同步而不是猜字段
 CLIENT_CONTRACT_VERSION = "1.0.0-alpha.3"
 
 try:
@@ -26,7 +20,7 @@ class SyncTransportError(Exception):
 
 
 def default_opener():
-    """构造绕过 HTTP_PROXY 的 opener（打自建服务/本机隧道的必要条件）。"""
+    """构造绕过 HTTP_PROXY 的 opener。"""
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

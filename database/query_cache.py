@@ -1,13 +1,5 @@
 # -*- coding: utf-8 -*-
-"""分页总数（COUNT）的短 TTL 筛选哈希缓存（纯标准库，无后端依赖）。
-
-设计口径（P2-9）：
-- COUNT 只在首次加载、筛选条件变化或本地写操作后执行；翻页（page_no 变化）
-  复用同一筛选哈希对应的总数，避免每次翻页重扫全表 COUNT。
-- 不使用 COUNT(*) OVER()（10 万行实测比独立 COUNT 慢一个数量级）。
-- 缓存键含表作用域与筛选 (where, params) 的 SHA-1 哈希；本地写成功后显式
-  invalidate(scope) 失效，TTL 作为跨进程/远端写入的兜底过期窗口。
-"""
+"""分页总数的短 TTL 筛选哈希缓存：不使用 COUNT(*) OVER()。"""
 import hashlib
 import threading
 import time
@@ -21,10 +13,7 @@ def make_filter_hash(where: str, params) -> str:
 
 
 def current_backend_key() -> tuple:
-    """当前数据源路由身份（纯内存读取无 SQL）：隔离 MySQL↔SQLite 降级切换与切库。
-
-    若不含此维度，同样的 WHERE 在 MySQL 与本地兜底库之间切换时会误命中对端缓存的总数。
-    """
+    """当前数据源路由身份：隔离 MySQL↔SQLite 降级切换与切库。若不含此维度，同样的 WHERE 在 MySQL 与本地兜底库之间切换时会误命中对端缓存的总数。"""
     from database import backend, table_db
     return (str(table_db.DB_PATH), backend.mysql_settings_generation(),
             str(backend.get_state()), bool(backend.is_mysql_test_mode()))

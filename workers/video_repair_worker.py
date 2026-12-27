@@ -1,12 +1,5 @@
 # -*- coding: utf-8 -*-
-"""视频修复 Worker，服务工具页「视频修复」工作区
-
-体检与修复都必须离开 UI 线程：mmap 扫起始码在几百 MB 的录像上是秒级操作，放在
-主线程会把整个 FluentWindow 冻住，连左侧导航都点不动。
-
-后端逻辑全在 core.video_repair，纯文件与子进程操作、不 import Qt；
-本文件只做「参数进 → 信号出」以及取消与异常的收口。
-"""
+"""视频修复 Worker，服务工具页「视频修复」工作区。"""
 import os
 import traceback
 
@@ -18,22 +11,7 @@ _FRAME_KEYS = ("frame_count", "gop_count", "median_frame", "last_vop_tail",
 
 
 class VideoRepairWorker(QThread):
-    """后台执行体检或修复的 Worker。
-
-    stage:
-        ``"probe"``  体检损坏文件，并探测或自动发现参考文件，结果经 probed 回传
-        ``"repair"`` 拼裸流 → ffmpeg 流拷贝重封装 → 校验，结果经 finished_ok 回传
-
-    Signals:
-        line(str): 终端逐行输出
-        probed(object): 体检结果 dict，仅 stage="probe" 时发
-        finished_ok(object): 修复报告 dict，仅 stage="repair" 时发
-        cancelled(): 用户取消，半成品输出已删除
-        error(str): 失败原因，文案可直接展示
-
-    注意不要把业务信号命名成 finished——那是 QThread 原生信号，遮蔽过会崩，
-    本仓 NewLog 与售后 worker 都踩过。
-    """
+    """后台执行体检或修复的 Worker。注意不要把业务信号命名成 finished——那是 QThread 原生信号，遮蔽过会崩，本仓 NewLog 与售后 worker 都踩过。"""
 
     line = Signal(str)
     probed = Signal(object)
@@ -65,10 +43,10 @@ class VideoRepairWorker(QThread):
             self.error.emit(f"视频修复异常: {e}")
             self.line.emit(traceback.format_exc())
 
-    # ---------- 体检 ----------
+    # 体检
 
     def _probe(self, vr):
-        """体检损坏文件，必要时自动发现参考文件并校验其可用性"""
+        """体检损坏文件，必要时自动发现参考文件并校验其可用性。"""
         path = self.params.get("path") or ""
         broken = vr.probe_broken(path)
         boxes = broken.get("boxes") or {}
@@ -118,10 +96,10 @@ class VideoRepairWorker(QThread):
                 result["reason"] = str(e)
         self.probed.emit(result)
 
-    # ---------- 修复 ----------
+    # 修复
 
     def _repair(self, vr):
-        """执行修复；取消时删掉半成品输出，不给用户留一个打不开的残缺文件"""
+        """执行修复；取消时删掉半成品输出，不给用户留一个打不开的残缺文件。"""
         p = self.params
         out = p.get("out") or ""
         try:

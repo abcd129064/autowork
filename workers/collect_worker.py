@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""上传收集与打包 Worker
-
-配合运维管理面板「设备状态」页的收集上传工作流：
-    - CollectFilesWorker: 点击精度/问题后自动收集该设备的视频、日志、
-      CPP 日志（daily_*.txt）与 detect.bin，复制到
-      {videos_dir}/upload/{设备目录}/ 下。detect.bin 与 CPP 日志按
-      「已存在即跳过」只收集一次；多个视频统一存放在同一设备目录下。
-    - ZipUploadWorker: 将 upload 目录打包为 zip，通过 SFTP 上传到
-      settings.json 配置的服务器目录，上传成功后清空本地 upload 目录。
-"""
+"""上传收集与打包 Worker：ZipUploadWorker: 将 upload 目录打包为 zip，通过 SFTP 上传到 settings.json 配置的服务器目录，上传成功后清空本地 upload 目录。"""
 
 import os
 import shutil
@@ -19,40 +10,29 @@ from PySide6.QtCore import QThread, Signal
 
 
 def clip_base_name(fname: str) -> str:
-    """截取文件名 'kd' 之前的部分作为基础名（视频/日志同名）
-
-    设备照片名形如 20260724_225031kd-200055-xxx.jpg，对应视频/日志为
-    20260724_225031.mp4 / .log。不含 'kd' 的文件名取去扩展名部分。
-    """
-    fname = str(fname or "").strip()
-    idx = fname.find("kd")
-    if idx > 0:
-        return fname[:idx]
-    return os.path.splitext(fname)[0]
+    """截取文件名 'kd' 之前的部分作为基础名（规则统一在 core.utils）。"""
+    from core.utils import clip_base_name as _impl
+    return _impl(fname)
 
 
 def date_from_base(base: str) -> str:
-    """从基础名提取日期（20260724_225031 → 2026-07-24），无法解析返回空串"""
+    """从基础名提取日期，无法解析返回空串。"""
     d = str(base or "").split("_")[0]
     if len(d) == 8 and d.isdigit():
         return f"{d[0:4]}-{d[4:6]}-{d[6:8]}"
     return ""
 
 
-# ==================== 设备目录解析（C4：映射表持久化 + 模糊匹配） ====================
+# 设备目录解析
 
 def norm_device_suffix(name: str) -> str:
-    """后缀归一化：只留数字并去前导零（S8/08/TV2 → 8/8/2）"""
+    """后缀归一化：只留数字并去前导零。"""
     digits = "".join(ch for ch in str(name or "") if ch.isdigit())
     return digits.lstrip("0")
 
 
 def fuzzy_match_device_dir(videos_dir: str, candidates: list) -> tuple:
-    """模糊搜索本地设备目录（命名与球桌号不一致时的兜底）
-
-    规则：店号前缀（最后一个 '-' 之前）完全相同，后缀归一化后的
-    数字相等；仅唯一命中才采用，多候选不猜。返回 (目录名, 匹配说明)。
-    """
+    """模糊搜索本地设备目录。规则：店号前缀完全相同，后缀归一化后的数字相等；仅唯一命中才采用，多候选不猜。返回 (目录名, 匹配说明)。"""
     try:
         entries = os.listdir(videos_dir)
     except OSError:
@@ -82,24 +62,8 @@ def fuzzy_match_device_dir(videos_dir: str, candidates: list) -> tuple:
 
 
 def resolve_device_dir(videos_dir: str, candidates: list) -> tuple:
-    """收集入口的设备目录三级解析（C4）
-
-    查找顺序：
-    ① device_mapping 表命中且目录仍存在 → 直接用（不再重新猜测）；
-    ② table_id/device_code 精确同名目录 → 直接用（同名无需映射）；
-    ③ 模糊匹配唯一命中 → 落库（source='auto'）后使用；
-    均失败返回空（调用方走现有失败流程；自愈向导 Task #37 后续在
-    此基础上人工选择落库，预留 source='manual'）。
-
-    本函数在 QThread/主线程均可调用（table_db 单连接已设
-    check_same_thread=False）；映射表读写异常静默降级为纯模糊匹配，
-    不影响收集主流程。
-
-    Returns:
-        (device_id, note, source): 目录名 / 匹配说明（命中映射表时标注
-        来源）/ 命中方式 ('mapping'|'exact'|'fuzzy'，失败为空串)
-    """
-    # 候选去重但保留顺序（dict.fromkeys），避免同一球桌号重复匹配、重复落库
+    """收集入口的设备目录三级解析：Returns:(device_id, note, source): 目录名 / 匹配说明/ 命中方式。"""
+    # 候选去重但保留顺序，避免同一球桌号重复匹配、重复落库
     cands = list(dict.fromkeys(str(c or "").strip() for c in candidates if str(c or "").strip()))
     if not videos_dir or not cands:
         return "", "", ""
@@ -110,8 +74,7 @@ def resolve_device_dir(videos_dir: str, candidates: list) -> tuple:
             info = table_db.get_device_mapping(cand)
             local_dir = str(info.get("local_dir") or "").strip()
             if local_dir and os.path.isdir(os.path.join(videos_dir, local_dir)):
-                # 映射可能过期（目录被删/改名），所以必须确认目录还在，
-                # 失效映射穿透到后面两级重新匹配，而不是拿着死路径硬用
+                # 映射可能过期，所以必须确认目录还在，失效映射穿透到后面两级重新匹配，而不是拿着死路径硬用
                 src = str(info.get("source") or "auto")
                 return local_dir, f"{cand} → 已存映射 {local_dir}（{src}）", "mapping"
     except Exception:
@@ -120,7 +83,7 @@ def resolve_device_dir(videos_dir: str, candidates: list) -> tuple:
     for cand in cands:
         if os.path.isdir(os.path.join(videos_dir, cand)):
             return cand, "", "exact"
-    # ③ 模糊匹配唯一命中 → 自动落库（失败静默，不阻断收集）
+    # ③ 模糊匹配唯一命中 → 自动落库
     device_id, note = fuzzy_match_device_dir(videos_dir, cands)
     if device_id:
         try:
@@ -134,12 +97,7 @@ def resolve_device_dir(videos_dir: str, candidates: list) -> tuple:
 
 
 class FileCopyWorker(QThread):
-    """异步文件拷贝 Worker（shutil.copy2 的线程替代）
-
-    Signals:
-        finished(): 拷贝成功完成
-        error(str): 拷贝失败时的错误信息
-    """
+    """异步文件拷贝 Worker。Signals:finished(): 拷贝成功完成 error(str): 拷贝失败时的错误信息。"""
     copy_finished = Signal()
     error = Signal(str)
 
@@ -149,7 +107,7 @@ class FileCopyWorker(QThread):
         self.dst = dst
 
     def run(self):
-        """执行 copy2，成功发 copy_finished，异常发 error"""
+        """执行 copy2，成功发 copy_finished，异常发 error。"""
         try:
             shutil.copy2(self.src, self.dst)
             self.copy_finished.emit()
@@ -158,15 +116,7 @@ class FileCopyWorker(QThread):
 
 
 class CollectFilesWorker(QThread):
-    """异步收集设备视频/日志/CPP日志/detect.bin 到 upload 工作区
-
-    已存在的目标文件直接跳过（重复点击不会重复复制），因此
-    detect.bin / daily_*.txt 天然只收集一次。
-
-    Signals:
-        done(str, int, list): (设备目录名, 实际复制文件数, 缺失项说明列表)
-        error(str): 错误信息
-    """
+    """异步收集设备视频/日志/CPP 日志/detect.bin 到 upload 工作区。"""
     done = Signal(str, int, list)
     error = Signal(str)
 
@@ -177,21 +127,21 @@ class CollectFilesWorker(QThread):
         self.base_names = list(base_names)
 
     def _copy_once(self, src, dst) -> int:
-        """复制文件；目标已存在则跳过。返回 1=已复制 / 0=跳过"""
+        """复制文件；目标已存在则跳过。返回 1=已复制 / 0=跳过。"""
         if os.path.exists(dst):
             return 0
         shutil.copy2(src, dst)
         return 1
 
     def _find_first(self, candidates) -> str:
-        """返回候选路径中第一个存在的文件，都没有则空串"""
+        """返回候选路径中第一个存在的文件，都没有则空串。"""
         for path in candidates:
             if os.path.isfile(path):
                 return path
         return ""
 
     def run(self):
-        """按 base_names 逐项收集视频/日志，另收 detect.bin 与按日期的 daily 日志"""
+        """按 base_names 逐项收集视频/日志，另收 detect.bin 与按日期的 daily 日志。"""
         try:
             device_dir = os.path.join(self.videos_dir, self.device_id)
             upload_dir = os.path.join(self.videos_dir, "upload", self.device_id)
@@ -228,7 +178,7 @@ class CollectFilesWorker(QThread):
                 else:
                     missing.append(f"{base}.log")
 
-            # detect.bin 只收集一次（已存在跳过）
+            # detect.bin 只收集一次
             src_bin = os.path.join(device_dir, "detect.bin")
             if os.path.isfile(src_bin):
                 copied += self._copy_once(
@@ -247,37 +197,11 @@ class CollectFilesWorker(QThread):
 
 
 class _UploadCancelled(Exception):
-    """内部标记异常：打包/上传被用户取消（requestInterruption 后抛出）"""
+    """内部标记异常：打包/上传被用户取消。"""
 
 
 class ZipUploadWorker(QThread):
-    """打包 upload 目录为 zip → SFTP 上传 → 清空本地 upload 目录
-
-    凭据用上传专用字段 upload_user / upload_pass（不复用 SSH 凭据）；
-    上传目标由 upload_host / upload_port / upload_remote_dir 配置。
-
-    取消支持（Task #57）：调用方 requestInterruption() 后，压缩循环
-    （每 8 个文件检查一次）与 SFTP put 回调会检查中断标志并提前终止；
-    取消后删除临时 zip、关闭 SFTP/SSH 连接，发 cancelled 信号。
-    现有调用方不请求中断时行为与原先完全一致（向后兼容）。
-
-    可选参数（批量整理等复用场景，均有兼容默认值）：
-        content_root: 实际打包的源目录，默认 upload_root；
-        zip_prefix:   zip 文件名前缀，默认 'upload'；
-        zip_dir:      zip 落地目录，默认 upload_root 的上级目录；
-        cleanup_after_done: 上传成功后是否清空 upload_root，默认 True；
-        remove_zip_after_done: 上传成功后是否删除本地 zip，默认 False；
-        files: 勾选上传白名单（绝对路径列表）。非 None 时只打包这些文件
-            （arcname 相对 content_root），cleanup_after_done 也只删除这些
-            文件而非整个 upload_root（工具页上传清单勾选模式，2026-09-07）。
-
-    Signals:
-        progress(str): 阶段提示（打包中/连接中/上传中）
-        percent(int): 上传字节进度 0-100（SFTP put 回调驱动）
-        done(str): 成功信息（zip 名与远端路径）
-        error(str): 错误信息
-        cancelled(): 用户取消完成（临时 zip 已清理）
-    """
+    """打包 upload 目录为 zip → SFTP 上传 → 清空本地 upload 目录。"""
     progress = Signal(str)
     percent = Signal(int)
     done = Signal(str)
@@ -301,15 +225,12 @@ class ZipUploadWorker(QThread):
         self.zip_dir = zip_dir  # zip 落地目录；None 时取 upload_root 上级目录
         self.cleanup_after_done = cleanup_after_done
         self.remove_zip_after_done = remove_zip_after_done
-        self.files = list(files) if files else None  # 勾选白名单（None=整目录）
+        self.files = list(files) if files else None  # 勾选白名单
         self._last_percent = -1
         self._zip_path = ""
 
     def _put_callback(self, transferred, total):
-        """paramiko SFTP put 回调：字节进度去重后发 percent 信号
-
-        回调在 put 传输循环内逐块调用，此处抛异常可立即中断传输（取消上传）。
-        """
+        """paramiko SFTP put 回调：字节进度去重后发 percent 信号。回调在 put 传输循环内逐块调用，此处抛异常可立即中断传输。"""
         if self.isInterruptionRequested():
             raise _UploadCancelled()
         if not total:
@@ -321,7 +242,7 @@ class ZipUploadWorker(QThread):
             self.percent.emit(p)
 
     def _remove_temp_zip(self):
-        """删除本次生成的临时 zip（取消时清理未完成的包，失败静默）"""
+        """删除本次生成的临时 zip。"""
         if self._zip_path and os.path.exists(self._zip_path):
             try:
                 os.remove(self._zip_path)
@@ -330,11 +251,7 @@ class ZipUploadWorker(QThread):
         self._zip_path = ""
 
     def _make_zip(self) -> str:
-        """将打包源目录压缩为 {zip_dir}/{前缀}_{时间戳}.zip（zip 内为源目录结构）
-
-        压缩循环每 8 个文件检查一次中断标志，取消时删除未完成的 zip 并抛
-        _UploadCancelled。
-        """
+        """将打包源目录压缩为 {zip_dir}/{前缀}_{时间戳}.zip。压缩循环每 8 个文件检查一次中断标志，取消时删除未完成的 zip 并抛 _UploadCancelled。"""
         content_root = self.content_root or self.upload_root
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         zip_dir = self.zip_dir or os.path.dirname(self.upload_root)
@@ -345,7 +262,7 @@ class ZipUploadWorker(QThread):
         try:
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 if self.files is not None:
-                    # 勾选白名单模式：只打包选中的文件（arcname 相对源目录）
+                    # 勾选白名单模式：只打包选中的文件
                     for full in self.files:
                         count += 1
                         if count % 8 == 0 and self.isInterruptionRequested():
@@ -370,7 +287,7 @@ class ZipUploadWorker(QThread):
         return zip_path
 
     def _sftp_mkdirs(self, sftp, remote_dir):
-        """尽力逐级创建远端目录（已存在则忽略）"""
+        """尽力逐级创建远端目录。"""
         parts = [p for p in remote_dir.strip().split("/") if p]
         cur = "" if remote_dir.startswith("/") else "."
         for part in parts:
@@ -428,7 +345,7 @@ class ZipUploadWorker(QThread):
                 sftp.put(zip_path, remote_path, callback=self._put_callback)
             self.percent.emit(100)
 
-            # 上传成功后按需清空本地收集目录（批量整理模式保留共享 upload 目录）
+            # 上传成功后按需清空本地收集目录
             if self.cleanup_after_done:
                 if self.files is not None:
                     # 勾选模式：只删除已上传的选中文件，保留未勾选内容

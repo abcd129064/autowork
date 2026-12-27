@@ -1,17 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自动更新后台 Worker（检查 / 下载解压两段，均不阻塞 UI）
-
-纯逻辑在 core/updater.py（无 Qt 依赖、可单测），本文件只做线程与信号适配。
-
-信号约定：
-- UpdateCheckWorker: found(dict) / up_to_date(str) / error(str)
-- UpdateDownloadWorker: stage(str) / progress(int, int) / ready(dict)
-                        / error(str) / cancelled()
-
-取消语义（沿用项目 DB worker 范式）：调用方只 requestInterruption()，
-worker 在下载分片边界自检 isInterruptionRequested 并抛 InterruptedError，
-不强行 kill 线程。
-"""
+"""自动更新后台 Worker：纯逻辑在 core/updater.py，本文件只做线程与信号适配。"""
 
 import logging
 
@@ -23,12 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class UpdateCheckWorker(QThread):
-    """检查更新：拉 latest.json 比对本地版本
-
-    found(entry)   —— 有新版本（entry 含 version/notes/package/_resolved_url）
-    up_to_date(v)  —— 已是最新，v 为远端版本号
-    error(msg)     —— 网络/格式异常（调用方按「检查失败」提示，不影响使用）
-    """
+    """检查更新：拉 latest.json 比对本地版本。found(entry) —— 有新版本 up_to_date(v) —— 已是最新，v 为远端版本号 error(msg) —— 网络/格式异常。"""
 
     found = Signal(dict)
     up_to_date = Signal(str)
@@ -62,11 +45,7 @@ class UpdateCheckWorker(QThread):
 
 
 class UpdateDownloadWorker(QThread):
-    """下载 + 校验 + 解压 staging（不执行安装；安装由主程序退出后 updater 做）
-
-    ready(info) —— info 为 core.updater.prepare_update 的返回值
-                   {mode, staging_dir, zip_path, files_count}
-    """
+    """下载 + 校验 + 解压 staging。"""
 
     stage = Signal(str)
     progress = Signal(int, int)   # done_bytes, total_bytes
@@ -85,8 +64,7 @@ class UpdateDownloadWorker(QThread):
 
     def run(self):
         try:
-            # min_version 不满足时 resolve_mode 会把 incremental 降级为 full，
-            # 这里读 resolve 后的结果，避免 UI 文案与实际模式不一致
+            # min_version 不满足时 resolve_mode 会把 incremental 降级为 full，这里读 resolve 后的结果，避免 UI 文案与实际模式不一致
             mode = updater.resolve_mode(self._entry, self._local_version)
             if mode == "incremental":
                 self.stage.emit("正在比对本地文件差异…")
@@ -109,7 +87,7 @@ class UpdateDownloadWorker(QThread):
             self.error.emit(f"{type(e).__name__}: {e}")
 
     def _on_progress(self, done, total):
-        # 分片回调频率高，按 256KB 粒度节流发信号（避免 UI 事件洪泛）
+        # 分片回调频率高，按 256KB 粒度节流发信号
         if not hasattr(self, "_last_emit"):
             self._last_emit = 0
         if done - self._last_emit < 262144 and done != total:

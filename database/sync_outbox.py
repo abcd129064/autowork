@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""本地 SQLite 离线写队列（outbox）与远端 MySQL 幂等重放。
-
-与旧 merge_back 的本质区别：不扫描/回放整张本地表，只消费降级期间明确
-记录的增量。本地写业务表与写 outbox 由调用方包在同一个事务里；远端每条
-操作在独立事务内加行锁执行，远端提交后再标记本地完成。
-"""
+"""本地 SQLite 离线写队列与远端 MySQL 幂等重放。"""
 import json
 import os
 import sqlite3
@@ -56,7 +51,7 @@ def _parse_dt(value) -> datetime:
 
 
 def is_offline_connection(conn) -> bool:
-    """当前拿到的是规范兜底文件 DB_PATH 上的 SQLite 连接（排除内存压测注入库）。"""
+    """当前拿到的是规范兜底文件 DB_PATH 上的 SQLite 连接。"""
     if not isinstance(conn, sqlite3.Connection) or not backend.is_mysql_test_mode():
         return False
     from database import table_db
@@ -76,11 +71,7 @@ def ensure_outbox_schema(conn: sqlite3.Connection) -> None:
 
 
 def record_change(conn, table: str, payload: dict, op_type: str = "upsert") -> str | None:
-    """在调用方当前本地事务内登记一次变更；非离线连接不登记。
-
-    op_type 取 insert / update / upsert（统一全量行 upsert 重放）或 delete。
-    delete 对业务表只记录墓碑字段，避免把离线旧的其他字段覆盖到线上。
-    """
+    """在调用方当前本地事务内登记一次变更；非离线连接不登记。op_type 取 insert / update / upsert 或 delete。delete 对业务表只记录墓碑字段，避免把离线旧的其他字段覆盖到线上。"""
     if not is_offline_connection(conn):
         return None
     spec = _OUTBOX_SPECS.get(table)
@@ -161,7 +152,7 @@ def _select_locked(mysql_conn, table: str, key_col: str, key_value, cols: str):
 
 
 def _clean_value(col: str, value):
-    # 显式 NULL 不塞进 DATETIME；布尔/删除标志空值归 0，避免 MySQL 严格模式报错。
+    # 显式 NULL 不塞进 DATETIME；布尔/删除标志空值归 0，避免 MySQL 严格模式报错
     if col == "deleted_at":
         return None if value is None or str(value) == "" else value
     if col in ("deleted", "is_important", "collect_ok") and value in (None, ""):
@@ -172,7 +163,7 @@ def _clean_value(col: str, value):
 
 
 def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
-    """远端事务内执行单条操作；返回 applied / skipped（远端已成功提交）。"""
+    """远端事务内执行单条操作；返回 applied / skipped。"""
     spec = _OUTBOX_SPECS[table]
     key_col = spec["key"]
     key_value = body[key_col]
@@ -210,8 +201,7 @@ def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
                     f"VALUES ({ph})", values)
             decision = "applied"
         elif row is not None and spec["lww"] and (
-                # 秒级时间戳下同队列连续操作常相等：仅严格更新的远端版本可跳过。
-                # 相等时重做的是幂等 UPDATE，崩溃续传不会重复 INSERT。
+                # 秒级时间戳下同队列连续操作常相等：仅严格更新的远端版本可跳过。相等时重做的是幂等 UPDATE，崩溃续传不会重复 INSERT
                 _parse_dt(row[0]) > _parse_dt(body.get("updated_at"))):
             decision = "skipped"
         else:
@@ -255,7 +245,7 @@ def replay_pending(local_conn: sqlite3.Connection, mysql_conn,
             try:
                 body = json.loads(raw_json)
                 decision = _apply_one(mysql_conn, table, op_type, body)
-                # 远端事务已提交；即使此处进程崩溃，下轮重放也会因相同版本/UUID 而跳过。
+                # 远端事务已提交；即使此处进程崩溃，下轮重放也会因相同版本/UUID 而跳过
                 _mark_applied(local_conn, seq)
                 result["applied" if decision == "applied" else "skipped"] += 1
             except Exception as exc:

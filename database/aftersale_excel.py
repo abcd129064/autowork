@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""售后 Excel 导出/导入（A3 excel 切片）。
-
-从 database/aftersale_db.py 下沉：表头样式、按类型分 sheet、统计图表、
-导出筛选、历史 Excel 解析与批量导入。连接/周期/字段常量仍由
-aftersale_db 单一维护，函数内延迟取用，既有 adb._conn /
-adb._record_cycle / adb._EXPORT_HEADERS 等 monkeypatch 点继续生效。
-"""
+"""售后 Excel 导出/导入：从 database/aftersale_db.py 下沉：表头样式、按类型分 sheet、统计图表、导出筛选、历史 Excel 解析与批量导入。"""
 
 import os
 import tempfile
@@ -17,11 +11,7 @@ from database.aftersale_query_sql import _build_where
 
 
 def _adb():
-    """在调用点才导入 aftersale_db，用来打断模块级循环依赖。
-
-    aftersale_db 反向 import 本模块，两边都在顶层导入会在启动阶段死锁；
-    延迟导入同时保住了 monkeypatch aftersale_db._conn 这类测试钩子。
-    """
+    """在调用点才导入 aftersale_db，用来打断模块级循环依赖。"""
     from database import aftersale_db
     return aftersale_db
 
@@ -58,13 +48,10 @@ class _Progress:
         self._callback(int(done), int(total))
 
 
-# ==================== 导出 / 导入 ====================
+# 导出 / 导入
 
-# 导出文件独立于应用主题，固定浅色方案；强调色取应用主色的深青系
-# （brand-900 #0B4B52 / brand-600 #0E7C86），语义色与 core.design_tokens.SEMANTIC 对齐：
-# success #1a9e6c / warning #c98a2d / danger #cf4452 / neutral #5c6675。
-# 全部使用显式 6 位 RGB（不用主题色索引），微软雅黑为 Windows 自带字体，
-# 在 Excel 2016+ 与 WPS 桌面端都能直接回退到系统中文字体，不依赖 Office 字体。
+# 导出文件独立于应用主题，固定浅色方案；强调色取应用主色的深青系语义色与 core.design_tokens.SEMANTIC 对齐：success #1a9e6c / warning #c98a2d / danger #cf4452 / neutral #5c6675
+# 全部使用显式 6 位 RGB，微软雅黑为 Windows 自带字体，在 Excel 2016+ 与 WPS 桌面端都能直接回退到系统中文字体，不依赖 Office 字体
 _EXPORT_FONT = "Microsoft YaHei"
 _EXPORT_COLORS = {
     "brand_900": "0B4B52",
@@ -92,8 +79,7 @@ _EXPORT_COLORS = {
     "grid": "E5EBEF",
 }
 
-# 问题类型标签配色（前景深色 + 浅底色）：按 ISSUE_TYPES 枚举顺序取色，
-# 枚举外的新类型按名称稳定哈希取色，保证同一类型在不同导出里颜色一致。
+# 问题类型标签配色：按 ISSUE_TYPES 枚举顺序取色，枚举外的新类型按名称稳定哈希取色，保证同一类型在不同导出里颜色一致
 _TYPE_PALETTE = (
     ("1F5FA8", "E8F1FA"),
     ("0E7C86", "E3F3F5"),
@@ -109,10 +95,9 @@ _TYPE_PALETTE = (
     ("5C6675", "EDF1F5"),
 )
 
-# 主表列布局：(列宽, 水平对齐, 自动换行, 字体角色)。键与 _EXPORT_HEADERS 一一对应；
-# 列序由 _EXPORT_HEADERS 决定，本表只描述呈现，不改字段顺序或含义。
-# 角色：type=类型彩色标签，key=分组维度深青强调，body=正文，
-# muted=时间/人员元信息降权，status=是否解决语义色，tier=响应档位按快慢分色。
+# 主表列布局：(列宽, 水平对齐, 自动换行, 字体角色)
+# 键与 _EXPORT_HEADERS 一一对应；列序由 _EXPORT_HEADERS 决定，本表只描述呈现，不改字段顺序或含义
+# 角色：type=类型彩色标签，key=分组维度深青强调，body=正文，muted=时间/人员元信息降权，status=是否解决语义色，tier=响应档位按快慢分色
 _EXPORT_COLUMN_LAYOUT = {
     "issue_type": (12, "left", False, "type"),
     "room_name": (20, "left", True, "body"),
@@ -124,14 +109,14 @@ _EXPORT_COLUMN_LAYOUT = {
     "solution": (32, "left", True, "body"),
     "resolver": (11, "center", False, "body"),
     "response_time": (12, "center", False, "tier"),
-    # 时间值是 19 位定长 ASCII（YYYY-MM-DD HH:MM:SS），列宽小于 20 会裁末位
+    # 时间值是 19 位定长 ASCII，列宽小于 20 会裁末位
     "created_at": (20, "center", False, "muted"),
     "occurred_at": (20, "center", False, "muted"),
     "creator": (10, "center", False, "muted"),
     "cycle_start": (16, "center", False, "key"),
 }
 
-# 表头批注（hover 显示的口径标注，不占单元格值、不影响回导）
+# 表头批注
 _EXPORT_HEADER_NOTES = {
     "issue_type": "问题类型；按类型拆分 sheet 也以本列为准。",
     "room_name": "球房名称（自由文本）。",
@@ -149,34 +134,23 @@ _EXPORT_HEADER_NOTES = {
     "cycle_start": "按发生时间与周期设置动态归属，不落库；与列表筛选口径一致。",
 }
 
-# 右侧统计侧栏（P:W）：只占用已有数据行的行号，不新增行、不碰 A:N 与第 1 行，
-# 因此不影响 parse_excel_rows 的表头识别、数据行数、跳过数与 error_rows。
+# 右侧统计侧栏：只占用已有数据行的行号，不新增行、不碰 A:N 与第 1 行，因此不影响 parse_excel_rows 的表头识别、数据行数、跳过数与 error_rows
 _SIDEBAR_FIRST_COL = 16
 _SIDEBAR_LAST_COL = 23
 _SIDEBAR_COLUMNS = ("P", "Q", "R", "S", "T", "U", "V", "W")
 _SIDEBAR_WIDTHS = (22, 12, 10, 10, 10, 10, 10, 10)
 
-# 自动换行行高上限：24 + (_ROW_MAX_LINES - 1) * 14 = 94pt（约 6 行）。
-# 实测库内 99% 的记录折行 ≤ 4 行，超过 6 行的极端长文只截断显示、
-# 单元格值仍完整保留；上限过高会让单条记录独占大半页并拖长打印页数。
+# 自动换行行高上限：24 + * 14 = 94pt。实测库内 99% 的记录折行 ≤ 4 行，超过 6 行的极端长文只截断显示、单元格值仍完整保留；上限过高会让单条记录独占大半页并拖长打印页数
 _ROW_MAX_LINES = 6
 
 
 def _visual_units(text: str) -> int:
-    """估算文本显示宽度：中文/全角按 2 个字符位，ASCII 按 1 个。
-
-    只用于估算自动换行后的行高，不参与任何数据口径或校验。
-    """
+    """估算文本显示宽度：中文/全角按 2 个字符位，ASCII 按 1 个。只用于估算自动换行后的行高，不参与任何数据口径或校验。"""
     return sum(2 if ord(ch) > 127 else 1 for ch in text)
 
 
 def _estimate_row_height(rec: dict, headers) -> float:
-    """按各列列宽与换行文本估算行高，保证长描述在 Excel/WPS 都不被裁切。
-
-    wrap_text 不写显式行高时两端默认按单行 15 磅裁切显示，换行等于白做；
-    这里按可换行列的最大折行数估高（10pt 约 14 磅/行），上限由
-    _ROW_MAX_LINES 单点控制。只影响显示，不参与任何数据校验。
-    """
+    """按各列列宽与换行文本估算行高，保证长描述在 Excel/WPS 都不被裁切。"""
     lines = 1
     for key, _header in headers:
         width, _align, wrap, _role = _EXPORT_COLUMN_LAYOUT.get(
@@ -197,11 +171,7 @@ def _estimate_row_height(rec: dict, headers) -> float:
 
 
 def _apply_print_setup(ws, *, title_rows=None, print_area=None):
-    """统一打印设置：横向 A4、按宽度缩放、重复表头、页边距与页脚页码。
-
-    fitToHeight=0 必须显式写：openpyxl 默认 1，会把几千行压成一页高；
-    fitToPage=True 不开时 fitToWidth 不生效。
-    """
+    """统一打印设置：横向 A4、按宽度缩放、重复表头、页边距与页脚页码。fitToHeight=0 必须显式写：openpyxl 默认 1，会把几千行压成一页高；fitToPage=True 不开时 fitToWidth 不生效。"""
     from openpyxl.worksheet.properties import PageSetupProperties
 
     ws.sheet_view.showGridLines = False
@@ -230,28 +200,19 @@ def _apply_print_setup(ws, *, title_rows=None, print_area=None):
 
 
 def _safe_sheet_title(title: str) -> str:
-    """把问题类型名净化成合法 sheet 名，非法字符转 - 并截断到 31 字符。
-
-    Excel 的限制是硬性的：名字超 31 字符或含冒号、斜杠、问号、星号、方括号时
-    create_sheet 直接抛异常，而类型名来自用户自由输入，不净化会让整次导出失败。
-    净化后可能只剩空串，因此还要兜底「未分类」，否则空名字同样被拒绝。
-    """
+    """把问题类型名净化成合法 sheet 名，非法字符转 - 并截断到 31 字符。"""
     for ch in ':/\\?*[]':
         title = title.replace(ch, "-")
     return title[:31] or "未分类"
 
 
 def _is_resolved_yes(rec: dict) -> bool:
-    """是否解决口径的唯一判定：只有精确的「是」算已解决。
-
-    导出主表着色与统计表计数必须共用这一处判定（不做 strip），否则带空格的
-    历史脏值会在主表被染成绿色、统计表却计入未解决，同一份文件两套口径。
-    """
+    """是否解决口径的唯一判定：只有精确的「是」算已解决。导出主表着色与统计表计数必须共用这一处判定，否则带空格的历史脏值会在主表被染成绿色、统计表却计入未解决，同一份文件两套口径。"""
     return rec.get("resolved") == "是"
 
 
 def _pct_text(part: int, total: int) -> str:
-    """把计数换算成一位小数的百分比文本（仅展示用，不做口径判定）。"""
+    """把计数换算成一位小数的百分比文本。"""
     if total <= 0:
         return "0.0%"
     return f"{part * 100.0 / total:.1f}%"
@@ -269,12 +230,11 @@ def _type_color(issue_type) -> tuple:
 
 
 def _response_tone(text: str) -> str:
-    """响应档位文本映射到语义色键（快=success 中=info 慢=warning），不改值。"""
+    """响应档位文本映射到语义色键，不改值。"""
     s = str(text or "").strip()
     if not s:
         return "muted"
-    # 先匹配长的/包含关系的档位：「24小时」内含「4小时」、「12小时」内含「2小时」，
-    # 若先判 2/4 小时会把慢档误染成蓝色
+    # 先匹配长的/包含关系的档位：「24 小时」内含「4 小时」、「12 小时」内含「2 小时」，若先判 2/4 小时会把慢档误染成蓝色
     if any(k in s for k in ("即时", "10分钟", "15分钟", "30分钟", "1小时")):
         return "success"
     if any(k in s for k in ("8小时", "12小时", "24小时", "天", "周")):
@@ -285,7 +245,7 @@ def _response_tone(text: str) -> str:
 
 
 def _sheet_metrics(rows):
-    """汇总单个 sheet 范围（本周期或上一周期）的指标与分布计数。"""
+    """汇总单个 sheet 范围的指标与分布计数。"""
     from collections import Counter
 
     total = len(rows)
@@ -330,12 +290,7 @@ _COMPARE_ZERO_NOTE = "上期为 0，变化率不适用"
 def _compare_metric(cur, prev, *, kind="count", polarity="neutral",
                     matched=True, prev_scope_empty=False,
                     empty_note=_COMPARE_EMPTY, current_missing=False):
-    """单个指标的上一周期对比结果（静态值；缺失留 None，不写占位）。
-
-    kind: count / float / rate（rate 为 0~1 比值）；
-    polarity: neutral / up_good（上升为好）/ up_bad（上升为坏）。
-    数值列缺失留 None，原因放在对比状态与缺失标注两列文本里。
-    """
+    """单个指标的上一周期对比结果。kind: count / float / rate；polarity: neutral / up_good/ up_bad。数值列缺失留 None，原因放在对比状态与缺失标注两列文本里。"""
     formats = {
         "count": ("#,##0", "+0;-0;0", "+0.0%;-0.0%;0.0%"),
         "float": ("0.0", "+0.0;-0.0;0.0", "+0.0%;-0.0%;0.0%"),
@@ -407,12 +362,7 @@ def _compare_metric(cur, prev, *, kind="count", polarity="neutral",
 
 
 def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
-    """在数据表右侧 P:W 写本表统计侧栏，不触碰 A:N 数据区与第 1 行。
-
-    回导解析只认第 1 行表头登记列并按 max_row 逐行扫描；侧栏最多占用
-    avail_rows 行（即数据行数），不新增行，因此不改变回导条数、跳过数与
-    错误行。返回图表引用所需的行号元数据。
-    """
+    """在数据表右侧 P:W 写本表统计侧栏，不触碰 A:N 数据区与第 1 行。"""
     from collections import Counter
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
@@ -628,14 +578,7 @@ _SIDEBAR_WIDTHS_COMPARE = (22, 14, 12, 14, 11, 11, 13, 24)
 def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
                               avail_rows=None, first_col=None,
                               col_widths=_SIDEBAR_WIDTHS_COMPARE, title=None):
-    """上一周期对比版统计块（仅当导出指定周期时启用）。
-
-    默认 P:W = 指标 / 本周期 / 占比说明 / 上一周期 / 差额 / 变化率 /
-    对比状态 / 缺失标注；统计 sheet 复用同一布局写 A:H，字段命名与数值
-    格式完全一致。数值列缺失留 None（不写 0/— 占位），原因写在状态与
-    标注两列文本里；数据 sheet 传入 avail_rows=数据行数，保证只占已有
-    数据行、不扩 max_row（回导零影响）。
-    """
+    """上一周期对比版统计块。"""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
@@ -943,7 +886,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
                 else:
                     meta[grp] = (r, r)
 
-        # 对比列 S..W：数值缺失留空（None），状态/标注用文本说明
+        # 对比列 S..W：数值缺失留空，状态/标注用文本说明
         tone_key = cmp.get("tone", "muted")
         dtone = value_fonts.get(tone_key, value_fonts["muted"])
         s = ws.cell(row=r, column=first_col + 3, value=cmp.get("prev"))
@@ -980,10 +923,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
 
 
 def _add_export_side_charts(ws, meta, *, first_row=2):
-    """按侧栏统计在下方补解决状态饼图与类型/地区柱图。
-
-    图表是浮动对象，不占单元格、不改变 max_row，也不影响回导扫描。
-    """
+    """按侧栏统计在下方补解决状态饼图与类型/地区柱图。图表是浮动对象，不占单元格、不改变 max_row，也不影响回导扫描。"""
     if not meta:
         return
     yes_row = meta.get("yes_row")
@@ -1079,23 +1019,7 @@ def _add_export_side_charts(ws, meta, *, first_row=2):
 
 def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
                         tab_color=None, compare=None, compare_full=False):
-    """写导出 sheet：可读性样式 + 数据行 + 列宽 + 冻结/筛选/打印设置
-
-    视觉规范：深青表头白字 + medium 强调分隔线、隔行浅底（第 3/5/7…行）、
-    仅横线与外框（去网格线后靠留白分列）、长文本换行并按列宽估算行高。
-    彩色编码：问题类型按枚举调色板着浅底标签色；是否解决按语义色
-    （是=绿粗体浅底，否=琥珀粗体浅底，空值/脏值中性灰常规）；响应档位
-    按快慢分色（快=绿、中=蓝、慢=琥珀）；时间与人员元信息降权灰色。
-    右侧 P:W 写本表统计侧栏（指标卡 + 类型/地区/响应/解决人分布 + 口径标注）
-    并悬挂解决状态饼图与分布柱图，不占 A:N 数据区、不新增行，回导不受影响。
-    传入 compare 时改为「上一周期对比」版侧栏：每个指标补充上一周期数值、
-    差额、变化率、对比状态与缺失标注（字段名/数值格式与统计 sheet 一致）；
-    compare_full=True（类型 sheet 不参与回导）允许侧栏完整展开。
-    所有数据保持字符串 + '@' 文本格式，桌号 9-8/290-00、周期、时间不会被
-    Excel/WPS 改格式；表头文本/顺序、第 1 行表头第 2 行起数据与回导口径一致。
-    周期列按发生时间动态归属，与列表筛选口径一致；on_row 每写完一条调用
-    供进度上报，is_cancelled 返回真时立即停写并返回 False。
-    """
+    """写导出 sheet：可读性样式 + 数据行 + 列宽 + 冻结/筛选/打印设置。"""
     from openpyxl.comments import Comment
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -1212,7 +1136,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     for r, rec in enumerate(rows, 2):
         if is_cancelled is not None and is_cancelled():
             return False
-        # 奇数列行（第 3、5…行）铺浅底，偶数行白底；状态色填充在之后覆盖
+        # 奇数列行铺浅底，偶数行白底；状态色填充在之后覆盖
         row_fill = zebra_fill if r % 2 == 1 else None
         row_tag = "last" if r == total_rows + 1 else "hair"
         for c, (key, _h) in enumerate(headers, 1):
@@ -1225,7 +1149,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
             text = str(val)
             cell = ws.cell(row=r, column=c, value=text)
             if cell.data_type == "f":
-                # '=' 开头的备注文本不能被 openpyxl 写成公式（两端都会显示错误）
+                # '=' 开头的备注文本不能被 openpyxl 写成公式
                 cell.data_type = "s"
             cell.number_format = "@"
             cell.alignment = aligns[key]
@@ -1241,7 +1165,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
                 else:
                     font = status_font
             elif role == "status":
-                # 与统计表共用「精确等于 是」的口径，不做 strip；脏值不冒充「否」
+                # 与统计表共用「精确等于是」的口径，不做 strip；脏值不冒充「否」
                 if _is_resolved_yes(rec):
                     font, fill = yes_font, yes_fill
                 elif text == "否":
@@ -1261,16 +1185,13 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     for c, (key, _h) in enumerate(headers, 1):
         ws.column_dimensions[get_column_letter(c)].width = widths[key]
     ws.freeze_panes = "A2"
-    # 只有存在数据行时才加自动筛选：空表（含 0 条时仅表头）加筛选没有意义
+    # 只有存在数据行时才加自动筛选：空表加筛选没有意义
     if rows:
         ws.auto_filter.ref = (
             f"A1:{get_column_letter(last_col)}{total_rows + 1}")
-        # 右侧统计侧栏 + 悬浮图表：只占已有数据行，不扩 max_row，回导零影响。
-        # 指定周期导出时改为「上一周期对比」版侧栏，全部周期不输出对比。
+        # 右侧统计侧栏 + 悬浮图表：只占已有数据行，不扩 max_row，回导零影响。指定周期导出时改为「上一周期对比」版侧栏，全部周期不输出对比
         if compare is not None:
-            # 主表（worksheet[0]）有回导扫描约束，侧栏不得超出数据行；
-            # 类型 sheet 不参与回导，允许侧栏完整展开（小样本 sheet 也能
-            # 看到全部分布对比），因此按 compare_full 传入不设行数上限。
+            # 主表有回导扫描约束，侧栏不得超出数据行；类型 sheet 不参与回导，允许侧栏完整展开，因此按 compare_full 传入不设行数上限
             meta = _write_compare_side_panel(
                 ws, rows, compare=compare, first_row=2,
                 avail_rows=None if compare_full else total_rows)
@@ -1289,7 +1210,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
 
 
 def _chart_rich_text(size, color, bold=False):
-    """图表文本属性（字体/字号/颜色）：图表不认 styles.Font，只认 DrawingML。"""
+    """图表文本属性：图表不认 styles.Font，只认 DrawingML。"""
     from openpyxl.chart.text import RichText
     from openpyxl.drawing.text import (
         CharacterProperties, Font as DrawingFont, Paragraph,
@@ -1316,19 +1237,7 @@ def _chart_title(text, *, size=12, color=None, bold=True):
 
 
 def _write_stats_sheet(wb, rows, compare=None):
-    """统计图表 sheet：类型×状态数据表 + 类型数量柱状图 + 解决状态饼图
-
-    布局：A1:D{last} 数据表（含合计行），F2 起柱状图；合计行下空一行后
-    在 A 列放 已解决/未解决 两行供饼图引用，饼图锚定 D 列，A 列底部写三行
-    口径注释（不合并单元格、不参与任何图表 Reference）。数据行位与图表引用
-    全部由 last/pr 推导，不允许插入标题横幅行——否则柱图会把合计当类型。
-    样式与主表统一：深青表头白字、斑马纹、仅横线+外框、数字右对齐，
-    图表全部显式指定配色/字体，不依赖内置 style。注释下方 A:C 列追加
-    「关键指标」与「地区分布」两块彩色统计（静态值，不参与图表引用）。
-    传入 compare 时在既有内容与图表区下方 A:H 追加「上一周期数据对比」块，
-    字段命名与数值格式复用数据 sheet 的对比侧栏；A1:D 类型表、合计行、
-    饼图源与图表引用位置保持不变。
-    """
+    """统计图表 sheet：类型×状态数据表 + 类型数量柱状图 + 解决状态饼图。"""
     # 没有数据就不建统计 sheet：空图表的坐标轴没有意义，还会让人误判统计失败
     if not rows:
         return
@@ -1341,7 +1250,7 @@ def _write_stats_sheet(wb, rows, compare=None):
 
     colors = _EXPORT_COLORS
     ws = wb.create_sheet("统计图表")
-    # 统计各类型 总数/已解决/未解决；判定与主表着色共用 _is_resolved_yes
+    # 统计各类型总数/已解决/未解决；判定与主表着色共用 _is_resolved_yes
     counts = {}
     for rec in rows:
         t = str(rec.get("issue_type") or "未分类")
@@ -1399,7 +1308,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     type_font = Font(name=_EXPORT_FONT, size=10, color=colors["text"])
     count_font = Font(name=_EXPORT_FONT, size=10, color=colors["text"])
     yes_font = Font(name=_EXPORT_FONT, size=10, color=colors["success"])
-    # 未解决用琥珀色区分（与数据表「否」一致），让待办规模一眼可见
+    # 未解决用琥珀色区分，让待办规模一眼可见
     no_font = Font(name=_EXPORT_FONT, size=10, color=colors["warning"])
     total_font = Font(name=_EXPORT_FONT, size=10, bold=True,
                       color=colors["brand_900"])
@@ -1437,8 +1346,7 @@ def _write_stats_sheet(wb, rows, compare=None):
         total_yes += yes
         total_no += no
 
-    # 合计行号：第 1 行表头 + len(ordered) 条类型数据行之后。
-    # 原实现写 len(ordered)+1 会把最后一条类型行覆盖成「合计」，柱图也漏掉该类型。
+    # 合计行号：第 1 行表头 + len(ordered) 条类型数据行之后。原实现写 len(ordered)+1 会把最后一条类型行覆盖成「合计」，柱图也漏掉该类型
     last = len(ordered) + 2
     for c, val in enumerate(("合计", total, total_yes, total_no), 1):
         cell = ws.cell(row=last, column=c, value=val)
@@ -1475,8 +1383,7 @@ def _write_stats_sheet(wb, rows, compare=None):
         b.border = _border(tag, first=False, last=True)
         ws.row_dimensions[r].height = 22
 
-    # 口径注释放在图表引用之外的单格里，不合并、不进表头，避免干扰图表取值；
-    # 每行带「注：」前缀，防止未来文案以 = 开头被下游当成公式
+    # 口径注释放在图表引用之外的单格里，不合并、不进表头，避免干扰图表取值；每行带「注：」前缀，防止未来文案以 = 开头被下游当成公式
     note_font = Font(name=_EXPORT_FONT, size=9, color=colors["muted"])
     note_align = Alignment(horizontal="left", vertical="center")
     for i, text in enumerate((
@@ -1488,7 +1395,7 @@ def _write_stats_sheet(wb, rows, compare=None):
         cell.font = note_font
         cell.alignment = note_align
 
-    # ---- 关键指标 + 地区分布（A:C 列，避开 D 列起的饼图覆盖区）----
+    # 关键指标 + 地区分布
     kpi_row = pr + 8
     kpi_head_fill = PatternFill("solid", fgColor=colors["brand_900"],
                                 bgColor=colors["brand_900"])
@@ -1584,8 +1491,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     ws.sheet_view.zoomScale = 90
     _apply_print_setup(ws)
 
-    # 上一周期对比块：放在所有既有内容与图表区下方（A:H），字段名与数据
-    # sheet 的 P:W 侧栏完全一致；不动 A1:D 类型表、合计行、饼图源与图表引用
+    # 上一周期对比块：放在所有既有内容与图表区下方，字段名与数据 sheet 的 P:W 侧栏完全一致；不动 A1:D 类型表、合计行、饼图源与图表引用
     if compare is not None:
         for col, width in (("E", 10), ("F", 10), ("G", 12), ("H", 24)):
             ws.column_dimensions[col].width = width
@@ -1594,8 +1500,7 @@ def _write_stats_sheet(wb, rows, compare=None):
             avail_rows=None, first_col=1, col_widths=(),
             title=f"上一周期数据对比 · {ws.title}")
 
-    # 柱状图：各问题类型数量。min_row/max_row 刻意停在合计行之前，
-    # 把「合计」排除在外，否则总数会被当成一个类型重复累加
+    # 柱状图：各问题类型数量。min_row/max_row 刻意停在合计行之前，把「合计」排除在外，否则总数会被当成一个类型重复累加
     bar = BarChart()
     bar.type = "col"
     bar.style = None       # 内置 style 会注入主题色覆盖下方显式配色
@@ -1643,8 +1548,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     bar.height = 9
     ws.add_chart(bar, "F2")
 
-    # 饼图：已解决/未解决占比。数据必须另起两行放在类型表之外，
-    # 否则饼图会把每个问题类型都当成一个扇区
+    # 饼图：已解决/未解决占比。数据必须另起两行放在类型表之外，否则饼图会把每个问题类型都当成一个扇区
     pie = PieChart()
     pie.title = _chart_title("解决状态占比", size=12)
     pie.add_data(Reference(ws, min_col=2, min_row=pr - 1, max_row=pr + 1),
@@ -1682,24 +1586,7 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
                 issue_type: str = "", resolved: str = "",
                 is_initiative: str = "", is_our_problem: str = "",
                 *, progress=None, is_cancelled=None, extra: dict = None):
-    """按筛选条件导出全部记录（不分页）为 xlsx，返回条数；取消时返回 None。
-
-    表头与 售后问题汇总8月.xlsx 对齐，附加 填写时间/填写人/周期 三列。
-    导出结构：
-    - Sheet「售后记录」：全部记录（原样）
-    - 每个有数据的问题类型一个 Sheet（如「硬件问题」），便于按类型分发
-    - Sheet「统计图表」：类型数量柱状图 + 解决状态饼图
-
-    指定 cycle_start 时，每个 sheet 额外输出「上一周期数据对比」：按同一套
-    筛选条件查询上一周期（tue/mon/custom 回退一个周期，month 回退上个自然
-    月），为每个指标补充上一周期数值、差额（本周期-上一周期）与变化率
-    （差额/上一周期），上期为 0 或缺失时数值留空并明确标注；选择全部周期
-    （cycle_start 为空）不输出对比内容。
-
-    progress(done, total) 汇报整数百分比（0→100）；is_cancelled 可在写行、
-    Excel 保存等间隙请求取消。先写同目录临时文件再原子替换，已存在的旧导出
-    在取消或失败时保持原样，不会被半成品覆盖。
-    """
+    """按筛选条件导出全部记录为 xlsx，返回条数；取消时返回 None。"""
     from openpyxl import Workbook
 
     report = _Progress(progress)
@@ -1710,19 +1597,16 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     conn = _adb()._conn()
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
-    # 周期筛选拼进 WHERE，与列表/统计共用同一段 SQL 谓词；
-    # 若改回取全量再在 Python 里过滤，导出和分页列表会算出不同结果
+    # 周期筛选拼进 WHERE，与列表/统计共用同一段 SQL 谓词；若改回取全量再在 Python 里过滤，导出和分页列表会算出不同结果
     where, params = _append_cycle_where(where, params, cycle_start)
-    # 外部精确条件（排行明细跳转等）同步作用于主数据导出，保证「所见即所得」；
-    # 上一周期对比查询不带当期 start/end 区间，避免环比口径错位。
+    # 外部精确条件同步作用于主数据导出，保证「所见即所得」；上一周期对比查询不带当期 start/end 区间，避免环比口径错位
     if extra:
         from database.aftersale_queries import _append_external_where
         where, params = _append_external_where(where, params, extra)
     cur = conn.execute(
         f"SELECT {', '.join(_adb().RECORD_FIELDS)} FROM aftersale_records"
         f"{where} ORDER BY id DESC", params)
-    # cur.description 给出 SELECT 的真实列序，转成字典后下游按字段名取值，
-    # 不再依赖列下标，改 SELECT 字段顺序也不会静默错位
+    # cur.description 给出 SELECT 的真实列序，转成字典后下游按字段名取值，不再依赖列下标，改 SELECT 字段顺序也不会静默错位
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     total = len(rows)
@@ -1730,10 +1614,7 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
         return None
     report(5, 100)
 
-    # 上一周期对比：仅当选择了具体周期时计算，全部周期（cycle_start 为空）
-    # 不输出任何对比内容。上一周期查询复用同一套筛选条件（关键词/类型/
-    # 是否解决/是否主动/是否我方问题），只把周期谓词换成上一周期起点，
-    # 保证两周期口径一致；推不出上一周期时 matched=False（标注无法匹配）。
+    # 上一周期对比：仅当选择了具体周期时计算，全部周期不输出任何对比内容。上一周期查询复用同一套筛选条件，只把周期谓词换成上一周期起点，保证两周期口径一致；推不出上一周期时 matched=False
     compare = None
     cyc = str(cycle_start or "").strip()
     if cyc:
@@ -1865,20 +1746,7 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
 
 def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
                      with_report=False):
-    """解析售后汇总 Excel，只读不写库；取消时返回 None。
-
-    默认仍返回 (Excel 表头列表, 记录字典列表)，兼容旧调用方；with_report=True
-    返回 ImportParseResult，附带将写入、跳过、错误计数及错误行明细，供预览展示。
-    规则：
-    - 表头按中文名定位（类型/球房/桌号/地区/问题/发生原因/是否解决/解决方案/解决人/响应时间）
-    - 类型列在 Excel 中为分组首行标记，逐行向下填充
-    - 所有已登记列都为空的行跳过；有内容但缺任一必需字段的行计入错误，不写入
-    - 是否解决空值默认「否」
-    - created_at 填解析时间，creator 标记「Excel导入」，周期按当前配置归属
-
-    progress(done, total) 按已扫描的数据行数汇报；取消只在行间生效，不会留下
-    半条记录。导入正式写库前还会重新解析，因此预览与真正写入使用同一套校验。
-    """
+    """解析售后汇总 Excel，只读不写库；取消时返回 None。"""
     from openpyxl import load_workbook
 
     report = _Progress(progress)
@@ -1888,7 +1756,7 @@ def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
     # data_only=True 读公式的缓存结果，否则拿到的是「=A1」这样的公式文本
     wb = load_workbook(xlsx_path, data_only=True)
     try:
-        ws = wb.worksheets[0]  # 取第一个工作表（Sheet1 正式表）
+        ws = wb.worksheets[0]  # 取第一个工作表
 
         # 表头定位：首行按中文名匹配列号
         header_map = {}
@@ -1982,13 +1850,7 @@ def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
 
 def import_excel_rows(xlsx_path: str, *, progress=None,
                       is_cancelled=None):
-    """一次性导入历史 Excel（售后问题汇总 格式），返回导入条数；取消返回 None。
-
-    解析规则见 parse_excel_rows，预览与正式写入共用同一套校验。进度先按
-    扫描行汇报 0 到 70，随后 75 表示准备写入、85 表示开始落库、100 表示提交完成。
-    提交本身不可中断；提交后即使收到取消请求也按已成功返回条数，由协作 worker
-    回抛成功，避免数据已经写进库但界面误报取消。
-    """
+    """一次性导入历史 Excel，返回导入条数；取消返回 None。"""
     report = _Progress(progress)
     cancelled = is_cancelled or (lambda: False)
 
@@ -2005,7 +1867,7 @@ def import_excel_rows(xlsx_path: str, *, progress=None,
     if cancelled():
         return None
     report(75, 100)
-    # 周期是派生列：导入文件中的历史 cycle_start 可能跨模式失效，按发生/填写时间重算。
+    # 周期是派生列：导入文件中的历史 cycle_start 可能跨模式失效，按发生/填写时间重算
     data = [dict(rec, cycle_start=(_adb()._record_cycle(
         rec.get("occurred_at"), rec.get("created_at")) or ""))
         for rec in parsed.rows]
@@ -2025,8 +1887,7 @@ def import_excel_rows(xlsx_path: str, *, progress=None,
     # report 会同步回调，取消可能恰好在准备写完时到达；落库前最后确认一次
     if cancelled():
         return None
-    # 同步身份要求每条新记录拥有独立 record_uuid，不能依赖历史空串默认值；
-    # 相同业务内容的导入行也各自保留，避免唯一索引把批量写入中断在第一行之后。
+    # 同步身份要求每条新记录拥有独立 record_uuid，不能依赖历史空串默认值；相同业务内容的导入行也各自保留，避免唯一索引把批量写入中断在第一行之后
     from database.record_identity import new_record_uuid
     from database import sync_outbox, table_db
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

@@ -1,19 +1,5 @@
 # -*- coding: utf-8 -*-
-"""多视频批量切帧 Worker（训练集数据生产，含自动遮挡过滤）
-
-一键流水线：每个视频 -> 均匀粗抽 2K 帧 -> 遮挡过滤（人/球杆不入画）->
-内容去重保留 K 张 -> <输出根>/<视频名>/train_0001.jpg...。全程零参数。
-
-遮挡过滤原理（2026-11-07 两轮真机迭代定稿，numpy 全分辨率单趟）：
-  台呢是高饱和绿色；逐帧解码全分辨率 RGB，以绿像元中位色为参考，
-  「色差 > 95 且非强绿相（g<=r+25）」的像元为外来。行列绿占比定位台面
-  （排除桌外地板），红球掩膜膨胀豁免暗红过渡带，1px 膨胀桥接细杆抗锯齿
-  断点。连通域满足实心块（手/臂/衣物）或细长条（球杆）即判遮挡。
-
-ffmpeg 查找：AUTOWORK_FFMPEG / AUTOWORK_FFPROBE 环境变量 > PATH >
-D:\ffmpeg-7.0.1-essentials_build\bin 兜底。numpy 为本仓既有依赖
-（requirements.txt numpy>=1.24.0），不新增第三方包。
-"""
+"""多视频批量切帧 Worker：一键流水线：每个视频 -> 均匀粗抽 2K 帧 -> 遮挡过滤->内容去重保留 K 张 -> <输出根>/<视频名>/train_0001.jpg...。"""
 import os
 import re
 import shutil
@@ -27,24 +13,21 @@ from PySide6.QtCore import QThread, Signal
 _FALLBACK_DIR = r"D:\ffmpeg-7.0.1-essentials_build\bin"
 # 一键模式固定参数：粗抽 2K 再过滤+去重到 K，给筛选留丢弃空间
 _COARSE_RATIO = 2
-# 遮挡判定阈值（全分辨率像素）。真机实测分布（20261106_205700 整批 100 帧）：
-# 干净帧最大连通域长边 <= 62（球+影），漏网的手+杆连通域 >= 83，
-# 细长条阈值取 75 居中；实心块 600/0.45 兜底大手/衣物。
+# 遮挡判定阈值。真机实测分布：
+# 干净帧最大连通域长边 <= 62，漏网的手+杆连通域 >= 83，细长条阈值取 75 居中；实心块 600/0.45 兜底大手/衣物
 # 三颗非红球紧连的极端场景会误杀，属可接受代价
 _OCCLUDE_SOLID_AREA = 600
 _OCCLUDE_SOLID_FILL = 0.45
 _OCCLUDE_ELONG_DIM = 75
-# 绿色覆盖率低于此值说明帧里根本没有台呢（非台球视频/黑场），
-# 分类器失去前提，此时跳过过滤全保留，宁滥勿缺
+# 绿色覆盖率低于此值说明帧里根本没有台呢，分类器失去前提，此时跳过过滤全保留，宁滥勿缺
 _MIN_GREEN_COVERAGE = 0.20
-# 行/列绿占比超过此值才算桌面行/列（桌外地板行通常 < 0.2）
+# 行/列绿占比超过此值才算桌面行/列
 _TABLE_PROFILE_FRAC = 0.30
 # 分析框相对绿区判定线向内收缩的像素：木库边抗锯齿渗色约 4px，取 3 倍余量
 _BOX_INSET = 12
-# 外来像元判定：与台呢中位色的欧氏距离阈值。实测本机素材——
-# baulk 标线 ~69（排除）、球影 ~94（排除）、阴影杆身 ~106（检出）、白球 ~350
+# 外来像元判定：与台呢中位色的欧氏距离阈值。实测本机素材 baulk 标线 ~69、球影 ~94、阴影杆身 ~106、白球 ~350
 _FOREIGN_DIST = 95
-# 内容指纹网格（与去重距离度量配套）；从全分辨率点采样，无需二次解码
+# 内容指纹网格；从全分辨率点采样，无需二次解码
 _VEC_GRID = 32
 _VEC_STEP_SCALE = 3  # 全分辨率通常是 960x542，约 1/3 网格密度采样
 
@@ -64,7 +47,7 @@ def _find_tool(name):
 
 
 def probe_duration(ffprobe, video):
-    """视频时长（秒）；读取失败抛 ValueError，由调用方按单个视频失败处理。"""
+    """视频时长；读取失败抛 ValueError，由调用方按单个视频失败处理。"""
     import json
     out = subprocess.run(
         [ffprobe, "-v", "error", "-show_entries", "format=duration",
@@ -106,7 +89,7 @@ def decode_rgb(ffmpeg, path):
 
 
 def _jpeg_size(path):
-    """从 JPEG SOF 段读宽高（解码前需要尺寸来校验 rawvideo 长度）"""
+    """从 JPEG SOF 段读宽高。"""
     import struct
     with open(path, "rb") as f:
         data = f.read(64 * 1024)
@@ -128,20 +111,7 @@ def _jpeg_size(path):
 
 
 def analyze_frame(arr):
-    """全分辨率遮挡分析。返回 (is_clean, content_vec)。
-
-    外来像元判定用「与台呢中位色的距离 > 95」加上「强绿相豁免（g > r+25）」：
-    阴影中的橄榄色杆身（g-r≈5）和深色衣物（g-r≈6）与台呢色差都超阈值，若按
-    宽松绿相豁免会整根/整片漏检（2026-11-07 真机审计教训）；真正的球影是
-    强绿相（g-r≈60），豁免线取 25 居中。baulk 线/D 弧色差只有 ~69，距离阈值
-    天然排除。另有红球团簇豁免（高饱和红 + 掩膜膨胀 2 圈盖住暗红过渡带）。
-    台面定位：绿像元行/列占比 > 0.30 的行/列区间，桌外地板天然出局。
-    外来掩膜先膨胀 1 圈再算连通域：桥接细杆上的抗锯齿断点，否则斜杆
-    碎成对角小分量（2026-11-07 真机踩坑）。
-    遮挡判定（框内外来像元连通域）：
-      实心块 area>=400 且 fill>=0.35（手/臂/衣物，斜杆尾会把填充率拉到 ~0.4）；
-      细长条长边>=70（球杆）。
-    """
+    """全分辨率遮挡分析。"""
     h, w = arr.shape[:2]
     px = arr.astype(np.int16)
     r = px[..., 0]
@@ -159,7 +129,7 @@ def analyze_frame(arr):
     if len(row_idx) == 0 or len(col_idx) == 0:
         return True, vec
 
-    # 台呢参考色：绿像元中位数（对光照渐变稳健）；采样 2 万点足够
+    # 台呢参考色：绿像元中位数；采样 2 万点足够
     gy, gx = np.nonzero(green)
     if len(gy) > 20000:
         sel = np.linspace(0, len(gy) - 1, 20000).astype(int)
@@ -169,7 +139,7 @@ def analyze_frame(arr):
 
     foreign = (dist > _FOREIGN_DIST) & ~red & ~(g > r + 25)
 
-    # 红球掩膜膨胀 2 圈（3x3），暗红过渡带随饱和红一并豁免
+    # 红球掩膜膨胀 2 圈，暗红过渡带随饱和红一并豁免
     dil = red.copy()
     for _ in range(2):
         d = dil.copy()
@@ -180,8 +150,7 @@ def analyze_frame(arr):
         dil = d
     foreign &= ~dil
 
-    # 台面框向内收缩 _BOX_INSET：绿区判定线处木库边还有数像素抗锯齿渗色，
-    # 机位拉近时会在框边连成上百像素长的暗色细条，被误判成球杆（真机教训）
+    # 台面框向内收缩 _BOX_INSET：绿区判定线处木库边还有数像素抗锯齿渗色，机位拉近时会在框边连成上百像素长的暗色细条，被误判成球杆
     y0 = row_idx[0] + _BOX_INSET
     y1 = row_idx[-1] - _BOX_INSET
     x0 = col_idx[0] + _BOX_INSET
@@ -206,11 +175,7 @@ def analyze_frame(arr):
 
 
 def _foreign_block_exists(foreign, box):
-    """稀疏连通域判定：实心块或细长条即遮挡。外来像元通常 <1 万，纯 BFS 足够。
-
-    box 为台面外接框；四个袋口角是暗色中性块（g-r≈20，介于衣物与影子之间，
-    颜色上无法区分），但它们必然紧贴框角且尺寸有限——贴角小分量按袋口豁免。
-    """
+    """稀疏连通域判定：实心块或细长条即遮挡。外来像元通常 <1 万，纯 BFS 足够。box 为台面外接框；四个袋口角是暗色中性块，但它们必然紧贴框角且尺寸有限——贴角小分量按袋口豁免。"""
     minx, maxx, miny, maxy = box
     ys, xs = np.nonzero(foreign)
     if len(ys) == 0:
@@ -244,7 +209,7 @@ def _foreign_block_exists(foreign, box):
         bw = max_x - min_x + 1
         bh = max_y - min_y + 1
         max_dim = max(bw, bh)
-        # 贴框角的小分量 = 袋口（角袋挖洞+网兜），豁免
+        # 贴框角的小分量 = 袋口，豁免
         near_left = min_x <= minx + 45
         near_right = max_x >= maxx - 45
         near_top = min_y <= miny + 45
@@ -252,17 +217,17 @@ def _foreign_block_exists(foreign, box):
         if (near_left or near_right) and (near_top or near_bottom) and max_dim <= 70:
             continue
         fill = area / (bw * bh)
-        # 细长条（球杆）：长边超大即拦，不看填充率（斜杆 bbox 填充低）
+        # 细长条：长边超大即拦，不看填充率
         if max_dim >= _OCCLUDE_ELONG_DIM:
             return True
-        # 实心块（手/臂/衣物）：大面积且紧凑；相邻两三颗球 fill 低不会命中
+        # 实心块：大面积且紧凑；相邻两三颗球 fill 低不会命中
         if area >= _OCCLUDE_SOLID_AREA and fill >= _OCCLUDE_SOLID_FILL:
             return True
     return False
 
 
 def _sample_vec(arr):
-    """全分辨率点采样成 32x32 灰度指纹（供 FPS 去重距离计算）。"""
+    """全分辨率点采样成 32x32 灰度指纹。"""
     h, w = arr.shape[:2]
     step_y = max(1, h // (_VEC_GRID * _VEC_STEP_SCALE))
     step_x = max(1, w // (_VEC_GRID * _VEC_STEP_SCALE))
@@ -276,10 +241,7 @@ def _sample_vec(arr):
 
 
 def fps_select(vecs, k):
-    """最远点采样：返回 k 个下标（升序），帧间内容差异最大化。
-
-    种子取与其他帧平均距离最大者，避免从时间起点偏向片头。
-    """
+    """最远点采样：返回 k 个下标，帧间内容差异最大化。种子取与其他帧平均距离最大者，避免从时间起点偏向片头。"""
     n = len(vecs)
     if n <= k:
         return list(range(n))
@@ -307,20 +269,13 @@ def fps_select(vecs, k):
 
 
 def safe_stem(video_path):
-    """视频文件名（不含扩展名）净化为安全目录名：中文保留，非法字符换 _。"""
+    """视频文件名净化为安全目录名：中文保留，非法字符换 _。"""
     stem = os.path.splitext(os.path.basename(video_path))[0]
     return re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or "video"
 
 
 class FrameExtractWorker(QThread):
-    """逐个视频跑「粗抽 2K -> 遮挡过滤 -> 去重 K」流水线，按视频名分文件夹。
-
-    Signals:
-        line(str): 进度日志（逐行）
-        video_done(str, str, int): 单个视频完成（视频名, 输出目录, 保留张数）
-        finished_ok(str): 全部完成（输出根目录）
-        error(str): 致命错误（ffmpeg 缺失等，任务中止）
-    """
+    """逐个视频跑「粗抽 2K -> 遮挡过滤 -> 去重 K」流水线，按视频名分文件夹。"""
 
     line = Signal(str)
     video_done = Signal(str, str, int)
@@ -336,7 +291,7 @@ class FrameExtractWorker(QThread):
         self._cancelled = False
 
     def cancel(self):
-        """请求在当前视频跑完后停止（幂等）。"""
+        """请求在当前视频跑完后停止。"""
         self._cancelled = True
 
     def run(self):
@@ -375,8 +330,7 @@ class FrameExtractWorker(QThread):
                 vecs = [v for _, v in clean]
                 keep_idx = fps_select(vecs, self._keep)
                 os.makedirs(final_dir, exist_ok=True)
-                # 先清掉旧产物再落新：输出目录复用时残留的旧 train_*.jpg
-                # 会混进新数据集（2026-11-07 真机踩坑）
+                # 先清掉旧产物再落新：输出目录复用时残留的旧 train_*.jpg 会混进新数据集
                 for old in os.listdir(final_dir):
                     if old.startswith("train_") and old.endswith(".jpg"):
                         os.remove(os.path.join(final_dir, old))
