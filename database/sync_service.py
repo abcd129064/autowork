@@ -74,6 +74,7 @@ class SyncService:
                  table: str = TABLE, max_batches: int = MAX_BATCHES):
         if table not in TABLE_SPECS:
             raise ValueError(f"unsupported sync table: {table}")
+        # 把传入的连接地址和运行字段保存到成员属性里，后续方法不用再问外面要
         self.transport = transport
         self.conn = conn
         self.table = table
@@ -118,14 +119,17 @@ class SyncService:
     def pull_incremental(self, page_size: int = 200,
                          active_only: bool = False) -> dict:
         """分页拉取并合并；返回统计与提示，count=0 必须让 UI 可见。只写服务端返回行与本地表实际列的交集：双端 schema 允许有差异，未知列直接忽略而不是报错。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         contract = self.transport.check_contract() or {}
         tables = contract.get("tables")
         if tables and self.table not in tables:
             raise RuntimeError(f"server contract lacks table {self.table}")
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         cols = self._columns()
         key_cols = self.spec["key"]
         if not cols or not set(key_cols) <= cols:
             raise RuntimeError(f"local {self.table} schema lacks business key")
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         strategy = self.spec["strategy"]
         local_non_key = sorted(cols - set(key_cols) - {"id"})
         key_where = " AND ".join(f"{c} = ?" for c in key_cols)
@@ -134,10 +138,12 @@ class SyncService:
         select_sql = (f"SELECT {'updated_at' if lww else '1'} FROM {self.table} "
                       f"WHERE {key_where} LIMIT 1")
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cursor = self._read_watermark() or None
         pages = rows_seen = inserted = updated = skipped = 0
         notice = ""
         for _ in range(self.max_batches):
+            # 连续完成中间变量计算以及数值累计，每一步都在为下一句做铺垫
             page = self.transport.query(
                 self.table, cursor=cursor, page_size=page_size,
                 # 无软删除列的表不请求过滤，避免服务端拼出 deleted=0
@@ -151,12 +157,14 @@ class SyncService:
                 break
             # 用 savepoint 而非 BEGIN：调用方连接可能已有未提交事务，显式 BEGIN 会报 "cannot start a transaction within a transaction"；savepoint 可嵌套，失败只回滚本次拉取，不提交别人的事务
             self.conn.execute("SAVEPOINT sync_pull")
+            # 数据库相关操作放进异常保护里，失败时走兜底分支
             try:
                 for raw in rows:
                     # KD 局部同步键 device_uid 可为 NULL；NULL 不能用“= ?”定位，跳过而不把快照行误插成重复记录
                     if strategy == "upsert_kd" and raw.get("device_uid") in (None, ""):
                         skipped += 1
                         continue
+                    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
                     keys = [raw.get(c, "") for c in key_cols]
                     exist = self.conn.execute(select_sql, keys).fetchone()
                     if lww:
@@ -173,12 +181,14 @@ class SyncService:
                         skipped += 1  # 没有可更新的交集列，避免拼出空 SET
                         continue
                     if exist:
+                        # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
                         set_str = ", ".join(f"{c} = ?" for c in shared)
                         self.conn.execute(
                             f"UPDATE {self.table} SET {set_str} WHERE {key_where}",
                             [raw[c] for c in shared] + keys)
                         updated += 1
                     else:
+                        # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
                         all_cols = list(key_cols) + shared
                         ph = ", ".join(["?"] * len(all_cols))
                         self.conn.execute(
@@ -190,6 +200,7 @@ class SyncService:
                     self._write_watermark(page["next_cursor"])
                 self.conn.execute("RELEASE sync_pull")
             except Exception:
+                # 这一段处理数据库读写，把需要的行查出来存好
                 self.conn.execute("ROLLBACK TO sync_pull")
                 self.conn.execute("RELEASE sync_pull")
                 raise

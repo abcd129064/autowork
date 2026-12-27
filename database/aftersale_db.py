@@ -72,6 +72,7 @@ def load_cycle_mode() -> dict:
     if _cycle_mode_cache is not None:
         return dict(_cycle_mode_cache)
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     cfg = dict(CYCLE_MODE_DEFAULT)
     val = app_settings.get(_CYCLE_KEY) or {}
     if isinstance(val, dict):
@@ -79,7 +80,9 @@ def load_cycle_mode() -> dict:
             cfg["type"] = val["type"]
         if val.get("start"):
             cfg["start"] = str(val["start"])
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             raw = val.get("span")
             cfg["span"] = max(1, int(raw if raw not in (None, "") else 7))
         except (TypeError, ValueError):
@@ -97,7 +100,9 @@ def save_cycle_mode(mode: dict) -> dict:
         cfg["type"] = mode["type"]
     if mode.get("start"):
         cfg["start"] = str(mode["start"])
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         raw = mode.get("span")
         cfg["span"] = max(1, int(raw if raw not in (None, "") else 7))
     except (TypeError, ValueError):
@@ -206,7 +211,9 @@ def _lookup_table_binding(table_no: str, room_name=None) -> tuple:
         snk = table_db.get_snk_by_name(name)
     else:
         room = str(room_name or "").strip()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把中间变量计算和数据库读写放在一起做，处理完的结果直接给后面用
             conn = _conn()
             cands = conn.execute(
                 "SELECT snk_code, code FROM billiard_tables "
@@ -216,6 +223,7 @@ def _lookup_table_binding(table_no: str, room_name=None) -> tuple:
             return "", ""
         if len(cands) != 1:
             return "", ""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         snk = str(cands[0][0] or "").strip()
         master_code = str(cands[0][1] or "").strip() if len(cands[0]) > 1 else ""
         return snk, (_lookup_kd_device(name) or master_code)
@@ -226,6 +234,7 @@ def _lookup_table_binding(table_no: str, room_name=None) -> tuple:
 def _lookup_kd_device(name: str) -> str:
     """查 table_id 对应最近一期 kd_status 的 device_code。"""
     device = ""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         conn = _conn()
         # 快路径：先查最新分区，活跃设备绝大多数命中；未命中再回退全分区倒序反查，避免每条新增全扫全历史分区
@@ -261,6 +270,7 @@ def _id_chunks(ids):
 
 def insert_record(record: dict) -> int:
     """新增售后记录，返回新记录 id。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     now = datetime.now()
     created_at = now.strftime("%Y-%m-%d %H:%M:%S")
     occurred = str(record.get("occurred_at") or "").strip() or created_at[:10]
@@ -269,10 +279,12 @@ def insert_record(record: dict) -> int:
     snk = str(record.get("snk_code") or "").strip()
     device = str(record.get("device_code") or "").strip()
     if not snk:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         lk_snk, lk_dev = _lookup_table_binding(
             record.get("table_no"), str(record.get("room_name") or ""))
         snk = lk_snk
         device = device or lk_dev
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _conn()
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     record_uuid = record_identity.ensure_new_uuid("aftersale_records", record)
@@ -322,10 +334,12 @@ def update_record(record: dict) -> int:
             (rec_id,)).fetchone()
         if row:
             created_at = str(row[0] or "")
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     cycle = _record_cycle(occurred, created_at) or cycle_start_of(datetime.now())
     snk = str(record.get("snk_code") or "").strip()
     device = str(record.get("device_code") or "").strip()
     if not snk:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         lk_snk, lk_dev = _lookup_table_binding(
             record.get("table_no"), str(record.get("room_name") or ""))
         snk = lk_snk
@@ -366,6 +380,7 @@ def delete_record(rec_id) -> int:
     """软删除：写墓碑并刷新版本，使删除可经回写/同步传播而不复活。"""
     if not rec_id:
         return 0
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with table_db._batch_transaction(conn):
@@ -384,11 +399,13 @@ def _batch_update_with_outbox(rec_ids, set_sql: str, make_params, action: str) -
     ids = [i for i in rec_ids if i]
     if not ids:
         return 0
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     total = 0
     with table_db._batch_transaction(conn):
         for chunk in _id_chunks(ids):
+            # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
             qs = ", ".join(["?"] * len(chunk))
             cur = conn.execute(
                 f"UPDATE aftersale_records SET {set_sql} WHERE deleted=0 AND id IN ({qs})",
@@ -412,6 +429,7 @@ def restore_resolved(previous: dict) -> int:
     items = [(i, v) for i, v in (previous or {}).items() if i]
     if not items:
         return 0
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     yes_ids = [i for i, v in items if str(v or "").strip() == "是"]
     no_ids = [i for i, _v in items if str(_v or "").strip() != "是"]
     conn = _conn()
@@ -422,6 +440,7 @@ def restore_resolved(previous: dict) -> int:
             if not ids:
                 continue
             for chunk in _id_chunks(ids):
+                # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
                 qs = ", ".join(["?"] * len(chunk))
                 cur = conn.execute(
                     f"UPDATE aftersale_records SET resolved = ?, updated_at = ? "
@@ -457,6 +476,7 @@ _cycle_recalc_futile = 0
 
 def _legacy_cycle_rows_pending() -> bool:
     """是否存在 cycle_start 为空但记录日期可解析的存量行。"""
+    # 把中间变量计算和数据库读写放在一起做，处理完的结果直接给后面用
     conn = _conn()
     row = conn.execute(
         "SELECT 1 FROM aftersale_records WHERE cycle_start = '' AND "
@@ -485,6 +505,7 @@ def _ensure_cycle_materialized() -> None:
 
 def recalc_cycle_starts(batch: int = 2000) -> int:
     """按当前周期配置全表重算 cycle_start 物化列，返回更新行数。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _conn()
     updated = 0
     last_id = 0
@@ -495,6 +516,7 @@ def recalc_cycle_starts(batch: int = 2000) -> int:
             (last_id, int(batch))).fetchall()
         if not rows:
             break
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         last_id = rows[-1][0]
         updates = []
         for rec_id, occ, cre, cur in rows:
@@ -502,6 +524,7 @@ def recalc_cycle_starts(batch: int = 2000) -> int:
             if str(cur or "") != new:
                 updates.append((new, rec_id))
         if updates:
+            # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
             conn.executemany(
                 "UPDATE aftersale_records SET cycle_start = ? WHERE id = ?",
                 updates)
@@ -685,6 +708,7 @@ def clear_entry_draft() -> None:
 
 def change_fingerprint() -> tuple:
     """全表轻量指纹 (条数, 最大 updated_at, 最大 id)——自动刷新判据。"""
+    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
     conn = _conn()
     row = conn.execute(
         "SELECT SUM(deleted=0), MAX(updated_at), MAX(id) "
@@ -714,12 +738,14 @@ def get_field_candidates() -> dict:
     global _field_cands_cache
     if _field_cands_cache is not None:
         return {k: list(v) for k, v in _field_cands_cache.items()}
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _conn()
     out = {}
     for key, field in (("problems", "problem"),
                        ("resolvers", "resolver"),
                        ("regions", "region"),
                        ("creators", "creator")):
+        # 连续完成数据库读写以及中间变量计算，每一步都在为下一句做铺垫
         cur = conn.execute(
             f"SELECT {field}, COUNT(*) FROM aftersale_records "
             f"WHERE deleted=0 AND {field} != '' GROUP BY {field} "
@@ -731,10 +757,12 @@ def get_field_candidates() -> dict:
                            "不能扫码", "识别不了", "记分牌显示不出来"]
     # 填写人/解决人候选合并团队默认人员
     for key in ("resolvers", "creators"):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         seen = set()
         merged = []
         for name in list(_CREW_PRESET) + list(out[key]):
             if name and name not in seen:
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 seen.add(name)
                 merged.append(name)
         out[key] = merged[:60]

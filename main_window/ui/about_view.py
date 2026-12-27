@@ -33,6 +33,7 @@ _S = UI_V2["space"]
 def _style_label(label, kind: str = "body", role: str = "body",
                  weight_kind: str | None = None):
     """按 UI_V2 排版 token 设置字号/字重/行高与双主题文字色。水平保持 Preferred：HBox 分配 sizeHint 宽度；不能用 Ignored 也不能用 Maximum+wordWrap。"""
+    # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
     spec = UI_V2["type"][kind]
     wspec = UI_V2["type"][weight_kind] if weight_kind else spec
     font = QFont(label.font())
@@ -58,6 +59,7 @@ class _AutoHeightLabel(CaptionLabel):
         self.setText(text)
 
     def set_wrapped(self, line_h: int):
+        # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
         self._wrap_line_h = line_h
         self._measure_cache.clear()
         self.setWordWrap(True)
@@ -78,6 +80,7 @@ class _AutoHeightLabel(CaptionLabel):
         cached = cache.get(key)
         if cached is not None:
             return cached
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         probe = QLabel()
         probe.setWordWrap(True)
         probe.setFont(font)
@@ -111,6 +114,7 @@ class _AutoHeightLabel(CaptionLabel):
         cache = getattr(self, "_measure_cache", None)
         if cache is not None:
             cache.clear()
+        # 先把显示文案准备好，再接着处理业务方法调用，几步连着做完
         super().setText(text)
         self.updateGeometry()
 
@@ -118,6 +122,7 @@ class _AutoHeightLabel(CaptionLabel):
         cache = getattr(self, "_measure_cache", None)
         if cache is not None:
             cache.clear()
+        # 把样式外观和业务方法调用放在一起做，处理完的结果直接给后面用
         super().setFont(font)
         self.updateGeometry()
 
@@ -130,6 +135,7 @@ def _wrap_label(label, kind: str = "caption"):
 
 def _make_group_title(text: str, parent=None) -> CaptionLabel:
     """与设置页 SettingGroup 分组标题同款：CaptionLabel 600 字重 + 双主题次级灰。"""
+    # 连续完成业务方法调用以及界面控件，每一步都在为下一句做铺垫
     label = CaptionLabel(text, parent)
     font = QFont(label.font())
     font.setWeight(QFont.Weight.DemiBold)
@@ -141,6 +147,7 @@ def _make_group_title(text: str, parent=None) -> CaptionLabel:
 
 def _grid_link_qss(compact: bool, dark: bool) -> str:
     """左对齐纯文本链接样式：R4、透明底、hover 下划线，不铺整列 hover 色块。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     accent = QColor(_qfw_theme_color())
     normal = accent
     hover = accent.lighter(115) if dark else accent.darker(110)
@@ -184,6 +191,7 @@ class _LinkStyleMixin:
 
 
 def _init_grid_link(widget, compact: bool = False):
+    # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
     widget.setProperty("aboutLink", "true")
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
     widget.setFixedHeight(UI_V2["size"]["control"])
@@ -231,6 +239,7 @@ class AboutActionLink(_LinkStyleMixin, PushButton):
     """链接区里的本地动作项。"""
 
     def __init__(self, text: str, callback, parent=None, feedback_text: str = ""):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self.setText(text)
         _init_grid_link(self, compact=False)
@@ -249,6 +258,7 @@ class _AboutCard(CardWidget):
     """R8 非点击卡片：主题切换直落终点色，避免隐藏状态下动画跳过后停在旧底色。"""
 
     def __init__(self, parent=None):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(parent)
         self.setBorderRadius(UI_V2["radius"]["card"])
         self.setClickEnabled(False)
@@ -256,6 +266,7 @@ class _AboutCard(CardWidget):
         qconfig.themeChanged.connect(self._snap_theme_background)
 
     def _snap_theme_background(self, *_args):
+        # 连续完成生命周期状态以及中间变量计算，每一步都在为下一句做铺垫
         self.backgroundColorAni.stop()
         color = self._normalBackgroundColor() if self.isEnabled() else self._disabledBackgroundColor()
         self.setBackgroundColor(color)
@@ -265,6 +276,7 @@ class _ResponsiveGrid(QWidget):
     """等宽多列网格：按当前实际宽度与最小列宽计算列数，列数变化才重排。"""
 
     def __init__(self, items, max_cols: int, min_col_width: int, parent=None):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(parent)
         self._items = list(items)
         self._max_cols = max(1, int(max_cols))
@@ -285,6 +297,7 @@ class _ResponsiveGrid(QWidget):
         """按可用宽度返回列数：上下限 [1, min(max_cols, 条目数)]，空列表返回 1。"""
         if not self._items:
             return 1
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         usable = max(0, int(width))
         fit = max(1, usable // self._min_col_width)
         return max(1, min(self._max_cols, fit, len(self._items)))
@@ -298,8 +311,10 @@ class _ResponsiveGrid(QWidget):
         for col in range(cols):
             self._grid.setColumnStretch(col, 1)
         for index, item in enumerate(self._items):
+            # 连续完成中间变量计算以及布局和间距，每一步都在为下一句做铺垫
             row, col = divmod(index, cols)
             self._grid.addWidget(item, row, col)
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._cols = cols
         self._grid.invalidate()
         self.updateGeometry()
@@ -310,15 +325,18 @@ class _ResponsiveGrid(QWidget):
             self._apply_columns(cols)
 
     def resizeEvent(self, event):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._check_columns()
         super().resizeEvent(event)
 
     def showEvent(self, event):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._check_columns()
         super().showEvent(event)
 
 
 def _make_divider(parent=None) -> QFrame:
+    # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
     line = QFrame(parent)
     line.setFrameShape(QFrame.Shape.NoFrame)
     line.setFixedHeight(UI_V2["line"]["width"])
@@ -328,6 +346,7 @@ def _make_divider(parent=None) -> QFrame:
 
 def _app_icon_pixmap(px: int) -> QPixmap:
     """读取随包分发的应用图标，缺失回退 Fluent 图标。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     resource_dir = app_paths.get_resource_dir()
     candidates = (
         os.path.join(resource_dir, "app_icon.ico"),
@@ -345,6 +364,7 @@ def _app_icon_pixmap(px: int) -> QPixmap:
 
 def _runtime_component_texts() -> tuple:
     """返回 (python, pyside, qfluentwidgets) 三个运行时版本字符串。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     qt_ver = getattr(PySide6, "__version__", "") or _metadata_version(
         ("PySide6", "PySide6_Essentials", "PySide6-Essentials"))
     qfw_ver = getattr(_qfw, "__version__", "") or _metadata_version(
@@ -369,6 +389,7 @@ class AboutView(QWidget):
     versionInfoCopied = Signal(str)
 
     def __init__(self, parent=None, compact: bool = False, show_update: bool = True):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self.setObjectName("aboutView")
         self.setAutoFillBackground(False)
@@ -379,10 +400,12 @@ class AboutView(QWidget):
         self._py_ver, self._qt_ver, self._qfw_ver = _runtime_component_texts()
         self._dividers = []
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.scroll_area = SingleDirectionScrollArea(self)
         self.scroll_area.setObjectName("aboutScrollArea")
         self.scroll_area.setWidgetResizable(True)
@@ -393,6 +416,7 @@ class AboutView(QWidget):
         self.scroll_area.smoothScroll.setSmoothMode(SmoothMode.NO_SMOOTH)
         self.scroll_area.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.body = QWidget(self.scroll_area)
         self.body.setObjectName("aboutBody")
         self.body.setAutoFillBackground(False)
@@ -401,6 +425,7 @@ class AboutView(QWidget):
         # setWidget 会重建 viewport 子级关系，透明设置必须放在其后
         set_transparent_bg(self.scroll_area.viewport())
 
+        # 把布局和间距和中间变量计算放在一起做，处理完的结果直接给后面用
         lay = QVBoxLayout(self.body)
         margin = _S["md"] if compact else _S["lg"]
         self._body_margin = margin
@@ -412,15 +437,18 @@ class AboutView(QWidget):
         # 滚动条出现/消失会改变 viewport 宽度但不触发 AboutView.resizeEvent，需监听视口尺寸
         self.scroll_area.viewport().installEventFilter(self)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._build_header(lay)
         self._build_summary_card(lay, show_update)
         self._build_link_groups(lay)
 
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         self.copy_timer = QTimer(self)
         self.copy_timer.setSingleShot(True)
         self.copy_timer.setInterval(UI_V2["motion"]["duration_ms"] * 8)
         self.copy_timer.timeout.connect(self._reset_copy_feedback)
 
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         self.btn_toggle_details.clicked.connect(self._toggle_details)
         qconfig.themeChanged.connect(self._apply_theme_styles)
         qconfig.themeColorChanged.connect(self._apply_theme_styles)
@@ -430,6 +458,7 @@ class AboutView(QWidget):
 
     def _build_header(self, lay: QVBoxLayout) -> None:
         """与 SettingsHubPage 头部完全一致：左大标题 + 一行灰色副标题，无图标块与背景卡。"""
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         header = QWidget(self.body)
         header.setAutoFillBackground(False)
         self.header_widget = header
@@ -437,6 +466,7 @@ class AboutView(QWidget):
         header_lay.setContentsMargins(0, 0, 0, 0)
         header_lay.setSpacing(_S["2xs"])
 
+        # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
         self.title_label = TitleLabel("关于", header)
         self.title_label.setSizePolicy(
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -453,18 +483,21 @@ class AboutView(QWidget):
         lay.addWidget(header)
 
     def _build_summary_card(self, lay: QVBoxLayout, show_update: bool) -> None:
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         card = _AboutCard(self.body)
         self.summary_card = card
         card_lay = QVBoxLayout(card)
         card_lay.setContentsMargins(0, 0, 0, 0)
         card_lay.setSpacing(0)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         top_box = QWidget(card)
         top_box.setAutoFillBackground(False)
         top_lay = QVBoxLayout(top_box)
         top_lay.setContentsMargins(_S["lg"], _S["md"], _S["lg"], _S["md"])
         top_lay.setSpacing(_S["xs"])
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(_S["md"])
@@ -474,12 +507,14 @@ class AboutView(QWidget):
         self.card_icon_label.setPixmap(_app_icon_pixmap(icon_px))
         row.addWidget(self.card_icon_label, 0, Qt.AlignmentFlag.AlignTop)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         text_col = QVBoxLayout()
         text_col.setSpacing(_S["2xs"])
         self.app_name_label = BodyLabel("AutoWork", top_box)
         _style_label(self.app_name_label, kind="title", role="title")
         text_col.addWidget(self.app_name_label)
 
+        # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
         self.copyright_label = _AutoHeightLabel(
             "© 2026 沈喆　原作：石睿轩　All Rights Reserved.", top_box)
         _style_label(self.copyright_label, kind="caption", role="secondary")
@@ -489,6 +524,7 @@ class AboutView(QWidget):
         text_col.addStretch(1)
         row.addLayout(text_col, 1)
 
+        # 这一段连着处理布局和间距和业务方法调用，前后顺序接起来看更清楚
         right_col = QVBoxLayout()
         right_col.setSpacing(_S["2xs"])
         self.version_label = _AutoHeightLabel(
@@ -498,6 +534,7 @@ class AboutView(QWidget):
         self.version_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         right_col.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignRight)
 
+        # 连续完成布局和间距以及业务方法调用，每一步都在为下一句做铺垫
         self.edition_label = CaptionLabel("单窗口导航版", top_box)
         _style_label(self.edition_label, kind="caption", role="secondary")
         self.edition_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -505,6 +542,7 @@ class AboutView(QWidget):
         right_col.addStretch(1)
         row.addLayout(right_col, 0)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         self.btn_toggle_details = TransparentToolButton(FluentIcon.UP, top_box)
         self.btn_toggle_details.setObjectName("aboutToggleDetailsButton")
         control = UI_V2["size"]["control"]
@@ -522,6 +560,7 @@ class AboutView(QWidget):
         self.desc_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         top_lay.addWidget(self.desc_label, 0, Qt.AlignmentFlag.AlignTop)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         upd_widget = QWidget(top_box)
         upd_widget.setAutoFillBackground(False)
         upd_row = QHBoxLayout(upd_widget)
@@ -536,6 +575,7 @@ class AboutView(QWidget):
         self.btn_check_update.clicked.connect(self._on_check_update)
         upd_row.addWidget(self.btn_check_update)
 
+        # 连续完成业务方法调用以及布局和间距，每一步都在为下一句做铺垫
         self.update_status = _AutoHeightLabel("尚未检查", upd_widget)
         self.update_status.setObjectName("aboutUpdateStatus")
         _style_label(self.update_status, kind="caption", role="secondary")
@@ -550,6 +590,7 @@ class AboutView(QWidget):
 
         card_lay.addWidget(top_box)
 
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         details = QWidget(card)
         details.setAutoFillBackground(False)
         details_lay = QVBoxLayout(details)
@@ -558,6 +599,7 @@ class AboutView(QWidget):
         self.details_widget = details
         self._details_divider = self._add_divider(details_lay, details)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         band = QWidget(details)
         band.setAutoFillBackground(False)
         band_lay = QVBoxLayout(band)
@@ -569,6 +611,7 @@ class AboutView(QWidget):
         band_lay.addLayout(band_row)
         self._band_row = band_row
 
+        # 先把业务方法调用准备好，再接着处理界面控件，几步连着做完
         self.license_label = _AutoHeightLabel(
             "AutoWork 依据 GNU GPL v3 许可证授权分发；完整对应源码见 GitHub 仓库，"
             "第三方许可证原文见 licenses/。", band)
@@ -576,11 +619,13 @@ class AboutView(QWidget):
         _wrap_label(self.license_label, kind="body")
         band_row.addWidget(self.license_label, 3)
 
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.btn_license = AboutUrlLink(GPLV3_URL, "许可证", band, compact=True)
         self.btn_license.setObjectName("aboutLicenseLink")
         self.btn_license.setToolTip("查看 GPLv3 许可证全文")
         band_row.addWidget(self.btn_license, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         powered_box = QWidget(band)
         powered_box.setAutoFillBackground(False)
         powered_row = QHBoxLayout(powered_box)
@@ -590,6 +635,7 @@ class AboutView(QWidget):
         self._powered_row = powered_row
         band_lay.addWidget(powered_box)
 
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.powered_label = _AutoHeightLabel(
             f"Powered by Python {self._py_ver}　PySide6 {self._qt_ver}　"
             f"qfluentwidgets {self._qfw_ver}", band)
@@ -599,6 +645,7 @@ class AboutView(QWidget):
 
         details_lay.addWidget(band)
 
+        # 这一段连着处理布局和间距和实例字段赋值，前后顺序接起来看更清楚
         card_lay.addWidget(details)
         lay.addWidget(card)
         self._band_narrow = None
@@ -606,15 +653,18 @@ class AboutView(QWidget):
 
     def _build_link_groups(self, lay: QVBoxLayout) -> None:
         """链接、开放源代码库两组均用 SettingGroup 式外置标题 + 独立卡片。"""
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         links_group = QWidget(self.body)
         links_group.setAutoFillBackground(False)
         links_group_lay = QVBoxLayout(links_group)
         links_group_lay.setContentsMargins(0, 0, 0, 0)
         links_group_lay.setSpacing(_S["xs"])
 
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self.links_title = _make_group_title("链接", links_group)
         links_group_lay.addWidget(self.links_title)
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         card = _AboutCard(links_group)
         self.links_card = card
         card_lay = QVBoxLayout(card)
@@ -623,10 +673,12 @@ class AboutView(QWidget):
         url_items = []
         self.url_link_buttons = []
         for title, url in ABOUT_LINKS:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             btn = AboutUrlLink(url, title, card)
             url_items.append(btn)
             self.url_link_buttons.append(btn)
 
+        # 构造时把文件路径和运行字段存到 self 上，整个对象生命周期都能用
         self.btn_license_dir = AboutActionLink(
             "许可证目录", self._open_local_licenses, card)
         self.btn_license_dir.setToolTip("第三方许可证原文目录")
@@ -635,6 +687,7 @@ class AboutView(QWidget):
         self.btn_copy_version.setToolTip("复制版本与运行库版本")
         self.link_buttons = url_items + [self.btn_license_dir, self.btn_copy_version]
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         self.links_grid = _ResponsiveGrid(
             self.link_buttons, max_cols=4,
             min_col_width=UI_V2["size"]["field_mid"], parent=card)
@@ -642,15 +695,18 @@ class AboutView(QWidget):
         links_group_lay.addWidget(card)
         lay.addWidget(links_group)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         oss_group = QWidget(self.body)
         oss_group.setAutoFillBackground(False)
         oss_group_lay = QVBoxLayout(oss_group)
         oss_group_lay.setContentsMargins(0, 0, 0, 0)
         oss_group_lay.setSpacing(_S["xs"])
 
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.oss_title = _make_group_title("开放源代码库", oss_group)
         oss_group_lay.addWidget(self.oss_title)
 
+        # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         oss_card = _AboutCard(oss_group)
         self.oss_card = oss_card
         oss_card_lay = QVBoxLayout(oss_card)
@@ -658,9 +714,11 @@ class AboutView(QWidget):
 
         self.oss_buttons = []
         for title, url in ABOUT_OSS_LIBS:
+            # 连续完成中间变量计算以及显示文案，每一步都在为下一句做铺垫
             btn = AboutUrlLink(url, title, oss_card)
             btn.setToolTip(f"许可证：{ABOUT_OSS_LICENSES[title]}")
             self.oss_buttons.append(btn)
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         self.oss_grid = _ResponsiveGrid(
             self.oss_buttons, max_cols=3,
             min_col_width=UI_V2["size"]["date"], parent=oss_card)
@@ -670,6 +728,7 @@ class AboutView(QWidget):
         lay.addStretch(1)
 
     def _add_divider(self, target_lay: QVBoxLayout, parent: QWidget) -> QFrame:
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         divider = _make_divider(parent)
         self._dividers.append(divider)
         target_lay.addWidget(divider)
@@ -678,6 +737,7 @@ class AboutView(QWidget):
     # 主题与样式
 
     def _apply_theme_styles(self, *_args) -> None:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         dark = isDarkTheme()
         accent = QColor(_qfw_theme_color())
         signature = (dark, accent.name())
@@ -689,11 +749,13 @@ class AboutView(QWidget):
                 f"QFrame {{ background-color: {ui_color('line', dark)}; border: none; }}")
 
     def showEvent(self, event):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._reflow_license_band()
         self._apply_theme_styles()
         super().showEvent(event)
 
     def resizeEvent(self, event):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._reflow_license_band()
         super().resizeEvent(event)
 
@@ -713,6 +775,7 @@ class AboutView(QWidget):
             return
         self._band_narrow = narrow
         if narrow:
+            # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
             self.powered_label.setMinimumWidth(0)
             self._powered_row.addWidget(self.powered_label, 1)
             self._powered_box.setVisible(True)
@@ -733,6 +796,7 @@ class AboutView(QWidget):
             return f"{getattr(_version, 'BASE_VERSION', '3.14')}.0"
 
     def _toggle_details(self) -> None:
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._details_expanded = not self._details_expanded
         self.details_widget.setVisible(self._details_expanded)
         icon = FluentIcon.UP if self._details_expanded else FluentIcon.DOWN
@@ -760,6 +824,7 @@ class AboutView(QWidget):
                 f"qfluentwidgets {self._qfw_ver}")
 
     def copy_version_info(self) -> str:
+        # 这一段连着处理显示文案和中间变量计算，前后顺序接起来看更清楚
         text = self.build_version_summary()
         QApplication.clipboard().setText(text)
         self.btn_copy_version.setText("已复制")

@@ -4,6 +4,7 @@
 
 def apply_mica_policy(reason: str, log=None) -> None:
     """按 reason 应用 Mica 双层短路；reason 为空时保持库原行为。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from qfluentwidgets.window.fluent_window import FluentWidget
         from qframelesswindow.windows.window_effect import WindowsWindowEffect
@@ -26,6 +27,7 @@ def apply_mica_policy(reason: str, log=None) -> None:
     def _setMicaEffect(self, hWnd, isDarkMode=False, isAlt=False):
         return
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     FluentWidget.setMicaEffectEnabled = _setMicaEffectEnabled
     WindowsWindowEffect.setMicaEffect = _setMicaEffect
     if log is not None:

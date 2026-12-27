@@ -53,6 +53,7 @@ def merge_aftersale(mysql_conn, progress_cb=None) -> int:
     rows = _read_rows_as_tuples("aftersale_records", _AFTERSALE_COLS)
     if not rows:
         return 0
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     key_cols = aftersale_db.RECORD_KEY_COLS
     cols_str = ", ".join(f"`{c}`" for c in _AFTERSALE_COLS)
     ph = ", ".join(["%s"] * len(_AFTERSALE_COLS))
@@ -71,6 +72,7 @@ def merge_aftersale(mysql_conn, progress_cb=None) -> int:
     # 行数通常只有降级窗口内的增量，一次性全读进内存即可，不必分批
     with mysql_conn.cursor() as cur:
         for r in rows:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             d = dict(zip(_AFTERSALE_COLS, r))
             keys = [d[c] for c in key_cols]
             cur.execute(sel_sql, keys)
@@ -80,12 +82,14 @@ def merge_aftersale(mysql_conn, progress_cb=None) -> int:
                 remote_ts = _parse_dt(exist[0] if isinstance(exist, tuple)
                                       else exist.get("updated_at"))
                 if local_ts > remote_ts:
+                    # 先把中间变量计算准备好，再接着处理数据库读写，几步连着做完
                     vals = [d[c] for c in non_key] + keys
                     cur.execute(update_sql, vals)
                     updated += 1
                 else:
                     skipped += 1  # MySQL 较新，不覆盖
             else:
+                # 这一段连着处理数据库读写和数值累计，前后顺序接起来看更清楚
                 cur.execute(insert_sql, [d[c] for c in _AFTERSALE_COLS])
                 inserted += 1
     mysql_conn.commit()
@@ -101,10 +105,12 @@ def merge_aftersale(mysql_conn, progress_cb=None) -> int:
 
 def merge_ledger(mysql_conn, progress_cb=None) -> int:
     """跑视频 LWW 合并：按业务键匹配，updated_at 较新者覆盖较旧者。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cols = ("record_uuid",) + tuple(ledger_db.RECORD_FIELDS)
     rows = _read_rows_as_tuples("ledger_records", cols)
     if not rows:
         return 0
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     key_cols = ledger_db.RECORD_KEY_COLS
     cols_str = ", ".join(f"`{c}`" for c in cols)
     ph = ", ".join(["%s"] * len(cols))
@@ -120,6 +126,7 @@ def merge_ledger(mysql_conn, progress_cb=None) -> int:
     inserted = updated = skipped = 0
     with mysql_conn.cursor() as cur:
         for r in rows:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             d = dict(zip(cols, r))
             keys = [d[c] for c in key_cols]
             cur.execute(sel_sql, keys)
@@ -129,12 +136,14 @@ def merge_ledger(mysql_conn, progress_cb=None) -> int:
                 remote_ts = _parse_dt(exist[0] if isinstance(exist, tuple)
                                       else exist.get("updated_at"))
                 if local_ts > remote_ts:
+                    # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
                     vals = [d[c] for c in non_key] + keys
                     cur.execute(update_sql, vals)
                     updated += 1
                 else:
                     skipped += 1  # MySQL 较新，不覆盖
             else:
+                # 把数据库读写和数值累计放在一起做，处理完的结果直接给后面用
                 cur.execute(insert_sql, [d[c] for c in cols])
                 inserted += 1
     mysql_conn.commit()
@@ -145,10 +154,12 @@ def merge_ledger(mysql_conn, progress_cb=None) -> int:
 
 def merge_device_mapping(mysql_conn, progress_cb=None) -> int:
     """device_mapping LWW 合并：按 device_code 主键，updated_at 较新者覆盖。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     cols = ("device_code", "local_dir", "source", "created_at", "updated_at")
     rows = _read_rows_as_tuples("device_mapping", cols)
     if not rows:
         return 0
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     ph = ", ".join(["%s"] * len(cols))
     cols_str = ", ".join(f"`{c}`" for c in cols)
     insert_sql = (f"INSERT INTO `device_mapping` ({cols_str}) "
@@ -160,6 +171,7 @@ def merge_device_mapping(mysql_conn, progress_cb=None) -> int:
     n = 0
     with mysql_conn.cursor() as cur:
         for r in rows:
+            # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
             d = dict(zip(cols, r))
             cur.execute(sel_sql, (d["device_code"],))
             exist = cur.fetchone()
@@ -170,6 +182,7 @@ def merge_device_mapping(mysql_conn, progress_cb=None) -> int:
                 # 远端不旧就跳过，避免把另一端刚改好的映射顶掉
                 if local_ts <= remote_ts:
                     continue  # 远端较新，跳过
+            # 把数据库读写和数值累计放在一起做，处理完的结果直接给后面用
             cur.execute(insert_sql, [d[c] for c in cols])
             n += 1
     mysql_conn.commit()
@@ -184,6 +197,7 @@ def merge_ops_tables(mysql_conn, progress_cb=None) -> int:
     for tbl, pk_cols in _OPS_TABLES.items():
         # 读 SQLite 全部列
         sl = sqlite3.connect(DB_PATH)
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
             sl_cols = [r[1] for r in sl.execute(
                 f"PRAGMA table_info({tbl})").fetchall()]
@@ -200,6 +214,7 @@ def merge_ops_tables(mysql_conn, progress_cb=None) -> int:
         common = [c for c in mcols if c in sl_cols]
         if not common:
             continue
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         col_str = ", ".join(f"`{c}`" for c in common)
         ph = ", ".join(["%s"] * len(common))
         if tbl == "submission_log":
@@ -208,15 +223,18 @@ def merge_ops_tables(mysql_conn, progress_cb=None) -> int:
             # SQLite 优先：存在则覆盖
             update_cols = [c for c in common if c not in pk_cols]
             if update_cols:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 upd = ", ".join(f"`{c}`=VALUES(`{c}`)" for c in update_cols)
                 sql = (f"INSERT INTO `{tbl}` ({col_str}) VALUES ({ph}) "
                        f"ON DUPLICATE KEY UPDATE {upd}")
             else:
                 sql = (f"INSERT IGNORE INTO `{tbl}` ({col_str}) VALUES ({ph})")
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         sidx = {c: i for i, c in enumerate(sl_cols)}
         data = [[r[sidx[c]] for c in common] for r in rows]
         with mysql_conn.cursor() as cur:
             n = cur.executemany(sql, data)
+        # 先把数据库读写准备好，再接着处理数值累计，几步连着做完
         mysql_conn.commit()
         total += (n if n else 0) or len(data)
         if progress_cb:
@@ -230,7 +248,9 @@ def merge_back(progress_cb=None) -> tuple:
         return False, "MySQL 非在线，跳过合并", 0
     # 先检查本地队列：无离线增量时连远端连接都不建立，基线永不触发回写
     sl = sqlite3.connect(DB_PATH)
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         sync_outbox.ensure_outbox_schema(sl)
         pending = sl.execute(
             "SELECT COUNT(*) FROM sync_outbox WHERE status='pending'").fetchone()[0]
@@ -247,12 +267,14 @@ def merge_back(progress_cb=None) -> tuple:
     except Exception as e:
         backend.mark_degraded()
         return False, f"MySQL 连接失败，跳过合并：{e}", 0
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
         sl = sqlite3.connect(DB_PATH)
         try:
             r = sync_outbox.replay_pending(sl, mysql_conn)
         finally:
             sl.close()
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         applied = int(r["applied"] + r["skipped"])
         msg = (f"离线增量处理 {applied} 条（应用 {r['applied']}，"
                f"远端较新/已存在跳过 {r['skipped']}），剩余 {r['remaining']} 条")

@@ -15,6 +15,7 @@ except ImportError:  # 配置门面不可用时退化为「永不启用」，不
 
 class SyncTransportError(Exception):
     def __init__(self, message, status=None):
+        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         super().__init__(message)
         self.status = status
 
@@ -29,6 +30,7 @@ class SyncTransport:
 
     def __init__(self, base_url: str, device_id: str, token: str,
                  timeout: float = 10.0, opener=None):
+        # 把传入的连接地址和运行字段保存到成员属性里，后续方法不用再问外面要
         self.base_url = str(base_url or "").rstrip("/")
         self.device_id = str(device_id or "")
         self.token = str(token or "")
@@ -52,6 +54,7 @@ class SyncTransport:
                    timeout=float(cfg.get("timeout") or 10.0))
 
     def _request(self, method: str, path: str, payload=None) -> dict:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") \
             if payload is not None else None
         req = urllib.request.Request(
@@ -60,6 +63,7 @@ class SyncTransport:
                      "X-Sync-Token": self.token,
                      "Content-Type": "application/json"})
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with self._opener.open(req, timeout=self.timeout) as resp:
                 body = resp.read().decode("utf-8")
         except urllib.error.HTTPError as e:

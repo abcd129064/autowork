@@ -22,5 +22,6 @@ def patch_switch_cn_text():
         self.setOnText("开")
         self.setOffText("关")
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     SwitchButton.__init__ = _cn_init
     _patched = True

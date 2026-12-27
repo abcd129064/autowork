@@ -43,6 +43,7 @@ class ConnLogger:
             pass
         # 置空后再改名：即使后面整段失败，_write 也会短路，而不是写已关闭的句柄
         self._file = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             oldest = f'{self._path}.{self._MAX_ARCHIVES}'
             if os.path.exists(oldest):
@@ -67,7 +68,9 @@ class ConnLogger:
         # 日志不可用时直接短路：调用点遍布连接流程，不能因为日志问题抛错
         if self._file is None:
             return
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 # 归档轮转：文件过大时改名归档
                 if self._file.tell() > self._MAX_BYTES:
@@ -120,6 +123,7 @@ conn_logger = ConnLogger()
 
 def qt_message_handler(msg_type, context, message):
     """Qt 消息处理器：将 Qt 内部 warning/critical/fatal 消息落盘。qFatal 在调用 abort()之前会先调用本处理器，因此崩溃的真正原因能被记录下来，用于事后定位。本处理器自身绝不能抛异常。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # Qt 把枚举按 C++ 侧的值传进来，直接与成员比较最稳；顺便映射出可读级别名
         _levels = {

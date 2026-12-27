@@ -62,10 +62,12 @@ def existing_msg_ids(msg_ids) -> set:
     ids = [str(x) for x in msg_ids if str(x or "").strip()]
     if not ids:
         return set()
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = table_db.get_conn()
     found = set()
     # 分块查询只为绕开 SQLite 的变量数上限，MySQL 侧同样按块执行，单块 400 个占位符在两边都远低于限制
     for i in range(0, len(ids), _LOOKUP_CHUNK):
+        # 先把中间变量计算准备好，再接着处理数据库读写，几步连着做完
         chunk = ids[i:i + _LOOKUP_CHUNK]
         marks = ", ".join(["?"] * len(chunk))
         cur = conn.execute(
@@ -95,6 +97,7 @@ def normalize_row(row: dict, default_room_id: str = "",
         out["mentions"] = _clean(mentions)
     else:
         out["mentions"] = ""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     out["media_count"] = _to_int(row.get("media_count"), 0)
     out["msg_ts_inferred_year"] = 1 if row.get("msg_ts_inferred_year") else 0
     out["created_at"] = _now_str()
@@ -104,6 +107,7 @@ def normalize_row(row: dict, default_room_id: str = "",
 def insert_messages(rows, default_room_id: str = "",
                     default_room_name: str = "", default_batch: str = "") -> dict:
     """幂等写入归档消息，返回 {"inserted": n, "skipped": n, "invalid": n}。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     normalized = []
     invalid = 0
     seen = set()
@@ -117,14 +121,17 @@ def insert_messages(rows, default_room_id: str = "",
         if item["msg_id"] in seen:
             invalid += 1
             continue
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         seen.add(item["msg_id"])
         normalized.append(item)
     if not normalized:
         return {"inserted": 0, "skipped": 0, "invalid": invalid}
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     exists = existing_msg_ids([r["msg_id"] for r in normalized])
     fresh = [r for r in normalized if r["msg_id"] not in exists]
     if not fresh:
         return {"inserted": 0, "skipped": len(normalized), "invalid": invalid}
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cols = ", ".join(MESSAGE_FIELDS)
@@ -132,6 +139,7 @@ def insert_messages(rows, default_room_id: str = "",
     # MySQL autocommit=True 下每个分块原本都会独立落盘；整批显式圈事务，任一块失败都回滚到调用前，重采不会重复计算已成功分块
     with table_db._batch_transaction(conn):
         for i in range(0, len(fresh), _INSERT_CHUNK):
+            # 把中间变量计算和数据库读写放在一起做，处理完的结果直接给后面用
             chunk = fresh[i:i + _INSERT_CHUNK]
             conn.execute(
                 f"INSERT INTO chat_archive_messages ({cols}) "
@@ -145,6 +153,7 @@ def insert_messages(rows, default_room_id: str = "",
 
 def get_cursor(scope: str) -> dict:
     """读采集断点；不存在时返回各字段为空串的字典。空串即「首次采集」的语义：调用方拿 next_cursor 直接拼请求参数，多一层 None 判断反而容易漏。"""
+    # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
     conn = table_db.get_conn()
     cur = conn.execute(
         "SELECT scope, next_cursor, last_msg_ts, last_success_ts, updated_at "
@@ -159,6 +168,7 @@ def get_cursor(scope: str) -> dict:
 def set_cursor(scope: str, next_cursor: str = "", last_msg_ts: str = "",
                last_success_ts: str = "") -> None:
     """写采集断点。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     scope = _clean(scope)
@@ -188,11 +198,14 @@ def latest_msg_ts(source: str = "", room_id: str = "") -> str:
     sql = "SELECT MAX(msg_ts) FROM chat_archive_messages WHERE 1 = 1"
     params = []
     if source:
+        # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
         sql += " AND source = ?"
         params.append(source)
     if room_id:
+        # 把数值累计和业务方法调用放在一起做，处理完的结果直接给后面用
         sql += " AND room_id = ?"
         params.append(room_id)
+    # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
     cur = table_db.get_conn().execute(sql, params)
     row = cur.fetchone()
     return _clean(row[0]) if row and row[0] else ""
@@ -206,18 +219,23 @@ def _msg_where(room_id: str = "", date_from: str = "", date_to: str = "",
     sql = " WHERE 1 = 1"
     params = []
     if room_id:
+        # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
         sql += " AND room_id = ?"
         params.append(room_id)
     if source:
+        # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
         sql += " AND source = ?"
         params.append(source)
     if msg_type:
+        # 连续完成数值累计以及业务方法调用，每一步都在为下一句做铺垫
         sql += " AND msg_type = ?"
         params.append(msg_type)
     if date_from:
+        # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
         sql += " AND msg_ts >= ?"
         params.append(f"{date_from} 00:00:00")
     if date_to:
+        # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
         sql += " AND msg_ts <= ?"
         params.append(f"{date_to} 23:59:59")
     if keyword:
@@ -231,6 +249,7 @@ def count_messages(room_id: str = "", date_from: str = "", date_to: str = "",
                    keyword: str = "", source: str = "",
                    msg_type: str = "") -> int:
     """按条件统计归档消息条数。与 query_messages 分开而不是查完再 len()：报告页要先拿到总数才能算页数，为算页数把全量行拉进内存，几万条消息就是几十 MB。"""
+    # 这一段处理数据库读写，把需要的行查出来存好
     where, params = _msg_where(room_id, date_from, date_to, keyword, source,
                                msg_type)
     cur = table_db.get_conn().execute(
@@ -256,6 +275,7 @@ def query_messages(room_id: str = "", date_from: str = "", date_to: str = "",
 def stats_by_room(date_from: str = "", date_to: str = "",
                   source: str = "") -> list:
     """按群统计消息量。这里取的是 MAX(room_name)，只是「稳定可复现」而非「时间上最新」的展示名：要真取最新名得再按 msg_ts 做子查询，报告页不需要这个精度，故不复用 after_sale 的窗口函数写法。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     sql = ("SELECT room_id, MAX(room_name) AS room_name, "
            "COUNT(*) AS msg_count, MIN(msg_ts) AS first_ts, "
            "MAX(msg_ts) AS last_ts "
@@ -270,6 +290,7 @@ def stats_by_room(date_from: str = "", date_to: str = "",
 def stats_by_day(room_id: str = "", date_from: str = "", date_to: str = "",
                  source: str = "") -> list:
     """按天统计消息量。不用 DATE()：两个方言对 DATE 的入参与返回类型并不一致，substr 对定长"YYYY-MM-DD HH:MM:SS" 是纯字符串操作，行为完全可预期。"""
+    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
     where, params = _msg_where(room_id=room_id, date_from=date_from,
                                date_to=date_to, source=source)
     cur = table_db.get_conn().execute(
@@ -282,6 +303,7 @@ def stats_by_day(room_id: str = "", date_from: str = "", date_to: str = "",
 def query_pivot(room_id: str = "", date_from: str = "", date_to: str = "",
                 category: str = "", source: str = "") -> list:
     """群 × 时间段 × 问题类型三维透视。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     sql = ("SELECT m.room_id AS room_id, MAX(m.room_name) AS room_name, "
            "COALESCE(NULLIF(t.category, ''), ?) AS category, "
            "COUNT(DISTINCT m.msg_id) AS msg_count, MIN(m.msg_ts) AS first_ts, "
@@ -307,6 +329,7 @@ def query_pivot(room_id: str = "", date_from: str = "", date_to: str = "",
 
 def delete_room(room_id: str) -> int:
     """删除某群全部归档消息，返回删除条数。同时清掉这些消息的标签；不动 chat_archive_cursor。不自动重置断点是有意的：断点还前进着，重采才会从上次的位置继续；一并清掉会让采集器把整个群的历史从头再扫一遍。"""
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     with table_db._batch_transaction(conn):
@@ -318,6 +341,7 @@ def delete_room(room_id: str) -> int:
         if not ids:
             return 0
         for i in range(0, len(ids), _LOOKUP_CHUNK):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             chunk = ids[i:i + _LOOKUP_CHUNK]
             marks = ", ".join(["?"] * len(chunk))
             conn.execute(f"DELETE FROM chat_archive_tags WHERE msg_id IN ({marks})",
@@ -330,10 +354,12 @@ def delete_room(room_id: str) -> int:
 def add_tag(msg_id: str, category: str, matched_rule: str = "",
             confidence: float = 0.0, tagged_by: str = "rule") -> int:
     """给消息打一个标签并返回标签 id。同一消息可有多个不同分类标签，规则与人工也可并存；完全相同的 (msg_id, category, tagged_by) 原子 upsert 更新证据而不重复堆行。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     msg_id, category, tagged_by = _clean(msg_id), _clean(category), _clean(tagged_by)
     with table_db._batch_transaction(conn):
+        # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
         conn.execute(
             "INSERT INTO chat_archive_tags "
             "(msg_id, category, matched_rule, confidence, tagged_by, created_at) "

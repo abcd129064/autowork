@@ -51,6 +51,7 @@ def _read_settings() -> dict:
     """读取 config/database.json；缺失/损坏返回 {}。"""
     path = os.path.join(_app_dir(), "config", "database.json")
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except (FileNotFoundError, json.JSONDecodeError, OSError):
@@ -59,6 +60,7 @@ def _read_settings() -> dict:
 
 def _load_config() -> dict:
     """读取 data_retention 配置节点。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     raw = _read_settings().get("data_retention") or {}
     cfg = dict(DEFAULT_CONFIG)
     for k in ("enabled",):
@@ -97,7 +99,9 @@ def _is_mysql_conn(conn) -> bool:
 def _table_size_bytes(conn, table):
     """表占用字节。返回 int；统计失败返回 None。"""
     if _is_mysql_conn(conn):
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
+            # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
             cur = conn.execute(
                 "SELECT data_length + index_length "
                 "FROM information_schema.tables "
@@ -107,7 +111,9 @@ def _table_size_bytes(conn, table):
             return int(row[0]) if row and row[0] else 0
         except Exception:
             return None
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
+        # 集中执行这几条数据库操作，查询结果在下面接着整理
         cur = conn.execute(
             "SELECT SUM(pgsize) FROM dbstat WHERE name = ?", (table,))
         row = cur.fetchone()
@@ -121,9 +127,11 @@ def _table_size_bytes(conn, table):
 
 def _cleanup_status_by_age(conn, age_days: int) -> int:
     """删除 xqzg_status / kd_status 中 file_path 早于 age_days 天的分区。返回删除总行数。file_path 空串恒被排除。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     threshold = (date.today() - timedelta(days=age_days)).strftime("%Y/%m/%d")
     total = 0
     for table in _STATUS_TABLES:
+        # 集中执行这几条数据库操作，查询结果在下面接着整理
         cur = conn.execute(
             f"DELETE FROM {table} WHERE file_path != '' AND file_path < ?",
             (threshold,))
@@ -136,7 +144,9 @@ def _cleanup_status_by_age(conn, age_days: int) -> int:
 
 def _size_check_due(conn, interval_days: int) -> bool:
     """距上次大小检查是否已满 interval_days。无记录或记录损坏视为到期。记录日期格式 YYYY-MM-DD。"""
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
+        # 这一段处理数据库读写，把需要的行查出来存好
         cur = conn.execute(
             "SELECT value FROM sync_meta WHERE key = ?", (_SYNC_META_KEY,))
         row = cur.fetchone()
@@ -154,6 +164,7 @@ def _size_check_due(conn, interval_days: int) -> bool:
 def _cleanup_table_by_size(conn, table: str, expr: str, cfg: dict,
                            progress_cb) -> int:
     """单表按大小清理：从最早日期桶逐日删除，直到低于 min_size_gb。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     max_size = int(cfg["max_size_gb"]) * 1024 ** 3
     min_size = int(cfg["min_size_gb"]) * 1024 ** 3
     keep_threshold = (date.today() - timedelta(
@@ -176,6 +187,7 @@ def _cleanup_table_by_size(conn, table: str, expr: str, cfg: dict,
             if progress_cb:
                 progress_cb(f"{table}: 最早日期 {bucket} 已进入 {cfg['min_keep_days']} 天保护期，停止")
             break
+        # 这一段连着处理数据库读写和中间变量计算，前后顺序接起来看更清楚
         cur = conn.execute(
             f"DELETE FROM {table} WHERE {expr} = ?", (bucket,))
         conn.commit()
@@ -211,7 +223,9 @@ def _cleanup_by_size(conn, cfg: dict, progress_cb) -> int:
 def _mark_size_checked(conn):
     """记录本次大小检查时间。"""
     from database import table_db
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 连续完成业务方法调用以及数据库读写，每一步都在为下一句做铺垫
         table_db._upsert_sync_meta(conn, _SYNC_META_KEY,
                                    date.today().strftime("%Y-%m-%d"))
         conn.commit()
@@ -243,6 +257,7 @@ def run_cleanup(progress_cb=None, *, allow_mysql: bool = False,
         return True, "数据保留清理已禁用，跳过", 0
     if not allow_mysql and backend.is_mysql_test_mode():
         return True, "MySQL 模式数据保留由服务端单调度执行，客户端跳过", 0
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from database import table_db
         if conn is None:

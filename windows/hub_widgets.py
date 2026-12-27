@@ -18,6 +18,7 @@ _C_MUTED = QColor(0x6b, 0x72, 0x80)
 
 def _term_font():
     """等宽字体，供日志视图与端口、大小这类需要按位对齐的列使用。Consolas 没有中文字形，实际显示时中文会回退到系统字体；这里设 Monospace 风格提示，回退时优先挑等宽中文字体，否则日志里的中文会把整列宽度顶歪。"""
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     mono = QFont("Consolas")
     mono.setStyleHint(QFont.Monospace)
     return mono
@@ -25,13 +26,16 @@ def _term_font():
 
 def _make_terminal(parent, height=200):
     """黑底终端风格输出区。height=None → 不设固定高度、垂直 Expanding。"""
+    # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
     tv = TextEdit(parent)
     tv.setReadOnly(True)
     if height is not None:
         tv.setFixedHeight(height)
     else:
+        # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
         tv.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         tv.setMinimumHeight(180)
+    # 统一调整这组控件的样式外观，颜色、字体和边框在这里配好
     tv.setFont(_term_font())
     tv.setStyleSheet(
         "TextEdit{background:#1b1e23;color:#d4d8de;border:1px solid #2b2f36;"
@@ -41,6 +45,7 @@ def _make_terminal(parent, height=200):
 
 def _make_vsplitter(parent, top_widget, bottom_widget):
     """上下两块之间插入可拖动分隔条，拖动改上下高度。"""
+    # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
     sp = QSplitter(Qt.Orientation.Vertical, parent)
     sp.setChildrenCollapsible(False)
     sp.setHandleWidth(2)
@@ -61,6 +66,7 @@ def _fmt_size(n: float) -> str:
 
 def _make_scroll(body_widget, parent, hscroll=False, fit_content=False):
     """工作区通用滚动容器。"""
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     scroll = QScrollArea(parent)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.NoFrame)
@@ -90,6 +96,7 @@ class _DialogFormHeightKeeper(QObject):
     """盯住弹窗外框尺寸，保证内层卡片 widget 始终留在遮罩可视区内。"""
 
     def __init__(self, dlg):
+        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         super().__init__(dlg)
         self._dlg = dlg
 
@@ -101,6 +108,7 @@ class _DialogFormHeightKeeper(QObject):
 
     def fit_now(self):
         """卡片高度最多比弹窗外框矮 32px，给上下圆角和阴影留边。"""
+        # 先把中间变量计算准备好，再接着处理布局和间距，几步连着做完
         dlg = self._dlg
         w = dlg.widget
         max_h = max(w.minimumHeight(), 240, dlg.height() - 32)
@@ -112,6 +120,7 @@ class _DialogFormHeightKeeper(QObject):
 
 def wrap_dialog_form_in_scroll(dlg, form, min_view_w: int):
     """把 MessageBoxBase 弹窗里的大表单装进滚动区，底部按钮保持固定可见。"""
+    # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
     view = QWidget(dlg.widget)
     set_transparent_bg(view)
     view.setMinimumWidth(min_view_w)
@@ -121,6 +130,7 @@ def wrap_dialog_form_in_scroll(dlg, form, min_view_w: int):
     lay.addWidget(form)
     lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     scroll = QScrollArea(dlg.widget)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.NoFrame)
@@ -136,9 +146,11 @@ def wrap_dialog_form_in_scroll(dlg, form, min_view_w: int):
     scroll.setMinimumWidth(min_view_w + 20)
     scroll.setMinimumHeight(240)
 
+    # 先把业务方法调用准备好，再接着处理布局和间距，几步连着做完
     dlg.viewLayout.removeWidget(form)
     dlg.viewLayout.addWidget(scroll, 1)
 
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     keeper = _DialogFormHeightKeeper(dlg)
     dlg.installEventFilter(keeper)
     # 引用挂在弹窗上防 GC；弹窗销毁时随 parent 链一起回收
@@ -155,6 +167,7 @@ def _direct_layout_of(widget, root_lay):
     if root_lay.indexOf(widget) >= 0:
         return root_lay
     for i in range(root_lay.count()):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         sub = root_lay.itemAt(i).layout()
         found = _direct_layout_of(widget, sub)
         if found is not None:

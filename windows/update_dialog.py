@@ -60,6 +60,7 @@ class UpdateDialog(MessageBoxBase):
         self.titleLabel = BodyLabel("发现新版本", self)
         self.viewLayout.addWidget(self.titleLabel)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         head = QHBoxLayout()
         head.setSpacing(4)
         self.ver_label = BodyLabel(
@@ -117,11 +118,13 @@ class UpdateDialog(MessageBoxBase):
 
     def _set_prog_visible(self, visible: bool):
         """进度区整体显隐：阶段文案与进度条必须同进同出，否则会剩一行孤字。"""
+        # 集中同步这批控件的可用性和显示状态，省得界面各走各的
         self.stage_label.setVisible(visible)
         self.prog_bar.setVisible(visible)
 
     def _enter_downloading(self):
         """切到下载态：隐藏说明、显示进度、禁 yes 但保留 cancel。进度区先置 0/0 的不确定模式，因为连接阶段还拿不到总长度；_on_progress 收到 total 后才切成真正的百分比。"""
+        # 把显示文案和控件状态放在一起做，处理完的结果直接给后面用
         self._phase = "downloading"
         self.titleLabel.setText("正在下载更新")
         self.notes_edit.setVisible(False)
@@ -135,6 +138,7 @@ class UpdateDialog(MessageBoxBase):
 
     def _enter_ready(self, info: dict):
         """下载校验完成：展示文件数，把主按钮换成「安装并重启」。staging_dir 由 worker 在 ready 信号里带回；这里只保存路径，真正的替换文件在程序退出后由 updater 完成，对话框不碰磁盘。"""
+        # 连续完成显示文案以及控件状态，每一步都在为下一句做铺垫
         self._phase = "ready"
         self._staging_dir = info.get("staging_dir") or ""
         self._mode = info.get("mode") or self._mode
@@ -151,6 +155,7 @@ class UpdateDialog(MessageBoxBase):
 
     def _enter_error(self, msg: str):
         """进入失败态：复用说明区展示错误，主按钮变「重试」。错误文本可能包含 HTTP 响应或异常栈，放进只读 TextEdit 可滚动查看，比挤在消息框里更容易定位问题。"""
+        # 这一段连着处理显示文案和控件状态，前后顺序接起来看更清楚
         self._phase = "error"
         self.titleLabel.setText("更新失败")
         self.notes_edit.setVisible(True)
@@ -163,6 +168,7 @@ class UpdateDialog(MessageBoxBase):
 
     def _back_to_found(self):
         """回到初始态，并从清单重新取更新说明。重试和取消下载都走这里；说明文本必须从 entry 重取，否则 error 态残留的错误信息会污染下一次展示。"""
+        # 连续完成显示文案以及控件状态，每一步都在为下一句做铺垫
         self._phase = "found"
         self.titleLabel.setText("发现新版本")
         self.notes_edit.setVisible(True)
@@ -215,6 +221,7 @@ class UpdateDialog(MessageBoxBase):
 
     def _start_download(self):
         """创建并启动下载 worker，把它的信号接到对应的 phase 方法。"""
+        # 统一接好这组信号槽，后面用户点按钮或状态变化会自动触发处理
         self._enter_downloading()
         self._worker = UpdateDownloadWorker(
             self._base_url, self._entry, self._app_dir,
@@ -244,12 +251,14 @@ class UpdateDialog(MessageBoxBase):
     def _on_progress(self, done: int, total: int):
         # total 为 0 表示服务端没给 Content-Length：保持不确定动画，绝不能拿 0 当分母，否则进度回调会抛 ZeroDivisionError
         if total and total > 0:
+            # 这一段连着处理控件状态和中间变量计算，前后顺序接起来看更清楚
             self.prog_bar.setRange(0, 100)
             pct = int(done * 100 / total)
             self.prog_bar.setValue(min(max(pct, 0), 100))
             self.stage_label.setText(
                 f"正在下载… {_human_size(done)} / {_human_size(total)}（{pct}%）")
         else:
+            # 先把控件状态准备好，再接着处理显示文案，几步连着做完
             self.prog_bar.setRange(0, 0)
             self.stage_label.setText(f"正在下载… {_human_size(done)}")
 
@@ -280,6 +289,7 @@ class UpdateDialog(MessageBoxBase):
         if self.on_install is None:
             self._enter_error("安装回调未注入（仅打包版支持自动更新）")
             return
+        # 把控件状态和显示文案放在一起做，处理完的结果直接给后面用
         self.yesButton.setEnabled(False)
         self.yesButton.setText("正在启动更新程序…")
         self.cancelButton.setEnabled(False)
@@ -289,6 +299,7 @@ class UpdateDialog(MessageBoxBase):
         try:
             ok = bool(self.on_install(self._staging_dir, self._mode, version))
         except Exception as e:
+            # 连续完成日志和用户提示以及中间变量计算，每一步都在为下一句做铺垫
             logger.warning("拉起 updater 失败: %s", e, exc_info=True)
             ok = False
             self._enter_error(f"拉起更新程序失败：{type(e).__name__}: {e}")
@@ -306,6 +317,7 @@ class UpdateDialog(MessageBoxBase):
             # 直接 ignore：此时关闭会丢掉正在写入的 staging，还会留下孤儿线程
             e.ignore()
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._stop_worker()
         super().closeEvent(e)
 
@@ -313,5 +325,6 @@ class UpdateDialog(MessageBoxBase):
         """Esc 与关闭按钮的兜底入口；下载中同样拒绝关闭。"""
         if self._phase == "downloading":
             return
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._stop_worker()
         super().reject()

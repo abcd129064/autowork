@@ -29,6 +29,7 @@ def show(panel, snk: str):
     # 探测会周期性重发 lost，复用已有提示条，否则面板顶部会叠成一串同样的提示
     bar = getattr(panel, "_tunnel_notice", None)
     if bar is None:
+        # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         bar = QFrame(panel)
         bar.setObjectName("tunnelNoticeBar")
         bar.setStyleSheet(_STYLE)
@@ -41,6 +42,7 @@ def show(panel, snk: str):
         # index 0 即面板顶部：不改面板原有布局与信号，恢复时整条移除即可
         lay.insertWidget(0, bar)
         panel._tunnel_notice = bar
+    # 统一更新这组控件的显示文案，用户看到的内容都在这里改
     text = (f"⚠ 隧道可能已失联（{snk}）：frps 显示设备离线或连接探测"
             f"连续超时，本会话可能已卡死；可回远程页重新连接。")
     bar._lbl.setText(text)
@@ -55,7 +57,9 @@ def clear(panel, snk: str):
     if bar is None:
         return
     panel._tunnel_notice = None
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 先把控件状态准备好，再接着处理业务方法调用，几步连着做完
         bar.hide()
         bar.deleteLater()
     except RuntimeError:

@@ -61,6 +61,7 @@ class _OpsLinkMixin:
 
     def init_ops_links(self, handler=None):
         """绑定点击回调 ``handler(row, col, action_key)``，挂主题失效与悬停过滤。两个信号都要接：``themeChanged`` 只跟深/浅模式，强调色更换走 ``themeColorChanged``。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._ops_handler = handler
         self._watch_viewport(True)
         if not self._ops_hooked:
@@ -95,9 +96,11 @@ class _OpsLinkMixin:
 
     def _font_for(self, option):
         """取链接专用字体与字测，只在基础字体三元组变化时重建。QFontMetrics 构造不便宜，绘制与命中又都要用；不缓存等于滚动时每格重建。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         base = option.font
         key = (base.family(), base.pointSizeF(), base.bold())
         if self._link_font_key != key:
+            # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
             f = QFont(base)
             f.setPointSizeF(base.pointSizeF() * _FONT_SCALE)
             self._link_font_key = key
@@ -109,9 +112,11 @@ class _OpsLinkMixin:
         """按 (色键, 主题) 缓存 QColor，避免 60 行 × 3 段逐格构造。"""
         if self._color_cache is None:
             self._color_cache = {}
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         ck = (key, dark)
         c = self._color_cache.get(ck)
         if c is None:
+            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             c = _link_color(key, dark)
             self._color_cache[ck] = c
         return c
@@ -120,6 +125,7 @@ class _OpsLinkMixin:
 
     def _link_geom(self, option, links):
         """单元格矩形 → [(文案, 色键, 动作键, 绘制矩形)]。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         font, fm = self._font_for(option)
         rect = option.rect
         key = (rect.x(), rect.y(), rect.width(), rect.height(),
@@ -130,6 +136,7 @@ class _OpsLinkMixin:
         if hit is not None:
             return hit
 
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         right = rect.right() - _INSET_R
         x = rect.left() + _INSET_L
         texts = [str(link[0]) for link in links]
@@ -139,17 +146,21 @@ class _OpsLinkMixin:
         avail = right - x
         if sum(widths) + gap * (n - 1) > avail:
             gap = max(4, int((avail - sum(widths)) / max(1, n - 1)))
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         y = rect.center().y() - fm.height() // 2
         out = []
         for i, link in enumerate(links):
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             w = widths[i]
             text = texts[i]
             if x + w > right:  # 末段放不下：截断并收尾
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 w = max(0, right - x)
                 text = fm.elidedText(text, Qt.TextElideMode.ElideRight, w)
                 out.append((text, link[1], link[2] if len(link) > 2 else "",
                             QRect(x, y, w, fm.height())))
                 break
+            # 把业务方法调用和数值累计放在一起做，处理完的结果直接给后面用
             out.append((text, link[1], link[2] if len(link) > 2 else "",
                         QRect(x, y, w, fm.height())))
             x += w + gap
@@ -163,9 +174,11 @@ class _OpsLinkMixin:
         """预构造链接 QPen。"""
         if self._pen_cache is None:
             self._pen_cache = {}
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         ck = (key, dark)
         pen = self._pen_cache.get(ck)
         if pen is None:
+            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             pen = QPen(self._color(key, dark))
             self._pen_cache[ck] = pen
         return pen
@@ -205,6 +218,7 @@ class _OpsLinkMixin:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         painter.setFont(font)
         for i, (text, ckey, _act, r) in enumerate(geom):
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             painter.setPen(self._pen_for(ckey, dark))
             painter.drawText(
                 r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -239,6 +253,7 @@ class _OpsLinkMixin:
         """切换悬停段：局部重绘旧/新矩形 + 手型光标，避免整视口刷新。"""
         if self._hover_link == want:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         old = self._hover_rect
         new = (QRect(rect).adjusted(-2, -2, 2, 2)
                if (rect is not None and want is not None) else None)
@@ -260,6 +275,7 @@ class _OpsLinkMixin:
         if links is None:
             self._set_hover(None)
             return False
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         i = self._hit(option, links, pos)
         self._set_hover(None if i < 0 else (index.row(), index.column(), i),
                         option.rect)
@@ -274,6 +290,7 @@ class _OpsLinkMixin:
             return
         if on:
             if self._ops_watch is not vp:
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 self._unwatch_viewport()
                 vp.installEventFilter(self)
                 self._ops_watch = vp
@@ -281,6 +298,7 @@ class _OpsLinkMixin:
             self._unwatch_viewport()
 
     def _unwatch_viewport(self):
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         vp = self._ops_watch
         self._ops_watch = None
         if vp is not None:
@@ -291,6 +309,7 @@ class _OpsLinkMixin:
 
     def teardown_ops_links(self):
         """委托被新实例取代时调用：摘掉过滤器，避免残留实例继续响应事件。"""
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         self._unwatch_viewport()
         self._ops_handler = None
 
@@ -308,6 +327,7 @@ class _OpsLinkMixin:
         elif et == QEvent.Type.Leave:
             self._set_hover(None)
         elif et == QEvent.Type.MouseButtonDblClick:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             pos = self._event_pos(event)
             spot = self._link_cell(obj, pos)
             if spot is not None and self._hit(spot[1],
@@ -327,6 +347,7 @@ class _OpsLinkMixin:
             return None
         if not index.isValid() or self._links_of(index) is None:
             return None
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         option = QStyleOptionViewItem()
         option.rect = view.visualRect(index)
         option.font = vp.font()
@@ -336,9 +357,11 @@ class _OpsLinkMixin:
         """链接格的点击与悬停：按下只记账，抬起时与按下同段才回调。按下时不 accept，整行选中与拖选滚动仍走视图默认路径；一旦在按下就吞掉事件，用户拖选多行时鼠标经过操作列就会被打断。"""
         links = self._links_of(index) if index.isValid() else None
         if links is None:
+            # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
             self._set_hover(None)
             self._pressed_link = None
             return super().editorEvent(event, model, option, index)
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         et = event.type()
         pos = self._event_pos(event)
         spot = (index.row(), index.column())
@@ -351,6 +374,7 @@ class _OpsLinkMixin:
                 self._pressed_link = None
         elif et == QEvent.Type.MouseButtonRelease:
             if event.button() == Qt.MouseButton.LeftButton:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 i = self._hit(option, links, pos)
                 pressed = self._pressed_link
                 self._pressed_link = None
@@ -386,6 +410,7 @@ _KEEP = object()
 
 def _lean_enabled() -> bool:
     """读轻量委托开关；读不到按「开启」处理。导入或读配置异常时退到 Lean 形态只是少一层文本加速、功能不受影响；反过来退成库委托，会在开关本该开启的场景白丢性能。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.perf import is_lean_delegate_enabled
         return bool(is_lean_delegate_enabled())
@@ -403,6 +428,7 @@ def _delegate_classes(table):
 
 def install_ops_links(table, handler=_KEEP):
     """把表格当前委托换成带操作链接的同族委托，返回新委托。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     lean = _lean_enabled()
     lean_cls, plain_cls = _delegate_classes(table)
     cls = lean_cls if lean else plain_cls
@@ -412,13 +438,16 @@ def install_ops_links(table, handler=_KEEP):
         if handler is not _KEEP:
             cur.init_ops_links(handler)
         return cur
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     new = cls(table)
     new.init_ops_links(None if handler is _KEEP else handler)
     if handler is _KEEP and isinstance(cur, _OpsLinkMixin):
         new._ops_handler = cur._ops_handler
     # 迁移视图推给委托的行状态，避免切换瞬间高亮丢失
     if cur is not None:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             new.hoverRow = cur.hoverRow
             new.pressedRow = cur.pressedRow
             new.selectedRows = set(cur.selectedRows)
@@ -437,11 +466,13 @@ def rebuild_ops_delegate(table):
     cur = getattr(table, "delegate", None)
     if not isinstance(cur, _OpsLinkMixin):
         return False
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     lean = _lean_enabled()
     lean_cls, _plain_cls = _delegate_classes(table)
     # isinstance 返回布尔单例，与开关直接用 is 比较即等价于相等判断
     if lean is isinstance(cur, lean_cls):
         return True  # 形态已与开关一致，不必重建
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     install_ops_links(table)
     vp = table.viewport()
     if vp is not None:

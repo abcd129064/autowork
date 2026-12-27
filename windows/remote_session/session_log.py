@@ -35,11 +35,13 @@ class CommandLineTracker:
         self._esc = 0
 
     def reset(self) -> None:
+        # 把控件状态和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._buf.clear()
         self._esc = 0
 
     def feed(self, data: str) -> list[str]:
         """喂入一段上行键流，返回本段内完成的非空命令行列表。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         done: list[str] = []
         buf = self._buf
         for ch in data:
@@ -83,6 +85,7 @@ class SessionLogRecorder:
 
     def __init__(self, log_dir: str, retention_days: int = 30,
                  max_files: int = 500, log_fn=None):
+        # 构造时把文件路径和运行字段存到 self 上，整个对象生命周期都能用
         self.log_dir = log_dir
         self.retention_days = int(retention_days)
         self.max_files = int(max_files)
@@ -105,6 +108,7 @@ class SessionLogRecorder:
 
     def open_session(self, tag: str, target_line: str, cleanup: bool = True) -> str:
         """开启新会话日志：先收尾旧记录器，立即算好路径并启动写入线程建文件。文件命名与头部格式与历史版本保持一致：{YYYYMMDD_HHMMSS}_{tag}.log。"""
+        # 先把中间变量计算准备好，再接着处理生命周期状态，几步连着做完
         self.close("结束")
         now = datetime.now()
         safe_tag = _TAG_SAFE_RE.sub('_', tag or '').strip('_') or 'ssh'
@@ -117,7 +121,9 @@ class SessionLogRecorder:
             f"目标 : {target_line}\n\n"
         )
         q: queue.Queue = queue.Queue()
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
+            # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
             self._queue = q
             self._closed = False
             t = threading.Thread(
@@ -142,6 +148,7 @@ class SessionLogRecorder:
         """投递一条已重组完成的命令。"""
         if not line:
             return
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             if self._closed or self._queue is None:
                 return
@@ -149,9 +156,11 @@ class SessionLogRecorder:
 
     def close(self, reason: str = "结束") -> None:
         """写结束标记并关闭日志文件。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             if self._closed:
                 return
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             self._closed = True
             q = self._queue
             t = self._thread
@@ -173,8 +182,10 @@ class SessionLogRecorder:
         """独占文件句柄的后台写入循环：按批合并写盘与 flush。"""
         from core.utils import cleanup_log_dir
         f = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if cleanup:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
                     removed = cleanup_log_dir(
                         self.log_dir, max_files=self.max_files,
@@ -189,13 +200,16 @@ class SessionLogRecorder:
             except Exception:
                 f = None
             if f is not None:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 这组调用配合完成一段连贯处理，结果留给后面接着用
                     f.write(header)
                     f.flush()
                 except Exception:
                     pass
 
             while True:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 item = q.get()
                 batch = [item]
                 # 首元素本身就是关闭哨兵时必须直接收尾退出；若漏判会写完 footer 后再次阻塞在 q.get() 上，导致 close() 每次卡满 join 超时并泄漏线程与句柄
@@ -224,6 +238,7 @@ class SessionLogRecorder:
                             pieces.append(f'> {text}\n')
                         elif kind is None:
                             footer_reason = text
+                    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                     try:
                         if pieces:
                             f.write(''.join(pieces))

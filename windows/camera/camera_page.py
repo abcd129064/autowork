@@ -37,12 +37,14 @@ def _toast(widget: QWidget, msg: str, error: bool = False, duration: int = 2500)
 # 线程助手
 class _SerialCaller(QThread):
     """设备 SDK 调用专用单线程串行执行器。⚠ 同一登录会话上的配置请求并发会串协议。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     _done = Signal(object)
     PACING_S = 0.25  # 相邻设备调用最小间距
 
     def __init__(self, parent=None):
         super().__init__(parent)
         import queue
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._q: "queue.Queue" = queue.Queue()
         self._stopping = False
         self._done.connect(self._dispatch)  # 队列连接：回调回主线程
@@ -62,8 +64,10 @@ class _SerialCaller(QThread):
             try:
                 rec = (on_ok, on_err, True, fn())
             except Exception as e:  # noqa: BLE001 统一转 UI 错误提示
+                # 先把日志和用户提示准备好，再接着处理中间变量计算，几步连着做完
                 logger.warning("相机调用失败: %s", e, exc_info=True)
                 rec = (on_ok, on_err, False, str(e))
+            # 这一段连着处理结果通知和业务方法调用，前后顺序接起来看更清楚
             self._done.emit(rec)
             time.sleep(self.PACING_S)  # 隧道下配置请求须留间距，背靠背会协议超时
 
@@ -79,6 +83,7 @@ class _SerialCaller(QThread):
         if QThread.currentThread() is self:
             return
         if self.isRunning() and not self._stopping:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._stopping = True
             self._q.put(None)
         if self.isRunning():
@@ -91,6 +96,7 @@ class _PreviewCanvas(QWidget):
     BG = "#10141c"
 
     def __init__(self, parent=None):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
         self.setAttribute(Qt.WA_PaintOnScreen, True)
         self.setAttribute(Qt.WA_NoSystemBackground, True)
@@ -107,6 +113,7 @@ class _PreviewCanvas(QWidget):
         if self.playing:
             return  # 播放中：绘制权全在 SDK，Qt 一个像素都不画
         from PySide6.QtGui import QPainter, QColor
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(self.BG))
         p.end()
@@ -131,6 +138,7 @@ def collect_cam_proxies(all_proxies: dict) -> list:
         for p in proxies or []:
             name = str(p.get("name") or "")
             if _CAM_MARK in name.lower():
+                # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                 conf = p.get("conf") or {}
                 out.append({"name": name, "user": str(p.get("user") or ""),
                             "status": str(p.get("status") or "").lower(),
@@ -145,6 +153,7 @@ class _PreviewFullScreen(QWidget):
     closed = Signal()
 
     def __init__(self, canvas: QWidget):
+        # 连续完成布局和间距以及业务方法调用，每一步都在为下一句做铺垫
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setStyleSheet("background:#000;")
@@ -162,6 +171,7 @@ class _PreviewFullScreen(QWidget):
         self.close()
 
     def closeEvent(self, event):  # noqa: N802
+        # 先把结果通知准备好，再接着处理业务方法调用，几步连着做完
         self.closed.emit()
         super().closeEvent(event)
 
@@ -169,6 +179,7 @@ class _PreviewFullScreen(QWidget):
 class DahuaCameraWork(QWidget):
     """相机工具：登录 → 预览 → 云台 → OSD 叠加。"""
     def __init__(self, win=None, parent=None):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._win = win
         self._client: DahuaClient | None = None
@@ -193,6 +204,7 @@ class DahuaCameraWork(QWidget):
         set_transparent_bg(self._page_scroll.viewport())
         outer.addWidget(self._page_scroll)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         root = QVBoxLayout(body)
         root.setContentsMargins(12, 10, 12, 12)
         root.setSpacing(8)
@@ -203,6 +215,7 @@ class DahuaCameraWork(QWidget):
         cols = QHBoxLayout()
         cols.setSpacing(8)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         login_card = CardWidget(self)
         login_card.setFixedWidth(300)
         lv = QVBoxLayout(login_card)
@@ -211,6 +224,7 @@ class DahuaCameraWork(QWidget):
         lv.addWidget(BodyLabel("设备登录", login_card))
 
         def _field(label_text: str, widget: QWidget):
+            # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
             box = QWidget(login_card)
             fv = QVBoxLayout(box)
             fv.setContentsMargins(0, 0, 0, 0)
@@ -221,6 +235,7 @@ class DahuaCameraWork(QWidget):
             fv.addWidget(widget)
             lv.addWidget(box)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         self._ed_addr = LineEdit(login_card)
         self._ed_addr.setPlaceholderText("设备地址，支持隧道 host:port")
         _field("服务器地址", self._ed_addr)
@@ -263,6 +278,7 @@ class DahuaCameraWork(QWidget):
         lv.addWidget(self._ed_frps_search)
         # 隧道列表复用售后/远程模块同款候选列表，点行即「选用」
         from windows.aftersale.common import _style_cand_list
+        # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
         self._frps_list = QListWidget(login_card)
         self._frps_list.setMinimumHeight(140)
         self._frps_list.setFocusPolicy(Qt.NoFocus)
@@ -278,6 +294,7 @@ class DahuaCameraWork(QWidget):
         # 中区：预览 + 云台
         mid = cols
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         preview_card = CardWidget(self)
         pv = QVBoxLayout(preview_card)
         pv.setContentsMargins(12, 10, 12, 12)
@@ -302,14 +319,17 @@ class DahuaCameraWork(QWidget):
         for w in (self._btn_play, self._btn_stop_play, self._btn_snap,
                   self._btn_full):
             pbar.addWidget(w)
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         pbar.addStretch(1)
         pbar.addWidget(self._lb_snap)
         pv.addLayout(pbar)
         mid.addWidget(preview_card, 5)
 
+        # 先把中间变量计算准备好，再接着处理布局和间距，几步连着做完
         ptz_card = CardWidget(self)
         ptz_card.setMaximumWidth(430)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         ptz = QVBoxLayout(ptz_card)
         ptz.setContentsMargins(12, 10, 12, 12)
         ptz_h = QHBoxLayout()
@@ -321,15 +341,18 @@ class DahuaCameraWork(QWidget):
         ptz_h.addStretch(1)
         ptz.addLayout(ptz_h)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         grid_w = QWidget(ptz_card)
         grid = QGridLayout(grid_w)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(4)
         self._ptz_btns: dict[str, PushButton] = {}
         for i, (cmd, label) in enumerate(_DIR_KEYS):
+            # 连续完成界面控件以及布局和间距，每一步都在为下一句做铺垫
             btn = PushButton(label, grid_w)
             btn.setFixedSize(52, 34)
             if cmd:
+                # 统一接好这组信号槽，后面用户点按钮或状态变化会自动触发处理
                 btn.pressed.connect(lambda c=cmd: self._ptz_cmd(c, stop=False))
                 btn.released.connect(lambda c=cmd: self._ptz_cmd(c, stop=True))
                 self._ptz_btns[cmd] = btn
@@ -338,6 +361,7 @@ class DahuaCameraWork(QWidget):
             grid.addWidget(btn, i // 3, i % 3)
         ptz.addWidget(grid_w, 0, Qt.AlignCenter)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         zf = QGridLayout()
         zf.setSpacing(4)
         self._zf_btns: list[PushButton] = []
@@ -345,18 +369,22 @@ class DahuaCameraWork(QWidget):
                 ("变倍", "ZOOM_ADD_CONTROL", "ZOOM_DEC_CONTROL"),
                 ("聚焦", "FOCUS_ADD_CONTROL", "FOCUS_DEC_CONTROL"),
                 ("光圈", "APERTURE_ADD_CONTROL", "APERTURE_DEC_CONTROL"))):
+            # 建出一组基础控件备用，后面布局直接引用这些变量
             zf.addWidget(BodyLabel(title, grid_w), 0, col, Qt.AlignCenter)
             b_add = PushButton("＋", grid_w)
             b_dec = PushButton("－", grid_w)
             for b, c in ((b_add, add), (b_dec, dec)):
+                # 把信号回调和布局和间距放在一起做，处理完的结果直接给后面用
                 b.setFixedWidth(44)
                 b.pressed.connect(lambda c=c: self._ptz_cmd(c, stop=False))
                 b.released.connect(lambda c=c: self._ptz_cmd(c, stop=True))
                 self._zf_btns.append(b)
+            # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
             zf.addWidget(b_add, 1, col)
             zf.addWidget(b_dec, 2, col)
         ptz.addLayout(zf)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         self._ptz_note = CaptionLabel(
             "方向/预置点仅 PT 机型有效；固定镜头机型此区域置灰。", ptz_card)
         self._ptz_note.setWordWrap(True)
@@ -373,6 +401,7 @@ class DahuaCameraWork(QWidget):
         phead.addWidget(CaptionLabel("PTZ Preset(SET/GOTO/DEL)", self._preset_panel))
         pp.addLayout(phead)
 
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         self._preset_host = QWidget(self._preset_panel)
         self._preset_v = QVBoxLayout(self._preset_host)
         self._preset_v.setContentsMargins(0, 0, 0, 0)
@@ -386,11 +415,13 @@ class DahuaCameraWork(QWidget):
                              "QWidget{background:transparent;}")
         pp.addWidget(scroll)
 
+        # 把界面控件和信号回调放在一起做，处理完的结果直接给后面用
         self._btn_preset_add = PushButton(FluentIcon.ADD, "新增预置点…",
                                           self._preset_panel)
         self._btn_preset_add.clicked.connect(self._on_preset_add)
         pp.addWidget(self._btn_preset_add)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         self._preset_editor = QWidget(self._preset_panel)
         pe = QHBoxLayout(self._preset_editor)
         pe.setContentsMargins(0, 0, 0, 0)
@@ -406,6 +437,7 @@ class DahuaCameraWork(QWidget):
         self._preset_editor.hide()
         pp.addWidget(self._preset_editor)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         self._preset_panel.setVisible(False)
         ptz.addWidget(self._preset_panel)
         mid.addWidget(ptz_card, 3)
@@ -424,6 +456,7 @@ class DahuaCameraWork(QWidget):
             text_hint="告示文字", has_pos=True)
         root.addLayout(osd_row)
 
+        # 统一接好这组信号槽，后面用户点按钮或状态变化会自动触发处理
         self._btn_conn.clicked.connect(self._connect)
         self._btn_disc.clicked.connect(self._disconnect)
         self._btn_play.clicked.connect(self._start_preview)
@@ -445,6 +478,7 @@ class DahuaCameraWork(QWidget):
         self._quit_slot = None
         app = QApplication.instance()
         if app is not None:
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._app_wref = weakref.ref(app)
             ref = weakref.ref(self)
 
@@ -453,6 +487,7 @@ class DahuaCameraWork(QWidget):
                 if obj is not None:
                     obj._teardown()
 
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._quit_slot = _on_about_to_quit
             app.aboutToQuit.connect(_on_about_to_quit)
         self.destroyed.connect(self._on_destroyed_teardown)
@@ -462,12 +497,14 @@ class DahuaCameraWork(QWidget):
                         text_hint: str | None, has_pos: bool,
                         has_week: bool = False,
                         has_blends: bool = False) -> dict:
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         card = CardWidget(self)
         v = QVBoxLayout(card)
         v.setContentsMargins(12, 10, 12, 10)
         v.addWidget(BodyLabel(title, card))
         edits: dict[str, LineEdit] = {}
         if text_hint:
+            # 连续完成界面控件以及显示文案，每一步都在为下一句做铺垫
             ed = LineEdit(card)
             ed.setPlaceholderText(text_hint)
             v.addWidget(ed)
@@ -493,16 +530,19 @@ class DahuaCameraWork(QWidget):
             if blend_pv is not None:
                 chk_row.addWidget(blend_pv, 1, 1)
         else:
+            # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
             chk_row.addWidget(show_chk, 0, 0)
             chk_row.addWidget(week_chk, 0, 1)
             if blend_main is not None:
                 chk_row.addWidget(blend_main, 1, 0)
             if blend_pv is not None:
                 chk_row.addWidget(blend_pv, 1, 1)
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         chk_row.setColumnStretch(0, 1)
         chk_row.setColumnStretch(1, 1)
         v.addLayout(chk_row)
         if has_pos:
+            # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
             pos_row = QHBoxLayout()
             ex = LineEdit(card)
             ex.setPlaceholderText("区域 X（0-8191）")
@@ -512,6 +552,7 @@ class DahuaCameraWork(QWidget):
             pos_row.addWidget(ey)
             edits["x"], edits["y"] = ex, ey
             v.addLayout(pos_row)
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         btn_get = PushButton("获取", card)
@@ -528,17 +569,20 @@ class DahuaCameraWork(QWidget):
 
     def _iter_osd_buttons(self):
         for meta in (self._card_chn, self._card_time, self._card_custom):
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             yield meta["get"]
             yield meta["set"]
 
     # 连接 / 断开
     def _connect(self):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         addr = self._ed_addr.text().strip()
         user = self._ed_user.text().strip() or "admin"
         pwd = self._ed_pwd.text()
         if not addr:
             _toast(self, "请填写设备地址")
             return
+        # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
         self._btn_conn.setEnabled(False)
         self._lb_state.setText("连接中…")
 
@@ -549,6 +593,7 @@ class DahuaCameraWork(QWidget):
         self._serial.submit(work, self._on_connected, self._on_conn_failed)
 
     def _on_connected(self, result):
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         client, ptz_ok = result
         self._client = client
         self._btn_disc.setEnabled(True)
@@ -557,6 +602,7 @@ class DahuaCameraWork(QWidget):
         self._btn_full.setEnabled(True)
         for btn in self._iter_osd_buttons():
             btn.setEnabled(True)
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._set_ptz_enabled(ptz_ok)
         self._lb_state.setText(
             f"● {client.serial or client.host}（通道 {client.chan_num}）"
@@ -568,18 +614,21 @@ class DahuaCameraWork(QWidget):
             self._refresh_presets()
 
     def _on_conn_failed(self, msg):
+        # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
         self._btn_conn.setEnabled(True)
         self._lb_state.setText("✕ 连接失败")
         _toast(self, msg, error=True, duration=4000)
 
     def set_address(self, addr: str):
         """预填登录地址。"""
+        # 先把显示文案准备好，再接着处理业务方法调用，几步连着做完
         self._ed_addr.setText(addr)
         self._ed_pwd.setFocus()
 
     # frps 相机隧道
     def _frps_rebuild(self):
         """按搜索词刷新隧道列表，离线或没端口的置灰不可选，空结果给一行提示。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         lst = self._frps_list
         lst.clear()
         proxies = collect_cam_proxies(get_frps_client().all_proxies())
@@ -587,6 +636,7 @@ class DahuaCameraWork(QWidget):
         shown = [p for p in proxies
                  if not kw or kw in p["name"].lower()] if proxies else []
         if not proxies:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             item = QListWidgetItem("暂无 _cam 相机隧道（frps 未配置/不可达）")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             lst.addItem(item)
@@ -595,11 +645,13 @@ class DahuaCameraWork(QWidget):
         self._lb_frps_cnt.setText(
             f"{len(shown)}/{len(proxies)}" if kw else str(len(proxies)))
         if not shown:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             item = QListWidgetItem("无匹配隧道")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             lst.addItem(item)
             return
         for p in shown:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             status, _color = _CAM_STATUS.get(p["status"], ("未知", ""))
             item = QListWidgetItem(
                 f"{p['name']}　{status}　{p['remotePort'] or '-'}")
@@ -619,11 +671,13 @@ class DahuaCameraWork(QWidget):
             self._frps_use(p)
 
     def _frps_use(self, p: dict):
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         addr = f"{self._frps_host()}:{p['remotePort']}"
         self.set_address(addr)
         logger.info("frps 相机隧道 %s → 选用 %s", p["name"], addr)
 
     def _frps_refresh(self):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         cl = get_frps_client()
         cl.request_refresh()
         if cl.snapshot().get("state") != "ok":
@@ -631,6 +685,7 @@ class DahuaCameraWork(QWidget):
                    duration=3500)
 
     def _frps_host(self) -> str:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core.frp_remote import get_session_manager
             return get_session_manager().frps_server_addr()
@@ -639,10 +694,12 @@ class DahuaCameraWork(QWidget):
             return ""
 
     def _disconnect(self):
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         self._stop_preview()
         client, self._client = self._client, None
         if client:
             self._serial.submit(client.close, lambda _r: None, lambda _m: None)
+        # 集中同步这批控件的可用性和显示状态，省得界面各走各的
         self._btn_conn.setEnabled(True)
         self._btn_disc.setEnabled(False)
         self._btn_play.setEnabled(False)
@@ -652,6 +709,7 @@ class DahuaCameraWork(QWidget):
         self._resume_timer.stop()
         for btn in self._iter_osd_buttons():
             btn.setEnabled(False)
+        # 连续完成业务方法调用以及显示文案，每一步都在为下一句做铺垫
         self._set_ptz_enabled(False)
         self._lb_state.setText("未连接")
 
@@ -660,6 +718,7 @@ class DahuaCameraWork(QWidget):
             btn.setEnabled(on)
         for btn in self._zf_btns:
             btn.setEnabled(on)
+        # 集中同步这批控件的可用性和显示状态，省得界面各走各的
         self._ptz_note.setVisible(not on)
         self._preset_panel.setVisible(on)
 
@@ -678,6 +737,7 @@ class DahuaCameraWork(QWidget):
     def _presets_loaded(self, presets: list):
         # 清空旧行
         while self._preset_v.count() > 1:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             item = self._preset_v.takeAt(0)
             w = item.widget()
             if w:
@@ -687,6 +747,7 @@ class DahuaCameraWork(QWidget):
                                         self._preset_row(p["index"], p["name"]))
 
     def _preset_row(self, idx: int, name: str) -> QWidget:
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         row = QWidget(self._preset_host)
         row.setStyleSheet("QWidget{background:#232838;border-radius:6px;}")
         h = QHBoxLayout(row)
@@ -704,6 +765,7 @@ class DahuaCameraWork(QWidget):
         for text, route, color in (("调用", f"goto:{idx}", "#4f8cff"),
                                    ("设为此处", f"set:{idx}", "#4f8cff"),
                                    ("删", f"del:{idx}", "#e05555")):
+            # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
             link = QLabel(f'<a style="color:{color};text-decoration:none;" '
                           f'href="{route}">{text}</a>', row)
             link.setTextFormat(Qt.RichText)
@@ -713,6 +775,7 @@ class DahuaCameraWork(QWidget):
         return row
 
     def _on_preset_link(self, route: str):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         kind, _, s_idx = route.partition(":")
         idx = int(s_idx)
         if not self._client:
@@ -723,28 +786,33 @@ class DahuaCameraWork(QWidget):
             client.ptz_preset(kind, idx)
             return kind
 
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         done = (lambda _r: self._refresh_presets() if kind in ("set", "del")
                 else None)
         self._serial.submit(work, done, lambda m: _toast(
             self, m, error=True, duration=3500))
 
     def _on_preset_add(self):
+        # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
         self._btn_preset_add.hide()
         self._ed_preset_name.clear()
         self._preset_editor.show()
         self._ed_preset_name.setFocus()
 
     def _on_preset_add_cancel(self):
+        # 集中同步这批控件的可用性和显示状态，省得界面各走各的
         self._preset_editor.hide()
         self._btn_preset_add.show()
 
     def _on_preset_add_confirm(self):
         if not self._client:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         name = self._ed_preset_name.text().strip()
         client = self._client
 
         def work():
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             existing = {p["index"] for p in client.ptz_presets()}
             idx = next(i for i in range(1, 301) if i not in existing)
             client.ptz_preset("set", idx)  # 保存相机当前位置到新编号
@@ -752,6 +820,7 @@ class DahuaCameraWork(QWidget):
                 client.set_preset_alias(idx, name)
             return client.ptz_presets()
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._serial.submit(work, self._presets_loaded,
                             lambda m: _toast(self, m, error=True, duration=3500))
         self._on_preset_add_cancel()
@@ -775,6 +844,7 @@ class DahuaCameraWork(QWidget):
                                   _toast(self, m, error=True, duration=3500)))
 
     def _preview_on(self, silent: bool = False):
+        # 把这几个控件的状态一起调整好，保证交互跟当前逻辑同步
         self._btn_play.setEnabled(False)
         self._btn_stop_play.setEnabled(True)
         self._preview.set_playing(True)  # 播放中：Qt 停止绘制，SDK 独占
@@ -790,6 +860,7 @@ class DahuaCameraWork(QWidget):
                        lambda _m: self._preview_off())
 
     def _preview_off(self):
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self._btn_play.setEnabled(True)
         self._btn_stop_play.setEnabled(False)
         self._preview.set_playing(False)  # 停止：填暗底，擦掉冻结帧
@@ -811,6 +882,7 @@ class DahuaCameraWork(QWidget):
         """切回页面：先铺暗底，延迟 1s 再起流。"""
         super().showEvent(event)
         if self._resume_pending:
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._resume_pending = False
             self._resume_timer.start(1000)
 
@@ -830,6 +902,7 @@ class DahuaCameraWork(QWidget):
         was_playing = self._preview.playing
         if was_playing:
             self._stop_preview()
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         self._fs_was_playing = was_playing
         self._pv_layout.removeWidget(self._preview)
         win = _PreviewFullScreen(self._preview)
@@ -844,6 +917,7 @@ class DahuaCameraWork(QWidget):
         was = getattr(self, "_fs_was_playing", False)
         if self._preview.playing:
             self._stop_preview()
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._fs_win = None
         self._pv_layout.insertWidget(0, self._preview, 1)
         self._preview.set_playing(False)
@@ -856,6 +930,7 @@ class DahuaCameraWork(QWidget):
     def _snap(self):
         if not self._client:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         snap_dir = os.path.join(ROOT, "logs", "snap")
         os.makedirs(snap_dir, exist_ok=True)
         name = self._client.serial or "cam"
@@ -872,6 +947,7 @@ class DahuaCameraWork(QWidget):
                                   _toast(self, m, error=True, duration=3500)))
 
     def _snap_done(self, path: str):
+        # 先把控件状态准备好，再接着处理显示文案，几步连着做完
         self._btn_snap.setEnabled(True)
         self._lb_snap.setText(f"已存：{path}")
         _toast(self, "抓图成功")
@@ -880,6 +956,7 @@ class DahuaCameraWork(QWidget):
     def _ptz_cmd(self, command: str, stop: bool):
         if not self._client or not command:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         speed = self._sp_speed.value()
         client = self._client
 
@@ -909,10 +986,12 @@ class DahuaCameraWork(QWidget):
                 meta["edits"]["text"].setText(result["name"])
             meta["show"].setChecked(bool(result.get("show")))
             if "show_main" in result and meta.get("blend_main"):
+                # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
                 meta["blend_main"].setChecked(bool(result["show_main"]))
                 meta["blend_pv"].setChecked(bool(result["show_preview"]))
             if "show_week" in result and meta.get("week"):
                 meta["week"].setChecked(bool(result["show_week"]))
+            # 这一段连着处理显示文案和中间变量计算，前后顺序接起来看更清楚
             x, y = result.get("pos", (0, 0))
             meta["edits"]["x"].setText(str(x))
             meta["edits"]["y"].setText(str(y))
@@ -924,6 +1003,7 @@ class DahuaCameraWork(QWidget):
     def _osd_set(self, key: str):
         if not self._client:
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         meta = self._card_chn if key == "chn" else self._card_time
         show = meta["show"].isChecked()
         week = meta["week"].isChecked() if meta.get("week") else None
@@ -932,6 +1012,7 @@ class DahuaCameraWork(QWidget):
                    max(0, int(meta["edits"]["y"].text() or 0)))
         except ValueError:
             pos = (0, 0)
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         text = meta["edits"].get("text")
         text = text.text().strip() if text else ""
         # 叠加码流白名单：未勾选的码流由 core 显式关闭

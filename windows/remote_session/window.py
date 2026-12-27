@@ -24,6 +24,7 @@ class TunnelPanelWindow(FramelessWindow):
     """当前隧道列表窗口。用独立窗口而不是内嵌页签：隧道列表需要和远程面板并排看，且主窗口不可见时状态变化也要能自己刷新出来。"""
 
     def __init__(self, parent=None):
+        # 连续完成业务方法调用以及显示文案，每一步都在为下一句做铺垫
         super().__init__(parent)
         self.setWindowTitle("当前隧道")
         self.resize(880, 420)
@@ -103,7 +104,9 @@ class TunnelPanelWindow(FramelessWindow):
         """关闭时显式断开 manager 信号连接，防止销毁后回调崩溃"""
         # manager 是单例，窗口销毁后仍会回调已删除的 C++ 对象
         mgr = get_session_manager()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             mgr.visitors_changed.disconnect(self.refresh)
             mgr.frpc_state_changed.disconnect(self._on_frpc_state_changed)
         except (RuntimeError, TypeError):
@@ -118,6 +121,7 @@ class TunnelPanelWindow(FramelessWindow):
 
     def refresh(self):
         """按 session manager 的当前注册表重建整张表。全量重建而不是逐行 diff：活跃隧道通常个位数，重建成本可以忽略，也不会出现「记录变了但某一行没更新」的漏行问题。"""
+        # 这一段连着处理中间变量计算和控件状态，前后顺序接起来看更清楚
         mgr = get_session_manager()
         records = mgr.records()
         running = mgr.is_running()
@@ -159,6 +163,7 @@ class TunnelPanelWindow(FramelessWindow):
             links = []
             if not disabled:
                 links.append(("断开", "ghost", "disconnect"))
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             links.append(("删除", "danger", "delete"))
             ops = QTableWidgetItem("")
             ops.setData(LINKS_ROLE, tuple(links))
@@ -178,6 +183,7 @@ class TunnelPanelWindow(FramelessWindow):
 
     def showEvent(self, event):
         """每次显示都重刷一次：窗口可能刚从最小化恢复，期间隧道状态已经变了。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().showEvent(event)
         self.refresh()
         # 从最小化恢复时标题栏按钮可能卡在 PRESSED，这里统一复位
@@ -185,6 +191,7 @@ class TunnelPanelWindow(FramelessWindow):
 
     def _reset_titlebar_button_state(self):
         """重置标题栏按钮 PRESSED 卡滞状态。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 延迟 import：只在需要复位时碰 qframelesswindow 的私有模块，版本变动不会拖垮整个窗口的加载
             from qframelesswindow.titlebar.title_bar_buttons import (
@@ -220,6 +227,7 @@ class TunnelPanelWindow(FramelessWindow):
         """断开单条隧道：仅 frpc 运行中生效，绝不自动启动 frpc。"""
         if not server_name:
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         mgr = get_session_manager()
         rec = self._find_record(server_name)
         if not rec:
@@ -238,6 +246,7 @@ class TunnelPanelWindow(FramelessWindow):
         # 3. 关会话/移除/apply 全委托 manager，保证「先关会话再释放端口」
         def _done(result: str):
             if result == "ok":
+                # 这一段连着处理业务方法调用和日志和用户提示，前后顺序接起来看更清楚
                 self.refresh()  # 显式即时刷新兜底
                 show_info_bar(f"已断开隧道 {server_name}，相关会话已关闭、本地端口已释放；"
                               "注册保留，可重新连接",
@@ -255,6 +264,7 @@ class TunnelPanelWindow(FramelessWindow):
         """删除 snk：从注册表与持久化配置中彻底移除。frpc 未运行时也可执行，且不会把 frpc 拉起来；运行中会先关闭相关会话，有传输任务时同样二次确认。"""
         if not server_name:
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         mgr = get_session_manager()
         rec = self._find_record(server_name)
         if not rec:
@@ -269,6 +279,7 @@ class TunnelPanelWindow(FramelessWindow):
         if transferring:
             msg += ("\n\n注意：该隧道上有文件传输 / 终端会话任务正在进行，\n"
                     "删除将立即中断当前任务并关闭相关会话！")
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         dlg = MessageBox("删除 snk 隧道", msg, self)
         dlg.yesButton.setText("删除")
         dlg.cancelButton.setText("取消")
@@ -277,6 +288,7 @@ class TunnelPanelWindow(FramelessWindow):
         # 删除不受 frpc 状态门控：未运行也执行，manager 内部保证这条路径绝不拉起 frpc
         def _done(result: str):
             if result == "ok":
+                # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
                 self.refresh()  # 显式即时刷新兜底，确保已删除的 snk 不残留
                 show_info_bar(f"已删除 snk 隧道 {server_name}",
                               "success", title="删除成功", parent=self, duration=3000)
@@ -308,6 +320,7 @@ class TunnelPanelWindow(FramelessWindow):
         for rec in records:
             info = mgr._visitors.get(str(rec.get("serverName", "")))
             if info is not None and not info.get("disabled"):
+                # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
                 info["disabled"] = True
                 marked.append(info)
         try:
@@ -316,6 +329,7 @@ class TunnelPanelWindow(FramelessWindow):
         except (OSError, RuntimeError):
             for info in marked:
                 info["disabled"] = False
+        # 连续完成业务方法调用以及日志和用户提示，每一步都在为下一句做铺垫
         self.refresh()  # 显式即时刷新兜底
         show_info_bar("已断开全部隧道（注册保留，可重新连接）", "success",
                       title="全部断开", parent=self, duration=3000)
@@ -328,6 +342,7 @@ if __name__ == "__main__":
     import core.acrylic_patch  # noqa: F401
     from PySide6.QtWidgets import QApplication
 
+    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     win = TunnelPanelWindow()

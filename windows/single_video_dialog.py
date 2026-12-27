@@ -47,6 +47,7 @@ def collect_single_video_params(widget):
         widget.append_line(f"✘ 读取日志文件失败: {e}")
         return None
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     video_name = os.path.basename(log_path).replace('.log', '.mp4')
     pending_root = widget.edit_pending.text().strip()
     videos_root = widget.edit_videos.text().strip()
@@ -94,6 +95,7 @@ class SingleVideoDialog(MessageBoxBase):
         self.on_start = None  # 由主窗口注入：校验参数并启动 Worker
         settings = settings or {}
 
+        # 连续完成界面控件以及布局和间距，每一步都在为下一句做铺垫
         self.titleLabel = BodyLabel("单杆视频", self)
         self.viewLayout.addWidget(self.titleLabel)
 
@@ -119,11 +121,13 @@ class SingleVideoDialog(MessageBoxBase):
         # 两列排布：左列标签+输入、右列标签+输入，7 行共用同一套列宽
         def _pair(row_idx, label0, w0, label1, w1):
             """在第 row_idx 行放一对「标签+控件」；统一走这里才能保证列宽一致。"""
+            # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
             grid.addWidget(BodyLabel(label0, self), row_idx, 0)
             grid.addWidget(w0, row_idx, 1)
             grid.addWidget(BodyLabel(label1, self), row_idx, 2)
             grid.addWidget(w1, row_idx, 3)
 
+        # 先把界面控件准备好，再接着处理控件状态，几步连着做完
         self.spin_start = CompactSpinBox(self)
         self.spin_start.setRange(0, 99_999_999)
         # 帧区间默认整段：0~65535 覆盖常见时长，用户只在截单杆时才改
@@ -167,12 +171,14 @@ class SingleVideoDialog(MessageBoxBase):
         self.edit_ava_1.setText(_DEFAULT_AVATAR_1)
         _pair(4, "选手0头像:", self.edit_ava_0, "选手1头像:", self.edit_ava_1)
 
+        # 连续完成界面控件以及显示文案，每一步都在为下一句做铺垫
         self.edit_user_0 = LineEdit(self)
         self.edit_user_0.setText(_DEFAULT_USER_0)
         self.edit_user_1 = LineEdit(self)
         self.edit_user_1.setText(_DEFAULT_USER_1)
         _pair(5, "选手0姓名:", self.edit_user_0, "选手1姓名:", self.edit_user_1)
 
+        # 把界面控件和显示文案放在一起做，处理完的结果直接给后面用
         self.edit_pending = LineEdit(self)
         self.edit_pending.setText(
             # 设置项与默认值分层取：用户改过就用设置，没改过才落到 D 盘约定
@@ -251,6 +257,7 @@ class SingleVideoDialog(MessageBoxBase):
         # 只认前 8 位纯数字：现场日志名形如「20260810_230635.log」，匹配不到就保留手填的 session_date，不猜
         m = re.match(r"^(\d{8})", base)
         if m:
+            # 先把显示文案准备好，再接着处理中间变量计算，几步连着做完
             date = m.group(1)
             self.edit_date.setText(date)
             self.edit_session_code.setText(f"{date}_{_random_session_suffix()}")
@@ -263,6 +270,7 @@ class SingleVideoDialog(MessageBoxBase):
 
     def _on_picker_finished(self, _result):
         """文件对话框结束：清理引用并恢复控件状态。选择、取消、按 Esc 都会走到这里，所以复位只能写在这；写进 _on_file_selected 的话，取消路径会把界面留在禁用状态。"""
+        # 把控件状态和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._file_dlg = None
         self._phase = "idle"
         self.yesButton.setEnabled(True)
@@ -298,6 +306,7 @@ class SingleVideoDialog(MessageBoxBase):
 
     def enter_running(self):
         """进入生成中：禁用全部按钮防重复发起/中途关闭。浏览按钮也要禁用：生成中再选日志会改掉正在用的参数，而 Worker 已经拿到旧参数，界面和实际输出会对不上。"""
+        # 连续完成控件状态以及实例字段赋值，每一步都在为下一句做铺垫
         self._phase = "running"
         self.yesButton.setEnabled(False)
         self.yesButton.setText("生成中...")
@@ -308,6 +317,7 @@ class SingleVideoDialog(MessageBoxBase):
 
     def enter_done(self, video_path):
         """生成完成：记录输出目录，恢复可再次发起。_out_path 取 video_path 的目录而不是文件本身：打开按钮要定位到目录，直接打开文件会变成播放视频，不是这个按钮的语义。"""
+        # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
         self._phase = "done"
         self._out_path = os.path.dirname(video_path) if video_path else ""
         self.yesButton.setEnabled(True)
@@ -320,6 +330,7 @@ class SingleVideoDialog(MessageBoxBase):
 
     def enter_failed(self):
         """生成失败：回到空闲态可重新发起。失败也要恢复按钮：常见失败是路径或参数写错，用户改完应该能直接重试。"""
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self._phase = "idle"
         self.yesButton.setEnabled(True)
         self.yesButton.setText("开始生成")

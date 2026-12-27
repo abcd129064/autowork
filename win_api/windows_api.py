@@ -67,6 +67,7 @@ class DEVMODE(ctypes.Structure):
         ("dmPanningHeight", ctypes.c_ulong),       # 216
     ]  # sizeof = 220
 
+# 这段连续算出几个关键变量备用，后面几步直接引用结果
 _EnumDisplaySettingsW = ctypes.WINFUNCTYPE(
     ctypes.c_int, ctypes.c_wchar_p, ctypes.c_ulong, ctypes.POINTER(DEVMODE))(
     ('EnumDisplaySettingsW', _user32))
@@ -105,6 +106,7 @@ _user32.EnumWindows.restype = ctypes.c_bool
 _user32.IsWindow.argtypes = [ctypes.c_void_p]
 _user32.IsWindow.restype = ctypes.c_bool
 
+# 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
 GWL_STYLE = -16              # SetWindowLongW 取「窗口样式」的索引
 WS_CAPTION = 0x00C00000      # 标题栏位掩码：嵌入前清掉，免得 mstsc 自带标题条
 WS_THICKFRAME = 0x00040000   # 可拖边框位：留着会让用户拖拽撕掉父子窗口关系
@@ -145,6 +147,7 @@ class _RECT(ctypes.Structure):
     _fields_ = [('left', ctypes.c_long), ('top', ctypes.c_long),
                 ('right', ctypes.c_long), ('bottom', ctypes.c_long)]
 
+# 这段连续算出几个关键变量备用，后面几步直接引用结果
 _user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_RECT)]
 _user32.GetWindowRect.restype = ctypes.c_bool
 _user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
@@ -174,6 +177,7 @@ class _PROCESSENTRY32W(ctypes.Structure):
 
 def get_window_class_name(hwnd):
     """获取窗口类名。窗口可能在枚举与取类名之间被销毁，这条路径服务于 mstsc 嵌入判断，不能因为一个失效 HWND 抛异常把整个查找流程打断。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         buf = ctypes.create_unicode_buffer(256)
         if _user32.GetClassNameW(hwnd, buf, 256):
@@ -184,7 +188,9 @@ def get_window_class_name(hwnd):
 
 def _get_window_title(hwnd, max_len=128):
     """获取窗口标题——只进诊断日志，不参与选择。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         buf = ctypes.create_unicode_buffer(max_len)
         _user32.GetWindowTextW(hwnd, buf, max_len)
         return buf.value
@@ -193,6 +199,7 @@ def _get_window_title(hwnd, max_len=128):
 
 def get_process_name(pid):
     """按 PID 获取进程名。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # 快照句柄用完必须 CloseHandle，否则每次查询都漏一个句柄，长跑必泄漏
         snap = _CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
@@ -218,10 +225,12 @@ def get_process_name(pid):
 def find_mstsc_pids():
     """查找系统中所有 mstsc.exe 进程的 PID 列表。快照句柄在正常路径关闭；异常路径会漏一个句柄，故外层整体吞异常返回已有结果，宁可少一个句柄也不能让查找失败。"""
     pids = []
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         snap = _CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == ctypes.c_void_p(-1).value:
             return pids
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         pe = _PROCESSENTRY32W()
         pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
         if _Process32FirstW(snap, ctypes.byref(pe)):
@@ -245,6 +254,7 @@ def _score_rdp_window(hwnd, cls):
     rect = _RECT()
     if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return 0
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     w = rect.right - rect.left
     h = rect.bottom - rect.top
     # 640x480 是经验下限：比这小的多半是托盘提示或登录子窗口，真正的会话画面一定铺得比这大；拿面积当分数是为了在新类名出现时兜底
@@ -258,10 +268,13 @@ def _enum_windows_of_pid(pid):
 
     # 回调里逐个吞异常：枚举过程中窗口被销毁是常态，一条失败不该让整个查找白跑；返回 True 让 EnumWindows 继续走完剩余窗口
     def _enum_cb(hwnd, _lparam):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             wpid = ctypes.c_ulong()
             _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
             if wpid.value == pid and _user32.IsWindowVisible(hwnd):
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 cls = get_window_class_name(hwnd)
                 rect = _RECT()
                 _user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -306,13 +319,16 @@ def find_rdp_session_window(log=None):
 
     # 与按 PID 收集是同一套逻辑，差别只在候选来自全部 mstsc 进程；提前 return True 跳过不可见窗口，少做两次无谓调用
     def _enum_cb(hwnd, _lparam):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not _user32.IsWindowVisible(hwnd):
                 return True
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             wpid = ctypes.c_ulong()
             _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
             if wpid.value not in mstsc_pids:
                 return True
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             cls = get_window_class_name(hwnd)
             rect = _RECT()
             _user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -367,12 +383,14 @@ def win_set_process_threads(pid, thread_action):
     # 打开失败通常是进程已退出或权限不足；此时进程本来就「挂不起来」，直接返回失败，不要重试去抢权限
     if not h_process:
         return False
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # Windows 没有进程级挂起 API，只能枚举线程快照逐个 SuspendThread/ResumeThread
         snap = _CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
         # 坑：c_void_p 返回时 NULL 是 None、INVALID_HANDLE_VALUE 是正整数，这里 == -1 两者都匹配不到，快照创建失败时后续 Thread32First/Next 调用也得容错
         if snap == -1:
             return False
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         te = THREADENTRY32()
         te.dwSize = ctypes.sizeof(THREADENTRY32)
         if _Thread32First(snap, ctypes.byref(te)):

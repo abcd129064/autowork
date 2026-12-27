@@ -54,6 +54,7 @@ def classify_error(raw: str) -> tuple:
 class DahuaSdkError(Exception):
     """统一异常类型：把 SDK 错误码翻成中文原因再抛给调用方展示。"""
     def __init__(self, message: str, kind: str = "other"):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(message)
         self.kind = kind
 
@@ -61,6 +62,7 @@ class DahuaSdkError(Exception):
 # 加载
 def _candidate_dirs() -> list:
     """按优先级列出 NetSDK 查找路径：环境变量优先，打包后先看解包目录再看 exe 同级。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     dirs = []
     env = os.environ.get("DAHUA_NETSDK_PATH")
     if env:
@@ -78,6 +80,7 @@ def _candidate_dirs() -> list:
 def bootstrap() -> None:
     """定位 vendor/dahua/NetSDK 并完成 SDK 全局初始化。"""
     global _NETSDK_BOOTED, _NETSDK_MOD
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _NETSDK_LOCK:
         if _NETSDK_BOOTED:
             return
@@ -97,6 +100,7 @@ def bootstrap() -> None:
                     pass
             from NetSDK import NetSDK as _ns  # noqa: PLC0415
 
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             _NETSDK_MOD = _ns
             sdk = _ns.NetClient()
             sdk.InitEx(None)  # 断线回调由会话层按需接管
@@ -131,6 +135,7 @@ class DahuaClient:
 
     def __init__(self, host: str, port: int, user: str, password: str):
         """登录设备并读取序列号与通道数；失败直接抛 DahuaSdkError。"""
+        # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
         m = module()
         self._m = m
         self._sdk = m.NetClient()
@@ -150,6 +155,7 @@ class DahuaClient:
             in_param, out_param)
         if not self._login_id:
             raise DahuaSdkError(f"登录失败：{err_msg}（{host}:{port}）")
+        # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
         self.host, self.port = host, int(port)
         self.serial = self._decode(dev_info, ("sSerialNumber", "szSerialNumber"))
         # 通道数缺省按 1：部分固件不回 nChanNum，按 1 处理比直接报错实用
@@ -175,8 +181,10 @@ class DahuaClient:
     # 生命周期
     def close(self) -> None:
         """停预览并登出，可重复调用；设备已离线时报错也直接吞掉。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if self._play_id:
+                # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
                 self._sdk.StopRealPlayEx(self._play_id)
                 self._play_id = 0
             if getattr(self, "_login_id", 0):
@@ -209,6 +217,7 @@ class DahuaClient:
     def realplay_stop(self) -> None:
         """停止预览并丢弃句柄；没在预览时是空操作。"""
         if self._play_id:
+            # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
             self._sdk.StopRealPlayEx(self._play_id)
             self._play_id = 0
 
@@ -226,9 +235,11 @@ class DahuaClient:
             if l_login_id != self._login_id or not rev_len:
                 return
             import ctypes as _ct
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             holder["data"] = _ct.string_at(p_buf, rev_len)
             done.set()
 
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         cb = m.fSnapRev(on_snap)
         self._sdk.SetSnapRevCallBack(cb, 0)
         self._snap_cb = cb  # 防 GC
@@ -240,6 +251,7 @@ class DahuaClient:
         # 6 秒上限：走隧道时正常抓图 1~2 秒，超过 6 秒基本是设备没回包
         if not done.wait(6.0):
             raise DahuaSdkError("抓图超时（6s 未收到图像回调）")
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "wb") as f:
             f.write(holder["data"])
         return path
@@ -247,6 +259,7 @@ class DahuaClient:
     # 云台
     def ptz(self, command: str, speed: int = 4, stop: bool = False) -> None:
         """方向/变倍/聚焦/光圈；command 见 PTZ_MAP；方向类按住发 start、松开发 stop。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         PTZ = self._m.SDK_PTZ_ControlType
         cmd = getattr(PTZ, command)
         # 速度夹在 1~8：SDK 只接受这个区间，而 0 在部分固件上表示"用设备默认值"，按住方向键会完全不动
@@ -287,6 +300,7 @@ class DahuaClient:
                                        m.sizeof(lst), 0, 2000):
             raise DahuaSdkError(
                 f"读取预置点列表失败：{self._sdk.GetLastErrorMessage()}")
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         aliases = self.preset_aliases()
         out = []
         for i in range(int(lst.dwRetPresetNum)):
@@ -312,6 +326,7 @@ class DahuaClient:
     def set_preset_alias(self, index: int, name: str) -> None:
         """本地保存预置点别名：固件不支持改名，只能按设备序列号存在本地。"""
         from core import app_settings
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         all_map = app_settings.get("dahua_preset_alias", {}) or {}
         dev = dict(all_map.get(self.serial, {}))
         dev[str(int(index))] = name
@@ -327,6 +342,7 @@ class DahuaClient:
             state_type = 0x36
         ok = False
         for size in (512, 4096, 16384):  # 官方固件对缓冲长度敏感，逐级放大
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             buf = m.create_string_buffer(size)
             ok = bool(self._sdk.QueryDevState(self._login_id, state_type, buf,
                                               size, 0, 1000))
@@ -341,6 +357,7 @@ class DahuaClient:
         """把相邻配置请求的间距补到 _CFG_MIN_GAP_S 以上。"""
         if self._pace_lock is None:
             self._pace_lock = threading.Lock()
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._pace_lock:
             wait = _CFG_MIN_GAP_S - (time.monotonic() - self._last_cfg)
             if wait > 0:
@@ -354,6 +371,7 @@ class DahuaClient:
 
     def _fail(self, op: str) -> DahuaSdkError:
         """把 SDK 末位错误翻成「发生了什么 + 该怎么办」，带上失败归类。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         raw = str(self._sdk.GetLastErrorMessage() or "").strip()
         hint, kind = classify_error(raw)
         return DahuaSdkError(f"{op}失败：{hint}（SDK: {raw}）", kind)
@@ -399,6 +417,7 @@ class DahuaClient:
 
     def _read_osd(self, cfg_id: int, channel: int, cls):
         """读 OSD 配置的标准模板：dwSize + emOsdBlendType=MAIN 均为必填读取键。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         m = self._m
         tpl = cls()
         tpl.dwSize = m.sizeof(tpl)
@@ -408,6 +427,7 @@ class DahuaClient:
     @staticmethod
     def _apply_front_rgb(st, rgb: tuple) -> None:
         """前景色白字等：nRed/nGreen/nBlue + 不透明 alpha。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         r, g, b = (int(v) & 0xFF for v in rgb)
         st.stuFrontColor.nRed, st.stuFrontColor.nGreen, st.stuFrontColor.nBlue = r, g, b
         st.stuFrontColor.nAlpha = 255
@@ -422,6 +442,7 @@ class DahuaClient:
                 st.bEncodeBlend = bool(blend_on) and (
                     blends is None or blend in blends)
             if rect_xy is not None:
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 st.stuRect.nLeft = st.stuRect.nTop = 0
                 st.stuRect.nRight = st.stuRect.nBottom = 0
                 st.stuRect.nLeft, st.stuRect.nTop = rect_xy
@@ -434,6 +455,7 @@ class DahuaClient:
                           front_rgb: Optional[tuple] = None,
                           blends: Optional[list] = None) -> dict:
         """通道标题：开关/位置+ 名称文字⚠ 开关/位置走读-改-写：先取设备现值再只改暴露字段。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         m = self._m
         cfg_id = int(m.NET_EM_CFG_OPERATE_TYPE.CFG_CHANNELTITLE)  # 1000
         if show is not None or pos is not None or front_rgb is not None:
@@ -444,7 +466,9 @@ class DahuaClient:
                 self._osd_cfg(cfg_id, channel, st_i)
         name_applied: Optional[bool] = None
         if text is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
                 self._set_channel_name(channel, text)
                 name_applied = True
             except DahuaSdkError as e:
@@ -461,11 +485,13 @@ class DahuaClient:
         m = self._m
 
         def _read(blend: int):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             st = m.NET_OSD_CHANNEL_TITLE()
             st.dwSize = m.sizeof(st)
             st.emOsdBlendType = blend
             return self._osd_cfg(1000, channel, st, read=True)
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         got_main = _read(self._BLEND_MAIN)
         got_pv = _read(self._BLEND_EXTRA1)
         return {"show": bool(got_main.bEncodeBlend),
@@ -479,6 +505,7 @@ class DahuaClient:
                        pos: Optional[tuple] = None,
                        front_rgb: Optional[tuple] = None) -> dict:
         """时间标题，读-改-写语义同 osd_channel_title。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         m = self._m
         st = self._read_osd(1001, channel, m.NET_OSD_TIME_TITLE)  # 纯读/写前取基线共用
         if show is not None or pos is not None or show_week is not None \
@@ -497,6 +524,7 @@ class DahuaClient:
     def osd_custom_text(self, channel: int, text: str, show: bool,
                         pos: tuple = (100, 100)) -> None:
         """自定义文字告示。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         m = self._m
         st = m.NET_OSD_CUSTOM_TITLE()
         st.dwSize = m.sizeof(st)
@@ -515,11 +543,13 @@ class DahuaClient:
     # 曝光 / 背光 / 音量
     def _cfg_struct(self, cfg_id: int, cls, channel: int = 0, cfg_type: int = 2):
         """通用读：cfg_type=2(NORMAL) 供带 emCfgType 的结构体使用。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         m = self._m
         st = cls()
         st.dwSize = m.sizeof(st)
         if hasattr(st, "emCfgType"):
             st.emCfgType = cfg_type
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         buf = m.create_string_buffer(m.sizeof(st))
         m.memmove(buf, m.byref(st), m.sizeof(st))
         if not self._cfg("GetConfig", self._login_id, cfg_id, channel, buf,
@@ -550,6 +580,7 @@ class DahuaClient:
 
     def set_exposure(self, channel: int = 0, *, mode=None, antiflicker=None,
                      compensation=None, gain=None) -> dict:
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         cls = self._m.NET_VIDEOIN_EXPOSURE_NORMAL_INFO
         self._rmw_cfg(lambda: self._cfg_struct(1306, cls, channel), 1306, channel,
                       [("emExposureMode", int, mode), ("nAntiFlicker", int, antiflicker),
@@ -567,6 +598,7 @@ class DahuaClient:
 
     def set_backlight(self, channel: int = 0, *, mode=None,
                       wide_dynamic=None, glare=None) -> dict:
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         cls = self._m.NET_VIDEOIN_BACKLIGHT_INFO
         self._rmw_cfg(lambda: self._cfg_struct(1309, cls, channel), 1309, channel,
                       [("emBlackMode", int, mode),
@@ -575,6 +607,7 @@ class DahuaClient:
         return self.backlight(channel)
 
     def audio_volume(self, channel: int = 0) -> dict:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         m = self._m
         a = self._with_retry(
             lambda: self._cfg_struct(1202, m.NET_AUDIOIN_VOLUME_INFO, channel))
@@ -588,12 +621,14 @@ class DahuaClient:
 
         def _apply():
             if vol_in is not None:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 g = self._cfg_struct(1202, m.NET_AUDIOIN_VOLUME_INFO, channel)
                 g.nVolume = int(vol_in)
                 if not self._cfg("SetConfig", self._login_id, 1202, channel, g,
                                  m.sizeof(g), 2000, 0, None):
                     raise self._fail("写入输入音量")
             if vol_out is not None:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 g = self._cfg_struct(1203, m.NET_AUDIOOUT_VOLUME_INFO, channel)
                 g.nVolume = int(vol_out)
                 if not self._cfg("SetConfig", self._login_id, 1203, channel, g,
@@ -606,6 +641,7 @@ class DahuaClient:
     # JSON 配置
     def json_config(self, name: str, channel: int = 0) -> dict:
         """GetNewDevConfig 取 JSON 配置的 params 段。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         m = self._m
         size = 131072
         buf = m.create_string_buffer(size)
@@ -630,6 +666,7 @@ class DahuaClient:
     def set_json_config(self, name: str, params: dict, channel: int = 0) -> None:
         """SetNewDevConfig 写 JSON。注意部分固件“接受但不落库”，调用方须读回校验。"""
         import json
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         m = self._m
         data = json.dumps(params, ensure_ascii=False).encode()
         err = m.c_int(0)
@@ -658,6 +695,7 @@ class DahuaClient:
         return rows[0] if rows else {}
 
     def video_color(self, channel: int = 0) -> dict:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rows = self._rows(self.json_config("VideoColor", channel))
         row = self._active_row(rows)
         return {k: int(row.get(k, 0)) for k in
@@ -666,10 +704,12 @@ class DahuaClient:
 
     def set_video_color(self, channel: int = 0, **kw) -> dict:
         """改色彩：只动生效行，写后读回。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         params = self.json_config("VideoColor", channel)
         rows = self._rows(params)
         if not rows:
             raise DahuaSdkError("写入色彩失败：设备未回 VideoColor 表", "unsupported")
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         row = self._active_row(rows)
         valid = ("Brightness", "Contrast", "Saturation", "Gamma",
                  "Hue", "ChromaSuppress")
@@ -681,6 +721,7 @@ class DahuaClient:
         return self.video_color(channel)
 
     def video_options(self, channel: int = 0) -> dict:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         rows = self._rows(self.json_config("VideoInOptions", channel))
         t = rows[0] if rows else {}
         return {"day_night": int(t.get("DayNightColor", 0)),
@@ -696,6 +737,7 @@ class DahuaClient:
 
     def set_video_options(self, channel: int = 0, **kw) -> dict:
         """改 VideoInOptions 只写给出的字段，没给的原样回写，写完读回。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         m = {"day_night": "DayNightColor", "switch_mode": "SwitchMode",
              "daynight_sensitivity": "DayNightSensitivity",
              "daynight_delay": "DayNightSwitchDelay",
@@ -722,6 +764,7 @@ class DahuaClient:
 
     def set_lighting(self, channel: int = 0, *, mode=None,
                      correction=None) -> dict:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         params = self.json_config("Lighting", channel)
         rows = self._rows(params)
         if not rows:
@@ -739,6 +782,7 @@ class DahuaClient:
     _CFG_IMAGE_CTRL = 9601
 
     def _image_ctrl_struct(self, channel: int):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         m = self._m
         st = m.NET_EM_CFG_VIDEO_IMAGE_CTRL_INFO()
         st.dwSize = m.sizeof(st)
@@ -775,6 +819,7 @@ class DahuaClient:
 
     def _encode_video_struct(self, stream: int, channel: int = 0):
         """GetConfig(ENCODE_VIDEO=1100) 读指定码流的完整结构体。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         m = self._m
         st = m.NET_ENCODE_VIDEO_INFO()
         st.dwSize = m.sizeof(st)
@@ -824,6 +869,7 @@ class DahuaClient:
 
     def _get_channel_name(self, channel: int) -> str:
         """读通道名称：优先编码配置，失败回落 NewDevConfig 文本。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         m = self._m
         st = m.NET_ENCODE_CHANNELTITLE_INFO()
         st.dwSize = m.sizeof(st)
@@ -839,6 +885,7 @@ class DahuaClient:
 
     def _set_channel_name(self, channel: int, text: str) -> None:
         """写通道名称：优先 1108 配置项，被拒时回落 NewDevConfig。两条路径都失败才抛异常。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         m = self._m
         st = m.NET_ENCODE_CHANNELTITLE_INFO()
         st.dwSize = m.sizeof(st)
@@ -854,6 +901,7 @@ class DahuaClient:
             data = json.dumps({"table": {"Name": text}},
                               ensure_ascii=False).encode()
         else:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             payload = self._build_channel_name_payload(
                 self._extract_channel_name_field(raw), text)
             data = payload.encode("gbk")
@@ -867,6 +915,7 @@ class DahuaClient:
 
     def _get_channel_name_raw(self, channel: int) -> str:
         """取 NewDevConfig("ChannelTitle") 的原始文本；失败返回空串。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         m = self._m
         buf = m.create_string_buffer(4096)
         err = m.c_int(0)
@@ -881,6 +930,7 @@ class DahuaClient:
         """通道名称提取：新固件 JSON，老固件 table 格式。"""
         s = raw.strip()
         if s.startswith("{"):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 import json
                 obj = json.loads(s)

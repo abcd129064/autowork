@@ -13,6 +13,7 @@ class NewLogDialog(MessageBoxBase):
     """视频/日志批量整理对话框。署名输入 + 运行输出实时展示；整理完成后可一键打包上传。yesButton 状态机：开始整理 → 整理中→ 打包上传 →上传中。上传进行中可最小化。整理中禁止关闭；上传中允许关闭。"""
 
     def __init__(self, parent, default_target):
+        # 构造时把状态标记和文件路径存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._phase = "idle"  # idle/organizing/organized/uploading
         self._out_path = ""          # 每次进入 organized 覆盖，重试不会误用上一次的路径
@@ -21,9 +22,11 @@ class NewLogDialog(MessageBoxBase):
         self.on_upload = None         # 由主窗口注入：发起打包上传
         self.on_cancel_upload = None  # 由主窗口注入：取消上传
 
+        # 连续完成界面控件以及布局和间距，每一步都在为下一句做铺垫
         self.titleLabel = BodyLabel("视频/日志批量整理", self)
         self.viewLayout.addWidget(self.titleLabel)
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         row = QHBoxLayout()
         row.addWidget(BodyLabel("筛选署名:", self))
         self.target_edit = LineEdit(self)
@@ -33,6 +36,7 @@ class NewLogDialog(MessageBoxBase):
         row.addWidget(self.target_edit, 1)
         self.viewLayout.addLayout(row)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         self.viewLayout.addWidget(CaptionLabel("运行输出:", self))
         self.log_view = TextEdit(self)
         self.log_view.setReadOnly(True)
@@ -109,6 +113,7 @@ class NewLogDialog(MessageBoxBase):
 
     def enter_organized(self, out_path):
         """整理完成待打包上传。"""
+        # 先把控件状态准备好，再接着处理实例字段赋值，几步连着做完
         self._phase = "organized"
         self._out_path = out_path
         self.target_edit.setEnabled(True)

@@ -167,6 +167,7 @@ NAME_PLACEHOLDERS = ("{name}", "{ext}", "{wxh}", "{preset}", "{date}", "{suffix}
 
 def default_params():
     """一份完整的增强参数。UI 与单测都从这里取初值，避免两处各写一份默认值慢慢漂移。"""
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     p = {
         # 滤镜
         "preset": "standard",
@@ -219,11 +220,13 @@ def default_params():
 
 def apply_preset(params, name):
     """把预设覆盖到参数副本上；未知预设名原样返回。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     out = dict(params or {})
     spec = PRESETS.get(name)
     if spec is None:
         out["preset"] = "custom"
         return out
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     out.update(spec["params"])
     out["preset"] = name
     return out
@@ -233,6 +236,7 @@ def apply_preset(params, name):
 
 def locate_ffmpeg(settings=None):
     """返回 (ffmpeg, ffprobe) 路径，找不到时为 None。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     s = settings or {}
     found = []
     for key, exe in (("ffmpeg_path", "ffmpeg"), ("ffprobe_path", "ffprobe")):
@@ -308,6 +312,7 @@ def test_encoder(ffmpeg, encoder):
     """单帧真实编码测试，返回 (ok, reason)。"""
     if not ffmpeg:
         return False, "ffmpeg 未定位"
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     cmd = [ffmpeg, "-hide_banner", "-v", "error", "-f", "lavfi",
            "-i", "color=black:s=256x256:d=0.04", "-frames:v", "1",
            "-c:v", encoder, "-f", "null", "-"]
@@ -321,6 +326,7 @@ def test_fruc_vulkan(ffmpeg, gpu_index=0):
     """真跑一段极小片段验证 GPU 光流插帧可用，返回 (ok, reason)。"""
     if not ffmpeg:
         return False, "ffmpeg 未定位"
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     idx = int(gpu_index or 0)
     cmd = [ffmpeg, "-hide_banner", "-v", "error",
            "-init_hw_device", f"vulkan=vk:{idx}", "-filter_hw_device", "vk",
@@ -341,7 +347,9 @@ def _parse_rate(raw):
     if not raw:
         return 0.0
     num, _, den = str(raw).partition("/")
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         n = float(num)
         d = float(den) if den else 1.0
     except ValueError:
@@ -360,6 +368,7 @@ def probe(path, ffprobe):
     if not ffprobe:
         info["reason"] = "ffprobe 未定位到，请在「环境检测」填路径"
         return info
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     info["size"] = os.path.getsize(path)
     rc, out = _run_capture([ffprobe, "-v", "error", "-print_format", "json",
                             "-show_format", "-show_streams", path], timeout=180)
@@ -383,6 +392,7 @@ def probe(path, ffprobe):
     if vstream is None:
         info["reason"] = "没有可用的视频流，可能是纯音频或封面图流"
         return info
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     fmt = data.get("format") or {}
     info["width"] = int(vstream.get("width") or 0)
     info["height"] = int(vstream.get("height") or 0)
@@ -422,6 +432,7 @@ def _fnum(v, digits=4):
 
 
 def _denoise_filter(p):
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     algo = p.get("denoise_algo") or "hqdn3d"
     luma = _fnum(p.get("denoise_luma", 1.5))
     chroma = _fnum(p.get("denoise_chroma", 1.5))
@@ -457,11 +468,13 @@ def _sharpen_filter(p):
     if algo == "cas":
         return f"cas={amount}"
     if algo == "unsharp":
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         lx = int(p.get("usm_lx", 5))
         ly = int(p.get("usm_ly", 5))
         return (f"unsharp={lx}:{ly}:{_fnum(p.get('usm_amount', 1.0), 3)}:"
                 f"{lx}:{ly}:0.0")
     if algo == "unsharp+cas":
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         lx = int(p.get("usm_lx", 5))
         ly = int(p.get("usm_ly", 5))
         return (f"unsharp={lx}:{ly}:{_fnum(p.get('usm_amount', 1.0), 3)}:"
@@ -506,6 +519,7 @@ def _color_filter(p):
     parts = []
     for key, name in (("contrast", "contrast"), ("brightness", "brightness"),
                       ("saturation", "saturation"), ("gamma", "gamma")):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         v = float(p.get(key, 1.0) if key != "brightness" else p.get(key, 0.0))
         default = 0.0 if key == "brightness" else 1.0
         if abs(v - default) > 1e-6:
@@ -539,6 +553,7 @@ def _interp_filter(p):
 
 def build_filter_chain(p, info=None):
     """拼出完整的 -vf 值：顺序固定为去噪 → 放大 → 锐化 → 色彩 → 补帧 → format，理由见模块 docstring。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     info = info or {}
     parts = []
     if p.get("denoise_on"):
@@ -557,6 +572,7 @@ def build_filter_chain(p, info=None):
         f = _interp_filter(p)
         if f:
             parts.append(f)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     pix = p.get("pix_fmt") or "yuv420p"
     parts.append(f"format={pix}")
     chain = ",".join(x for x in parts if x)
@@ -570,6 +586,7 @@ def build_filter_chain(p, info=None):
 # 输出路径
 
 def _fill_template(tpl, src, info, p):
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     base = os.path.splitext(os.path.basename(src))[0]
     ext = os.path.splitext(src)[1].lstrip(".")
     h = target_height(p, info)
@@ -614,6 +631,7 @@ def _first_free(d, stem, container):
 
 def resolve_output_path(src, p, info=None, videos_dir=""):
     """算出输出文件全路径；on_exist="skip" 且目标已存在时返回 None 表示跳过。返回 None 是有意为之的第三态：调用方要能区分「跳过」和「失败」，前者在任务列表里显示灰色已完成，后者显示红色。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     info = info or {}
     container = p.get("container") or "mp4"
     d = output_dir(p, src, videos_dir)
@@ -650,6 +668,7 @@ def _encoder_spec(encoder):
 
 def _video_encode_args(p, info):
     """编码器 + 质量/码率 + 速度档，两遍模式只出「单遍用」的那部分。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     encoder = p.get("encoder") or "libx264"
     spec = _encoder_spec(encoder)
     args = ["-c:v", encoder]
@@ -665,6 +684,7 @@ def _video_encode_args(p, info):
         args += ["-b:v", f"{kbps}k", "-maxrate", f"{int(kbps * 1.45)}k",
                  "-bufsize", f"{int(kbps * 2)}k"]
     else:
+        # 先把中间变量计算准备好，再接着处理数值累计，几步连着做完
         crf = int(p.get("crf", 18))
         args += [spec["quality_flag"], str(crf)]
     return args
@@ -683,6 +703,7 @@ def _audio_args(p, info):
 
 
 def _mux_args(p):
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     container = p.get("container") or "mp4"
     args = []
     # faststart 只对 mp4/mov 有意义：它把 moov 挪到文件头，mkv 没有这个概念
@@ -694,6 +715,7 @@ def _mux_args(p):
 def build_command(src, dst, p, info=None, ffmpeg="ffmpeg", passlogfile=None,
                   pass_no=0):
     """构建单遍的 ffmpeg argv。-progress pipe:1 -nostats 是关键：ffmpeg 会输出机器可读的键值行，比用正则刮 stderr 里的 time= 稳得多。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     info = info or {}
     chain = build_filter_chain(p, info)
     cmd = [ffmpeg, "-hide_banner", "-nostats", "-progress", "pipe:1", "-y"]
@@ -701,6 +723,7 @@ def build_command(src, dst, p, info=None, ffmpeg="ffmpeg", passlogfile=None,
         # Vulkan 设备要在 -i 前初始化，filter_hw_device 把它绑给 hwupload/hwdownload。设备号默认 0，但多显卡机器上 0 号不一定是 N 卡，故做成可调参数
         idx = int(p.get("interp_gpu_index") or 0)
         cmd += ["-init_hw_device", f"vulkan=vk:{idx}", "-filter_hw_device", "vk"]
+    # 把这几项的统计值一起累加起来，后面统一取总数
     cmd += ["-i", src, "-vf", chain]
     cmd += _video_encode_args(p, info)
 
@@ -714,6 +737,7 @@ def build_command(src, dst, p, info=None, ffmpeg="ffmpeg", passlogfile=None,
             # 格式必须是 null 而不是 mp4——mp4 的 moov 要回写文件头，而 os.devnull 不可 seek，用 mp4 会直接报 muxer does not support non seekable output
             cmd += ["-an", "-f", "null", os.devnull]
             return cmd
+    # 把这几项的统计值一起累加起来，后面统一取总数
     cmd += _audio_args(p, info)
     cmd += _mux_args(p)
     cmd += [dst]
@@ -734,6 +758,7 @@ def build_two_pass_commands(src, dst, p, info=None, ffmpeg="ffmpeg",
 
 # 进度解析
 
+# 这几行连续准备后续要用的数据，中间变量都在这里算好
 _TIME_US_RE = re.compile(r"^out_time_(?:us|ms)=(\d+)")
 _TIME_HMS_RE = re.compile(r"^out_time=(\d+):(\d+):(\d+(?:\.\d+)?)")
 _SPEED_RE = re.compile(r"^speed=\s*([\d.]+)x")
@@ -743,6 +768,7 @@ def parse_progress(line, duration):
     """从 -progress 输出行解析百分比，非进度行返回 None。out_time_ms 这个名字是历史遗留——它和 out_time_us 一样是微秒，不是毫秒。按毫秒算会让进度条快 1000 倍直接冲到满格，这里统一按微秒处理。"""
     if not line or not duration or duration <= 0:
         return None
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     s = line.strip()
     m = _TIME_US_RE.match(s)
     if m:
@@ -805,6 +831,7 @@ def _pump_lines(stream, q):
 def _stream_ffmpeg(cmd, on_line=None, should_stop=None, on_progress=None,
                    duration=0.0):
     """跑 ffmpeg 并逐行转发，支持中途取消。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          encoding="utf-8", errors="replace", bufsize=1,
                          creationflags=_no_window_flags())
@@ -827,6 +854,7 @@ def _stream_ffmpeg(cmd, on_line=None, should_stop=None, on_progress=None,
                 continue
             if raw is None:
                 break
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             _stop_check()
             line = raw.rstrip("\r\n")
             if not line:
@@ -875,6 +903,7 @@ def run_enhance(src, dst, p, ffmpeg, ffprobe, on_line=None, should_stop=None,
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     cmds = build_two_pass_commands(src, dst, p, info, ffmpeg, passlogfile)
     _say(f"源: {info['width']}x{info['height']} @ {info['fps']:.3f}fps, "
          f"{duration:.1f}s, {info['n_frames']} 帧, "
@@ -906,6 +935,7 @@ def run_enhance(src, dst, p, ffmpeg, ffprobe, on_line=None, should_stop=None,
     elapsed = time.time() - t0
     if not os.path.isfile(dst) or os.path.getsize(dst) == 0:
         raise EnhanceError(f"输出文件未生成或为空: {dst}")
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     report = {
         "src": src, "dst": dst, "elapsed": elapsed,
         "size_before": info.get("size", 0),
@@ -934,6 +964,7 @@ def cleanup_passlog(passlogfile):
     if not passlogfile:
         return
     for suffix in ("-0.log", "-0.log.mbtree", ".log", ".log.mbtree"):
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             f = passlogfile + suffix
             if os.path.isfile(f):
@@ -992,6 +1023,7 @@ def _quote_filter_path(path):
     return ("'" + str(path).replace("\\", "/").replace(":", "\\:") + "'")
 
 
+# 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
 _VMAF_SCORE_RE = re.compile(r"VMAF score:\s*([\d.]+)")
 _PSNR_RE = re.compile(r"PSNR\b.*?average:([\d.]+)")
 _SSIM_RE = re.compile(r"SSIM\b.*?All:([\d.]+)")
@@ -1001,7 +1033,9 @@ def parse_metric_output(kind, text, log_path=None):
     """从评测输出里取分数，取不到返回 None。psnr/ssim 的结果打在 stderr 末尾；vmaf 指定了 log_path 时优先读 JSON 的 pooled_metrics，比刮文本可靠。"""
     text = text or ""
     if kind == "vmaf" and log_path and os.path.isfile(log_path):
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(log_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             score = (data.get("pooled_metrics") or {}).get("vmaf", {}).get("score")
@@ -1024,6 +1058,7 @@ def parse_metric_output(kind, text, log_path=None):
 def run_metric(src, dst, kind, ffmpeg, ffprobe, on_line=None, should_stop=None,
                log_path=None):
     """跑一次指标评测，返回分数或 None。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     a = probe(dst, ffprobe)
     b = probe(src, ffprobe)
     same = (a.get("width") == b.get("width") and a.get("height") == b.get("height")
@@ -1053,6 +1088,7 @@ def extract_frame(video, t_sec, out_png, ffmpeg, should_stop=None):
     d = os.path.dirname(os.path.abspath(out_png))
     if d:
         os.makedirs(d, exist_ok=True)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     cmd = build_frame_command(video, t_sec, out_png, ffmpeg)
     rc, tail = _run_capture(cmd, timeout=180)
     if should_stop and should_stop():
@@ -1064,6 +1100,7 @@ def extract_frame(video, t_sec, out_png, ffmpeg, should_stop=None):
 
 def build_preview_command(src, t_sec, out_png, p, info=None, ffmpeg="ffmpeg"):
     """单帧滤镜预览命令：把当前 -vf 链跑在一帧上，秒级出图。补帧刻意排除：单帧看不出插帧效果，而它要先缓冲若干帧才吐出第一帧，留着会把「秒级预览」拖成十几秒，用户还以为界面卡死了。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     q = dict(p or {})
     q["interp_on"] = False
     chain = build_filter_chain(q, info)
@@ -1080,6 +1117,7 @@ def extract_preview_frame(src, t_sec, out_png, p, ffmpeg, info=None):
     d = os.path.dirname(os.path.abspath(out_png))
     if d:
         os.makedirs(d, exist_ok=True)
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     cmd = build_preview_command(src, t_sec, out_png, p, info, ffmpeg)
     rc, tail = _run_capture(cmd, timeout=180)
     if rc != 0 or not os.path.isfile(out_png):
@@ -1094,6 +1132,7 @@ HISTORY_LIMIT = 50
 
 def append_history(history, entry):
     """把一条记录追加进历史并做环形裁剪，返回新列表。不原地 append 是刻意的：调用方传进来的往往是 settings 缓存里的同一个 list 对象，原地改会让「保存」和「当前值」指向同一份数据，回滚时无从比对。"""
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     out = list(history or [])
     out.insert(0, dict(entry or {}))
     return out[:HISTORY_LIMIT]

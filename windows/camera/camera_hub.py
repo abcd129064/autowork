@@ -13,10 +13,12 @@ class CameraHub(PivotPage):
     """相机面板：子页签 = 相机工具 | 编码设置。frps 相机隧道内嵌在相机工具页登录卡底部，不单开页签。"""
 
     def __init__(self, win=None, parent=None):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(parent)
         self.setObjectName("cameraHub")
         self._win = win
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.camera_page = DahuaCameraWork(self._win, self)
         self.encode_page = EncodePage(self._win, self.camera_page, self)
         self.addPage(self.camera_page, "相机工具", FluentIcon.CAMERA)

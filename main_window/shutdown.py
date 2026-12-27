@@ -13,6 +13,7 @@ def shutdown_main_window(host) -> None:
         get_frps_client().stop()
     except Exception:
         pass
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.visitor_probe import get_prober
         get_prober().stop()
@@ -77,7 +78,9 @@ def shutdown_main_window(host) -> None:
     rp = getattr(host, 'running_process', None)
     if rp is not None:
         host.running_process = None
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
+            # 先把生命周期状态准备好，再接着处理业务方法调用，几步连着做完
             rp.kill()
             rp.waitForFinished(1000)
         except (RuntimeError, OSError):
@@ -90,6 +93,7 @@ def shutdown_main_window(host) -> None:
             setattr(host, attr, None)
             try:
                 if p.state() != QProcess.NotRunning:
+                    # 连续完成生命周期状态以及业务方法调用，每一步都在为下一句做铺垫
                     p.kill()
                     p.waitForFinished(1000)
             except (RuntimeError, OSError):
@@ -114,6 +118,7 @@ def shutdown_main_window(host) -> None:
         host._log_worker = None
         try:
             if lw.isRunning():
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 lw.requestInterruption()
                 lw.wait(1000)
         except RuntimeError:
@@ -130,6 +135,7 @@ def shutdown_main_window(host) -> None:
             setattr(host, attr, None)
             try:
                 if nw.isRunning():
+                    # 这组调用配合完成一段连贯处理，结果留给后面接着用
                     nw.requestInterruption()
                     nw.wait(1000)
             except (RuntimeError, OSError):
@@ -141,6 +147,7 @@ def shutdown_main_window(host) -> None:
         host._decode_process = None
         try:
             if dp.state() != QProcess.NotRunning:
+                # 把生命周期状态和业务方法调用放在一起做，处理完的结果直接给后面用
                 dp.kill()
                 dp.waitForFinished(1000)
         except (RuntimeError, OSError):

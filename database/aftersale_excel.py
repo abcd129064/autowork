@@ -20,6 +20,7 @@ def _adb():
 class ImportParseResult:
     """导入预览的解析结果：合法行与两类未写入原因分开计数。"""
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     headers: list
     rows: list
     skipped: int = 0
@@ -35,6 +36,7 @@ class _Progress:
     """把长循环的进度压成百分比变化事件，避免逐行跨线程发信号淹没主线程。"""
 
     def __init__(self, callback=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._callback = callback
         self._last = -1
 
@@ -44,6 +46,7 @@ class _Progress:
         pct = 100 if total <= 0 else max(0, min(100, int(done * 100 / total)))
         if pct == self._last:
             return
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._last = pct
         self._callback(int(done), int(total))
 
@@ -174,6 +177,7 @@ def _apply_print_setup(ws, *, title_rows=None, print_area=None):
     """统一打印设置：横向 A4、按宽度缩放、重复表头、页边距与页脚页码。fitToHeight=0 必须显式写：openpyxl 默认 1，会把几千行压成一页高；fitToPage=True 不开时 fitToWidth 不生效。"""
     from openpyxl.worksheet.properties import PageSetupProperties
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     ws.sheet_view.showGridLines = False
     ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     ws.page_setup.orientation = "landscape"
@@ -220,6 +224,7 @@ def _pct_text(part: int, total: int) -> str:
 
 def _type_color(issue_type) -> tuple:
     """返回问题类型的 (前景深色, 浅底色)，按枚举顺序或名称哈希稳定取色。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     name = str(issue_type or "未分类")
     types = list(_adb().ISSUE_TYPES)
     if name in types:
@@ -248,6 +253,7 @@ def _sheet_metrics(rows):
     """汇总单个 sheet 范围的指标与分布计数。"""
     from collections import Counter
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     total = len(rows)
     yes = sum(1 for rec in rows if _is_resolved_yes(rec))
     rooms = {str(rec.get("room_name") or "").strip() for rec in rows
@@ -291,6 +297,7 @@ def _compare_metric(cur, prev, *, kind="count", polarity="neutral",
                     matched=True, prev_scope_empty=False,
                     empty_note=_COMPARE_EMPTY, current_missing=False):
     """单个指标的上一周期对比结果。kind: count / float / rate；polarity: neutral / up_good/ up_bad。数值列缺失留 None，原因放在对比状态与缺失标注两列文本里。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     formats = {
         "count": ("#,##0", "+0;-0;0", "+0.0%;-0.0%;0.0%"),
         "float": ("0.0", "+0.0;-0.0;0.0", "+0.0%;-0.0%;0.0%"),
@@ -310,20 +317,25 @@ def _compare_metric(cur, prev, *, kind="count", polarity="neutral",
         result["note"] = empty_note
         return result
     if kind == "count":
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cur_v = int(cur or 0)
         prev_v = int(prev or 0)
         diff = cur_v - prev_v
     elif kind == "rate":
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cur_v = float(cur or 0)
         prev_v = float(prev or 0)
         diff = round(cur_v - prev_v, 4)
     else:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cur_v = float(cur or 0)
         prev_v = float(prev or 0)
         diff = round(cur_v - prev_v, 2)
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     result["prev"] = prev_v
     result["diff"] = diff
     if prev_v == 0:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         result["status"] = "无法对比"
         result["note"] = _COMPARE_ZERO_NOTE
         result["tone"] = "muted"
@@ -373,6 +385,7 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
     if limit <= 0:
         return {}
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     colors = _EXPORT_COLORS
     yes = sum(1 for rec in rows if _is_resolved_yes(rec))
     no = total - yes
@@ -401,6 +414,7 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
     def _add(kind, **kw):
         records.append({"kind": kind, **kw})
 
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     _add("title", text=f"本表概览 · {ws.title}")
     _add("kpi", label="记录总数", value=total, extra="条", tone="brand")
     _add("kpi", label="已解决", value=yes, extra=_pct_text(yes, total),
@@ -412,6 +426,7 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
          text_value=True, tone="brand")
     _add("kpi", label="时间范围", value=span, text_value=True, tone="muted")
     if len(type_counts) > 1:
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         _add("group", label="问题类型分布", col_q="数量", col_r="占比")
         top = type_counts.most_common(5)
         for name, cnt in top:
@@ -423,6 +438,7 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
                  value=rest, extra=_pct_text(rest, total), tone="muted",
                  group="type_rows")
     if region_counts:
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         _add("group", label="地区分布", col_q="数量", col_r="占比")
         top = region_counts.most_common(3)
         for name, cnt in top:
@@ -446,6 +462,7 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
                  tone="body")
     _add("note", text="注：未解决含「否」、空值及其他写法")
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     hair_side = Side(style="thin", color=colors["hair"])
     title_fill = PatternFill("solid", fgColor=colors["brand_900"],
                              bgColor=colors["brand_900"])
@@ -458,10 +475,12 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
     def _fill(hex_color):
         f = fill_cache.get(hex_color)
         if f is None:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             f = PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
             fill_cache[hex_color] = f
         return f
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     title_font = Font(name=_EXPORT_FONT, size=11, bold=True, color="FFFFFF")
     group_font = Font(name=_EXPORT_FONT, size=10, bold=True,
                       color=colors["brand_900"])
@@ -483,16 +502,19 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
     right_align = Alignment(horizontal="right", vertical="center", indent=1)
     bottom_hair = Border(bottom=hair_side)
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     meta = {"used_rows": 0}
     first_col = _SIDEBAR_FIRST_COL
     last_col = _SIDEBAR_LAST_COL
     for offset, spec in enumerate(records):
         if offset >= limit:
             break
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         r = first_row + offset
         meta["used_rows"] = offset + 1
         kind = spec["kind"]
         if kind == "note":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             cell = ws.cell(row=r, column=first_col, value=spec["text"])
             cell.font = small_font
             cell.alignment = Alignment(horizontal="left", vertical="center",
@@ -501,17 +523,20 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
         if kind == "title":
             for c in range(first_col, last_col + 1):
                 ws.cell(row=r, column=c).fill = title_fill
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             cell = ws.cell(row=r, column=first_col, value=spec["text"])
             cell.font = title_font
             cell.alignment = left_align
             continue
         row_fill = group_fill if kind == "group" else panel_fill
         for c in range(first_col, last_col + 1):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             cell = ws.cell(row=r, column=c)
             cell.fill = row_fill
             cell.border = bottom_hair
         p = ws.cell(row=r, column=first_col, value=spec["label"])
         if kind == "group":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             p.font = group_font
             p.alignment = left_align
             q = ws.cell(row=r, column=first_col + 1,
@@ -524,14 +549,17 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
             rr.alignment = right_align
             continue
         if kind == "kpi":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             tone = spec.get("tone", "brand")
             p.font = label_font
             p.alignment = left_align
             if spec.get("text_value"):
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 q = ws.cell(row=r, column=first_col + 1, value=spec["value"])
                 q.font = value_fonts.get(tone, value_fonts["body"])
                 q.alignment = left_align
             else:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 q = ws.cell(row=r, column=first_col + 1,
                             value=int(spec["value"]))
                 q.font = value_fonts.get(tone, value_fonts["brand"])
@@ -546,15 +574,18 @@ def _write_export_side_panel(ws, rows, *, first_row=2, avail_rows=None):
             continue
         tone = spec.get("tone", "body")
         if tone == "type":
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             fg, bg = _type_color(spec.get("raw"))
             p.font = Font(name=_EXPORT_FONT, size=10, bold=True, color=fg)
             p.fill = _fill(bg)
             meta.setdefault("bar_colors", []).append(fg)
         elif tone == "tier":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             tier_key = _response_tone(spec.get("raw"))
             p.font = value_fonts.get(tier_key, value_fonts["muted"])
         else:
             p.font = value_fonts.get(tone, value_fonts["body"])
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         p.alignment = left_align
         q = ws.cell(row=r, column=first_col + 1, value=int(spec["value"]))
         q.font = value_fonts["body"]
@@ -586,6 +617,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
     if total <= 0:
         return {}
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     colors = _EXPORT_COLORS
     cur = _sheet_metrics(rows)
     matched = bool(compare.get("matched"))
@@ -637,6 +669,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
         add_row("kpi", label=label, cur=cur_val, extra=extra, tone=tone,
                 text_value=text_value, cmp=cmp, ref=ref)
 
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     add_kpi("记录总数", total, "条", "brand", "count", "neutral",
             prev["total"] if prev else None)
     add_kpi("已解决", cur["yes"], _pct_text(cur["yes"], total), "success",
@@ -664,6 +697,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
     add_kpi("时间范围", cur["span"], "", "muted", "count", "neutral",
             text_value=True, prev_text=prev["span"] if prev else None)
     if len(types) > 1:
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         add_row("group", label="问题类型分布")
         top = types.most_common(5)
         for name, cnt in top:
@@ -672,6 +706,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
                     cmp=metric(cnt, ptypes.get(name, 0)), group="type_rows")
         rest = total - sum(c for _, c in top)
         if rest > 0:
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             prev_rest = (prev["total"]
                          - sum(ptypes.get(n, 0) for n, _ in top)
                          if prev else 0)
@@ -679,6 +714,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
                     cur=rest, extra=_pct_text(rest, total), tone="muted",
                     cmp=metric(rest, max(0, prev_rest)), group="type_rows")
     if regions:
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         add_row("group", label="地区分布")
         top = regions.most_common(3)
         for name, cnt in top:
@@ -687,6 +723,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
                     cmp=metric(cnt, pregions.get(name, 0)), group="region_rows")
         rest = sum(regions.values()) - sum(c for _, c in top)
         if rest > 0:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             prev_rest = (sum(pregions.values())
                          - sum(pregions.get(n, 0) for n, _ in top)
                          if prev else 0)
@@ -717,12 +754,14 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
     if limit <= 0:
         return {}
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cur_label = compare.get("current_label") or ""
     prev_label = compare.get("previous_label") or "无法匹配"
     block_title = title or f"本表概览 · {ws.title}"
     first_col = _SIDEBAR_FIRST_COL if first_col is None else int(first_col)
     last_col = first_col + 7
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     hair_side = Side(style="thin", color=colors["hair"])
     title_fill = PatternFill("solid", fgColor=colors["brand_900"],
                              bgColor=colors["brand_900"])
@@ -735,10 +774,12 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
     def _fill(hex_color):
         f = fill_cache.get(hex_color)
         if f is None:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             f = PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
             fill_cache[hex_color] = f
         return f
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     title_font = Font(name=_EXPORT_FONT, size=11, bold=True, color="FFFFFF")
     head_font = Font(name=_EXPORT_FONT, size=9, bold=True, color="FFFFFF")
     group_font = Font(name=_EXPORT_FONT, size=10, bold=True,
@@ -781,11 +822,13 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
             ws.column_dimensions[
                 get_column_letter(first_col + offset)].width = width
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     meta = {"used_rows": 0}
     header_row = first_row
     meta["used_rows"] = 1
     for c in range(first_col, last_col + 1):
         ws.cell(row=header_row, column=c).fill = title_fill
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     p = ws.cell(row=header_row, column=first_col, value=block_title)
     p.font = title_font
     p.alignment = left_align
@@ -793,21 +836,25 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
              f"上一周期\n{prev_label}", "差额", "变化率",
              "对比状态", "缺失标注")
     for off, text in enumerate(heads, 1):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         cell = ws.cell(row=header_row, column=first_col + off, value=text)
         cell.font = head_font
         cell.alignment = center_align
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     h = ws.row_dimensions[header_row].height
     ws.row_dimensions[header_row].height = max(float(h or 15), 34.0)
 
     for spec in plan:
         if meta["used_rows"] >= limit:
             break
+        # 把中间变量计算和数值累计放在一起做，处理完的结果直接给后面用
         r = first_row + meta["used_rows"]
         meta["used_rows"] += 1
         if ws.row_dimensions[r].height is None:
             ws.row_dimensions[r].height = 22
         kind = spec["kind"]
         if kind == "note":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             cell = ws.cell(row=r, column=first_col, value=spec["text"])
             cell.font = small_font
             cell.alignment = Alignment(horizontal="left", vertical="center",
@@ -815,11 +862,13 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
             continue
         row_fill = group_fill if kind == "group" else panel_fill
         for c in range(first_col, last_col + 1):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             cell = ws.cell(row=r, column=c)
             cell.fill = row_fill
             cell.border = bottom_hair
         p = ws.cell(row=r, column=first_col, value=spec["label"])
         if kind == "group":
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             p.font = group_font
             p.alignment = left_align
             q = ws.cell(row=r, column=first_col + 1, value="数量")
@@ -831,14 +880,17 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
             continue
         cmp = spec["cmp"]
         if kind == "kpi":
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             tone = spec.get("tone", "brand")
             p.font = label_font
             p.alignment = left_align
             if spec.get("text_value"):
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 q = ws.cell(row=r, column=first_col + 1, value=spec["cur"])
                 q.font = current_fonts.get(tone, current_fonts["body"])
                 q.alignment = left_align
                 if spec.get("extra"):
+                    # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     rr = ws.cell(row=r, column=first_col + 2,
                                  value=spec.get("extra", ""))
                     rr.font = small_font
@@ -848,6 +900,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
                     cur_value = int(spec["cur"])
                 else:
                     cur_value = float(spec["cur"])
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 q = ws.cell(row=r, column=first_col + 1, value=cur_value)
                 q.font = current_fonts.get(tone, current_fonts["brand"])
                 q.alignment = right_align
@@ -861,15 +914,18 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
         else:
             tone = spec.get("tone", "body")
             if tone == "type":
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 fg, bg = _type_color(spec.get("raw"))
                 p.font = Font(name=_EXPORT_FONT, size=10, bold=True, color=fg)
                 p.fill = _fill(bg)
                 meta.setdefault("bar_colors", []).append(fg)
             elif tone == "tier":
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 key = _response_tone(spec.get("raw"))
                 p.font = value_fonts.get(key, current_fonts["muted"])
             else:
                 p.font = current_fonts.get(tone, current_fonts["body"])
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             p.alignment = left_align
             q = ws.cell(row=r, column=first_col + 1, value=int(spec["cur"]))
             q.font = current_fonts["body"]
@@ -893,19 +949,23 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
         if cmp.get("prev") is None:
             s.font = small_font
         else:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             s.font = current_fonts["body"]
             s.number_format = cmp.get("value_fmt", "@")
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         s.alignment = (left_align if spec.get("text_value") else right_align)
         t = ws.cell(row=r, column=first_col + 4, value=cmp.get("diff"))
         t.font = dtone if cmp.get("diff") is not None else small_font
         t.alignment = right_align
         if cmp.get("diff") is not None:
             t.number_format = cmp.get("diff_fmt", "+0;-0;0")
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         u = ws.cell(row=r, column=first_col + 5, value=cmp.get("rate"))
         u.font = dtone if cmp.get("rate") is not None else small_font
         u.alignment = right_align
         if cmp.get("rate") is not None:
             u.number_format = cmp.get("rate_fmt", "+0.0%;-0.0%;0.0%")
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         status = cmp.get("status", "")
         v = ws.cell(row=r, column=first_col + 6, value=status)
         if status in ("上升", "下降", "持平"):
@@ -914,6 +974,7 @@ def _write_compare_side_panel(ws, rows, *, compare, first_row=2,
             v.font = small_font
         else:
             v.font = warn_small
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         v.alignment = center_align
         w = ws.cell(row=r, column=first_col + 7,
                     value=cmp.get("note") or None)
@@ -926,6 +987,7 @@ def _add_export_side_charts(ws, meta, *, first_row=2):
     """按侧栏统计在下方补解决状态饼图与类型/地区柱图。图表是浮动对象，不占单元格、不改变 max_row，也不影响回导扫描。"""
     if not meta:
         return
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     yes_row = meta.get("yes_row")
     no_row = meta.get("no_row")
     if not (yes_row and no_row and no_row > yes_row):
@@ -936,18 +998,21 @@ def _add_export_side_charts(ws, meta, *, first_row=2):
     from openpyxl.chart.shapes import GraphicalProperties
     from openpyxl.drawing.line import LineProperties
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     colors = _EXPORT_COLORS
     anchor = first_row + int(meta.get("used_rows", 0)) + 1
     val_col = _SIDEBAR_FIRST_COL + 1
     cat_col = _SIDEBAR_FIRST_COL
 
     def _point(idx, color):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         dp = DataPoint(idx=idx)
         dp.graphicalProperties = GraphicalProperties(
             solidFill=color,
             ln=LineProperties(solidFill="FFFFFF", w=15875))
         return dp
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     pie = PieChart()
     pie.title = _chart_title("解决状态", size=10)
     pie.add_data(Reference(ws, min_col=val_col, min_row=yes_row,
@@ -973,6 +1038,7 @@ def _add_export_side_charts(ws, meta, *, first_row=2):
     bar_span = meta.get("type_rows") or meta.get("region_rows")
     if not bar_span or bar_span[1] <= bar_span[0]:
         return
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     start, end = bar_span
     bar = BarChart()
     bar.type = "col"
@@ -1007,11 +1073,13 @@ def _add_export_side_charts(ws, meta, *, first_row=2):
     if point_colors:
         series.data_points = [_point(i, c) for i, c in enumerate(point_colors)]
     if end - start + 1 <= 8:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         bar.dLbls = DataLabelList()
         bar.dLbls.showVal = True
         bar.dLbls.position = "outEnd"
         bar.dLbls.numFmt = "0"
         bar.dLbls.txPr = _chart_rich_text(8, colors["muted"])
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     bar.width = 7.5
     bar.height = 5.5
     ws.add_chart(bar, f"P{anchor + 12}")
@@ -1024,6 +1092,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     colors = _EXPORT_COLORS
     headers = _adb()._EXPORT_HEADERS
     last_col = len(headers)
@@ -1036,6 +1105,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     border_cache = {}
 
     def _border(tag, first=False, last=False):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         key = (tag, bool(first), bool(last))
         cached = border_cache.get(key)
         if cached is not None:
@@ -1048,6 +1118,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
             sides = dict(bottom=edge_side)
         else:
             sides = {}
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         result = Border(
             left=edge_side if first else no_side,
             right=edge_side if last else no_side,
@@ -1089,6 +1160,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     def _type_fill(hex_color):
         f = type_fill_cache.get(hex_color)
         if f is None:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             f = PatternFill("solid", fgColor=hex_color, bgColor=hex_color)
             type_fill_cache[hex_color] = f
         return f
@@ -1096,6 +1168,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     def _type_font(hex_color):
         f = type_font_cache.get(hex_color)
         if f is None:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             f = Font(name=_EXPORT_FONT, size=10, bold=True, color=hex_color)
             type_font_cache[hex_color] = f
         return f
@@ -1105,6 +1178,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
     widths = {}
     roles = {}
     for col_key, _header in headers:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         width, align, wrap, role = _EXPORT_COLUMN_LAYOUT.get(
             col_key, (16, "left", True, "body"))
         widths[col_key] = width
@@ -1121,6 +1195,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
                              wrap_text=True)
 
     for c, (_key, header) in enumerate(headers, 1):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         cell = ws.cell(row=1, column=c, value=header)
         cell.font = head_font
         cell.fill = head_fill
@@ -1143,14 +1218,17 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
             val = rec.get(key) or ""
             # 周期不落库，按发生时间实时归属，保证导出与列表筛选是同一个口径
             if key == "cycle_start":
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 cs = _adb()._record_cycle(rec.get("occurred_at"),
                                    rec.get("created_at"))
                 val = _adb().cycle_label(cs) if cs else ""
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             text = str(val)
             cell = ws.cell(row=r, column=c, value=text)
             if cell.data_type == "f":
                 # '=' 开头的备注文本不能被 openpyxl 写成公式
                 cell.data_type = "s"
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             cell.number_format = "@"
             cell.alignment = aligns[key]
             cell.border = _border(row_tag, first=(c == 1),
@@ -1159,6 +1237,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
             role = roles[key]
             if role == "type":
                 if text.strip():
+                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     fg, bg = _type_color(text)
                     font = _type_font(fg)
                     fill = _type_fill(bg)
@@ -1201,6 +1280,7 @@ def _write_export_sheet(ws, rows, *, on_row=None, is_cancelled=None,
             meta = _write_export_side_panel(ws, rows, first_row=2,
                                             avail_rows=total_rows)
         _add_export_side_charts(ws, meta, first_row=2)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     ws.sheet_properties.tabColor = tab_color or colors["brand_600"]
     ws.sheet_view.zoomScale = 90
     _apply_print_setup(
@@ -1217,6 +1297,7 @@ def _chart_rich_text(size, color, bold=False):
         ParagraphProperties)
 
     def _props():
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         rpr = CharacterProperties(sz=int(size * 100), b=bool(bold))
         rpr.solidFill = color
         # 西文与东亚文字都指定微软雅黑，中文标题不落到主题默认宋体
@@ -1248,11 +1329,13 @@ def _write_stats_sheet(wb, rows, compare=None):
     from openpyxl.drawing.line import LineProperties
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     colors = _EXPORT_COLORS
     ws = wb.create_sheet("统计图表")
     # 统计各类型总数/已解决/未解决；判定与主表着色共用 _is_resolved_yes
     counts = {}
     for rec in rows:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         t = str(rec.get("issue_type") or "未分类")
         item = counts.setdefault(t, [0, 0, 0])
         item[0] += 1
@@ -1270,6 +1353,7 @@ def _write_stats_sheet(wb, rows, compare=None):
         str(rec.get("region") or "").strip() for rec in rows
         if str(rec.get("region") or "").strip())
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     no_side = Side()
     edge_side = Side(style="thin", color=colors["border"])
     hair_side = Side(style="thin", color=colors["hair"])
@@ -1277,6 +1361,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     border_cache = {}
 
     def _border(tag, first=False, last=False):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         key = (tag, bool(first), bool(last))
         cached = border_cache.get(key)
         if cached is not None:
@@ -1292,12 +1377,14 @@ def _write_stats_sheet(wb, rows, compare=None):
             bottom = edge_side
         elif tag == "total":
             top, bottom = rule_side, edge_side
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         result = Border(left=edge_side if first else no_side,
                         right=edge_side if last else no_side,
                         top=top, bottom=bottom)
         border_cache[key] = result
         return result
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     head_fill = PatternFill("solid", fgColor=colors["brand_700"],
                             bgColor=colors["brand_700"])
     zebra_fill = PatternFill("solid", fgColor=colors["zebra"],
@@ -1320,6 +1407,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     num_align = Alignment(horizontal="right", vertical="center", indent=1)
 
     for c, h in enumerate(("类型", "数量", "已解决", "未解决"), 1):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cell = ws.cell(row=1, column=c, value=h)
         cell.font = head_font
         cell.fill = head_fill
@@ -1332,15 +1420,18 @@ def _write_stats_sheet(wb, rows, compare=None):
         for c, val in enumerate((t, n, yes, no), 1):
             cell = ws.cell(row=r, column=c, value=val)
             if c == 1:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 cell.font = type_font
                 cell.alignment = type_align
             else:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 cell.font = yes_font if c == 3 else no_font if c == 4 else count_font
                 cell.alignment = num_align
                 cell.number_format = "#,##0"
             cell.border = _border("hair", first=(c == 1), last=(c == 4))
             if r % 2 == 1:
                 cell.fill = zebra_fill
+        # 把这几项的统计值一起累加起来，后面统一取总数
         ws.row_dimensions[r].height = 22
         total += n
         total_yes += yes
@@ -1349,6 +1440,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     # 合计行号：第 1 行表头 + len(ordered) 条类型数据行之后。原实现写 len(ordered)+1 会把最后一条类型行覆盖成「合计」，柱图也漏掉该类型
     last = len(ordered) + 2
     for c, val in enumerate(("合计", total, total_yes, total_no), 1):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cell = ws.cell(row=last, column=c, value=val)
         cell.font = total_font
         cell.fill = total_fill
@@ -1361,6 +1453,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     # 饼图数据源：与合计行空一行，避免「状态/数量」紧贴合计被当成第 5 列数据
     pr = last + 3
     for c, h in enumerate(("状态", "数量"), 1):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cell = ws.cell(row=pr - 1, column=c, value=h)
         cell.font = head_font
         cell.fill = head_fill
@@ -1370,6 +1463,7 @@ def _write_stats_sheet(wb, rows, compare=None):
     for offset, (label, value, label_font) in enumerate((
             ("已解决", total_yes, yes_font),
             ("未解决", total_no, no_font))):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         r = pr + offset
         tag = "last" if offset == 1 else "hair"
         a = ws.cell(row=r, column=1, value=label)
@@ -1391,6 +1485,7 @@ def _write_stats_sheet(wb, rows, compare=None):
             "注：否、空值及其他写法均计入未解决",
             "注：未填问题类型归入「未分类」",
             "注：合计行不参与柱状图与饼图"), 1):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cell = ws.cell(row=pr + 2 + i, column=1, value=text)
         cell.font = note_font
         cell.alignment = note_align
@@ -1405,11 +1500,13 @@ def _write_stats_sheet(wb, rows, compare=None):
     kpi_label_font = Font(name=_EXPORT_FONT, size=10, color=colors["muted"])
     kpi_note_font = Font(name=_EXPORT_FONT, size=9, color=colors["muted"])
     for c, h in enumerate(("关键指标", "数值", "说明"), 1):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cell = ws.cell(row=kpi_row, column=c, value=h)
         cell.font = kpi_head_font
         cell.fill = kpi_head_fill
         cell.alignment = type_head_align if c == 1 else num_align
         cell.border = _border("subhead", first=(c == 1), last=(c == 3))
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     ws.row_dimensions[kpi_row].height = 24
     rate_yes = total_yes / total if total else 0.0
     rate_no = total_no / total if total else 0.0
@@ -1429,9 +1526,11 @@ def _write_stats_sheet(wb, rows, compare=None):
     for i, (label, value, fmt, note_text, font) in enumerate(metrics):
         r = kpi_row + 1 + i
         for c in range(1, 4):
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             cell = ws.cell(row=r, column=c)
             cell.fill = kpi_panel_fill
             cell.border = _border("hair", first=(c == 1), last=(c == 3))
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         a = ws.cell(row=r, column=1, value=label)
         a.font = kpi_label_font
         a.alignment = type_align
@@ -1444,19 +1543,23 @@ def _write_stats_sheet(wb, rows, compare=None):
         cnote.alignment = Alignment(horizontal="left", vertical="center")
         ws.row_dimensions[r].height = 22
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     reg_row = kpi_row + 8
     region_top = region_counts.most_common(5)
     if region_top:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         reg_head_fill = PatternFill("solid", fgColor=colors["brand_100"],
                                     bgColor=colors["brand_100"])
         reg_head_font = Font(name=_EXPORT_FONT, size=10, bold=True,
                              color=colors["brand_900"])
         for c, h in enumerate(("地区分布", "数量", "占比"), 1):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             cell = ws.cell(row=reg_row, column=c, value=h)
             cell.font = reg_head_font
             cell.fill = reg_head_fill
             cell.alignment = type_head_align if c == 1 else num_align
             cell.border = _border("subhead", first=(c == 1), last=(c == 3))
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         ws.row_dimensions[reg_row].height = 24
         rest = sum(region_counts.values()) - sum(c for _, c in region_top)
         reg_lines = list(region_top)
@@ -1466,9 +1569,11 @@ def _write_stats_sheet(wb, rows, compare=None):
         for i, (name, cnt) in enumerate(reg_lines):
             r = reg_row + 1 + i
             for c in range(1, 4):
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 cell = ws.cell(row=r, column=c)
                 cell.fill = kpi_panel_fill
                 cell.border = _border("hair", first=(c == 1), last=(c == 3))
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             p = ws.cell(row=r, column=1, value=name)
             fg, bg = _type_color(name)
             p.font = Font(name=_EXPORT_FONT, size=10, bold=True, color=fg)
@@ -1483,6 +1588,7 @@ def _write_stats_sheet(wb, rows, compare=None):
             pct.alignment = num_align
             ws.row_dimensions[r].height = 22
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     ws.column_dimensions["A"].width = 22
     ws.column_dimensions["B"].width = 10
     ws.column_dimensions["C"].width = 12
@@ -1526,6 +1632,7 @@ def _write_stats_sheet(wb, rows, compare=None):
         body_pr = getattr(bar.x_axis.txPr, "bodyPr", None)
         if body_pr is not None:
             body_pr.rot = -2700000
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     bar.x_axis.spPr = GraphicalProperties(
         ln=LineProperties(solidFill=colors["axis"]))
     bar.y_axis.spPr = GraphicalProperties(
@@ -1539,11 +1646,13 @@ def _write_stats_sheet(wb, rows, compare=None):
         solidFill=colors["brand_600"])
     # 类别超过 8 个时值标签会互相叠字，关闭标签只保留 Y 轴刻度与主网格
     if len(ordered) <= 8:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         bar.dLbls = DataLabelList()
         bar.dLbls.showVal = True
         bar.dLbls.position = "outEnd"
         bar.dLbls.numFmt = "0"
         bar.dLbls.txPr = _chart_rich_text(9, colors["muted"])
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     bar.width = 16
     bar.height = 9
     ws.add_chart(bar, "F2")
@@ -1556,12 +1665,14 @@ def _write_stats_sheet(wb, rows, compare=None):
     pie.set_categories(Reference(ws, min_col=1, min_row=pr, max_row=pr + 1))
 
     def _slice(idx, color):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         point = DataPoint(idx=idx)
         point.graphicalProperties = GraphicalProperties(
             solidFill=color,
             ln=LineProperties(solidFill="FFFFFF", w=19050))
         return point
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     pie.series[0].data_points = [
         _slice(0, colors["success"]),
         _slice(1, colors["warning"]),
@@ -1589,10 +1700,12 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     """按筛选条件导出全部记录为 xlsx，返回条数；取消时返回 None。"""
     from openpyxl import Workbook
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     report = _Progress(progress)
     cancelled = is_cancelled or (lambda: False)
     if cancelled():
         return None
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     report(0, 100)
     conn = _adb()._conn()
     where, params = _build_where(keyword, issue_type, resolved,
@@ -1618,9 +1731,11 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     compare = None
     cyc = str(cycle_start or "").strip()
     if cyc:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         prev_start = _adb().previous_cycle_start(cyc)
         prev_rows = []
         if prev_start:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             pwhere, pparams = _build_where(
                 keyword, issue_type, resolved, is_initiative, is_our_problem)
             pwhere, pparams = _append_cycle_where(pwhere, pparams,
@@ -1710,6 +1825,7 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     # 统计图表 sheet
     if cancelled():
         return None
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     report(92, 100)
     _write_stats_sheet(wb, rows, compare=compare)
     if cancelled():
@@ -1721,7 +1837,9 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
     os.makedirs(out_dir, exist_ok=True)
     tmp_path = None
     replaced = False
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这一段连着处理中间变量计算和生命周期状态，前后顺序接起来看更清楚
         fd, tmp_path = tempfile.mkstemp(prefix="~autowork_export_",
                                         suffix=".xlsx", dir=out_dir)
         os.close(fd)
@@ -1732,6 +1850,7 @@ def export_xlsx(path: str, keyword: str = "", cycle_start: str = "",
         wb.save(tmp_path)
         if cancelled():
             return None
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         os.replace(tmp_path, target_path)
         replaced = True
     finally:
@@ -1749,12 +1868,14 @@ def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
     """解析售后汇总 Excel，只读不写库；取消时返回 None。"""
     from openpyxl import load_workbook
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     report = _Progress(progress)
     cancelled = is_cancelled or (lambda: False)
     if cancelled():
         return None
     # data_only=True 读公式的缓存结果，否则拿到的是「=A1」这样的公式文本
     wb = load_workbook(xlsx_path, data_only=True)
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         ws = wb.worksheets[0]  # 取第一个工作表
 
@@ -1765,8 +1886,10 @@ def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
             h = str(ws.cell(row=1, column=c).value or "").strip()
             # 只登记非空表头：历史表格右侧常留空列，不能把空串当列名
             if h:
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 header_map[h] = c
                 excel_headers.append(h)
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         need = ("类型", "球房", "桌号", "地区", "问题")
         missing = [h for h in need if h not in header_map]
         # 缺必需列直接报错：按空值继续会整表字段错位，脏数据比异常难查得多
@@ -1782,6 +1905,7 @@ def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
             v = ws.cell(row=row_idx, column=c).value
             return str(v or "").strip()
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         total_rows = max(0, ws.max_row - 1)
         report(0, total_rows)
         now = datetime.now()
@@ -1851,12 +1975,14 @@ def parse_excel_rows(xlsx_path: str, *, progress=None, is_cancelled=None,
 def import_excel_rows(xlsx_path: str, *, progress=None,
                       is_cancelled=None):
     """一次性导入历史 Excel，返回导入条数；取消返回 None。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     report = _Progress(progress)
     cancelled = is_cancelled or (lambda: False)
 
     def _parse_progress(done, total_rows):
         if progress is None:
             return
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         pct = 0 if total_rows <= 0 else (done * 70) // total_rows
         report(pct, 100)
 
@@ -1882,6 +2008,7 @@ def import_excel_rows(xlsx_path: str, *, progress=None,
              "solution", "resolver", "response_time", "cycle_start")
     if cancelled():
         return None
+    # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
     report(85, 100)
     conn = _adb()._conn()
     # report 会同步回调，取消可能恰好在准备写完时到达；落库前最后确认一次
@@ -1890,6 +2017,7 @@ def import_excel_rows(xlsx_path: str, *, progress=None,
     # 同步身份要求每条新记录拥有独立 record_uuid，不能依赖历史空串默认值；相同业务内容的导入行也各自保留，避免唯一索引把批量写入中断在第一行之后
     from database.record_identity import new_record_uuid
     from database import sync_outbox, table_db
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     rows = [(new_record_uuid(),) + tuple(rec[k] for k in order) + ("", "", now_str)
             for rec in data]

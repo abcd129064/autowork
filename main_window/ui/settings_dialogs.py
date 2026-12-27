@@ -14,11 +14,13 @@ def modify_shortcuts(host):
 
     class ShortcutDialog(MessageBoxBase):
         def __init__(self, parent, fields):
+            # 连续完成业务方法调用以及界面控件，每一步都在为下一句做铺垫
             super().__init__(parent)
             self.titleLabel = BodyLabel("修改快捷键", self)
             self.viewLayout.addWidget(self.titleLabel)
             self.editors = {}
             for label, key, default in fields:
+                # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
                 row = QHBoxLayout()
                 lbl = BodyLabel(label + ":", self)
                 lbl.setFixedWidth(80)
@@ -52,6 +54,7 @@ def modify_shortcuts(host):
     dlg.cancelButton.setText("取消")
     dlg.widget.setMinimumWidth(340)
     if dlg.exec():
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         new_sc = {k: v.keySequence().toString() for k, v in dlg.editors.items()}
         host._save_settings(new_sc)
         # 保存后必须重新注册：QShortcut 已按旧序列绑定，不重建则新键不生效
@@ -63,6 +66,7 @@ def theme_color(host):
     """弹出主题强调色选择对话框：选择后全局即时生效并持久化。"""
     # 局部导入 QColor：其余路径用不到它，放顶层会拖慢设置页的导入
     from PySide6.QtGui import QColor
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     current = QColor(host._theme_color)
     dlg = ColorDialog(current, "选择主题强调色", host)
     if dlg.exec():
@@ -74,6 +78,7 @@ def theme_color_reset(host):
     default = DEFAULT_THEME_COLOR
     # 大小写不敏感比较：用户可能从小写 hex 粘贴，值相同就没必要重复写盘
     if host._theme_color.lower() == default.lower():
+        # 把当前结果反馈给用户并记进日志，出了问题好回溯
         host._append_log("[配置] 主题强调色已是默认色，无需还原")
         host._show_info_bar("当前已是默认主题强调色", "info")
         return
@@ -94,6 +99,7 @@ def apply_theme_color_set(host, color):
 
 def set_font_size_inline(host, val):
     """内联字号回调。入参统一 int() 强转：SpinBox 的信号在部分 Qt 版本会带出 float，直接写进配置会让下次启动拼出 "12.0pt" 这类非法 QSS。"""
+    # 连续完成业务方法调用以及日志和用户提示，每一步都在为下一句做铺垫
     val = int(val)
     host._save_settings({"font_size": val})
     host._apply_font_size()
@@ -114,6 +120,7 @@ def set_font_family_inline(host, family):
 
 def set_dpi_scale_inline(host, val):
     """内联缩放回调：持久化并提示重启后生效。缩放只在启动时读入并据此重建布局，运行中改值不会重排已有控件，所以必须显式提示重启，避免用户误以为设置没保存而反复点击。"""
+    # 把日志和用户提示和中间变量计算放在一起做，处理完的结果直接给后面用
     val = int(val)
     host._save_settings({"dpi_scale": val})
     host._append_log(f"[配置] 已设置缩放: {val}%（重启后生效）")

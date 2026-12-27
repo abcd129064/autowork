@@ -34,6 +34,7 @@ def _http_get(url: str, user: str, password: str,
     req.add_header("Authorization", f"Basic {token}")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.read(2_000_000).decode(
                 "utf-8", errors="replace")
@@ -123,6 +124,7 @@ def _parse_proxy_list(body: str) -> list | None:
         name = str(it.get("name") or "").strip()
         if not name:
             continue
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         conf = it.get("conf") if isinstance(it.get("conf"), dict) else {}
         result.append({
             "name": name,
@@ -159,6 +161,7 @@ def _parse_clients(body: str) -> dict | None:
 
 def _load_config() -> dict:
     """读 frps_admin 配置。配置门面不可用或返回非 dict 时一律当空配置，让上层走「未配置」分支，而不是把异常抛给周期定时器。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         cfg = app_settings.get("frps_admin") or {}
@@ -169,6 +172,7 @@ def _load_config() -> dict:
 
 def _load_quality() -> dict:
     """读感知刷新配置，间隔夹在 5–600 秒。上限 600 秒给「手动配了极大值」兜底：间隔再长，面板上的在线态就基本等于缓存快照；下限 5 秒防止把 frps 打成高频轮询。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         q = app_settings.get("frp_quality") or {}
@@ -188,6 +192,7 @@ def _load_quality() -> dict:
 class FrpsAdminClient(QObject):
     """frps xtcp proxy 名单感知客户端。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     proxies_changed = Signal(dict)       # {name: info} 刷新成功
     serverinfo_changed = Signal(object)  # dict|None 概览
     all_proxies_changed = Signal(dict)   # {type: [proxy,…]} 全类型清单
@@ -196,6 +201,7 @@ class FrpsAdminClient(QObject):
                                          # emit → queued 投递主线程，供 UI 一次性反馈）
 
     def __init__(self, parent=None):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._lock = threading.Lock()    # 仅保护 _proxies/_ts 读写
         self._proxies: dict = {}
@@ -219,11 +225,13 @@ class FrpsAdminClient(QObject):
         """启动周期感知。"""
         if self._running:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cfg = _load_config()
         quality = _load_quality()
         if not cfg.get("base_url") or not quality["enabled"]:
             self._set_state("unconfigured")
             return
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._running = True
         self._timer.setInterval(quality["interval_sec"] * 1000)
         self._timer.start()
@@ -232,19 +240,23 @@ class FrpsAdminClient(QObject):
 
     def stop(self):
         """停周期感知。只停定时器、不清缓存：重新 start 后首轮请求落地前，旧缓存仍受 _CACHE_TTL_SEC 约束，不会被当成新鲜的。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._running = False
         self._timer.stop()
 
     def restart_timer(self):
         """配置面板改 URL/凭据/间隔后热生效。"""
+        # 连续完成生命周期状态以及实例字段赋值，每一步都在为下一句做铺垫
         self._timer.stop()
         self._running = False
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             self._proxies = {}
             self._serverinfo = None
             self._all_proxies = {}
             self._clients = {}
             self._fetched_at = 0.0
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._fails = 0
         self._circuit_until = 0.0
         self.start()   # start 内部已含 request_refresh
@@ -274,6 +286,7 @@ class FrpsAdminClient(QObject):
 
     def refresh(self) -> str:
         """拉取 xtcp proxy 名单；返回通道状态。熔断静默期内直接返回当前状态不发请求；缓存是否可信由调用方经 _fresh() 判定，过期自动降级为不可用。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         cfg = _load_config()
         base_url = str(cfg.get("base_url") or "").strip()
         if not base_url:
@@ -286,7 +299,9 @@ class FrpsAdminClient(QObject):
         if self._refreshing:
             return self._state
         self._refreshing = True
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             url = base_url.rstrip("/") + _PROXY_ENDPOINT
             status, body = _http_get(
                 url, str(cfg.get("user") or ""),
@@ -299,9 +314,12 @@ class FrpsAdminClient(QObject):
                 # 200 但结构异常：按失败计，且把响应前缀记入日志帮助定位
                 self._on_fail("响应结构异常")
                 return self._state
+            # 加锁保护这段临界区，避免多个线程同时改这份共享数据
             with self._lock:
+                # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
                 self._proxies = parsed
                 self._fetched_at = time.monotonic()
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._fails = 0
             self._set_state("ok")
             # 概览数据 best-effort：失败只清 _serverinfo，不计入熔断、不影响 proxies 权威判据与 ok 状态
@@ -323,6 +341,7 @@ class FrpsAdminClient(QObject):
         """记一次失败并按阈值熔断。why 只用于语义表达，是否记日志由调用方决定；成功后 refresh 显式清零 _fails，所以这里只管累加与触发静默。"""
         self._fails += 1
         if self._fails >= _CIRCUIT_FAILS:
+            # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
             self._fails = 0
             self._circuit_until = time.monotonic() + _CIRCUIT_COOLDOWN_SEC
         self._set_state(state)
@@ -330,6 +349,7 @@ class FrpsAdminClient(QObject):
     def _refresh_serverinfo(self, cfg: dict):
         """GET /api/serverinfo：概览卡数据源。"""
         info = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             base_url = str(cfg.get("base_url") or "").strip()
             if base_url:
@@ -342,12 +362,14 @@ class FrpsAdminClient(QObject):
                     info = _parse_serverinfo(b)
         except Exception:
             info = None
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             self._serverinfo = info
         self.serverinfo_changed.emit(info)
 
     def _refresh_all_proxies(self, cfg: dict, xtcp_parsed: dict):
         """GET /api/proxy/{type} ×7 + /api/clients。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         user = str(cfg.get("user") or "")
         password = str(cfg.get("password") or "")
         base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
@@ -371,6 +393,7 @@ class FrpsAdminClient(QObject):
             dict(i, name=n) for n, i in (xtcp_parsed or {}).items()]
         clients: dict = {}
         if base_url and result:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 s, b = _http_get(base_url + _CLIENTS_ENDPOINT, user, password,
                                  _DEFAULT_TIMEOUT_SEC)
@@ -378,7 +401,9 @@ class FrpsAdminClient(QObject):
                     clients = _parse_clients(b) or {}
             except Exception:
                 clients = {}
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
+            # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
             self._all_proxies = result
             self._clients = clients
         self.all_proxies_changed.emit(dict(result))
@@ -386,11 +411,13 @@ class FrpsAdminClient(QObject):
     def _set_state(self, state: str):
         """状态去重后再发信号。周期感知每 30 秒跑一次，若每次成功都无条件发 channel_state_changed，UI 会被同值信号反复唤醒重绘，等于凭空制造卡顿。"""
         if state != self._state:
+            # 把传入的状态标记保存到成员属性里，后续方法不用再问外面要
             self._state = state
             self.channel_state_changed.emit(state)
 
     def _fresh(self) -> bool:
         """缓存是否仍在可信期内。超期即当「感知不可用」返回 None，而不是拿旧数据继续判在线——设备刚掉线时旧快照仍写 online，误放行比不显示更糟。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             return (self._fetched_at > 0
                     and time.monotonic() - self._fetched_at < _CACHE_TTL_SEC)
@@ -402,6 +429,7 @@ class FrpsAdminClient(QObject):
         snk = str(snk or "").strip()
         if not snk:
             return None
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             proxies = self._proxies
         # frps 的 proxy 名允许带 user 前缀，调用方拿到的往往是裸 snk；精确匹配落空后按后缀兜底，避免误判成「查不到 = unregistered」
@@ -436,6 +464,7 @@ class FrpsAdminClient(QObject):
         """frps 概览；未拉到/缓存过期返回 None。"""
         if self._state != "ok" or not self._fresh():
             return None
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             return self._serverinfo
 
@@ -452,12 +481,15 @@ class FrpsAdminClient(QObject):
         cid = str(client_id or "").strip()
         if not cid or self._state != "ok" or not self._fresh():
             return ""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             return self._clients.get(cid, "")
 
     def snapshot(self) -> dict:
         """UI 一次性快照。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             proxies = dict(self._proxies)
             serverinfo = self._serverinfo
         return {

@@ -81,12 +81,14 @@ def day_range(anchor) -> tuple:
 
 def week_range(anchor) -> tuple:
     """自然周——与售后周期设置的默认口径一致。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     d = _to_date(anchor)
     start = d - timedelta(days=d.weekday())
     return start.isoformat(), (start + timedelta(days=6)).isoformat()
 
 
 def month_range(anchor) -> tuple:
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     d = _to_date(anchor)
     start = d.replace(day=1)
     # 下月 1 号减一天：免掉每月天数的分支表
@@ -105,6 +107,7 @@ def period_range(period: str, anchor) -> tuple:
 
 def recent_days(anchor, count: int = 7) -> list:
     """近 count 天——统计页柱图的横轴刻度。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     d = _to_date(anchor)
     n = max(1, int(count))
     return [(d - timedelta(days=i)).isoformat() for i in range(n - 1, -1, -1)]
@@ -117,11 +120,13 @@ _MEMBER_FIELDS = ("name", "alias", "active", "sort")
 
 def list_members(active_only: bool = False) -> list:
     """成员清单。active_only=True 给录入下拉用；成员管理页要看到停用行，故默认全量。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = table_db.get_conn()
     sql = "SELECT id, name, alias, active, sort FROM worklog_members"
     if active_only:
         # 「参与统计」即 active：关掉的人不再进录入候选
         sql += " WHERE active = 1"
+    # 连续完成数值累计以及数据库读写，每一步都在为下一句做铺垫
     sql += " ORDER BY sort, id"
     cur = conn.execute(sql)
     cols = [d[0] for d in cur.description]
@@ -138,6 +143,7 @@ def get_member_by_name(name: str) -> dict | None:
     name = _clean(name).strip()
     if not name:
         return None
+    # 这一段处理数据库读写，把需要的行查出来存好
     conn = table_db.get_conn()
     cur = conn.execute(
         "SELECT id, name, alias, active, sort FROM worklog_members "
@@ -163,6 +169,7 @@ def ensure_member(name: str, alias: str = "") -> int:
 def insert_member(name: str, alias: str = "", sort: int = 0,
                   active: int = 1) -> int:
     """新增成员，返回 id；重名不拦。"""
+    # 把数据库读写和业务方法调用放在一起做，处理完的结果直接给后面用
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
@@ -181,13 +188,16 @@ def update_member(member_id: int, fields: dict) -> bool:
         if key not in fields:
             continue
         if key in ("active", "sort"):
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             sets.append(f"{key} = ?")
             vals.append(_int(fields[key]))
         else:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             sets.append(f"{key} = ?")
             vals.append(_clean(fields[key]).strip())
     if not sets:
         return False
+    # 连续完成业务方法调用以及数据库读写，每一步都在为下一句做铺垫
     vals.append(int(member_id))
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
@@ -209,6 +219,7 @@ _CATEGORIES_KEY = "worklog_categories"
 
 def _load_category_cfg() -> dict:
     """配置里的分类覆盖项 {名字: 是否启用}；dict 保序即用户添加顺序。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     raw = app_settings.get(_CATEGORIES_KEY) or []
     cfg: dict = {}
     # 配置文件可能被手改成非 list，逐项校验后丢弃坏的
@@ -229,6 +240,7 @@ def _save_category_cfg(cfg: dict) -> bool:
 
 def list_categories(active_only: bool = False) -> list:
     """分类清单：内置 7 项在前、自定义追加在后。返回 [{"name","builtin","active"}]。builtin 决定界面能否把它彻底移除。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cfg = _load_category_cfg()
     names = list(CATEGORIES) + [n for n in cfg if n not in CATEGORIES]
     out = [{"name": n, "builtin": n in CATEGORIES,
@@ -249,6 +261,7 @@ def add_category(name: str) -> bool:
     cfg = _load_category_cfg()
     if name in CATEGORIES or name in cfg:
         return False
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     cfg[name] = True
     _save_category_cfg(cfg)
     return True
@@ -259,6 +272,7 @@ def set_category_active(name: str, active: bool) -> bool:
     name = _clean(name).strip()
     if not name:
         return False
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cfg = _load_category_cfg()
     cfg[name] = bool(active)
     _save_category_cfg(cfg)
@@ -267,6 +281,7 @@ def set_category_active(name: str, active: bool) -> bool:
 
 def rename_category(old: str, new: str) -> bool:
     """自定义分类改名：配置键与记录列一起换。内置 7 项不放行：分类配色表与设计稿文案都按名字挂钩，改名即脱钩。记录列必须同事务跟着改，否则历史留痕会挂在一个界面上已不存在的分类下。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     old = _clean(old).strip()
     new = _clean(new).strip()
     if not old or not new or old == new:
@@ -276,6 +291,7 @@ def rename_category(old: str, new: str) -> bool:
     cfg = _load_category_cfg()
     if old not in cfg or new in cfg:
         return False
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     table_db.require_online_for_unsynced_writes()
     next_cfg = {new if k == old else k: v for k, v in cfg.items()}
     if not _save_category_cfg(next_cfg):
@@ -295,6 +311,7 @@ def rename_category(old: str, new: str) -> bool:
 
 def category_usage(name: str) -> int:
     """该分类被多少条未删记录引用 —— >0 时界面禁用「删除」只留「停用」。"""
+    # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
     conn = table_db.get_conn()
     row = conn.execute(
         "SELECT COUNT(*) FROM worklog_records WHERE category = ? AND deleted = 0",
@@ -304,6 +321,7 @@ def category_usage(name: str) -> int:
 
 def project_candidates() -> list:
     """历史项目名—— 项目输入框的下拉候选。"""
+    # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
     conn = table_db.get_conn()
     rows = conn.execute(
         "SELECT DISTINCT project FROM worklog_records "
@@ -350,6 +368,7 @@ def insert_record(record: dict) -> int:
     data = _with_defaults(normalize_record(record))
     if not data.get("title"):
         return 0
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     now = now_str()
     cols = list(RECORD_FIELDS) + ["created_at", "updated_at", "deleted"]
     vals = [data.get(c) for c in RECORD_FIELDS]
@@ -359,6 +378,7 @@ def insert_record(record: dict) -> int:
     vals[cols.index("member_id")] = _int(data.get("member_id"))
     for c in ("work_date", "title", "project", "category", "status", "note"):
         vals[cols.index(c)] = _clean(data.get(c))
+    # 连续完成数据库读写以及数值累计，每一步都在为下一句做铺垫
     vals += [now, now, 0]
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
@@ -371,6 +391,7 @@ def insert_record(record: dict) -> int:
 
 def update_record(record_id: int, record: dict) -> bool:
     """改记录只认 RECORD_FIELDS 白名单；时间戳由本模块维护。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     data = normalize_record(record)
     sets, vals = [], []
     for c in RECORD_FIELDS:
@@ -385,6 +406,7 @@ def update_record(record_id: int, record: dict) -> bool:
             vals.append(_clean(data[c]))
     if not sets:
         return False
+    # 连续完成业务方法调用以及数据库读写，每一步都在为下一句做铺垫
     sets.append("updated_at = ?")
     vals += [now_str(), int(record_id)]
     table_db.require_online_for_unsynced_writes()
@@ -405,6 +427,7 @@ def get_record(record_id: int) -> dict | None:
 
 def delete_record(record_id: int) -> bool:
     """软删除：置 deleted=1，统计与列表自动看不见，库里仍可捞回。"""
+    # 把数据库读写和业务方法调用放在一起做，处理完的结果直接给后面用
     table_db.require_online_for_unsynced_writes()
     conn = table_db.get_conn()
     cur = conn.execute(
@@ -416,6 +439,7 @@ def delete_record(record_id: int) -> bool:
 
 def set_progress(record_id: int, progress: int) -> dict | None:
     """改进度并回读整行。返回改后的行而不是 bool：界面要就地刷新该行的进度条与状态标签，再查一次库既慢又可能与并发写入错开。改不到返回 None。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     value = min(max(_int(progress), 0), 100)
     patch = {"progress": value}
     # 拖到 100% 同步翻状态
@@ -434,18 +458,23 @@ def _build_where(date_from: str = "", date_to: str = "", member_id: int = 0,
     where = ["r.deleted = 0"]
     params = []
     if _clean(date_from).strip():
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         where.append("r.work_date >= ?")
         params.append(_clean(date_from).strip()[:10])
     if _clean(date_to).strip():
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         where.append("r.work_date <= ?")
         params.append(_clean(date_to).strip()[:10])
     if _int(member_id):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         where.append("r.member_id = ?")
         params.append(_int(member_id))
     if _clean(category).strip():
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         where.append("r.category = ?")
         params.append(_clean(category).strip())
     if _clean(status).strip():
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         where.append("r.status = ?")
         params.append(_clean(status).strip())
     kw = _clean(keyword).strip()
@@ -472,6 +501,7 @@ _SELECT_COLS = ("r.id, r.work_date, r.member_id, r.title, r.project, "
 def _select_records(where: str, params: list, limit: int = 0,
                     ascending: bool = False) -> list:
     """按给定 WHERE 取记录行；limit=0 表示不分页整表取。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = table_db.get_conn()
     sql = f"SELECT {_SELECT_COLS}{_JOIN_MEMBER}{where}"
     # 同一天内按成员排序号再按 id：成员的先后与成员管理页的「排序」列一致。时间轴要正序回看，记录表要倒序看最新，故方向可切
@@ -479,12 +509,15 @@ def _select_records(where: str, params: list, limit: int = 0,
     sql += (f" ORDER BY r.work_date {direction}, member_sort, "
             f"r.member_id, r.id")
     if int(limit) > 0:
+        # 连续完成数值累计以及中间变量计算，每一步都在为下一句做铺垫
         sql += " LIMIT ?"
         params = params + [int(limit)]
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cur = conn.execute(sql, params)
     cols = [d[0] for d in cur.description]
     rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     for row in rows:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         row["hours"] = _num(row.get("hours"))
         row["progress"] = _int(row.get("progress"))
         row["member_id"] = _int(row.get("member_id"))
@@ -511,6 +544,7 @@ def _agg_select(select: str, group: str, date_from: str, date_to: str,
                 member_id: int, category: str, status: str,
                 keyword: str) -> list:
     """聚合查询公共出口：五页的汇总数字都从这里出，WHERE 只构造一次。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     where, params = _build_where(date_from, date_to, member_id,
                                  category, status, keyword)
     conn = table_db.get_conn()
@@ -530,6 +564,7 @@ _TOTAL_SELECT = (
 def totals(date_from: str = "", date_to: str = "", member_id: int = 0,
            category: str = "", status: str = "", keyword: str = "") -> dict:
     """区间总量。done_rate 与 per_capita 在 Python 侧算：SQLite/MySQL 的整数除法与 ROUND 行为不一致，放 SQL 里两后端会给出不同的小数位。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     rows = _agg_select(_TOTAL_SELECT, "", date_from, date_to,
                        member_id, category, status, keyword)
     row = rows[0] if rows else {}
@@ -556,6 +591,7 @@ def daily_groups(date_from: str = "", date_to: str = "", member_id: int = 0,
                  category: str = "", status: str = "",
                  keyword: str = "") -> list:
     """按天聚合——记录页分组行 + 统计页柱图共用。返回按日期倒序的 [{work_date, count, hours, members, done, done_rate}]。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     rows = _agg_select(
         "r.work_date AS work_date, COUNT(*) AS n, "
         "COALESCE(SUM(r.hours), 0) AS hours, "
@@ -565,6 +601,7 @@ def daily_groups(date_from: str = "", date_to: str = "", member_id: int = 0,
         date_from, date_to, member_id, category, status, keyword)
     out = []
     for row in rows:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         n = _int(row.get("n"))
         done = _int(row.get("done"))
         out.append({
@@ -589,6 +626,7 @@ def stacked_daily(date_from: str = "", date_to: str = "",
         "ORDER BY r.work_date, r.member_id",
         date_from, date_to, member_id, "", "", "")
     for row in rows:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         row["hours"] = round(_num(row.get("hours")), 2)
         row["member_id"] = _int(row.get("member_id"))
         row["work_date"] = _clean(row.get("work_date"))
@@ -598,6 +636,7 @@ def stacked_daily(date_from: str = "", date_to: str = "",
 def category_hours(date_from: str = "", date_to: str = "",
                    member_id: int = 0) -> list:
     """按分类聚合工时——工时降序，占比在界面按总工时归一。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     rows = _agg_select(
         "r.category AS category, COALESCE(SUM(r.hours), 0) AS hours, "
         "COUNT(*) AS n",
@@ -613,6 +652,7 @@ def category_hours(date_from: str = "", date_to: str = "",
 
 def member_summary(date_from: str = "", date_to: str = "") -> list:
     """成员汇总表：任务数 / 已完成 / 工时 / 完成率 / 平均进度。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     rows = _agg_select(
         "r.member_id AS member_id, COALESCE(m.name, '') AS member_name, "
         "COALESCE(m.alias, '') AS member_alias, COALESCE(m.sort, 0) AS sort, "
@@ -627,6 +667,7 @@ def member_summary(date_from: str = "", date_to: str = "") -> list:
     for row in rows:
         if not _int(row.get("member_active"), 1):
             continue
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         n = _int(row.get("n"))
         done = _int(row.get("done"))
         out.append({
@@ -651,6 +692,7 @@ def build_report_text(date_from: str = "", date_to: str = "",
     if not rows:
         return f"{title or '工作留痕'}（{date_from} ~ {date_to}）：无记录"
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     head = title or "工作留痕"
     span = date_from if date_from == date_to else f"{date_from} ~ {date_to}"
     lines = [f"{head}（{span}）", ""]
@@ -662,9 +704,11 @@ def build_report_text(date_from: str = "", date_to: str = "",
         buckets.setdefault(key, []).append(row)
     summary = totals(date_from, date_to, member_id)
     for (_sort, _mid, name), items in buckets.items():
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         hours = round(sum(float(i["hours"]) for i in items), 2)
         lines.append(f"【{name}】{len(items)} 项　{hours}h")
         for item in items:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             lines.append(
                 f"  {item['work_date']}  {item['title']}"
                 f"（{item['category'] or '未分类'} / {item['project'] or '无项目'}）"
@@ -686,6 +730,7 @@ def export_xlsx(path: str, date_from: str = "", date_to: str = "",
     # 延迟 import：不导出就不加载 openpyxl，启动路径不背这个依赖
     from openpyxl import Workbook
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     rows = query_records(date_from, date_to, member_id, limit=0)
     wb = Workbook()
     ws = wb.active

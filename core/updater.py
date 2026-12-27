@@ -55,6 +55,7 @@ def fetch_latest(base_url: str, channel: str = CHANNEL_AUTOWORK,
                  timeout: float = 8.0) -> dict:
     """拉取 latest.json 并抽取指定 channel 条目；网络/格式错误抛异常。"""
     import requests
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     url = base_url.rstrip("/") + "/latest.json"
     resp = requests.get(url, timeout=timeout)
     resp.raise_for_status()
@@ -77,10 +78,12 @@ def fetch_latest(base_url: str, channel: str = CHANNEL_AUTOWORK,
         if channel != CHANNEL_AUTOWORK:
             raise ValueError(f"扁平 latest.json 仅支持 {CHANNEL_AUTOWORK} 渠道")
         entry = data
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     entry = dict(entry)
     pkg = entry.get("package") or {}
     # 扁平字段归一化到 package
     if not pkg and entry.get("url"):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         pkg = {"mode": "full", "url": entry["url"],
                "sha256": entry.get("sha256", ""),
                "size": int(entry.get("size") or 0)}
@@ -91,10 +94,12 @@ def fetch_latest(base_url: str, channel: str = CHANNEL_AUTOWORK,
 def check_update(base_url: str, local_version: str,
                  channel: str = CHANNEL_AUTOWORK) -> dict | None:
     """检查更新：有新版本返回 latest 条目，否则 None；网络错误向上抛。返回条目附加 _resolved_url。"""
+    # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
     entry = fetch_latest(base_url, channel)
     remote = str(entry.get("version") or "")
     if not is_newer(remote, local_version):
         return None
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     pkg = entry.get("package") or {}
     url = pkg.get("url") or ""
     if url and not url.startswith(("http://", "https://")):
@@ -110,6 +115,7 @@ def check_update(base_url: str, local_version: str,
 def sha256_of_file(path: str, chunk: int = 1024 * 256) -> str:
     """计算文件的 sha256 十六进制小写串。分块读取而非一次读进内存：更新包动辄上百 MB，整读会把 32 位进程的内存顶爆。"""
     h = hashlib.sha256()
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "rb") as f:
         while True:
             b = f.read(chunk)
@@ -128,8 +134,11 @@ def download_file(url: str, dest: str, expect_sha256: str = "",
     part = dest + ".part"
     # 目标目录可能还没建：增量下载按相对路径逐层创建
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with requests.get(url, stream=True, timeout=timeout) as resp:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             resp.raise_for_status()
             ctype = str(resp.headers.get("Content-Type") or "").lower()
             # 先于 sha256 拦 HTML：nginx 回退成 200+text/html 时若只报「校验失败」，用户根本查不出是包没传上去
@@ -140,6 +149,7 @@ def download_file(url: str, dest: str, expect_sha256: str = "",
             # 服务端可能用 chunked 不给长度，此时 total=0，按"未知总量"上报
             total = int(resp.headers.get("Content-Length") or 0)
             done = 0
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(part, "wb") as f:
                 for chunk in resp.iter_content(chunk_size=256 * 1024):
                     # 在块边界检查取消：已写盘的字节留给 finally 统一清理
@@ -147,6 +157,7 @@ def download_file(url: str, dest: str, expect_sha256: str = "",
                         raise InterruptedError("用户取消下载")
                     if not chunk:
                         continue
+                    # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
                     f.write(chunk)
                     done += len(chunk)
                     if progress_cb is not None:
@@ -208,6 +219,7 @@ def manifest_diff(files: list, local_root: str) -> list:
     """对比 manifest files[] 与本地文件 sha256，返回需要下载的条目列表。本地缺失或哈希不一致 → 需下载。files 条目：{path, sha256, size}。"""
     need = []
     for entry in files or []:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         rel = str(entry.get("path") or "")
         want = str(entry.get("sha256") or "").lower()
         if not rel or not want:
@@ -223,11 +235,13 @@ def manifest_diff(files: list, local_root: str) -> list:
 def download_incremental(base_url: str, files: list, staging_dir: str,
                          progress_cb=None, should_stop=None) -> int:
     """把 manifest diff 出的文件逐个下载到 staging，返回数量。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     base = base_url.rstrip("/") + "/files/"
     total = sum(int(e.get("size") or 0) for e in files or [])
     count = 0
     done_base = 0
     for entry in files:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         rel = str(entry["path"]).replace("/", os.sep)
         url = entry.get("url") or (base + str(entry["path"]))
         if not url.startswith(("http://", "https://")):
@@ -445,6 +459,7 @@ def build_bat(install_dir: str, staging_dir: str, main_exe: str,
 def write_updater_scripts(work_dir: str, install_dir: str, staging_dir: str,
                           main_exe: str, wait_pid: int, mode: str) -> tuple:
     """把 update.bat 与 launcher.vbs 写到 work_dir。"""
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     os.makedirs(work_dir, exist_ok=True)
     bat_path = os.path.join(work_dir, "update.bat")
     # GBK 落盘：cmd.exe 默认代码页非 UTF-8，且 BOM 会让首行 @echo off 解析失败
@@ -452,6 +467,7 @@ def write_updater_scripts(work_dir: str, install_dir: str, staging_dir: str,
               newline="\r\n") as f:
         f.write(build_bat(install_dir, staging_dir, main_exe, wait_pid, mode))
     vbs_path = os.path.join(work_dir, "launcher.vbs")
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(vbs_path, "w", encoding="gbk", errors="replace",
               newline="\r\n") as f:
         f.write(_VBS_TEMPLATE)
@@ -464,6 +480,7 @@ def mark_update_pending(app_dir: str, info: dict):
     """写安装发起标记。"""
     # 写失败只告警不中断：标记丢了最坏是这次更新没有回执，远比让整个更新流程直接失败好
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(os.path.join(app_dir, PENDING_FLAG), "w",
                   encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False)
@@ -476,9 +493,12 @@ def consume_update_receipt(app_dir: str) -> dict | None:
     pending_path = os.path.join(app_dir, PENDING_FLAG)
     if not os.path.isfile(pending_path):
         return None
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     result_path = os.path.join(app_dir, RESULT_LOG)
     receipt = {"ok": False, "version": "", "error": ""}
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(pending_path, "r", encoding="utf-8") as f:
             pending = json.load(f)
         receipt["version"] = str(pending.get("version") or "")
@@ -487,9 +507,12 @@ def consume_update_receipt(app_dir: str) -> dict | None:
         pending = {}
     # 有回执说明 updater 跑到了最后；没有就按"未完成"处理，绝不重试安装
     if os.path.isfile(result_path):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(result_path, "r", encoding="utf-8") as f:
                 raw = f.read().strip()
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             res = json.loads(raw) if raw else {}
             receipt["ok"] = bool(res.get("ok"))
             receipt["error"] = str(res.get("error") or "")
@@ -516,6 +539,7 @@ def consume_update_receipt(app_dir: str) -> dict | None:
 
 def _settle_bak_dirs(app_dir: str, ok: bool):
     """结算换位留下的旧目录 <app>_old 与历史备份 <app>_old_prev。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     app_dir = os.path.normpath(app_dir)
     bak = app_dir + _BACKUP_SUFFIX
     bak_prev = bak + "_prev"
@@ -523,18 +547,22 @@ def _settle_bak_dirs(app_dir: str, ok: bool):
         if os.path.isdir(bak):
             logger.warning("更新回执失败，保留旧目录备份不删除: %s", bak)
         return
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cur_cfg = os.path.join(app_dir, "config")
     old_cfg = os.path.join(bak, "config")
 
     def _has_cfg(d):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             return app_settings._has_any_domain_json(d)
         except Exception:
             return os.path.isdir(d) and bool(os.listdir(d))
 
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         if _has_cfg(old_cfg) and not _has_cfg(cur_cfg):
+            # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
             shutil.copytree(old_cfg, cur_cfg, dirs_exist_ok=True)
             logger.warning("启动时检测到配置目录缺失，已从旧目录备份抢救恢复: %s", old_cfg)
         if _has_cfg(old_cfg) and not _has_cfg(cur_cfg):
@@ -545,6 +573,7 @@ def _settle_bak_dirs(app_dir: str, ok: bool):
         return
     for d in (bak, bak_prev):
         if os.path.isdir(d):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 from core import app_settings
                 app_settings._rmtree_force(d)
@@ -618,6 +647,7 @@ def prepare_update(base_url: str, entry: dict, app_dir: str,
                    main_exe: str = "", progress_cb=None, should_stop=None,
                    local_version: str = ""):
     """下载 + 校验 + 解压 staging。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     pkg = entry.get("package") or {}
     mode = resolve_mode(entry, local_version)
     url = resolve_package_url(base_url, entry)
@@ -633,6 +663,7 @@ def prepare_update(base_url: str, entry: dict, app_dir: str,
                                STAGING_DIRNAME)
     if os.path.isdir(staging_dir):
         shutil.rmtree(staging_dir, ignore_errors=True)
+    # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
     os.makedirs(staging_dir, exist_ok=True)
     extract_root = os.path.join(work_dir, "extract")
 
@@ -646,6 +677,7 @@ def prepare_update(base_url: str, entry: dict, app_dir: str,
     zip_path = ""
     try:
         if mode == "incremental":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             files = entry.get("files") or []
             need = manifest_diff(files, app_dir)
             # 清单与本地完全一致说明这个版本已装过，报错让上层提示"无需更新"
@@ -655,6 +687,7 @@ def prepare_update(base_url: str, entry: dict, app_dir: str,
                                               progress_cb=progress_cb,
                                               should_stop=should_stop)
         else:
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             zip_path = os.path.join(work_dir, os.path.basename(url.split("?")[0])
                                     or "update.zip")
             download_file(url, zip_path,

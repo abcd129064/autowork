@@ -106,6 +106,7 @@ def _append_cmd_results_section(lines, header, sec_no, cmd_results):
     """把诊断命令清单按 Markdown 追加到 lines（命令原文与输出分块展示）。"""
     lines += [header, ""]
     for idx, (title, cmd, ok, output) in enumerate(cmd_results, 1):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         lines.append(f"### {sec_no}.{idx} {title}")
         lines.append("")
         lines.append(f"$ {cmd}")
@@ -128,6 +129,7 @@ def _iter_commands(commands):
         if len(item) == 3:
             title, cmd, timeout = item
         else:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             title, cmd = item
             timeout = FORENSIC_CMD_TIMEOUT
         yield title, cmd, timeout
@@ -188,6 +190,7 @@ _KD_REPORT_FIELDS = (
 
 def get_forensic_dir() -> str:
     """取证报告目录：{app_dir}/logs/forensic。附带闭环清理：保留 90 天内且不超过 200 个报告，防止无限增长占满磁盘。"""
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     path = os.path.join(get_app_dir(), "logs", "forensic")
     os.makedirs(path, exist_ok=True)
     cleanup_log_dir(path, max_files=200, max_age_days=90, suffix='.md')
@@ -198,6 +201,7 @@ def get_forensic_dir() -> str:
 
 def lookup_table_info(snk: str, host: str) -> dict:
     """从 billiard_tables 反查球桌信息。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from database import table_db
         return table_db.get_table_info_by_snk_or_host(snk, host)
@@ -207,6 +211,7 @@ def lookup_table_info(snk: str, host: str) -> dict:
 
 def lookup_kd_status(table_id: str, snk: str) -> dict:
     """查 kd_status 该设备最新分区的关键字段。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from database import table_db
         return table_db.query_latest_kd_full(
@@ -221,7 +226,9 @@ def read_session_tail(path: str, n: int = SESSION_TAIL_LINES) -> str:
     """读取会话日志文件最近 n 行；文件不存在/读取失败返回空串。"""
     if not path or not os.path.isfile(path):
         return ""
+    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, 'r', encoding='utf-8', errors='replace') as f:
             lines = f.readlines()
         return "".join(lines[-n:]).rstrip()
@@ -234,6 +241,7 @@ def collect_conn_log(host: str, limit: int = CONN_LOG_ENTRIES) -> str:
     host = str(host or "").strip()
     if not host:
         return ""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     base = os.path.join(get_app_dir(), "logs", "autowork_conn.log")
     files = [f"{base}.{i}" for i in (3, 2, 1) if os.path.exists(f"{base}.{i}")]
     files.append(base)
@@ -241,6 +249,7 @@ def collect_conn_log(host: str, limit: int = CONN_LOG_ENTRIES) -> str:
     entries = []
     for path in files:
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(path, 'r', encoding='utf-8', errors='replace') as f:
                 current = None
                 for line in f:
@@ -269,6 +278,7 @@ def collect_conn_log(host: str, limit: int = CONN_LOG_ENTRIES) -> str:
 
 def _load_forensic_settings() -> dict:
     """读取配置门面合并视图，失败时返回空字典。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         return app_settings.get_merged()
@@ -326,6 +336,7 @@ _SYSCTL_LINE_RE = re.compile(
 
 def _match_signatures(cmd_results: list) -> list:
     """在执行成功的命令输出上逐条匹配签名，返回 [(严重度, 标题, 证据行), ...]。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     findings = []
     seen = set()
     for title, cmd, ok, output in cmd_results:
@@ -346,6 +357,7 @@ def _match_signatures(cmd_results: list) -> list:
                 key = (sig_title, line_s[:80])
                 if key in seen:
                     continue
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 seen.add(key)
                 evidence = line_s if len(line_s) <= 160 else line_s[:157] + "..."
                 findings.append((sev, sig_title, evidence))
@@ -354,6 +366,7 @@ def _match_signatures(cmd_results: list) -> list:
 
 def _parse_boot_timeline(cmd_results: list) -> list:
     """从命令输出解析时间线 Markdown 行。数据源：uptime -s、journal --list-boots 尾部行、wtmp last -x 行。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     lines = []
     titles = {t for t, _c, _ok, _o in cmd_results}
     for title, cmd, ok, output in cmd_results:
@@ -393,6 +406,7 @@ def _parse_lockup_switches(cmd_results: list) -> dict:
 
 def analyze_crash_evidence(cmd_results: list) -> dict:
     """死机取证的确定性分析入口：Args:cmd_results: [(标题, 命令, ok, 输出), ...]。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     timeline = _parse_boot_timeline(cmd_results)
     findings = _match_signatures(cmd_results)
     high = [f for f in findings if f[0] == "high"]
@@ -419,6 +433,7 @@ def analyze_crash_evidence(cmd_results: list) -> dict:
                              "（journald/文件系统脏标记、wtmp crash 标记、"
                              "pstore 残留均未见）。")
     if cause_findings:
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         titles = "、".join(sorted({f[1] for f in cause_findings}))
         verdict_parts.append(f"根因候选线索：{titles}。")
     else:
@@ -463,6 +478,7 @@ def analyze_crash_evidence(cmd_results: list) -> dict:
 
 def analyze_with_ai(evidence: str, system_prompt: str = "") -> str:
     """调用所选 AI 厂商的 OpenAI 兼容接口分析取证证据，返回分析文本。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     system_prompt = system_prompt or _AI_SYSTEM_PROMPT
     settings = _load_forensic_settings()
     if not settings.get("forensic_ai_analysis", True):
@@ -480,6 +496,7 @@ def analyze_with_ai(evidence: str, system_prompt: str = "") -> str:
     if not evidence.strip():
         raise RuntimeError("无有效取证数据可供分析")
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     client = OpenAI(api_key=cfg["api_key"], base_url=cfg["base_url"],
                     timeout=AI_REQUEST_TIMEOUT)
     messages = [
@@ -538,6 +555,7 @@ def build_forensic_report(meta: dict, cmd_results: list, table_info: dict,
 
     # 关联球桌查不到时也要写一行「未关联」并说明原因：报告要发给同事看，缺行会让人以为报告漏了一段，而不是"这台设备本来就不在球桌库里"
     if table_info:
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         t_snk = str(table_info.get("snk_code") or "").strip() or "(无)"
         lines.append(
             f"| 关联球桌 | {table_info.get('name') or '(无名)'}"
@@ -605,6 +623,7 @@ def build_crash_forensic_report(meta: dict, cmd_results: list,
                                 ai_error: str = "",
                                 ai_label: str = "") -> str:
     """组装死机/异常停止取证 Markdown 报告。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     now = datetime.now()
     host = str(meta.get("host") or "")
     port = meta.get("port", "")
@@ -625,6 +644,7 @@ def build_crash_forensic_report(meta: dict, cmd_results: list,
     if server_name:
         lines.append(f"| 会话别名 | {server_name} |")
     if table_info:
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         t_snk = str(table_info.get("snk_code") or "").strip() or "(无)"
         lines.append(
             f"| 关联球桌 | {table_info.get('name') or '(无名)'}"
@@ -649,6 +669,7 @@ def build_crash_forensic_report(meta: dict, cmd_results: list,
     lines.append("")
     findings = list(crash_result.get("findings") or [])
     if findings:
+        # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
         findings.sort(key=lambda f: _SEV_ORDER.get(f[0], 9))
         lines += ["### 命中签名", "",
                   "| 严重度 | 发现 | 证据摘录 |", "| --- | --- | --- |"]
@@ -656,9 +677,11 @@ def build_crash_forensic_report(meta: dict, cmd_results: list,
             lines.append(f"| {_SEV_LABEL.get(sev, sev)} | {title} | {evidence} |")
     else:
         lines += ["### 命中签名", "", "(未命中任何异常签名)"]
+    # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
     lines.append("")
     suggestions = crash_result.get("suggestions") or []
     if suggestions:
+        # 把这几项的统计值一起累加起来，后面统一取总数
         lines += ["### 下一步建议（均为只读/低侵入，未执行）", ""]
         lines += [f"- {s}" for s in suggestions]
         lines.append("")
@@ -719,6 +742,7 @@ class ForensicWorker(QThread):
     def __init__(self, client, host, port, username,
                  server_name='', session_log_path=None, parent=None,
                  crash_mode=False):
+        # 先把运行字段和连接地址收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._client = client
         self._host = host
@@ -739,7 +763,9 @@ class ForensicWorker(QThread):
 
     def _exec_one(self, cmd: str, timeout: int = FORENSIC_CMD_TIMEOUT):
         """独立 channel 执行单条命令，返回 (ok, 输出文本)。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             out, err = exec_command_capture(
                 self._client, cmd, timeout=timeout,
                 cancel_event=self._cancel_event, errors='replace')
@@ -757,7 +783,9 @@ class ForensicWorker(QThread):
     # 主流程
 
     def run(self):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这一段连着处理中间变量计算和日志和用户提示，前后顺序接起来看更清楚
             mode_tag = '死机取证' if self._crash_mode else '一键取证'
             conn_logger.info('FORENSIC', f'开始{mode_tag}',
                              host=self._host, port=self._port, user=self._username)
@@ -768,17 +796,20 @@ class ForensicWorker(QThread):
                     _iter_commands(self._commands), 1):
                 # 取消检查点——命令粒度取消
                 if self._cancel_event.is_set():
+                    # 连续完成日志和用户提示以及结果通知，每一步都在为下一句做铺垫
                     conn_logger.info('FORENSIC', '取证已取消',
                                      host=self._host, port=self._port,
                                      user=self._username)
                     self.cancelled.emit()
                     return
+                # 这一段连着处理结果通知和中间变量计算，前后顺序接起来看更清楚
                 self.progress.emit(idx, total, title)
                 ok, output = self._exec_one(cmd, timeout)
                 cmd_results.append((title, cmd, ok, output))
 
             # 最后一条命令执行期间被取消时也要在汇总与 AI 调用前停下，不白跑大模型
             if self._cancel_event.is_set():
+                # 先把日志和用户提示准备好，再接着处理结果通知，几步连着做完
                 conn_logger.info('FORENSIC', '取证已取消',
                                  host=self._host, port=self._port, user=self._username)
                 self.cancelled.emit()
@@ -804,6 +835,7 @@ class ForensicWorker(QThread):
             ai_evidence_extra = ""
             ai_system_prompt = _AI_SYSTEM_PROMPT
             if self._crash_mode:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 self.progress.emit(total, total, "分析死机证据")
                 crash_result = analyze_crash_evidence(cmd_results)
                 ai_evidence_extra = (
@@ -815,6 +847,7 @@ class ForensicWorker(QThread):
             if self._cancel_event.is_set():
                 self.cancelled.emit()
                 return
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             self.progress.emit(total, total, "AI 分析系统日志")
             ai_analysis = ""
             ai_error = ""
@@ -842,11 +875,13 @@ class ForensicWorker(QThread):
                 report = build_forensic_report(
                     meta, cmd_results, table_info, kd_info, session_tail,
                     conn_log, ai_analysis, ai_error, ai_label)
+            # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
             path = self._save_report(report)
             conn_logger.info('FORENSIC', f'{mode_tag}报告已生成: {os.path.basename(path)}',
                              host=self._host, port=self._port, user=self._username)
             self.report_ready.emit(path)
         except Exception as e:
+            # 先把业务方法调用准备好，再接着处理结果通知，几步连着做完
             conn_logger.exception('FORENSIC', '一键取证失败', exc=e,
                                   host=self._host, port=self._port,
                                   user=self._username)
@@ -868,11 +903,13 @@ class ForensicWorker(QThread):
 
     def _save_report(self, report: str) -> str:
         """报告落盘 logs/forensic/{YYYYMMDD}_{HHmmss}_{host}.md，返回文件路径。死机报告加 crash_ 前缀：两种报告同目录归档，文件名一眼可分，也方便按前缀检索复发设备的历次死机记录。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         now = datetime.now()
         host_tag = re.sub(r'[\\/:*?"<>|\s]+', '_', str(self._host)).strip('_') or 'host'
         prefix = "crash_" if self._crash_mode else ""
         path = os.path.join(get_forensic_dir(),
                             f"{prefix}{now:%Y%m%d}_{now:%H%M%S}_{host_tag}.md")
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, 'w', encoding='utf-8') as f:
             f.write(report)
         return path

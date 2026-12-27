@@ -27,6 +27,7 @@ STAGES = ("probe", "enhance", "env", "metric", "frame", "preview")
 class VideoEnhanceWorker(QThread):
     """按 stage 后台执行探测 / 增强 / 环境检测 / 评测 / 抽帧。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     line = Signal(str)
     probed = Signal(int, object)
     progress = Signal(int, int, float)
@@ -40,6 +41,7 @@ class VideoEnhanceWorker(QThread):
     error = Signal(str)
 
     def __init__(self, stage, params, parent=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self.stage = stage
         self.params = dict(params or {})
@@ -57,6 +59,7 @@ class VideoEnhanceWorker(QThread):
         except ve.EnhanceError as e:
             self.error.emit(str(e))
         except Exception as e:
+            # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
             self.error.emit(f"画质提升异常: {e}")
             self.line.emit(traceback.format_exc())
 
@@ -86,10 +89,12 @@ class VideoEnhanceWorker(QThread):
 
     def _probe(self):
         """批量 ffprobe，逐个回传。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         fp = self.params.get("ffprobe") or ""
         items = self.params.get("items") or []
         done = 0
         for i, src in enumerate(items):
+            # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
             self._stopped()
             info = ve.probe(src, fp)
             self.probed.emit(i, info)
@@ -102,6 +107,7 @@ class VideoEnhanceWorker(QThread):
     # 批量增强
 
     def _enhance(self):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         p = dict(self.params.get("params") or {})
         ff = self._ffmpeg()
         fp = self.params.get("ffprobe") or ""
@@ -126,6 +132,7 @@ class VideoEnhanceWorker(QThread):
                 if not (isinstance(info, dict) and info.get("ok")):
                     info = ve.probe(src, fp)
                 if not info.get("ok"):
+                    # 把数值累计和结果通知放在一起做，处理完的结果直接给后面用
                     failed += 1
                     self.item_failed.emit(i, info.get("reason") or "探测失败")
                     continue
@@ -133,6 +140,7 @@ class VideoEnhanceWorker(QThread):
                 # 输出路径在循环里现算而不是开头批量算：同名不同目录的两条录像落到同一个输出目录时，后一条要能看到前一条已经写出来了，「跳过/加序号」策略才判得对
                 dst = ve.resolve_output_path(src, p, info, videos_dir)
                 if dst is None:
+                    # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
                     skipped += 1
                     self.line.emit(f"[{i + 1}/{total}] 跳过，输出已存在: "
                                    f"{os.path.basename(src)}")
@@ -152,6 +160,7 @@ class VideoEnhanceWorker(QThread):
                     self._remove_partial(dst)
                     raise
                 except ve.EnhanceError as e:
+                    # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
                     failed += 1
                     self._remove_partial(dst)
                     self.item_failed.emit(i, str(e))
@@ -164,6 +173,7 @@ class VideoEnhanceWorker(QThread):
         finally:
             ve.cleanup_passlog(passlog)
 
+        # 这一段连着处理中间变量计算和结果通知，前后顺序接起来看更清楚
         elapsed = time.time() - t0
         summary = {"total": total, "ok": ok, "skipped": skipped, "failed": failed,
                    "elapsed": elapsed}
@@ -174,6 +184,7 @@ class VideoEnhanceWorker(QThread):
     # 环境检测
 
     def _env(self):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         ff = self.params.get("ffmpeg") or ""
         cap = ve.detect_capabilities(ff)
         result = {
@@ -187,11 +198,13 @@ class VideoEnhanceWorker(QThread):
             "tests": {},
         }
         if not result["ok"]:
+            # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
             self.line.emit(f"[环境] {result['reason']}")
             self.env_ready.emit(result)
             self.finished_ok.emit(result)
             return
 
+        # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
         self.line.emit(f"[环境] ffmpeg {result['version']}")
         self.line.emit(f"[环境] 编码器 {len(result['encoders'])} 个 · "
                        f"滤镜 {len(result['filters'])} 个 · "
@@ -202,19 +215,23 @@ class VideoEnhanceWorker(QThread):
             if name not in result["encoders"]:
                 result["tests"][name] = [False, "这个 ffmpeg 构建里没有编译该编码器"]
             else:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 good, why = ve.test_encoder(ff, name)
                 result["tests"][name] = [bool(good), why]
+            # 先把中间变量计算准备好，再接着处理结果通知，几步连着做完
             good, why = result["tests"][name]
             self.line.emit(f"  {'✓' if good else '✗'} {name}"
                            + (f" — {why}" if why else ""))
         # GPU 光流插帧同样「编译进来 ≠ 能跑」：真跑一段极小片段验证硬件与驱动，选错 Vulkan 设备号或构建太旧都会在这里露馅，而不是让整批录像逐条失败
         self._stopped()
         if result["has_fruc"]:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             good, why = ve.test_fruc_vulkan(ff, self.params.get("gpu_index") or 0)
             result["fruc_test"] = [bool(good), why]
         else:
             result["fruc_test"] = [False, "这个 ffmpeg 构建没有 fruc_vulkan，"
                                           "需更新到 2026-09 之后的 master 构建"]
+        # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
         good, why = result["fruc_test"]
         self.line.emit(f"  {'✓' if good else '✗'} GPU 光流插帧 fruc_vulkan"
                        + (f" — {why}" if why else ""))
@@ -224,6 +241,7 @@ class VideoEnhanceWorker(QThread):
     # 质量评测
 
     def _metric(self):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         src = self.params.get("src") or ""
         dst = self.params.get("dst") or ""
         ff = self._ffmpeg()
@@ -234,6 +252,7 @@ class VideoEnhanceWorker(QThread):
         log_dir = tempfile.mkdtemp(prefix="autowork_ve_metric_")
         try:
             for kind in kinds:
+                # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
                 self._stopped()
                 log_path = os.path.join(log_dir, f"{kind}.json") if kind == "vmaf" else None
                 self.line.emit(f"[评测] {kind} … 放大过的片子会先把参考源缩到同分辨率")
@@ -245,6 +264,7 @@ class VideoEnhanceWorker(QThread):
                 except ve.EnhanceCancelled:
                     raise
                 except ve.EnhanceError as e:
+                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     result["scores"][kind] = None
                     result["reasons"][kind] = str(e)
                     self.line.emit(f"[评测] {kind} 失败: {e}")
@@ -256,6 +276,7 @@ class VideoEnhanceWorker(QThread):
                     self.line.emit(f"[评测] {kind} = {score:.4f}")
         finally:
             shutil.rmtree(log_dir, ignore_errors=True)
+        # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
         self.metric_ready.emit(result)
         self.finished_ok.emit(result)
 
@@ -263,11 +284,13 @@ class VideoEnhanceWorker(QThread):
 
     def _frame(self):
         """在同一个时间点上各抽一帧，给「质量对比」页做左右并排。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         ff = self._ffmpeg()
         t = float(self.params.get("t") or 0.0)
         out_dir = self.params.get("out_dir") or ""
         if not out_dir:
             out_dir = tempfile.mkdtemp(prefix="autowork_ve_cmp_")
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         os.makedirs(out_dir, exist_ok=True)
         result = {"t": t, "src_png": "", "dst_png": "", "reason": ""}
         for key, video in (("src_png", self.params.get("src") or ""),
@@ -276,14 +299,17 @@ class VideoEnhanceWorker(QThread):
             if not video:
                 result["reason"] = result["reason"] or "缺少源或输出文件路径"
                 continue
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             png = os.path.join(out_dir, f"cmp_{key[:-4]}.png")
             good, why = ve.extract_frame(video, t, png, ff,
                                          self.isInterruptionRequested)
             if good:
                 result[key] = png
             else:
+                # 这一段连着处理中间变量计算和结果通知，前后顺序接起来看更清楚
                 result["reason"] = result["reason"] or why
                 self.line.emit(f"[抽帧] {os.path.basename(video)} 失败: {why}")
+        # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
         self.frames_ready.emit(result)
         self.finished_ok.emit(result)
 
@@ -291,16 +317,19 @@ class VideoEnhanceWorker(QThread):
 
     def _preview(self):
         """滤镜调参页的「抽一帧预览」：同一时间点出两张 PNG。与 _frame 的区别是第二张要过一遍当前的 -vf 链，且只跑一帧，所以是秒级而不是分钟级——用户拖动滑块后要能立刻看到效果，否则调参只能靠猜。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         ff = self._ffmpeg()
         src = self.params.get("src") or ""
         if not src:
             raise ve.EnhanceError("预览需要一个源文件，先在「增强任务」里选中一行")
         if not os.path.isfile(src):
             raise ve.EnhanceError(f"源文件不存在：{src}")
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         t = float(self.params.get("t") or 0.0)
         out_dir = self.params.get("out_dir") or ""
         if not out_dir:
             out_dir = tempfile.mkdtemp(prefix="autowork_ve_prev_")
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         os.makedirs(out_dir, exist_ok=True)
         p = dict(self.params.get("params") or {})
         info = self.params.get("info")
@@ -310,15 +339,19 @@ class VideoEnhanceWorker(QThread):
         if good:
             result["src_png"] = raw
         else:
+            # 先把中间变量计算准备好，再接着处理结果通知，几步连着做完
             result["reason"] = why
             self.line.emit(f"[预览] 抽原帧失败: {why}")
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         self._stopped()
         out = os.path.join(out_dir, "prev_dst.png")
         good, why = ve.extract_preview_frame(src, t, out, p, ff, info)
         if good:
             result["dst_png"] = out
         else:
+            # 这一段连着处理中间变量计算和结果通知，前后顺序接起来看更清楚
             result["reason"] = result["reason"] or why
             self.line.emit(f"[预览] 过滤镜链失败: {why}")
+        # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
         self.frames_ready.emit(result)
         self.finished_ok.emit(result)

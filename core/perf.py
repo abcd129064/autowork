@@ -55,6 +55,7 @@ def _load_perf_settings():
             app_settings.get_domain("perf"))
     except Exception:
         cfg = perf_settings.default_global_settings()
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     _acrylic_enabled = cfg["acrylic"]
     _animation_enabled = cfg["animation"]
     _table_smooth_enabled = cfg["table_smooth"]
@@ -85,6 +86,7 @@ def is_table_smooth_scroll_enabled() -> bool:
 def set_table_smooth_scroll_enabled(enabled: bool):
     """设置表格平滑滚动开关并立即持久化到 settings.json。只改内存值与配置，不动已打开的表格：刷新界面由调用方随后调 apply_table_smooth_globally，这样批量改多个开关时不必每改一项就全量重刷。"""
     global _table_smooth_enabled
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     _table_smooth_enabled = bool(enabled)
     _persist("perf_table_smooth", _table_smooth_enabled)
 
@@ -119,6 +121,7 @@ def set_table_smooth(panel: str | None, enabled: bool | None):
         if _panel_table_overrides is None:
             _load_panel_table_overrides()
         if enabled is None:
+            # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
             _panel_table_overrides.pop(panel, None)
             key = _PANEL_TABLE_KEYS.get(panel)
             if key:
@@ -127,6 +130,7 @@ def set_table_smooth(panel: str | None, enabled: bool | None):
                 except Exception:
                     pass
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         enabled = bool(enabled)
         _panel_table_overrides[panel] = enabled
         key = _PANEL_TABLE_KEYS.get(panel)
@@ -145,6 +149,7 @@ class _AftersaleSmoothController:
 
     def __init__(self, widget, vertical: bool = True):
         from PySide6.QtCore import QTimer, QElapsedTimer, Qt
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self.widget = widget
         self.vertical = vertical
         self.enabled = False
@@ -166,7 +171,9 @@ class _AftersaleSmoothController:
     @staticmethod
     def _refresh_tick_ms(widget) -> int:
         """按当前屏幕 refreshRate 求 tick 毫秒间隔。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             scr = widget.screen() if hasattr(widget, "screen") else None
             hz = float(scr.refreshRate()) if scr is not None else 60.0
             if hz <= 0:
@@ -181,6 +188,7 @@ class _AftersaleSmoothController:
         return self.widget.horizontalScrollBar()
 
     def _stop_internal(self):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._timer.stop()
         self.target_value = None
         self._last_sent = None
@@ -199,12 +207,15 @@ class _AftersaleSmoothController:
         from PySide6.QtWidgets import QAbstractScrollArea, QApplication
         from PySide6.QtCore import Qt
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         angle = e.angleDelta()
         pixel = e.pixelDelta()
         if self.vertical:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             delta = angle.y()
             pd = pixel.y()
         else:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             delta = angle.x()
             pd = pixel.x()
 
@@ -216,17 +227,21 @@ class _AftersaleSmoothController:
 
         # 位移基准：angleDelta 按实测原生 0.9 像素比换算；纯触控板 pixelDelta 直接取像素
         if delta != 0:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             px = -delta * 0.9
             dur = (self.DURATION_WHEEL_MS if abs(delta) >= 120
                    else self.DURATION_TRACKPAD_MS)
         elif pd != 0:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             px = -float(pd)
             dur = self.DURATION_TRACKPAD_MS
         else:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._stop_internal()
             QAbstractScrollArea.wheelEvent(self.widget, e)
             return
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         sb = self._bar()
         lo, hi = sb.minimum(), sb.maximum()
         if hi <= lo:
@@ -238,6 +253,7 @@ class _AftersaleSmoothController:
         if new_target == base_target and self.target_value is None:
             return
 
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self._start_value = cur_val
         self.target_value = new_target
         self._duration = dur
@@ -255,6 +271,7 @@ class _AftersaleSmoothController:
         if self.target_value is None:
             self._stop_internal()
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         sb = self._bar()
         cur = sb.value()
         # 外部接管检测：上一帧写出的值若被外部改动超过 2px，立即让位不拽回
@@ -267,6 +284,7 @@ class _AftersaleSmoothController:
             t = self._max_t
         if force_min_ratio > 0 and t < force_min_ratio:
             t = force_min_ratio
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._max_t = t
         done = t >= 1.0
         if done:
@@ -286,20 +304,26 @@ class _AftersaleSmoothController:
 def _ensure_aftersale_smooth(table, on: bool):
     """在表格或 SmoothScrollArea 上安装/切换时间驱动控制器。"""
     from qfluentwidgets import SmoothMode
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     ctl_v = getattr(table, "_aw_smooth_v", None)
     ctl_h = getattr(table, "_aw_smooth_h", None)
     if ctl_v is None:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         ctl_v = _AftersaleSmoothController(table, vertical=True)
         table._aw_smooth_v = ctl_v
     if ctl_h is None:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         ctl_h = _AftersaleSmoothController(table, vertical=False)
         table._aw_smooth_h = ctl_h
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     ctl_v.enabled = bool(on)
     ctl_h.enabled = bool(on)
     if not on:
+        # 集中处理资源的启动与释放，保证状态切换干净
         ctl_v.stop()
         ctl_h.stop()
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     dlg = table.scrollDelagate
     mode = SmoothMode.LINEAR if on else SmoothMode.NO_SMOOTH
     dlg.verticalSmoothScroll.setSmoothMode(mode)
@@ -308,6 +332,7 @@ def _ensure_aftersale_smooth(table, on: bool):
     hs = (getattr(dlg, "horizonSmoothScroll", None)
           or getattr(dlg, "horizontalSmoothScroll", None))
     if hs is not None:
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         hs.setSmoothMode(mode)
         hs.wheelEvent = ctl_h.wheel_event
     # 清掉库内队列引擎遗留的在途任务与定时器：从旧 LINEAR 切到时间驱动引擎时，旧队列若不停，会在后台继续把滚动条推走造成「松手后还在滑」
@@ -317,7 +342,9 @@ def _ensure_aftersale_smooth(table, on: bool):
         for name in ("fixedStepScrollEngine", "adaptiveScrollEngine"):
             eng = getattr(ss, name, None)
             if eng is not None:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 连续完成生命周期状态以及控件状态，每一步都在为下一句做铺垫
                     eng.smoothMoveTimer.stop()
                     eng.stepsLeftQueue.clear()
                 except Exception:
@@ -354,13 +381,16 @@ def apply_table_smooth_mode(table, panel: str | None = None):
         table._aw_smooth_panel = panel
     except Exception:
         pass
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         _ensure_aftersale_smooth(table, on)
         return
     except Exception:
         pass
     mode = SmoothMode.LINEAR if on else SmoothMode.NO_SMOOTH
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         dlg = table.scrollDelagate
         dlg.verticalSmoothScroll.setSmoothMode(mode)
         hs = (getattr(dlg, "horizonSmoothScroll", None)
@@ -378,6 +408,7 @@ def apply_table_smooth_globally():
     for w in QApplication.topLevelWidgets():
         rp = getattr(w, "records_page", None)
         if rp is not None and hasattr(rp, "_apply_smooth_mode"):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 rp._apply_smooth_mode()
                 continue
@@ -385,6 +416,7 @@ def apply_table_smooth_globally():
                 pass
         fn = getattr(w, "_apply_table_smooth_all", None)
         if fn is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 fn()
                 continue
@@ -405,6 +437,7 @@ def apply_table_smooth_globally():
             for t in w.findChildren(QTableView):
                 if id(t) in seen:
                     continue
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 seen.add(id(t))
                 apply_table_smooth_mode(
                     t, panel=getattr(t, "_aw_smooth_panel", None))
@@ -440,6 +473,7 @@ def set_animation(panel: str | None, enabled: bool):
     if panel:
         if _panel_animation_overrides is None:
             _load_panel_animation_overrides()
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         _panel_animation_overrides[panel] = enabled
         key = _PANEL_ANIMATION_KEYS.get(panel)
         if key:
@@ -452,11 +486,13 @@ def _window_panel_key(widget) -> str | None:
     """沿父链向上找所属面板窗口。按父链而不是 QApplication.activeWindow()：菜单/弹窗可能还没有自己的窗口句柄，而父链在构造完成时就已稳定；找不到面板不是错误，返回 None 即走全局。"""
     w = widget
     while w is not None:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cls_name = type(w).__name__
         panel = _PANEL_WINDOW_CLASSES.get(cls_name)
         if panel:
             return panel
         if cls_name == "HubPopoutWindow":
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             hub = getattr(w, "hub", None)
             name_fn = getattr(hub, "objectName", None)
             hub_name = name_fn() if callable(name_fn) else ""
@@ -489,6 +525,7 @@ def is_lean_delegate_enabled() -> bool:
 def set_lean_delegate_enabled(enabled: bool):
     """设置轻量委托开关并持久化；已打开的表格一并切换。"""
     global _lean_delegate_enabled
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     _lean_delegate_enabled = bool(enabled)
     _persist("perf_lean_delegate", _lean_delegate_enabled)
     apply_lean_delegate_globally()
@@ -515,12 +552,14 @@ def patch_lean_table_delegate():
         except Exception:
             pass
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     TableBase.__init__ = _init
     TableBase._perf_lean_patched = True
 
 
 def apply_lean_delegate_globally():
     """按当前开关刷新所有已存在表格的委托。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtWidgets import (QApplication, QTableView,
                                        QTableWidget)
@@ -542,10 +581,12 @@ def apply_lean_delegate_globally():
         for cls in (QTableWidget, QTableView):
             for t in w.findChildren(cls):
                 if id(t) not in seen and isinstance(t, TableBase):
+                    # 这组调用配合完成一段连贯处理，结果留给后面接着用
                     seen.add(id(t))
                     tables.append(t)
 
     for t in tables:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 装了操作链接委托的表：由该模块按新开关重建同族委托后跳过，否则下面的通用重建会把链接绘制顶掉
             if rebuild_ops_delegate is not None and rebuild_ops_delegate(t):
@@ -589,6 +630,7 @@ def is_table_blit_enabled() -> bool:
     global _table_blit_enabled
     if _table_blit_enabled is None:
         v = False
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             data = app_settings.get_domain("perf")
             if "perf_table_scroll_blit_v2" in data:
@@ -603,6 +645,7 @@ def is_table_blit_enabled() -> bool:
 def set_table_blit_enabled(enabled: bool):
     """设置位块搬移修复并持久化；已打开的表格即时生效。"""
     global _table_blit_enabled
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     _table_blit_enabled = bool(enabled)
     _persist("perf_table_scroll_blit_v2", _table_blit_enabled)
     if _table_blit_enabled:
@@ -623,7 +666,9 @@ def set_table_blit_enabled(enabled: bool):
 
 def _blit_strip_width(table, orient: str = "vertical") -> int:
     """给 qfw 悬浮滚动条预留的条带宽度。两个方向的悬浮条都会压住 viewport 并挡掉位块搬移：竖向压右缘，横向压下缘。各自按「该方向滚动条是否可滚动」决定要不要留条带。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         vertical = (orient == "vertical")
         sb = (table.verticalScrollBar() if vertical
               else table.horizontalScrollBar())
@@ -646,6 +691,7 @@ def _blit_strip_width(table, orient: str = "vertical") -> int:
 
 def _platform_name() -> str:
     """当前 Qt 平台名。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtGui import QGuiApplication
         return QGuiApplication.platformName() or ""
@@ -655,6 +701,7 @@ def _platform_name() -> str:
 
 def _screen_pixel(global_pt):
     """抓屏幕上某一点的 1×1 像素。这是唯一能拿到「用户真正看到的颜色」的途径 —— 渲染父级只能拿到父级自己的 palette 色，而本项目页面是「透明叠透明」，palette 色与实际观感无关。取不到返回 None。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtGui import QColor, QGuiApplication
         scr = QGuiApplication.screenAt(global_pt) or QGuiApplication.primaryScreen()
@@ -674,11 +721,13 @@ def _screen_pixel(global_pt):
 
 def _sample_table_bg(table):
     """取表格「背后」的实底颜色：真实平台：在表格四边各取一个紧贴表格外侧的全局点，抓屏幕 1×1 像素。多点必须互相一致才采信 —— 任何单点都可能落在别的控件/边缘上。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtCore import QPoint, QRect, QSize
         from PySide6.QtGui import QColor, QGuiApplication
         if not table.isVisible():
             return _blit_reason(table, "表格/窗口未显示")
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         geo = table.rect()
         offscreen = "offscreen" in _platform_name()
         if not offscreen:
@@ -711,6 +760,7 @@ def _sample_table_bg(table):
         p = table.parentWidget()
         if p is None:
             return _blit_reason(table, "无父控件，取不到底色")
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         rect = QRect(table.mapTo(p, QPoint(0, 0)), table.size())
         mid = rect.center()
         for pt in (QPoint(mid.x(), rect.top() - 4),
@@ -738,12 +788,15 @@ def _make_blit_filter(table):
 
     class _BlitPaintFilter(QObject):
         def __init__(self, table):
+            # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
             super().__init__(table)
             self.table = table
 
         def eventFilter(self, obj, ev):
             if ev.type() == QEvent.Type.Paint:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 这几行连续准备后续要用的数据，中间变量都在这里算好
                     t = self.table
                     vp = t.viewport()
                     col = getattr(t, "_perf_blit_bg", None)
@@ -766,6 +819,7 @@ def _commit_blit_bg(table, col):
     """把标定结果落表并启用位块搬移。成功路径也要把颜色写进日志：本功能历史上两次事故都发生在标定环节，事后排查必须能回答「当时标到了什么颜色」。"""
     if getattr(table, "_perf_blit_bg", None) == col:
         return
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     table._perf_blit_bg = col
     table._perf_blit_bg_probe = None
     apply_table_blit(table)
@@ -776,6 +830,7 @@ def _commit_blit_bg(table, col):
 
 def _reject_blit_bg(table, reason):
     """放弃本次标定。"""
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     table._perf_blit_bg_probe = None
     _set_blit_state(table, "no_bg", reason)
 
@@ -787,6 +842,7 @@ def _schedule_blit_bg(table):
     table._perf_blit_bg_pending = True
 
     def _confirm(probe_col):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not is_table_blit_enabled():
                 return
@@ -802,6 +858,7 @@ def _schedule_blit_bg(table):
             pass
 
     def _do():
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             table._perf_blit_bg_pending = False
             if not is_table_blit_enabled():
@@ -825,6 +882,7 @@ def _schedule_blit_bg(table):
             if prev is None:
                 # 首采只挂探针不启用；既等复核定时器，也允许后续 _do 用一致的采样提前确认
                 table._perf_blit_bg_probe = col
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
                     from PySide6.QtCore import QTimer
                     QTimer.singleShot(_BLIT_CONFIRM_DELAY_MS,
@@ -839,6 +897,7 @@ def _schedule_blit_bg(table):
         except Exception:
             pass
 
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0, _do)
@@ -867,11 +926,14 @@ def _blit_reason(table, text):
 
 def _set_blit_state(table, state, reason=""):
     """更新单表位块搬移状态。状态只供人排查，不参与控制流：任何异常都吞掉，绝不能让一次写日志失败影响表格布局或绘制。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         prev = getattr(table, "_perf_blit_state", None)
         table._perf_blit_state = state
         table._perf_blit_reason = reason
         if prev != state:
+            # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
             label = _BLIT_STATE_LABEL.get(state, state)
             _log(f"[perf] 表格滚动加速：{type(table).__name__} → {label}"
                  + (f"（{reason}）" if reason else ""))
@@ -883,6 +945,7 @@ def table_blit_status() -> dict:
     """汇总当前存活表格的位块搬移状态。判定以运行期事实为准，不看记账字段 —— 这样任何绕过 apply_table_blit 的路径都能被发现。遍历顶层窗口现场找表格，不缓存引用。"""
     out = {"enabled": is_table_blit_enabled(), "total": 0, "applied": 0,
            "no_bg": 0, "hidden": 0, "off": 0, "other": 0}
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication, QTableView
@@ -901,6 +964,7 @@ def table_blit_status() -> dict:
                 if not out["enabled"]:
                     out["off"] += 1
                     continue
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 vp = t.viewport()
                 opaque = bool(vp is not None and vp.testAttribute(
                     Qt.WidgetAttribute.WA_OpaquePaintEvent))
@@ -929,21 +993,25 @@ def table_blit_status_text() -> str:
 
 def apply_table_blit(table):
     """把位块搬移修复应用到单个表格：条带必须在每次重布局后重新预留。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QAbstractScrollArea
         vp = table.viewport()
         if vp is None:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         on = is_table_blit_enabled()
         bg = getattr(table, "_perf_blit_bg", None) if on else None
         if on and bg is None:
             _schedule_blit_bg(table)
         # 填底过滤器：装上就一直挂着
         if getattr(table, "_perf_blit_filter", None) is None:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             flt = _make_blit_filter(table)
             table._perf_blit_filter = flt
             vp.installEventFilter(flt)
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         vp.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent,
                         bool(on and bg is not None))
         on = bool(on and bg is not None)
@@ -978,6 +1046,7 @@ def apply_table_blit(table):
 
 def apply_table_blit_globally():
     """按当前开关刷新所有已存在表格。现场遍历而不是维护弱引用注册表：表格随页面反复创建销毁，注册表很容易拖住已关闭的表格，遍历一次的成本远低于一次泄漏与一批幽灵表格。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtWidgets import QApplication, QTableView
         for w in QApplication.topLevelWidgets():
@@ -996,15 +1065,19 @@ def get_dpi_degrade_pixels() -> int:
     """自动降级阈值。这里是「显式配置 → 静态默认」，不含自适应层。配置里没写 perf_dpi_degrade_pixels 时返回静态默认 600 万，并记下「未显式指定」，供自适应层判断能否接管。"""
     global _dpi_degrade_pixels, _dpi_degrade_pixels_explicit
     if _dpi_degrade_pixels is None:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         v = _DEFAULT_DEGRADE_PIXELS
         explicit = False
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             data = app_settings.get_domain("perf")
             if "perf_dpi_degrade_pixels" in data:
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 v = int(data["perf_dpi_degrade_pixels"])
                 explicit = True
         except Exception:
             pass
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         _dpi_degrade_pixels = max(0, v)
         _dpi_degrade_pixels_explicit = explicit
     return _dpi_degrade_pixels
@@ -1033,6 +1106,7 @@ _dpi_degrade_pixels_explicit = None    # 配置里是否显式写了 perf_dpi_de
 
 def is_degrade_adaptive_enabled() -> bool:
     """自适应阈值开关。默认开是因为静态阈值只在标定机上验证过，其它机器需要靠倍率纠偏；真出现标定异常时可以关掉它退回固定 600 万，作为应急逃生门。关掉 → 完全退回静态 600 万。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         data = app_settings.get_domain("perf")
         if "perf_dpi_degrade_adaptive" in data:
@@ -1050,6 +1124,7 @@ def measure_raster_rate_ms_per_mpx():
         return _raster_rate
     if _raster_rate_failed:
         return None
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import math
         import time
@@ -1058,6 +1133,7 @@ def measure_raster_rate_ms_per_mpx():
         from PySide6.QtWidgets import QApplication
         if QApplication.instance() is None:
             return None
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         side = int(math.sqrt(_AUTO_CALIB_PIXELS))
         w = max(1, side)
         h = max(1, _AUTO_CALIB_PIXELS // side)
@@ -1070,6 +1146,7 @@ def measure_raster_rate_ms_per_mpx():
             return None
         samples = []
         for i in range(_AUTO_CALIB_WARMUP + _AUTO_CALIB_ROUNDS):
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             t0 = time.perf_counter()
             p = QPainter(dst)
             p.setOpacity(0.5)
@@ -1077,6 +1154,7 @@ def measure_raster_rate_ms_per_mpx():
             p.end()
             if i >= _AUTO_CALIB_WARMUP:
                 samples.append((time.perf_counter() - t0) * 1000.0)
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         samples.sort()
         med = samples[len(samples) // 2]
         if med <= 0:
@@ -1099,6 +1177,7 @@ def get_auto_degrade_pixels():
     rate = measure_raster_rate_ms_per_mpx()
     if rate is None or rate <= 0:
         return None
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     ratio = _AUTO_REF_MS_PER_MPX / rate
     ratio = min(_AUTO_RATIO_MAX, max(_AUTO_RATIO_MIN, ratio))
     limit = int(min(_AUTO_LIMIT_MAX,
@@ -1144,6 +1223,7 @@ def is_bigscreen_mode() -> bool:
     global _bigscreen_mode
     if _bigscreen_mode is None:
         v = False
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             data = app_settings.get_domain("perf")
             if "perf_bigscreen_mode" in data:
@@ -1158,6 +1238,7 @@ def is_bigscreen_mode() -> bool:
 def set_bigscreen_mode(enabled: bool):
     """设置大屏性能模式并立即持久化。不刷新已打开窗口：所有判定都在下次绘制/弹窗/切页时现场读取，这里重刷只会重复一遍下次必然要做的工作。"""
     global _bigscreen_mode
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     _bigscreen_mode = bool(enabled)
     _persist("perf_bigscreen_mode", _bigscreen_mode)
 
@@ -1172,7 +1253,9 @@ def get_dialog_fade_mode() -> str:
     global _dialog_fade_mode
     if _dialog_fade_mode not in (("auto",) + _FADE_MODE_EXPLICIT):
         v = "auto"
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             data = app_settings.get_domain("perf")
             raw = str(data.get("perf_dialog_fade_mode") or "").strip().lower()
             if raw in _FADE_MODE_EXPLICIT:
@@ -1186,6 +1269,7 @@ def get_dialog_fade_mode() -> str:
 def resolve_dialog_fade_mode(dlg=None) -> str:
     """解析本次弹窗实际使用的实现：其余：显式四值照还，'auto' → 'card'。"""
     mode = get_dialog_fade_mode()
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         if is_bigscreen_mode():
             return "direct"
@@ -1208,6 +1292,7 @@ _dpi_stack_warning: str | None = None
 
 def detect_system_scale_percent() -> "int | None":
     """读取系统缩放百分比。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import winreg
         with winreg.OpenKey(
@@ -1222,6 +1307,7 @@ def detect_system_scale_percent() -> "int | None":
 def set_dpi_stack_warning(app_scale: int, sys_scale: int):
     """记录「应用内缩放 × 系统缩放」叠加告警。双 150% → 实际 dpr 2.25 → 物理像素 ×5，可把任何机器推入「未响应」量级。告警信息落连接日志 + 供设置页「界面缩放」行内提示。"""
     global _dpi_stack_warning
+    # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
     _dpi_stack_warning = (
         f"检测到系统缩放 {sys_scale}% 与应用内缩放 {app_scale}% 叠加"
         f"（实际 {round(sys_scale * app_scale / 100)}%），渲染负担成倍增加，"
@@ -1236,6 +1322,7 @@ def get_dpi_stack_warning() -> "str | None":
 
 def _screen_dpr(widget) -> float:
     """widget 所在屏幕的设备像素比。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         scr = widget.screen()
         if scr is not None:
@@ -1249,6 +1336,7 @@ def _screen_dpr(widget) -> float:
 
 def window_physical_pixels(widget) -> int:
     """widget 所属顶层窗口的物理像素数。DPR 平方而不是一次方：宽高都按设备像素比放大，整窗像素数是两个方向之积，所以 150% 缩放是 2.25 倍而不是 1.5 倍，这也是双重缩放会迅速压垮渲染的原因。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         win = widget.window() if widget is not None else None
         if win is None:
@@ -1266,6 +1354,7 @@ def screen_physical_pixels(widget) -> int:
     except Exception:
         scr = None
     if scr is None:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from PySide6.QtWidgets import QApplication
             scr = QApplication.primaryScreen()
@@ -1273,7 +1362,9 @@ def screen_physical_pixels(widget) -> int:
             return 0
     if scr is None:
         return 0
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         g = scr.geometry()
         dpr = scr.devicePixelRatio() or 1.0
         return int(g.width() * g.height() * dpr * dpr)
@@ -1283,6 +1374,7 @@ def screen_physical_pixels(widget) -> int:
 
 def _over_dpi_degrade(widget, use_screen: bool = False) -> bool:
     """是否应降级。优先级：大屏性能模式> 像素阈值。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         if is_bigscreen_mode():
             return True
@@ -1318,6 +1410,7 @@ class _SnapshotOverlay(_QtWidgetBase):
     def __init__(self, parent, pixmap, rect):
         super().__init__(parent)
         from PySide6.QtCore import Qt as _Qt
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._pm = pixmap
         self._t = 0.0
         self.setGeometry(rect)
@@ -1333,8 +1426,10 @@ class _SnapshotOverlay(_QtWidgetBase):
         self.update()
 
     def paintEvent(self, _event):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from PySide6.QtGui import QPainter
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             p = QPainter(self)
             p.setOpacity(self._t)
             p.drawPixmap(0, 0, self._pm)
@@ -1345,6 +1440,7 @@ class _SnapshotOverlay(_QtWidgetBase):
 
 def _restore_dialog_shadow(dlg, blur_radius):
     """恢复中央卡片的阴影 effect。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtGui import QColor
         dlg.setShadowEffect(int(blur_radius), (0, 10), QColor(0, 0, 0, 100))
@@ -1354,11 +1450,13 @@ def _restore_dialog_shadow(dlg, blur_radius):
 
 def _build_dialog_snapshot(dlg, card, margin: int = _SNAPSHOT_MARGIN):
     """把「卡片 + 阴影」渲染成透明底快照位图；返回 (pixmap, rect)。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtCore import QPoint, QRect
         from PySide6.QtGui import QPixmap, QRegion, qAlpha
         from PySide6.QtWidgets import QWidget as _QWidget
         from PySide6.QtCore import Qt as _Qt
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         r = QRect(card.geometry()).adjusted(-margin, -margin, margin, margin)
         r = r.intersected(dlg.rect())
         if r.width() < 16 or r.height() < 16:
@@ -1370,6 +1468,7 @@ def _build_dialog_snapshot(dlg, card, margin: int = _SNAPSHOT_MARGIN):
         pm = QPixmap(int(round(r.width() * dpr)), int(round(r.height() * dpr)))
         if pm.isNull():
             return None, None
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         pm.setDevicePixelRatio(dpr)
         pm.fill(_Qt.GlobalColor.transparent)
         mask = getattr(dlg, "windowMask", None)
@@ -1377,6 +1476,7 @@ def _build_dialog_snapshot(dlg, card, margin: int = _SNAPSHOT_MARGIN):
         card_shown = bool(card.isVisible())
         import time
         t0 = time.perf_counter()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if mask_shown:
                 mask.setVisible(False)
@@ -1398,6 +1498,7 @@ def _build_dialog_snapshot(dlg, card, margin: int = _SNAPSHOT_MARGIN):
             return None, None
         global _snapshot_logged
         if not _snapshot_logged:
+            # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
             _snapshot_logged = True
             _log(f"[perf] 快照淡入已启用：快照 {r.width()}x{r.height()} @dpr "
                  f"{dpr:.2f}，构建 {cost_ms:.2f} ms（阈值 "
@@ -1418,7 +1519,9 @@ def _cleanup_snapshot_fade(dlg, blur_radius=None, show_card: bool = True,
         except Exception:
             pass
     if ov is not None:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把控件状态和业务方法调用放在一起做，处理完的结果直接给后面用
             ov.hide()
             ov.deleteLater()
         except Exception:
@@ -1435,6 +1538,7 @@ def _cleanup_snapshot_fade(dlg, blur_radius=None, show_card: bool = True,
 def _animate_snapshot_fade(dlg, card, pm, rect, blur_radius):
     """把快照图层从 0 淡到 1。每帧比对卡片几何：布局或尺寸一旦变化，快照与真实卡片就不再对齐，立即收尾回到真卡片。"""
     from PySide6.QtCore import QEasingCurve, QVariantAnimation
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     ov = _SnapshotOverlay(dlg, pm, rect)
     dlg._perf_snapshot_overlay = ov
     card_geo = card.geometry()
@@ -1451,6 +1555,7 @@ def _animate_snapshot_fade(dlg, card, pm, rect, blur_radius):
             pass
         _cleanup_snapshot_fade(dlg, blur_radius=blur_radius, overlay=ov)
 
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     ani = QVariantAnimation(dlg)
     ani.setStartValue(0.0)
     ani.setEndValue(1.0)
@@ -1461,9 +1566,11 @@ def _animate_snapshot_fade(dlg, card, pm, rect, blur_radius):
         pass
 
     def _on_value(v):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             ov.set_snapshot_opacity(v)
             if card.geometry() != card_geo:
+                # 先把生命周期状态准备好，再接着处理业务方法调用，几步连着做完
                 ani.stop()
                 _finish()
         except Exception:
@@ -1473,6 +1580,7 @@ def _animate_snapshot_fade(dlg, card, pm, rect, blur_radius):
                 pass
             _finish()
 
+    # 连续完成信号回调以及中间变量计算，每一步都在为下一句做铺垫
     ani.valueChanged.connect(_on_value)
     ani.finished.connect(_finish)
     dlg._perf_fade_ani = ani
@@ -1495,6 +1603,7 @@ def _start_snapshot_fade(dlg, blur_radius) -> bool:
         return False
 
     def _build():
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not dlg.isVisible():
                 _cleanup_snapshot_fade(dlg)
@@ -1545,6 +1654,7 @@ def patch_acrylic_downsample():
 def set_acrylic_enabled(enabled: bool):
     """设置亚克力开关并立即持久化到 settings.json。已有窗口的亚克力不在这里重刷：绘制时每次都查 is_acrylic_enabled()，下一次重绘自然换效果，省掉一次代价高昂的全窗口重建。"""
     global _acrylic_enabled
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     _acrylic_enabled = bool(enabled)
     _persist("perf_acrylic", _acrylic_enabled)
 
@@ -1552,12 +1662,14 @@ def set_acrylic_enabled(enabled: bool):
 def set_animation_enabled(enabled: bool):
     """设置动画开关并立即持久化到 settings.json。"""
     global _animation_enabled
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     _animation_enabled = bool(enabled)
     _persist("perf_animation", _animation_enabled)
 
 
 def _persist(key: str, value: bool):
     """将单个性能选项写入配置门面 perf 域。写盘失败只吞掉：设置页已经改了内存值并即时生效，磁盘写不进去最多是下次启动回到旧值，不值得为它弹错打断用户。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         app_settings.set(key, value)
         # 旧字段 performance_mode 与新分项字段并存时语义冲突，任何一次写入都顺手清掉它，保证文件里只剩一套权威开关
@@ -1580,6 +1692,7 @@ _TRANSPARENCY_KEY = (r"SOFTWARE\Microsoft\Windows\CurrentVersion"
 
 def _is_remote_session() -> bool:
     """当前是否处于 RDP/远程桌面会话。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import ctypes
         return bool(ctypes.windll.user32.GetSystemMetrics(_SM_REMOTESESSION))
@@ -1589,6 +1702,7 @@ def _is_remote_session() -> bool:
 
 def _is_transparency_disabled() -> bool:
     """系统「透明效果」是否被关闭。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
@@ -1623,6 +1737,7 @@ def patch_mica_policy():
 
 def _log(message: str):
     """写连接日志。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.conn_logger import conn_logger
         conn_logger._write("INFO", "PERF", message)

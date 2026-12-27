@@ -37,6 +37,7 @@ def is_image_file(fname: str) -> bool:
 
 def _clip_kd(fname):
     """复制时截取文件名 'kd' 之前的字符。设备照片文件名形如 20260802_125112kd-200055-20046-100835.jpg，复制时通常只需要时间戳部分。不含 'kd' 的文件名原样返回。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     fname = str(fname)
     idx = fname.find("kd")
     # idx == 0 说明名字以 kd 开头，截出来是空串；复制空文本没意义，原样返回
@@ -46,20 +47,24 @@ def _clip_kd(fname):
 class _SelectableLabel(BodyLabel):
     """可选中复制的文件名标签。"""
     def enterEvent(self, e):
+        # 把样式外观和业务方法调用放在一起做，处理完的结果直接给后面用
         self.setCursor(Qt.CursorShape.IBeamCursor)
         super().enterEvent(e)
 
     def leaveEvent(self, e):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.unsetCursor()
         super().leaveEvent(e)
 
 
 class _ImageFetchWorker(QThread):
     """后台下载图片字节流，静态资源不需要认证头：requests 放进 QThread 而不是主线程：单张图几百 KB，弱网下同步下载会把整个对话框卡死。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     done = Signal(str, bytes)   # (url, 内容)
     error = Signal(str, str)    # (url, 错误信息)
 
     def __init__(self, url, parent=None):
+        # 构造时把连接地址和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self.url = url
         self._cancelled = False
@@ -68,6 +73,7 @@ class _ImageFetchWorker(QThread):
         self._cancelled = True
 
     def run(self):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 20s 上限：图床偶发抽风，不设超时会让 worker 线程一直挂着
             resp = requests.get(self.url, timeout=20)
@@ -91,6 +97,7 @@ class ImageViewerDialog(QDialog):
     def __init__(self, entries, index, file_path, device_code,
                  device_page, can_migrate=True, dest_options=(),
                  btn_qss=None, parent=None):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
         apply_window_qss(self)
         self._entries = list(entries)
@@ -116,6 +123,7 @@ class ImageViewerDialog(QDialog):
     # UI
 
     def _init_ui(self, can_migrate):
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
@@ -146,6 +154,7 @@ class ImageViewerDialog(QDialog):
         self._btn_prev.clicked.connect(self._prev)
         mid.addWidget(self._btn_prev)
 
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         self._lbl_img = QLabel(self)
         self._lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # 给图片区一个下限：窗口再缩小也不至于把图挤成一条缝，看不清内容
@@ -157,6 +166,7 @@ class ImageViewerDialog(QDialog):
                                     " border-radius: 8px;")
         mid.addWidget(self._lbl_img, 1)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         self._btn_next = ToolButton(FluentIcon.CARE_RIGHT_SOLID, self)
         self._btn_next.setFixedSize(40, 40)
         self._btn_next.setIconSize(QSize(24, 24))
@@ -172,6 +182,7 @@ class ImageViewerDialog(QDialog):
 
         # 底部四个迁移按钮：紧凑定宽 + 右对齐
         if can_migrate:
+            # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
             self._migrate_btns = {}
             btn_row = QHBoxLayout()
             btn_row.setContentsMargins(0, 0, 0, 0)
@@ -185,6 +196,7 @@ class ImageViewerDialog(QDialog):
                 qss = self._btn_qss.get(dest, "")
                 if qss:
                     setCustomStyleSheet(btn, qss, qss)
+                # 这一段连着处理显示文案和信号回调，前后顺序接起来看更清楚
                 btn.setToolTip(f"将当前图片迁移到「{dest}」")
                 btn.clicked.connect(lambda _=False, d=dest: self._on_migrate(d))
                 self._migrate_btns[dest] = btn
@@ -195,6 +207,7 @@ class ImageViewerDialog(QDialog):
 
     def set_entries(self, entries, index):
         """非模态复用：更新文件列表快照并跳转到指定条目。面板在查看器打开期间可能已切换设备/日期/分类，复用窗口时需同步最新条目，避免展示已失效的旧快照；换成 exec() 模态就没有这个窗口期，但设备页也会被一起阻塞。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._entries = list(entries)
         self._show_index(index)
 
@@ -202,6 +215,7 @@ class ImageViewerDialog(QDialog):
         # 越界直接忽略：首尾按钮在边界已禁用，这里再兜一层防键盘连按
         if not (0 <= idx < len(self._entries)):
             return
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._idx = idx
         self._fetch_gen += 1  # 递增代际号，使未完成的旧下载响应失效
         fname, _src = self._entries[idx]
@@ -228,6 +242,7 @@ class ImageViewerDialog(QDialog):
         # 空文件名说明条目已被刷新掉，不弹只有一个空复制的菜单
         if not fname:
             return
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         menu = RoundMenu(parent=self)
         act = Action(FluentIcon.COPY, "复制文件名", self)
         act.triggered.connect(
@@ -248,6 +263,7 @@ class ImageViewerDialog(QDialog):
 
     def _image_urls(self, fname, src_cat):
         """候选 URL 列表：分类目录优先，pic/ 目录兜底；每个目录再按文件名变体展开。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         base = f"{API2_BASE}/media/{self._file_path}/{self._device_code}"
         dirs = []
         if src_cat == "正常":
@@ -267,14 +283,17 @@ class ImageViewerDialog(QDialog):
     def _load_image(self, fname, src_cat):
         # 旧 worker 只 cancel；代际号已随 _show_index 递增，旧响应回来会被回调丢弃
         if self._fetch_worker is not None:
+            # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
             self._fetch_worker.cancel()
             self._fetch_worker = None
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         urls = self._image_urls(fname, src_cat)
         self._try_urls(urls)
 
     def _try_urls(self, urls):
         # 候选链用尽才判定「不存在」；中途失败由 _on_fetch_fail 换下一个候选
         if not urls:
+            # 把这几处界面文字刷新一遍，内容跟当前状态对上
             self._lbl_img.setText("图片不存在（可能已迁移或已删除）")
             self._lbl_status.setText(
                 f"{self._idx + 1} / {len(self._entries)}　加载失败")
@@ -304,6 +323,7 @@ class ImageViewerDialog(QDialog):
         if not pix.loadFromData(content):
             self._on_fetch_fail(url, "无法解析图片数据", gen)
             return
+        # 把传入的连接地址保存到成员属性里，后续方法不用再问外面要
         self._cache[url] = pix
         self._apply_pixmap(pix)
 

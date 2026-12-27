@@ -11,6 +11,7 @@ from database import schema
 
 # MySQL 测试模式开关
 
+# 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
 _mysql_settings_cache: dict | None = None
 _mysql_settings_lock = threading.RLock()
 _mysql_settings_generation = 0
@@ -24,13 +25,16 @@ def is_mysql_test_mode() -> bool:
 def invalidate_mysql_settings_cache():
     """使 MySQL 配置缓存与已有线程连接失效。配置页成功写入 ``mysql_sync`` 后调用。generation 会递增，``table_db`` 据此在下一次访问时丢弃该线程的旧连接并按新配置重建。"""
     global _mysql_settings_cache, _mysql_settings_generation
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _mysql_settings_lock:
+        # 连续完成中间变量计算以及数值累计，每一步都在为下一句做铺垫
         _mysql_settings_cache = None
         _mysql_settings_generation += 1
 
 
 def mysql_settings_generation() -> int:
     """返回当前 MySQL 配置代次，供连接层判断是否需要重建连接。"""
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _mysql_settings_lock:
         return _mysql_settings_generation
 
@@ -38,6 +42,7 @@ def mysql_settings_generation() -> int:
 def _load_mysql_settings() -> dict:
     """读取缓存的 mysql_sync 配置；首次访问时解密 settings.json 一次。"""
     global _mysql_settings_cache
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _mysql_settings_lock:
         if _mysql_settings_cache is None:
             _mysql_settings_cache = _read_mysql_settings()
@@ -56,12 +61,14 @@ def _read_mysql_settings() -> dict:
         app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = os.path.join(app_dir, "config", "database.json")
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return {}
     if not isinstance(raw, dict):
         return {}
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.secrets import decrypt_settings
         return decrypt_settings(raw).get("mysql_sync", {})
@@ -84,13 +91,16 @@ def convert_placeholders(sql: str) -> str:
         elif c == "'" and in_str:
             in_str = False
         elif c == "%":
+            # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
             result.append("%%")
             i += 1
             continue
         elif c == "?" and not in_str:
+            # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
             result.append("%s")
             i += 1
             continue
+        # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
         result.append(c)
         i += 1
     return "".join(result)
@@ -98,12 +108,14 @@ def convert_placeholders(sql: str) -> str:
 
 def convert_on_conflict(sql: str) -> str:
     """SQLite ON CONFLICT(cols) DO UPDATE SET ... = excluded.xxx → MySQL ON DUPLICATE KEY UPDATE。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     pattern = re.compile(
         r"ON CONFLICT\(([^()]+)\)\s+DO UPDATE SET\s+(.+)",
         re.IGNORECASE | re.DOTALL)
     m = pattern.search(sql)
     if not m:
         return sql
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     assignments = m.group(2)
     mysql_assign = re.sub(
         r"(\w+)\s*=\s*excluded\.(\w+)",
@@ -114,6 +126,7 @@ def convert_on_conflict(sql: str) -> str:
 
 def escape_literal_percent(sql: str) -> str:
     """字符串字面量内的单个 % → %%：字面量之外的 %不动。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     out = []
     in_str = False
     i = 0
@@ -121,6 +134,7 @@ def escape_literal_percent(sql: str) -> str:
     while i < n:
         c = sql[i]
         if c == "'":
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             in_str = not in_str
             out.append(c)
         elif in_str and c == "%":
@@ -196,6 +210,7 @@ class MysqlCursorAdapter:
 
 def _convert_sql(sql: str) -> str:
     """统一应用所有 SQL 方言转换。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     sql = convert_placeholders(sql)
     sql = convert_insert_or_replace(sql)
     sql = convert_on_conflict(sql)
@@ -213,6 +228,7 @@ def _convert_sqlite_date_functions(sql: str) -> str:
         re.IGNORECASE)
 
     def replacer(m):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         col = m.group(1)
         days = m.group(2)
         return (f"DATE_FORMAT(DATE_SUB(STR_TO_DATE(REPLACE({col}, '/', '-'), '%%Y-%%m-%%d'), "
@@ -244,6 +260,7 @@ class MysqlConnectionAdapter:
     """模拟 sqlite3.Connection 接口的 MySQL 连接适配器。"""
 
     def __init__(self, conn):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._conn = conn
         self._healthy = True
 
@@ -254,6 +271,7 @@ class MysqlConnectionAdapter:
 
     def _mark_unhealthy_if_connection_error(self, exc: Exception):
         """连接级异常标记失效；查询中途断线还要同步触发全局降级。"""
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
             import pymysql
             connection_errors = (pymysql.err.OperationalError,
@@ -261,6 +279,7 @@ class MysqlConnectionAdapter:
         except ImportError:
             return
         if isinstance(exc, connection_errors):
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._healthy = False
             code = exc.args[0] if exc.args else None
             if code in (2006, 2013):
@@ -271,8 +290,10 @@ class MysqlConnectionAdapter:
         stripped = sql.strip().upper()
         if stripped.startswith("PRAGMA"):
             return MysqlCursorAdapter(self._conn.cursor())
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         sql = _convert_sql(sql)
         cur = self._conn.cursor()
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
             if params is not None:
                 # pymysql 参数化路径做 query % args 格式化，字面量 % 需转义
@@ -284,13 +305,16 @@ class MysqlConnectionAdapter:
                 cur.execute(sql)
             return MysqlCursorAdapter(cur)
         except Exception as exc:
+            # 连续完成业务方法调用以及生命周期状态，每一步都在为下一句做铺垫
             self._mark_unhealthy_if_connection_error(exc)
             cur.close()
             raise
 
     def executemany(self, sql, seq_params) -> MysqlCursorAdapter:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         sql = _convert_sql(sql)
         cur = self._conn.cursor()
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
             # 保持 PyMySQL 的批量优化路径，禁止退化成逐条 execute
             cur.executemany(escape_literal_percent(sql), seq_params)
@@ -298,6 +322,7 @@ class MysqlConnectionAdapter:
             adapter._rowcount = cur.rowcount
             return adapter
         except Exception as exc:
+            # 先把业务方法调用准备好，再接着处理生命周期状态，几步连着做完
             self._mark_unhealthy_if_connection_error(exc)
             cur.close()
             raise
@@ -336,6 +361,7 @@ class MysqlConnectionAdapter:
 
     def column_exists(self, table: str, column: str) -> bool:
         """检查列是否存在。"""
+        # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
         cur = self._conn.cursor()
         cur.execute(
             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
@@ -346,6 +372,7 @@ class MysqlConnectionAdapter:
 
     def table_exists(self, table: str) -> bool:
         """检查表是否存在。"""
+        # 这一段处理数据库读写，把需要的行查出来存好
         cur = self._conn.cursor()
         cur.execute(
             "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES "
@@ -397,6 +424,7 @@ MYSQL_DDL = {t: schema.to_mysql_ddl(t) for t in schema.TABLE_NAMES}
 STATE_ONLINE = "ONLINE"      # MySQL 可用，读写走 MySQL
 STATE_DEGRADED = "DEGRADED"  # MySQL 不可用，回退本地 SQLite 兜底
 
+# 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
 _state = STATE_ONLINE
 _state_lock = threading.Lock()
 
@@ -408,6 +436,7 @@ _confirm_streak = 0
 
 def get_state() -> str:
     """当前后端状态：ONLINE=MySQL 主库，DEGRADED=SQLite 兜底。"""
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _state_lock:
         return _state
 
@@ -415,6 +444,7 @@ def get_state() -> str:
 def mark_degraded() -> bool:
     """标记降级。返回是否发生状态切换。幂等：已处于 DEGRADED 时再次调用直接返回 False，并同时清零迟滞计数——恢复路上的任何一次失败都打断"连续成功"。"""
     global _state, _confirm_streak
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _state_lock:
         _confirm_streak = 0
         if _state == STATE_DEGRADED:
@@ -427,12 +457,14 @@ def mark_degraded() -> bool:
 def note_probe_success() -> bool:
     """DEGRADED 期间试连成功上报：连续 _ONLINE_CONFIRM_N 次成功才真正翻回 ONLINE。"""
     global _state, _confirm_streak
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _state_lock:
         if _state == STATE_ONLINE:
             return False
         _confirm_streak += 1
         if _confirm_streak < _ONLINE_CONFIRM_N:
             return False
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         _confirm_streak = 0
         _state = STATE_ONLINE
     _log_state_change(STATE_ONLINE)
@@ -442,6 +474,7 @@ def note_probe_success() -> bool:
 def mark_online() -> bool:
     """立即标记在线。返回是否发生状态切换。注意：常规恢复路径应走 note_probe_success()；本函数仅保留给"用户在设置页显式测试连接成功"等确定性场景。"""
     global _state, _confirm_streak
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _state_lock:
         _confirm_streak = 0
         if _state == STATE_ONLINE:
@@ -453,6 +486,7 @@ def mark_online() -> bool:
 
 def _log_state_change(new_state: str):
     """状态切换记连接日志。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.conn_logger import conn_logger
         if new_state == STATE_DEGRADED:

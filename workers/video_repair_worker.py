@@ -13,6 +13,7 @@ _FRAME_KEYS = ("frame_count", "gop_count", "median_frame", "last_vop_tail",
 class VideoRepairWorker(QThread):
     """后台执行体检或修复的 Worker。注意不要把业务信号命名成 finished——那是 QThread 原生信号，遮蔽过会崩，本仓 NewLog 与售后 worker 都踩过。"""
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     line = Signal(str)
     probed = Signal(object)
     finished_ok = Signal(object)
@@ -20,6 +21,7 @@ class VideoRepairWorker(QThread):
     error = Signal(str)
 
     def __init__(self, stage, params, parent=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self.stage = stage
         self.params = dict(params or {})
@@ -40,6 +42,7 @@ class VideoRepairWorker(QThread):
         except vr.RepairError as e:
             self.error.emit(str(e))
         except Exception as e:
+            # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
             self.error.emit(f"视频修复异常: {e}")
             self.line.emit(traceback.format_exc())
 
@@ -47,6 +50,7 @@ class VideoRepairWorker(QThread):
 
     def _probe(self, vr):
         """体检损坏文件，必要时自动发现参考文件并校验其可用性。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         path = self.params.get("path") or ""
         broken = vr.probe_broken(path)
         boxes = broken.get("boxes") or {}
@@ -73,16 +77,20 @@ class VideoRepairWorker(QThread):
         ref = self.params.get("reference") or ""
         # 用户没指定参考文件时才自动发现：手挑过的选择优先级高于同目录猜测
         if not ref and result["ok"]:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             ref = vr.discover_reference(path) or ""
             result["discovered"] = bool(ref)
         if ref:
             result["reference"] = ref
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 info = vr.probe_reference(ref)
                 vol = vr.read_vol(ref)
                 result["ref_info"] = info
                 result["vol_bytes"] = len(vol or b"")
                 if info["codec"] != "mpeg4":
+                    # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     result["ok"] = False
                     result["reason"] = f"参考文件编码是 {info['codec'] or '未知'}，需要 mpeg4"
                 elif info["has_audio"]:
@@ -92,6 +100,7 @@ class VideoRepairWorker(QThread):
                     result["ok"] = False
                     result["reason"] = "参考文件里读不出 VOL 配置头，请换同机录制的正常文件"
             except vr.RepairError as e:
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 result["ok"] = False
                 result["reason"] = str(e)
         self.probed.emit(result)
@@ -100,6 +109,7 @@ class VideoRepairWorker(QThread):
 
     def _repair(self, vr):
         """执行修复；取消时删掉半成品输出，不给用户留一个打不开的残缺文件。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         p = self.params
         out = p.get("out") or ""
         try:

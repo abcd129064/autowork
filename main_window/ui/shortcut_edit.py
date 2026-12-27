@@ -32,6 +32,7 @@ class _ShortcutKeyEdit(LineEdit):
             return
         # Backspace/Delete 清空快捷键
         if key in (Qt.Key_Backspace, Qt.Key_Delete):
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._sequence = QKeySequence()
             self.setText("")
             e.accept()
@@ -39,6 +40,7 @@ class _ShortcutKeyEdit(LineEdit):
         # 媒体键、输入法合成键会落到 Key_unknown，硬构造只会得到空序列，把已录入的组合静默冲掉
         if key == Qt.Key_unknown:
             return
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._sequence = QKeySequence(e.modifiers() | Qt.Key(key))
         self.setText(self._sequence.toString())
         # 必须 accept：事件不吞掉就会继续冒泡到窗口快捷键，录 Ctrl+S 的当下就真的把文件保存了一次

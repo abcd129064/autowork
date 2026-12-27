@@ -29,6 +29,7 @@ class MysqlSyncCard(CardWidget):
     """MySQL 同步配置卡片。Args:sync_scope: "ops" 推 5 张运维业务表；"aftersale" 只推售后记录；"run_video" 只推跑视频记录。"""
 
     def __init__(self, parent=None, sync_scope: str = "ops"):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(parent)
         self.sync_scope = sync_scope
         self._test_worker = None
@@ -38,6 +39,7 @@ class MysqlSyncCard(CardWidget):
 
     def _init_ui(self):
         """搭卡片：标题/范围说明、启用开关、连接表单、测试与保存按钮。三种 sync_scope 只在文案上不同，连接配置共用一套，避免同一份凭据在多个卡片里各存一份而互相覆盖。"""
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         vbox = QVBoxLayout(self)
         vbox.setContentsMargins(16, 14, 16, 14)
         vbox.setSpacing(8)
@@ -129,6 +131,7 @@ class MysqlSyncCard(CardWidget):
 
     def _on_save(self):
         """保存配置：合并写 database 域并提示。实时主库模式下写入直接进 MySQL，本地无新增，「立即同步」/自动推送已随镜像推送机制 B 下线；保存只负责写配置并让 backend 各线程按新配置重建连接。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             cfg = self._collect_cfg()
             if _save_settings({"mysql_sync": cfg}) is False:
@@ -160,10 +163,12 @@ class MysqlSyncCard(CardWidget):
         form_cfg = self._collect_cfg()
         can, hint = should_attempt_test(form_cfg)
         if not can:
+            # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
             msg_type = "info" if "本地 SQLite" in hint else "warning"
             show_info_bar(hint, msg_type, title="提示",
                           parent=self, duration=2500)
             return
+        # 把控件状态和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._btn_test.setEnabled(False)
         self._test_worker = MysqlTestWorker(form_cfg, self)
         self._test_worker.finished.connect(self._on_test_done)

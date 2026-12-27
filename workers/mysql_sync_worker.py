@@ -12,9 +12,11 @@ class MysqlTestWorker(QThread):
     finished = Signal(bool, str)
 
     def __init__(self, cfg: dict, parent=None):
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self._cfg = cfg
 
     def run(self):
+        # 先把中间变量计算准备好，再接着处理结果通知，几步连着做完
         ok, msg = mysql_sync.test_connection(self._cfg)
         self.finished.emit(ok, msg)

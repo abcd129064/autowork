@@ -82,6 +82,7 @@ def is_persisted_source(source: str) -> bool:
 class Credentials:
     """一次连接实际使用的凭据 + 它的来源。``source`` 描述的是密码的来源。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     username: str = ""
     password: str = ""
     source: str = SOURCE_NONE
@@ -120,6 +121,7 @@ class Credentials:
 def credential_patch(kind: str, username: str, password: str,
                      remember: bool = True) -> dict[str, str]:
     """构造写回 settings 的补丁：两者都为空 → 返回 {}。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     user_key, pass_key = credential_keys(kind)
     data: dict[str, str] = {}
     user = (username or "").strip()
@@ -132,6 +134,7 @@ def credential_patch(kind: str, username: str, password: str,
 
 def clear_patch(kind: str, *, include_username: bool = False) -> dict[str, str]:
     """清除已保存凭据的补丁：``core/secrets.encrypt_secret("")`` 原样返回空串，读取侧对空值一律视为「未配置」，因此写空串即等于清除，不需要新增 delete 接口。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     user_key, pass_key = credential_keys(kind)
     patch = {pass_key: ""}
     if include_username:
@@ -146,6 +149,7 @@ def resolve_credentials(kind: str, *,
                         session: "Optional[SessionCredentialStore]" = None
                         ) -> Credentials:
     """按表单 > 本次会话 > 已保存设置的顺序补齐账号与密码。逐项取第一个非空来源；``source`` 取密码的来源。任何一项都没有时返回空值 + ``SOURCE_NONE``，由调用点决定是提示补全还是回退到旧行为。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     user_key, pass_key = credential_keys(kind)
     saved = settings or {}
     sess = session.get(kind) if session is not None else None
@@ -161,6 +165,7 @@ def resolve_credentials(kind: str, *,
             return text, SOURCE_SAVED
         return "", SOURCE_NONE
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     username, _u_src = _pick((form_username or "").strip(),
                              (sess.username if sess else ""),
                              saved.get(user_key, ""))
@@ -189,42 +194,51 @@ class SessionCredentialStore:
     """进程内的「本次会话」凭据表。用途：用户在「记住密码」取消勾选后输入的密码，仍需在本次运行里对后续连接生效。按 kind 隔离，设备与直连互不影响。读取方与主线程并发访问，故加锁。"""
 
     def __init__(self) -> None:
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._lock = threading.Lock()
         self._data: dict[str, Credentials] = {}
 
     def set(self, kind: str, username: str, password: str) -> None:
         """记录一次会话内凭据。"""
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         credential_keys(kind)          # 校验 kind，未知则抛 ValueError
         creds = Credentials(username=(username or "").strip(),
                             password=password or "",
                             source=SOURCE_SESSION)
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             self._data[kind] = creds
 
     def get(self, kind: str) -> Optional[Credentials]:
         """取会话内凭据；没有则 None。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             return self._data.get(kind)
 
     def clear(self, kind: str) -> None:
         """丢弃某 kind 的会话凭据。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             self._data.pop(kind, None)
 
     def clear_all(self) -> None:
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             self._data.clear()
 
     def kinds(self) -> tuple[str, ...]:
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             return tuple(self._data.keys())
 
     def snapshot(self) -> dict[str, Credentials]:
         """副本日志/测试用；值仍是完整凭据，调用方不得打印 password。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             return dict(self._data)
 
 
+# 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
 _session_store: Optional[SessionCredentialStore] = None
 _session_lock = threading.Lock()
 
@@ -232,6 +246,7 @@ _session_lock = threading.Lock()
 def get_session_store() -> SessionCredentialStore:
     """进程级共享的会话凭据表。三处界面需要看到同一份会话凭据，故此处提供惰性单例；测试用 ``reset_session_store()`` 隔离。"""
     global _session_store
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _session_lock:
         if _session_store is None:
             _session_store = SessionCredentialStore()
@@ -241,5 +256,6 @@ def get_session_store() -> SessionCredentialStore:
 def reset_session_store() -> None:
     """丢弃进程级单例。"""
     global _session_store
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _session_lock:
         _session_store = None

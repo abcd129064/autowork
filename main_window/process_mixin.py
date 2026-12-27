@@ -41,6 +41,7 @@ class ProcessMixin:
         """在「播放」与红底「结束」两种外观之间切换。命中样式写成自定义样式表而不是改全局 QSS：同一个按钮还要跟随 Fluent 主题，全局覆盖后切主题就不再变。"""
         # 主题在点击时实时取，不缓存：切完主题按钮要立刻跟着变色
         if running:
+            # 先把显示文案准备好，再接着处理中间变量计算，几步连着做完
             self.ui.start.setText("结束")
             qss = self._END_BTN_QSS_DARK if isDarkTheme() else self._END_BTN_QSS_LIGHT
             setCustomStyleSheet(self.ui.start, qss, qss)
@@ -62,6 +63,7 @@ class ProcessMixin:
 
     def _set_pause_enabled(self, enabled):
         """暂停按钮只在识别端真正运行时可用；禁用时用 tooltip 说明原因。"""
+        # 这一段连着处理中间变量计算和控件状态，前后顺序接起来看更清楚
         btn = self.ui.pause_btn
         btn.setEnabled(bool(enabled))
         btn.setToolTip("暂停/恢复识别端进程" if enabled
@@ -76,9 +78,11 @@ class ProcessMixin:
             setCustomStyleSheet(self.ui.start, "", "")
             self._set_pause_enabled(False)
         elif phase == "running":
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._update_play_btn(True)
             self._set_pause_enabled(True)
         else:
+            # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
             self._update_play_btn(False)
             self._set_pause_enabled(False)
             self._process_suspended = False
@@ -86,6 +90,7 @@ class ProcessMixin:
 
     def _abort_pending_start(self, message):
         """准备阶段失败/取消的统一收尾：清挂起态、释放占位进程并复位界面。_start_program 在准备开始前就建了 running_process 占位，不释放的话按钮会一直停在可结束状态，再点「结束」还会提示「程序已终止」。"""
+        # 先把文件路径和运行字段收进实例字段，后面的方法直接读这些成员
         self._pending_exe_path = None
         self._pending_detect_json = None
         self.running_process = None
@@ -93,11 +98,13 @@ class ProcessMixin:
         self._update_status_idle()
         self._apply_play_phase()
         if message:
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._append_log(f"[播放] {message}")
             self._show_info_bar(message, "error", duration=4000)
 
     def _cancel_pending_start(self):
         """准备阶段点「取消启动」：丢弃挂起启动并终止解码进程。迟到的 decode finished / copy_finished 回调靠 sender 与当前引用比对丢弃，避免取消后马上重新启动时，上一轮回调被当成新一轮的结果。"""
+        # 先把文件路径和运行字段收进实例字段，后面的方法直接读这些成员
         self._append_log("\n[播放] 已取消启动")
         self._pending_exe_path = None
         self._pending_detect_json = None
@@ -123,6 +130,7 @@ class ProcessMixin:
                 worker.requestInterruption()
             except RuntimeError:
                 pass
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self.running_process = None
         self._process_suspended = False
         self._update_status_idle()
@@ -146,6 +154,7 @@ class ProcessMixin:
         if not exe_name:
             self._show_info_bar("请先选择程序！", "warning")
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         exe_dir = self.exe_dir
         exe_path = os.path.join(exe_dir, exe_name)
         if not os.path.exists(exe_path):
@@ -164,9 +173,11 @@ class ProcessMixin:
         # 三种返回：'decode'/'copy' 需等回调，False 表示可以直接启动
         need_decode = self._prepare_detect_json()
         if need_decode == 'decode':
+            # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
             self._append_log(f"\n[播放] 等待 detect.json 解码完成后启动...")
             self._update_status_preparing("正在解码配置…")
         elif need_decode == 'copy':
+            # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
             self._append_log(f"\n[播放] 等待 detect.json 复制完成后启动...")
             self._update_status_preparing("正在复制配置…")
         else:
@@ -179,6 +190,7 @@ class ProcessMixin:
         proc = self.sender()
         if proc is not None and proc is not getattr(self, "running_process", None):
             return
+        # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
         exe_name = self.ui.choose_exe.currentText()
         self._append_log(f"[错误] 识别端程序启动失败: {exe_name}")
         self._abort_pending_start(f"识别端程序启动失败: {exe_name}")
@@ -215,6 +227,7 @@ class ProcessMixin:
     def on_end_clicked(self):
         """用户主动结束识别端，并把界面复位到空闲态。先 kill 再清引用：窗口销毁时若还握着运行中的进程，退出后会留下孤儿进程继续占着摄像头。"""
         if self.running_process is None:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log("\n[提示] 没有正在运行的程序")
             self._show_info_bar("没有正在运行的程序", "warning")
             return
@@ -254,6 +267,7 @@ class ProcessMixin:
         # 三个路径全先校验再启动：中途才发现缺文件会留下半套进程难以收拾
         missing = [(name, path) for name, path in programs if not os.path.exists(path)]
         if missing:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             detail = "\n".join(f"  • {name}: {path}" for name, path in missing)
             self._append_log(f"[警告] 以下程序路径不存在：\n{detail}")
             self._show_info_bar("部分程序路径不存在，无法启动", "warning")
@@ -261,6 +275,7 @@ class ProcessMixin:
         # 启动前先存一份显示模式：三端可能改分辨率，关闭时要能还原
         self._three_saved_mode = self._capture_current_resolution()
         if self._three_saved_mode:
+            # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
             _, (w, h, freq, bits) = self._three_saved_mode
             self._append_log(f"[启动三端] 已捕获当前分辨率: {w}x{h} @ {freq}Hz, {bits}bit（关闭时将自动恢复）")
         # 置 False 让识别端跳过硬件就绪检查，否则三端会卡在等待设备
@@ -280,6 +295,7 @@ class ProcessMixin:
 
     def _stop_three_programs(self):
         """逐个结束三端进程，恢复启动前分辨率并还原 skip_ready_check。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._three_running = False
         self.ui.start_three_btn.setText("启动三端")
         self._append_log("\n[关闭三端] 正在结束三端程序...")
@@ -294,6 +310,7 @@ class ProcessMixin:
                     process.waitForFinished(1000)
                     self._append_log(f"  已结束 {name}")
                 setattr(self, attr, None)
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         self._set_skip_ready_check(True)
         saved = self._three_saved_mode
         self._three_saved_mode = None
@@ -334,6 +351,7 @@ class ProcessMixin:
         # 三端全部退出 → 复位按钮状态并恢复分辨率
         if all(getattr(self, a, None) is None
                for a in ("_tracking_process", "_backend_process", "_front_process")):
+            # 把传入的运行字段和状态标记保存到成员属性里，后续方法不用再问外面要
             self._three_running = False
             self.ui.start_three_btn.setText("启动三端")
             self._append_log("[启动三端] 三端程序已全部退出，按钮已复位")
@@ -350,6 +368,7 @@ class ProcessMixin:
         """捕获当前显示器分辨率快照，用于三端关闭后自动恢复。"""
         if sys.platform != 'win32':
             return None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             dm = DEVMODE()
             # dmSize 必须由调用方填好：Windows 靠它判断结构体版本
@@ -357,6 +376,7 @@ class ProcessMixin:
             if _EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)) == 0:
                 self._append_log("[分辨率] 读取当前显示模式失败")
                 return None
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             snapshot = ctypes.string_at(ctypes.addressof(dm), ctypes.sizeof(DEVMODE))
             info = (dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dm.dmBitsPerPel)
             return (snapshot, info)
@@ -369,7 +389,9 @@ class ProcessMixin:
         # 为什么需要多级回退：三端程序可能改过显示模式，驱动不一定接受原样回写，逐级降级保证至少能恢复到相近分辨率，不至于留在错误分辨率上
         if sys.platform != 'win32' or not mode:
             return
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             snapshot, (width, height, freq, bits) = mode
             dm = DEVMODE()
             ctypes.memmove(ctypes.addressof(dm), snapshot, ctypes.sizeof(DEVMODE))
@@ -379,9 +401,11 @@ class ProcessMixin:
             if ret == DISP_CHANGE_SUCCESSFUL:
                 self._append_log(f"[分辨率] 已恢复为 {width}x{height} @ {freq}Hz")
                 return
+            # 连续完成日志和用户提示以及中间变量计算，每一步都在为下一句做铺垫
             self._append_log(f"[分辨率] 完整模式恢复返回 {ret}，尝试枚举支持模式寻找最佳匹配...")
             best = self._find_best_mode(width, height, bits, freq)
             if best is not None:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 best.dmSize = ctypes.sizeof(DEVMODE)
                 ret = _ChangeDisplaySettingsW(ctypes.byref(best), CDS_UPDATEREGISTRY | CDS_FULLSCREEN)
                 if ret == DISP_CHANGE_SUCCESSFUL:
@@ -408,12 +432,14 @@ class ProcessMixin:
 
     def _find_best_mode(self, width, height, bits, freq):
         """在显示器支持的模式中，查找与目标宽高率/色深最接近的显示模式。按刷新率差值最小、刷新率最高优先排序；返回 DEVMODE 或 None。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             best = None
             best_score = None
             i = 0
             # 按索引递增枚举直到返回 0：Win32 没有「模式总数」接口，只能这样把整张模式表走完
             while True:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 dm = DEVMODE()
                 dm.dmSize = ctypes.sizeof(DEVMODE)
                 if _EnumDisplaySettingsW(None, i, ctypes.byref(dm)) == 0:
@@ -426,6 +452,7 @@ class ProcessMixin:
                 # 按刷新率差值最小优先，同差值时取更高刷新率，元组比较直接定胜负
                 score = (abs(dm.dmDisplayFrequency - freq), -dm.dmDisplayFrequency)
                 if best_score is None or score < best_score:
+                    # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     best_score = score
                     best = dm
             return best
@@ -439,7 +466,9 @@ class ProcessMixin:
         if not os.path.exists(cfg_path):
             self._append_log(f"[警告] cfg.json 不存在: {cfg_path}")
             return
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(cfg_path, 'r', encoding='utf-8') as f:
                 cfg = json.load(f)
             # 三端启动依赖识别端跳过硬件就绪检查，置 False 避免卡在等待；关闭时恢复 True
@@ -472,9 +501,11 @@ class ProcessMixin:
             if not bin_exists:
                 self._append_log(f"[detect] 警告: {device_code} 下既没有 detect.json 也没有 detect.bin")
                 return False
+            # 这一段连着处理日志和用户提示和中间变量计算，前后顺序接起来看更清楚
             self._append_log("[detect] detect.json 不存在，将从 detect.bin 解码")
             need_decode = True
         elif bin_exists:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             bin_mtime = os.path.getmtime(detect_bin_path)
             json_mtime = os.path.getmtime(detect_json_path)
             if bin_mtime > json_mtime:
@@ -500,13 +531,7 @@ class ProcessMixin:
             self._decode_process.finished.connect(self._on_decode_finished)
             self._decode_process.start(cmd[0], cmd[1:])
             return 'decode'
-        target_path = os.path.join(self.exe_dir, "detect.json")
-        # exe_path 已由调用方 _start_program 写入 self._pending_exe_path
-        worker = FileCopyWorker(detect_json_path, target_path)
-        worker.copy_finished.connect(self._on_detect_copy_finished)
-        worker.error.connect(self._on_detect_copy_error)
-        self._file_copy_worker = worker
-        worker.start()
+        self._start_detect_copy(detect_json_path)
         return 'copy'
 
     def _on_decode_output(self):
@@ -528,6 +553,7 @@ class ProcessMixin:
         worker = self.sender()
         if worker is not None and worker is not getattr(self, "_file_copy_worker", None):
             return  # 已取消/被替换的旧复制任务，迟到的完成回调不能再触发启动
+        # 构造时把文件路径存到 self 上，整个对象生命周期都能用
         self._file_copy_worker = None
         target_path = os.path.join(self.exe_dir, "detect.json")
         self._append_log(f"[detect] 已更新 detect.json -> {target_path}")
@@ -538,6 +564,7 @@ class ProcessMixin:
         worker = self.sender()
         if worker is not None and worker is not getattr(self, "_file_copy_worker", None):
             return
+        # 先把文件路径收进实例字段，后面的方法直接读这些成员
         self._file_copy_worker = None
         self._append_log(f"[detect] 复制失败: {err}")
         self._do_launch_after_detect()
@@ -556,16 +583,22 @@ class ProcessMixin:
             self._abort_pending_start("")
             return
         if exit_code != 0:
+            # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
             self._append_log(f"[detect] 解码失败，退出码: {exit_code}")
             self._abort_pending_start(
                 f"detect.json 解码失败（退出码 {exit_code}），程序未启动")
             return
         if not os.path.exists(detect_json_path):
+            # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
             self._append_log("[detect] 警告: 解码后未生成 detect.json")
             self._abort_pending_start("detect.json 解码后未生成，程序未启动")
             return
+        self._start_detect_copy(detect_json_path)
+
+    def _start_detect_copy(self, detect_json_path):
+        """后台把 detect.json 复制到目标目录，结果走 copy_finished/error 回调。"""
+        # 先把中间变量计算准备好，再接着处理信号回调，几步连着做完
         target_path = os.path.join(self.exe_dir, "detect.json")
-        # 解码成功后再开一路异步复制，程序要等 copy_finished 回调才真正启动
         worker = FileCopyWorker(detect_json_path, target_path)
         worker.copy_finished.connect(self._on_detect_copy_finished)
         worker.error.connect(self._on_detect_copy_error)
@@ -574,12 +607,14 @@ class ProcessMixin:
 
     def _do_launch_after_detect(self):
         """detect.json 就绪后启动先前挂起的程序。解码与复制两条异步路径都汇到这里，保证「写配置」与「起进程」只有一份实现，不会一处改了另一处忘。"""
+        # 把传入的文件路径和运行字段保存到成员属性里，后续方法不用再问外面要
         exe_path = self._pending_exe_path
         self._pending_exe_path = None
         self._pending_detect_json = None
         # 没有待启动路径说明上次启动已被取消或失败复位，静默返回即可
         if not exe_path:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         exe_name = os.path.basename(exe_path)
         exe_dir = os.path.dirname(exe_path)
         self._launch_program(exe_path, exe_name, exe_dir)
@@ -588,8 +623,10 @@ class ProcessMixin:
         """启动识别端程序。启动前将当前视频路径和起始帧写入 cfg.json，然后通过 QProcess.start 启动 exe 并更新 UI 状态。"""
         # 只有选了视频且知道当前帧才写 cfg：否则会用空值覆盖程序里已有的配置
         if self.current_video and self.current_frame is not None:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             video_start_frame = self._compute_video_start_frame(self.current_frame)
             self._update_cfg_json(self.current_video, video_start_frame)
+        # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
         self.running_process.start(exe_path)
         self._append_log(f"\n[播放] 已启动程序: {exe_name}")
         self._append_log(f"  - 工作目录: {exe_dir}")
@@ -603,11 +640,14 @@ class ProcessMixin:
         if not os.path.exists(cfg_path):
             self._append_log(f"[警告] cfg.json 不存在: {cfg_path}")
             return False
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(cfg_path, 'r', encoding='utf-8') as f:
                 cfg = json.load(f)
             # 只更新已存在的 cap.file 段：结构缺失时硬插会写出程序不认的配置
             if 'cap' in cfg and 'file' in cfg['cap']:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 cfg['cap']['file']['path'] = video_path
                 cfg['cap']['file']['video_start_frame'] = frame
             # 旧版本把这两个字段写在顶层，残留会被三端程序误读覆盖新配置，必须删掉
@@ -615,8 +655,10 @@ class ProcessMixin:
                 del cfg['path']
             if 'video_start_frame' in cfg:
                 del cfg['video_start_frame']
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(cfg_path, 'w', encoding='utf-8') as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=2)
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log(f"[配置] 已更新 cfg.json")
             self._append_log(f"  - 视频: {video_path}")
             self._append_log(f"  - 帧数: {frame}")
@@ -655,6 +697,7 @@ class ProcessMixin:
         pid = int(self.running_process.processId())
         if self._process_suspended:
             if win_resume_process(pid):
+                # 连续完成日志和用户提示以及实例字段赋值，每一步都在为下一句做铺垫
                 self._process_suspended = False
                 self.ui.pause_btn.setText("暂停")
                 self._append_log("[播放] 程序已恢复")
@@ -662,10 +705,12 @@ class ProcessMixin:
                 exe_name = self.ui.choose_exe.currentText()
                 self._update_status_running(exe_name)
             else:
+                # 把当前结果反馈给用户并记进日志，出了问题好回溯
                 self._append_log("[警告] 恢复进程失败")
                 self._show_info_bar("恢复进程失败", "warning", duration=3000)
         else:
             if win_suspend_process(pid):
+                # 把日志和用户提示和实例字段赋值放在一起做，处理完的结果直接给后面用
                 self._process_suspended = True
                 self.ui.pause_btn.setText("恢复")
                 self._append_log("[播放] 程序已暂停")
@@ -673,5 +718,6 @@ class ProcessMixin:
                 exe_name = self.ui.choose_exe.currentText()
                 self._update_status_paused(exe_name)
             else:
+                # 把当前结果反馈给用户并记进日志，出了问题好回溯
                 self._append_log("[警告] 暂停进程失败")
                 self._show_info_bar("暂停进程失败", "warning", duration=3000)

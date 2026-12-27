@@ -41,6 +41,7 @@ def _check_data_preclean_counts(conn) -> dict:
     for idx_table, idxs in schema.TABLE_INDEXES.items():
         for idx in idxs:
             if idx.mysql_unique and idx.mysql_cols and idx_table in schema.TABLE_FOREIGN_KEYS:
+                # 把中间变量计算和数据库读写放在一起做，处理完的结果直接给后面用
                 cols = ", ".join(idx.mysql_cols)
                 row = conn.execute(
                     f"SELECT COUNT(*) FROM (SELECT {cols} FROM {idx_table} "
@@ -90,6 +91,7 @@ def ensure_mysql_constraints(conn) -> None:
 
 
 def _needs_sqlite_rebuild(conn, table: str) -> bool:
+    # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
         (table,)).fetchone()
@@ -113,6 +115,7 @@ def _needs_sqlite_rebuild(conn, table: str) -> bool:
 def _preclean_sqlite_values(conn) -> None:
     """换表前安全规范化默认值；不删除、不改写合法业务字段。"""
     from database import table_db
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     parent_tables = {ref for fks in schema.TABLE_FOREIGN_KEYS.values()
                      for _n, _c, ref, _rc, _a in fks}
     ordered_tables = sorted(parent_tables - set(_constraint_tables())) + _constraint_tables()
@@ -129,6 +132,7 @@ def _preclean_sqlite_values(conn) -> None:
         if table not in _constraint_tables():
             continue  # 父表仅确保存在，不改父表业务数据
         if table in ("aftersale_records", "ledger_records"):
+            # 这一段处理数据库读写，把需要的行查出来存好
             record_identity.backfill_record_uuids(conn, table)
             conn.execute(f"UPDATE {table} SET deleted=0 WHERE deleted IS NULL")
             conn.execute(f"UPDATE {table} SET deleted_at=NULL WHERE deleted=0 "
@@ -145,6 +149,7 @@ def _preclean_sqlite_values(conn) -> None:
                              (default,))
             conn.execute("UPDATE aftersale_records SET is_important=0 WHERE is_important IS NULL")
         if table == "worklog_records":
+            # 集中执行这几条数据库操作，查询结果在下面接着整理
             conn.execute("UPDATE worklog_records SET deleted=0 WHERE deleted IS NULL")
             conn.execute("UPDATE worklog_records SET progress=0 WHERE progress IS NULL")
             conn.execute("UPDATE worklog_records SET hours=0 WHERE hours IS NULL")
@@ -153,6 +158,7 @@ def _preclean_sqlite_values(conn) -> None:
 
 def ensure_sqlite_constraints(conn) -> list:
     """在单个 SQLite 事务内重建缺失 CHECK/NOT NULL/FK 的表，返回实际重建表名。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     rebuilt_needed = []
     _preclean_sqlite_values(conn)
     dirty = _check_data_preclean_counts(conn)
@@ -167,6 +173,7 @@ def ensure_sqlite_constraints(conn) -> list:
 
     # PRAGMA foreign_keys 在事务中无效，必须在 BEGIN 前关闭，结束后恢复并做全库检查
     conn.execute("PRAGMA foreign_keys=OFF")
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
         conn.execute("BEGIN IMMEDIATE")
         for table in rebuilt_needed:
@@ -189,6 +196,7 @@ def ensure_sqlite_constraints(conn) -> list:
             conn.execute(f"DROP TABLE {legacy}")
         conn.commit()
     except Exception:
+        # 这一段连着处理业务方法调用和数据库读写，前后顺序接起来看更清楚
         conn.rollback()
         conn.execute("PRAGMA foreign_keys=ON")
         raise
@@ -197,6 +205,7 @@ def ensure_sqlite_constraints(conn) -> list:
         for idx in schema.TABLE_INDEXES.get(table, []):
             if idx.sqlite_name and idx.sqlite_cols:
                 conn.execute(schema.sqlite_create_index_sql(table, idx))
+    # 这一段处理数据库读写，把需要的行查出来存好
     conn.commit()
     conn.execute("PRAGMA foreign_keys=ON")
     fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
@@ -209,6 +218,7 @@ def ensure_sqlite_constraints(conn) -> list:
 
 def ensure_mysql_type_narrowing(conn) -> list:
     """收敛 aftersale 是/否标志列 VARCHAR(255) → VARCHAR(8)。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     changed = []
     target_cols = {c.name: c for c in schema.TABLE_COLUMNS["aftersale_records"]
                    if c.name in ("resolved", "is_initiative", "is_our_problem")}
@@ -223,6 +233,7 @@ def ensure_mysql_type_narrowing(conn) -> list:
         max_len = int(rows[0][0] or 0)
         if max_len == 8:
             continue
+        # 连续完成数据库读写以及业务方法调用，每一步都在为下一句做铺垫
         conn.execute(f"ALTER TABLE aftersale_records MODIFY COLUMN {schema.mysql_column_ddl(col)}")
         changed.append(name)
     return changed
@@ -245,6 +256,7 @@ def drop_obsolete_mysql_indexes(conn) -> list:
                 "AND INDEX_NAME = ? LIMIT 1", (table, old_name)).fetchall()
             if not old_rows or str(old_rows[0][0] or "") != old_name:
                 continue
+            # 先把数据库读写准备好，再接着处理业务方法调用，几步连着做完
             conn.execute(f"DROP INDEX `{old_name}` ON `{table}`")
             dropped.append((table, old_name))
     return dropped
@@ -264,6 +276,7 @@ def drop_obsolete_sqlite_indexes(conn) -> list:
                 "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
                 (old_name,)).fetchone()
             if old_exists:
+                # 这一段连着处理数据库读写和业务方法调用，前后顺序接起来看更清楚
                 conn.execute(f'DROP INDEX IF EXISTS "{old_name}"')
                 dropped.append((table, old_name))
     return dropped

@@ -49,6 +49,7 @@ class InstallPage(QWidget):
 
     def __init__(self, parent=None):
         """建页、装 UI、先读本地库再异步补候选。构造期间不碰网络：_load_local 走的是本地 SQLite 分页查询，候选与同步都是后台 Worker，页面能立刻显示骨架而不是白屏等接口。"""
+        # 先把运行字段和尺寸间距收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._page_no = 1
         self._page_size = 50
@@ -82,6 +83,7 @@ class InstallPage(QWidget):
 
     def _init_ui(self):
         """搭工具栏 / 表格 / 分页栏三段式布局。三段都直接挂在 root 上，表格 stretch=1 吃掉剩余高度：窗口缩放时只有表格变高，工具栏与分页栏保持原高度，避免按钮被拉成细条。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 12)
         root.setSpacing(8)
@@ -103,12 +105,14 @@ class InstallPage(QWidget):
         self._month_combo.setToolTip("按安装月份筛选")
         toolbar.addWidget(self._month_combo)
 
+        # 连续完成界面控件以及业务方法调用，每一步都在为下一句做铺垫
         self._sales_combo = ComboBox(self)
         self._sales_combo.addItem(_SALES_ALL)
         self._sales_combo.currentTextChanged.connect(self._on_sales_changed)
         self._sales_combo.setToolTip("按销售筛选")
         toolbar.addWidget(self._sales_combo)
 
+        # 这一段连着处理界面控件和显示文案，前后顺序接起来看更清楚
         self._btn_export = PushButton(FluentIcon.DOWNLOAD, "导出 Excel", self)
         self._btn_export.setToolTip("按当前筛选导出 xlsx")
         self._btn_export.clicked.connect(self._export_xlsx)
@@ -117,11 +121,13 @@ class InstallPage(QWidget):
         # 筛选按钮用 TransparentDropDownPushButton 而不是普通按钮 + 弹窗：
         # 下拉菜单贴着按钮展开，勾选后菜单不关闭，可以连续改三个开关
 
+        # 先把界面控件准备好，再接着处理样式外观，几步连着做完
         self._filter_btn = TransparentDropDownPushButton("筛选", self)
         self._filter_btn.setIcon(FluentIcon.FILTER.qicon())
         self._build_filter_menu()
         toolbar.addWidget(self._filter_btn)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         self._refresh_btn = PushButton(FluentIcon.SYNC, "同步数据", self)
         self._refresh_btn.setToolTip(
             "从服务器拉取全量球桌数据")
@@ -151,6 +157,7 @@ class InstallPage(QWidget):
         QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
             lambda: _copy_table_selection(self._table))
 
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
@@ -238,8 +245,10 @@ class InstallPage(QWidget):
         """异步分页查询本地数据库，快速切换时取消前一个 Worker。Worker 的 error 信号必须接：查询抛异常时若不接，Qt 只会在控制台打一行 traceback，界面停在旧数据上且没有任何提示。"""
         # 先断信号再置空引用：requestInterruption 只是置标志位，旧 Worker 还可能跑完并 emit result_ready，不断开就会用旧筛选的结果覆盖新表格
         if self._query_worker and self._query_worker.isRunning():
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._query_worker.requestInterruption()
             self._query_worker.disconnect(self)
+        # 把信号回调和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._query_worker = _DBQueryWorker(
             table_db.query_install_page,
             self._page_no, self._page_size,
@@ -255,6 +264,7 @@ class InstallPage(QWidget):
 
     def _on_query_finished(self, result):
         """查询完成回调：更新表格与分页，顺带取数据时间。"""
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         total, rows = result
         self._total = total
         self._populate(rows)
@@ -267,11 +277,13 @@ class InstallPage(QWidget):
 
     def _on_time_meta(self, result):
         """同步时间元数据到手：状态栏展示数据时间。没有同步时间时显示「未同步」而不是留空：空白分不清"没同步过"和"还在加载"，用户会反复点同步按钮。"""
+        # 这一段连着处理中间变量计算和显示文案，前后顺序接起来看更清楚
         _db_total, sync_time = result
         self._lbl_time.setText(f"数据时间: {sync_time}" if sync_time else "未同步")
 
     def _populate(self, rows):
         """填充表格。先 setRowCount(0) 再 setRowCount(len(rows)) 不是多余：直接改小行数时 Qt 会复用旧 item，残留的 tooltip/对齐会串到新数据上。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._table.setRowCount(0)
         self._table.setRowCount(len(rows))
         for r, item in enumerate(rows):
@@ -287,6 +299,7 @@ class InstallPage(QWidget):
                 cell = QTableWidgetItem(text)
                 if key in ("room_count", "name", "createTime"):
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                # 先把显示文案准备好，再接着处理业务方法调用，几步连着做完
                 cell.setToolTip(str(v or ""))
                 self._table.setItem(r, c, cell)
 
@@ -305,8 +318,10 @@ class InstallPage(QWidget):
     def _refresh_options_async(self):
         """异步刷新月份/销售下拉候选。同步完成后必须重跑一次：新落库的月份/销售不该等到下次进页面才出现在下拉里。"""
         if self._options_worker and self._options_worker.isRunning():
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._options_worker.requestInterruption()
             self._options_worker.disconnect(self)
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._options_worker = _DBQueryWorker(_fetch_install_options)
         self._options_worker.result_ready.connect(self._on_options_ready)
         # 候选加载失败静默
@@ -315,6 +330,7 @@ class InstallPage(QWidget):
 
     def _on_options_ready(self, result):
         """候选到货：分别重建两个下拉，各自保留当前选中项。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         months, sales_opts = result
         self._rebuild_combo(self._month_combo, _MONTH_ALL, months)
         self._rebuild_combo(self._sales_combo, _SALES_ALL, sales_opts)
@@ -322,6 +338,7 @@ class InstallPage(QWidget):
     @staticmethod
     def _rebuild_combo(combo, all_text, items):
         """重建下拉项并保持当前选择。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         current = combo.currentText()
         combo.blockSignals(True)
         combo.clear()
@@ -340,16 +357,19 @@ class InstallPage(QWidget):
 
     def _do_search(self):
         """防抖计时器到点：回到第一页查库。筛选条件变了必须回第一页——留在第 3 页而新结果只有 1 页时，用户会看到一张空表，误以为"搜不到"。"""
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._page_no = 1
         self._load_local()
 
     def _on_month_changed(self, _text):
         """月份下标变化即重查；下拉是单击选择，无需防抖。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._page_no = 1
         self._load_local()
 
     def _on_sales_changed(self, _text):
         """销售筛选变化即重查。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._page_no = 1
         self._load_local()
 
@@ -359,35 +379,41 @@ class InstallPage(QWidget):
             self._page_size = int(text)
         except ValueError:
             return
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._page_no = 1
         self._load_local()
 
     def _on_prev_page(self):
         """上一页。按钮在首页本就禁用，这里再判一次是防键盘/程序化触发。"""
         if self._page_no > 1:
+            # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
             self._page_no -= 1
             self._load_local()
 
     def _on_next_page(self):
         """下一页。上限用 ceil 现算而不是缓存 total_pages：同步后总数会变，缓存值会让最后一页翻不过去或翻出界。"""
         if self._page_no < max(1, math.ceil(self._total / self._page_size)):
+            # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
             self._page_no += 1
             self._load_local()
 
     def _toggle_test_data(self, state):
         """「公司测试」数据显隐切换：回到第一页重新查询。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._show_test = (state == Qt.CheckState.Checked)
         self._page_no = 1
         self._load_local()
 
     def _toggle_manual_data(self, state):
         """「手动版本」设备显隐切换：回到第一页重新查询。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._show_manual = (state == Qt.CheckState.Checked)
         self._page_no = 1
         self._load_local()
 
     def _toggle_tuidan_data(self, state):
         """「退单设备」显隐切换：回到第一页重新查询。"""
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._show_tuidan = (state == Qt.CheckState.Checked)
         self._page_no = 1
         self._load_local()
@@ -408,6 +434,7 @@ class InstallPage(QWidget):
             show_info_bar("已有导出进行中，请稍候", "warning",
                           title="提示", parent=self, duration=2000)
             return
+        # 把信号回调和控件状态放在一起做，处理完的结果直接给后面用
         self._btn_export.setEnabled(False)
         self._export_worker = _DBQueryWorker(
             table_db.export_install_xlsx, path,
@@ -421,11 +448,13 @@ class InstallPage(QWidget):
 
     def _on_export_done(self, count, path):
         """导出成功：恢复按钮并给出「打开所在文件夹」的提示条。"""
+        # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
         self._btn_export.setEnabled(True)
         _show_export_bar(self, path, count)
 
     def _on_export_error(self, msg):
         """导出失败：按钮必须恢复，否则一次写盘异常就让导出永久不可用。"""
+        # 连续完成控件状态以及日志和用户提示，每一步都在为下一句做铺垫
         self._btn_export.setEnabled(True)
         show_info_bar(str(msg).split(chr(10))[0], "error",
                       title="导出失败", parent=self, duration=4000)
@@ -437,6 +466,7 @@ class InstallPage(QWidget):
         # 已在同步则直接返回：TableFetchWorker 一次拉全量球桌，重复点会并发两轮全量请求，还会让 _on_sync_done 触发两次 save_all
         if self._worker and self._worker.isRunning():
             return
+        # 先把信号回调准备好，再接着处理控件状态，几步连着做完
         self._refresh_btn.setEnabled(False)
         self._lbl_info.setText("正在从服务器同步...")
         self._worker = TableFetchWorker()
@@ -446,6 +476,7 @@ class InstallPage(QWidget):
 
     def _on_sync_done(self, rows):
         """API 同步完成：异步保存到本地数据库。"""
+        # 把信号回调和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._save_worker = _DBQueryWorker(table_db.save_all, rows)
         self._save_worker.result_ready.connect(self._on_save_finished)
         self._save_worker.error.connect(self._on_sync_error)
@@ -453,6 +484,7 @@ class InstallPage(QWidget):
 
     def _on_save_finished(self, count):
         """保存完成：重置页码重查 + 刷新月份/销售候选 + 追加 xqzg 实时行。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._page_no = 1
         self._load_local()
         self._refresh_options_async()
@@ -465,6 +497,7 @@ class InstallPage(QWidget):
         """追加拉 xqzg 实时行：sales_transfer 回填数据源。"""
         if self._xqzg_sync_worker and self._xqzg_sync_worker.isRunning():
             return
+        # 先把信号回调准备好，再接着处理实例字段赋值，几步连着做完
         self._xqzg_sync_worker = SnookerOmFetchWorker(file_path="")
         self._xqzg_sync_worker.result_ready.connect(self._on_xqzg_live_done)
         self._xqzg_sync_worker.error.connect(
@@ -477,6 +510,7 @@ class InstallPage(QWidget):
         # 空结果不落库：save_xqzg 的 today 参数会写进快照表，用空行跑一次只会白写一次日期戳
         if not rows:
             return
+        # 先把信号回调准备好，再接着处理中间变量计算，几步连着做完
         today = datetime.now().strftime("%Y/%m/%d")
         self._save_worker = _DBQueryWorker(table_db.save_xqzg, rows, today)
         self._save_worker.result_ready.connect(lambda _c: self._load_local())
@@ -485,6 +519,7 @@ class InstallPage(QWidget):
         self._save_worker.start()
 
     def _on_sync_error(self, msg):
+        # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
         self._refresh_btn.setEnabled(True)
         self._lbl_info.setText("同步失败")
         show_info_bar(str(msg).split(chr(10))[0], "error",

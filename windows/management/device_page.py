@@ -82,6 +82,7 @@ class FileListPanel(QWidget):
     _PANEL_WIDTH = 360
 
     def __init__(self, device_page):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(device_page)
         self._device_page = device_page
         self._row = {}          # 当前设备完整数据
@@ -99,6 +100,7 @@ class FileListPanel(QWidget):
         apply_table_smooth_mode(self._list, panel="management")
 
     def _init_ui(self):
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         self.setFixedWidth(self._PANEL_WIDTH)
         self.setObjectName("fileListPanel")
         # 自定义 QWidget 子类必须开启该属性，stylesheet 背景才会被绘制
@@ -107,6 +109,7 @@ class FileListPanel(QWidget):
         qconfig.themeChanged.connect(self._apply_theme)
         self._apply_theme()
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(8)
@@ -157,10 +160,12 @@ class FileListPanel(QWidget):
         btn_row.setSpacing(4)
         self._migrate_btns = {}
         for dest in MIGRATE_DEST_OPTIONS:
+            # 先把界面控件准备好，再接着处理中间变量计算，几步连着做完
             btn = PushButton(dest, self)
             qss = _MIGRATE_BTN_QSS.get(dest, "")
             if qss:
                 setCustomStyleSheet(btn, qss, qss)
+            # 先把显示文案准备好，再接着处理控件状态，几步连着做完
             btn.setToolTip(f"将选中的文件迁移到「{dest}」")
             btn.setEnabled(False)
             btn.clicked.connect(lambda _=False, d=dest: self._on_migrate_btn(d))
@@ -195,6 +200,7 @@ class FileListPanel(QWidget):
 
     def show_files(self, row: dict, title: str, fields: list, can_migrate: bool = True):
         """打开面板展示指定分类的文件列表：重建条目、默认选中首条并滑入。"""
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._row = row
         self._title = title
         self._fields = fields
@@ -218,9 +224,11 @@ class FileListPanel(QWidget):
                 self._entries.append((str(fname), src_cat))
         self._list.setRowCount(len(self._entries))
         for r, (fname, _src_cat) in enumerate(self._entries):
+            # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
             name_item = QTableWidgetItem(fname)
             name_item.setToolTip(fname)
             self._list.setItem(r, 0, name_item)
+        # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
         code = self._row.get("table_id") or self._row.get("device_code", "")
         self._lbl_title.setText(f"{self._title}　{code}　{len(self._entries)} 个")
 
@@ -237,6 +245,7 @@ class FileListPanel(QWidget):
             self._query_worker.requestInterruption()
             # PySide6 不支持无参 disconnect()：指定接收者断开全部信号
             self._query_worker.disconnect(self)
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         query_fn = (table_db.query_xqzg_by_device
                     if self._device_page._active_source() == "xqzg"
                     else table_db.query_kd_by_device)
@@ -263,6 +272,7 @@ class FileListPanel(QWidget):
     def _on_refresh_query(self, fresh):
         """异步查询完成：用服务端最新行替换快照并重绘。只在拿到非空结果时替换：查询失败返回空时保留旧快照，面板宁可显示可能过期的清单，也好过突然清空。"""
         if fresh:
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._row = fresh
             self._reload_entries()
 
@@ -284,10 +294,12 @@ class FileListPanel(QWidget):
 
     def _on_selection_changed(self):
         """选中状态变化：有选中条目时启用底部迁移按钮。预览按钮单独判 is_image_file：非图片条目照样能选中和迁移，但打开查看器只会得到一句提示，不如直接禁用。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rows = sorted({it.row() for it in self._list.selectedItems()})
         enabled = bool(rows)
         for btn in self._migrate_btns.values():
             btn.setEnabled(enabled)
+        # 连续完成控件状态以及中间变量计算，每一步都在为下一句做铺垫
         self._btn_collect.setEnabled(enabled)
         preview_ok = False
         if enabled and 0 <= rows[0] < len(self._entries):
@@ -318,6 +330,7 @@ class FileListPanel(QWidget):
             dlg.raise_()
             dlg.activateWindow()
             return
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         dlg = ImageViewerDialog(
             self._entries, row,
             file_path=self._device_page._current_date(),
@@ -338,11 +351,13 @@ class FileListPanel(QWidget):
         rows = sorted({it.row() for it in self._list.selectedItems()})
         if not rows or not (0 <= rows[0] < len(self._entries)):
             return
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         fname, src_cat = self._entries[rows[0]]
         self._device_page.migrate_file(fname, src_cat, dest_cat)
 
     def _on_collect_btn(self):
         """底部「收集到上传区」：把当前选中条目交给页面复制到 upload。只收集选中文件，不改变服务端分类；与迁移成功后的自动收集共用 DevicePage 的同一条收集链路，复制口径与提示保持一致。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rows = sorted({it.row() for it in self._list.selectedItems()})
         names = [self._entries[r][0] for r in rows
                  if 0 <= r < len(self._entries)]
@@ -354,12 +369,14 @@ class FileListPanel(QWidget):
         row = self._list.rowAt(pos.y())
         if not (0 <= row < len(self._entries)):
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         self._list.selectRow(row)
         fname, _src_cat = self._entries[row]
         menu = RoundMenu(parent=self)
 
         # 图片条目：通过图片查看器打开
         if is_image_file(fname):
+            # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
             act_view = Action(FluentIcon.PHOTO, "通过图片打开", self)
             act_view.triggered.connect(self._open_image_preview)
             menu.addAction(act_view)
@@ -369,16 +386,19 @@ class FileListPanel(QWidget):
         sel_text = self._list.selection_text() \
             if self._list._has_selection() else ""
         if sel_text:
+            # 把中间变量计算和信号回调放在一起做，处理完的结果直接给后面用
             act_sel = Action(FluentIcon.COPY, "复制选中", self)
             act_sel.triggered.connect(
                 lambda: QApplication.clipboard().setText(sel_text))
             menu.addAction(act_sel)
 
+        # 连续完成中间变量计算以及信号回调，每一步都在为下一句做铺垫
         act_copy = Action(FluentIcon.COPY, "复制文件名", self)
         act_copy.triggered.connect(
             lambda: QApplication.clipboard().setText(self._clip_name(fname)))
         menu.addAction(act_copy)
 
+        # 这一段连着处理中间变量计算和信号回调，前后顺序接起来看更清楚
         act_copy_all = Action(FluentIcon.COPY, "复制全部文件名", self)
         act_copy_all.triggered.connect(self._copy_all_names)
         menu.addAction(act_copy_all)
@@ -387,6 +407,7 @@ class FileListPanel(QWidget):
         base = clip_base_name(fname)
         if (fname.lower().endswith((".log", ".txt"))
                 or re.match(r"^\d{8}_\d{6}", base)):
+            # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
             menu.addSeparator()
             act_analyze = Action(FluentIcon.DOCUMENT, "在主窗口显示", self)
             act_analyze.setToolTip("在主窗口显示并加载该文件对应的日志")
@@ -409,6 +430,7 @@ class FileListPanel(QWidget):
 
     def _copy_all_names(self):
         """复制面板中全部文件名到剪贴板。截断口径必须与单条复制一致，否则批量粘贴出去会出现两种文件名格式。"""
+        # 连续完成中间变量计算以及显示文案，每一步都在为下一句做铺垫
         names = [self._clip_name(f) for f, _ in self._entries]
         QApplication.clipboard().setText("\n".join(names))
         show_info_bar(f"{len(names)} 个文件名已复制到剪贴板（已截取 kd 前缀）", "success",
@@ -419,6 +441,7 @@ class FileListPanel(QWidget):
 
     def _analyze_in_main_window(self, fname):
         """C6 反向：由 kd 文件清单条目跳转到主窗口分析对应日志。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         base = clip_base_name(fname)
         date_str = date_from_base(base)
         if not date_str:
@@ -472,6 +495,7 @@ class FileListPanel(QWidget):
 
     def slide_in(self):
         """从右侧滑入。先移到父容器右缘外再 show：不先移出可视区，show 的瞬间会在最终位置闪一下，动画看起来像「跳过去再滑进来」。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         parent = self.parent()
         pw, ph = parent.width(), parent.height()
         # 高度取父容器高度而不是固定值：页面本身随窗口缩放，面板要贴着右缘占满整列
@@ -483,6 +507,7 @@ class FileListPanel(QWidget):
         if not is_animation_enabled():
             self.move(pw - self._PANEL_WIDTH, 0)
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         anim = QPropertyAnimation(self, b"pos", self)
         anim.setDuration(200)
         anim.setStartValue(QPoint(pw, 0))
@@ -494,13 +519,16 @@ class FileListPanel(QWidget):
 
     def slide_out(self):
         """滑出并隐藏。动画期间面板仍可见，所以不能先 hide，隐藏交给 finished 信号。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         parent = self.parent()
         pw = parent.width()
         # 动画开关关闭：直接移出可视区并隐藏，跳过过渡动画
         if not is_animation_enabled():
+            # 连续完成业务方法调用以及控件状态，每一步都在为下一句做铺垫
             self.move(pw, 0)
             self.hide()
             return
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         anim = QPropertyAnimation(self, b"pos", self)
         anim.setDuration(180)
         anim.setStartValue(self.pos())
@@ -543,11 +571,13 @@ class DevicePage(QWidget):
 
     def focus_search(self, keyword: str, file_path: str = ""):
         """外部设置搜索关键词并触发查询：两个桥接字段用完即清：不清的话下次进入本页会重复跳转到同一次预警，用户会以为自己又点了一次。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._pending_search = str(keyword or "")
         self._pending_date = str(file_path or "")
         if not self._lazy_built:
             return
         if self._pending_date:
+            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             d = QDate.fromString(self._pending_date.replace("/", "-"), "yyyy-MM-dd")
             self._pending_date = ""
             if d.isValid() and d != self._date_picker.date:
@@ -597,6 +627,7 @@ class DevicePage(QWidget):
             d = QDate.fromString(self._pending_date.replace("/", "-"), "yyyy-MM-dd")
             if d.isValid():
                 init_date = d
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._date_picker.blockSignals(True)
         self._date_picker.setDate(init_date)
         self._date_picker.blockSignals(False)
@@ -613,6 +644,7 @@ class DevicePage(QWidget):
         self._load_local()
         # 趋势页预警跳转：预置搜索词在构建完成后应用
         if self._pending_search:
+            # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
             pending_kw = self._pending_search
             self._pending_search = ""
             self._pending_date = ""
@@ -621,6 +653,7 @@ class DevicePage(QWidget):
         QTimer.singleShot(2000, self._backfill_missing_dates)
 
     def _init_ui(self):
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 12)
         root.setSpacing(8)
@@ -653,6 +686,7 @@ class DevicePage(QWidget):
         date_group.addWidget(self._btn_date_next)
         toolbar.addWidget(date_box)
 
+        # 连续完成界面控件以及显示文案，每一步都在为下一句做铺垫
         self._search_edit = SearchLineEdit(self)
         self._search_edit.setPlaceholderText("搜索")
         # 搜索框固定 160px：它只过滤设备码/球桌号，拉长也显示不了更多字
@@ -667,11 +701,13 @@ class DevicePage(QWidget):
         self._btn_export_xlsx.clicked.connect(self._export_xlsx)
         toolbar.addWidget(self._btn_export_xlsx)
 
+        # 先把界面控件准备好，再接着处理显示文案，几步连着做完
         self._btn_upload_list = PushButton(FluentIcon.LIBRARY, "上传清单", self)
         self._btn_upload_list.setToolTip("查看已收集待上传的文件（videos_dir/upload）")
         self._btn_upload_list.clicked.connect(self._show_upload_list)
         toolbar.addWidget(self._btn_upload_list)
 
+        # 这一段连着处理界面控件和显示文案，前后顺序接起来看更清楚
         self._btn_package = PushButton(FluentIcon.SEND, "打包上传", self)
         self._btn_package.setToolTip("将收集的文件打包 zip 上传服务器，成功后清空本地 upload 目录")
         self._btn_package.clicked.connect(self._on_package_upload)
@@ -765,9 +801,11 @@ class DevicePage(QWidget):
 
     def _apply_calendar_cache(self):
         """复用缓存 CalendarView：替换 DatePicker._showCalendarView 为快速显示，避免每次点击重建。类属性替换必须用 finally 还原：日历类是全局共享的，漏还原会让其他页面的日历也只生成 ±10 年，且不会报错，很难发现。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from qfluentwidgets.components.date_time import calendar_view as _cv_mod
             from qfluentwidgets.components.date_time.calendar_view import CalendarView
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             picker = self._date_picker
             _span = 10
             _now_year = QDate.currentDate().year()
@@ -785,6 +823,7 @@ class DevicePage(QWidget):
                 cached_view = CalendarView(self.window())
             finally:
                 _cv_mod.DayScrollView._initItems = _orig_init_items
+            # 这一段连着处理业务方法调用和控件状态，前后顺序接起来看更清楚
             cached_view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
             cached_view.hide()
 
@@ -792,6 +831,7 @@ class DevicePage(QWidget):
                 import warnings
                 cached_view.setResetEnabled(picker.isRestEnabled())
                 with warnings.catch_warnings():
+                    # 这一段按顺序调用相关方法，把数据一步步处理到位
                     warnings.simplefilter("ignore", RuntimeWarning)
                     cached_view.resetted.disconnect()
                     cached_view.dateChanged.disconnect()
@@ -800,12 +840,14 @@ class DevicePage(QWidget):
                 cached_view.dateChanged.connect(picker._onDateChanged)
                 if picker.date.isValid():
                     cached_view.setDate(picker.date)
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 x = int(picker.width() / 2 - cached_view.sizeHint().width() / 2)
                 y = picker.height()
                 # ani 跟随动画开关：关闭时日历直接弹出，无过渡动画
                 cached_view.exec(picker.mapToGlobal(QPoint(x, y)),
                                  ani=is_animation_enabled())
 
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             picker._showCalendarView = _fast_show_calendar_view
             picker._cached_calendar_view = cached_view
         except Exception:
@@ -819,6 +861,7 @@ class DevicePage(QWidget):
 
     def _on_date_changed(self, _=None):
         """日期切换：回到第一页、收起文件面板并按新日期重新查询。面板必须先收起：它展示的是旧日期的文件清单，留着会误导用户以为新日期也有这些文件。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._page_no = 1
         panel = getattr(self, "_file_panel", None)
         if panel:
@@ -855,9 +898,11 @@ class DevicePage(QWidget):
         """页面显示时刷新数据源状态。首次显示先完成懒构建，避免管理面板打开时同步构造；之后每次显示都重查一次，因为数据源可能在设置页被切换，缓存行属于旧源。"""
         super().showEvent(event)
         if not self._lazy_built:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._lazy_built = True
             self._lazy_init()
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._apply_source_date_state()
         self._load_local()
 
@@ -867,6 +912,7 @@ class DevicePage(QWidget):
             self._query_worker.requestInterruption()
             # PySide6 不支持无参 disconnect()：指定接收者断开全部信号
             self._query_worker.disconnect(self)
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         keyword = self._search_edit.text().strip()
         date = self._current_date()
         if self._active_source() == "xqzg":
@@ -892,6 +938,7 @@ class DevicePage(QWidget):
 
     def _on_query_error(self, msg):
         """查询失败：收骨架屏再弹提示——占位行不能留在失败后的空表上。"""
+        # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
         self._skeleton.end()
         show_info_bar(str(msg).split(chr(10))[0], "error",
                       title="查询失败", parent=self, duration=4000,
@@ -899,6 +946,7 @@ class DevicePage(QWidget):
 
     def _on_query_finished(self, result, date="", keyword=""):
         """查询完成回调：更新表格与分页。日历缓存故意延后到首查之后 800ms：构建要几十毫秒，放在首查前会直接拖慢用户看到的第一屏数据。"""
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         self._skeleton.end()
         total, rows, hf_stats = result
         self._total = total
@@ -907,6 +955,7 @@ class DevicePage(QWidget):
         self._update_pager(date, keyword)
         # 首查填充完成后，用户感知窗口已过，再空闲 800ms 构建日历缓存
         if getattr(self, "_calendar_cache_pending", False):
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._calendar_cache_pending = False
             QTimer.singleShot(800, self._apply_calendar_cache)
 
@@ -930,6 +979,7 @@ class DevicePage(QWidget):
             self._worker = SnookerOmFetchWorker(file_path=date)
         else:
             self._worker = DevicesFetchWorker(file_path=date, keyword=keyword)
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         self._worker.result_ready.connect(self._on_search_done)
         self._worker.error.connect(self._on_search_error)
         self._worker.start()
@@ -951,6 +1001,7 @@ class DevicePage(QWidget):
 
     def _on_search_done(self, data):
         """API 搜索完成：异步保存数据到本地数据库。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rows = data  # 拉取 Worker 翻页后 result_ready 直接发射 rows 列表
         keyword = getattr(self, "_fetch_keyword", "")
         if self._active_source() == "xqzg":
@@ -975,6 +1026,7 @@ class DevicePage(QWidget):
 
     def _on_save_finished(self, count, date_desc=""):
         """保存完成：重置页码、刷新表格并提示。回第一页而不是留在当前页：新数据的条数与排序都可能变了，停在第 5 页看到的是另一批设备，用户会以为数据错乱。"""
+        # 先把控件状态准备好，再接着处理实例字段赋值，几步连着做完
         self._sync_btn.setEnabled(True)
         self._page_no = 1
         self._load_local()
@@ -989,12 +1041,14 @@ class DevicePage(QWidget):
 
     def _on_save_error(self, msg, date_desc=""):
         """落库失败：恢复同步按钮并提示首行错误。只取首行：MySQL 驱动的报错常带整段 SQL 与调用栈，全塞进 InfoBar 会撑爆宽度，完整信息在日志里。"""
+        # 这一段连着处理控件状态和日志和用户提示，前后顺序接起来看更清楚
         self._sync_btn.setEnabled(True)
         show_info_bar(str(msg).split(chr(10))[0], "error",
                       title="保存失败", parent=self, duration=5000, bottom_offset=self._info_raise())
 
     def _on_search_error(self, msg):
         """设备搜索失败：恢复同步按钮并提示。按钮必须恢复：否则「同步数据」会永久置灰，用户只能重启页面。"""
+        # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
         self._sync_btn.setEnabled(True)
         self._lbl_info.setText(f"搜索失败: {msg}")
         show_info_bar(msg, "error", title="搜索失败", parent=self, duration=4000, bottom_offset=self._info_raise())
@@ -1008,6 +1062,7 @@ class DevicePage(QWidget):
         # 填充期间关闭界面更新与信号，完成后一次性恢复
         self._table.setUpdatesEnabled(False)
         self._table.blockSignals(True)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             self._table.setRowCount(len(rows))
             for r, item in enumerate(rows):
@@ -1028,6 +1083,7 @@ class DevicePage(QWidget):
                             text = f"{text}　高频问题"
                             color = _HF_COLOR
                             tip += f"\n近 {_HF_DAYS} 天提交 {hf} 次（精度/问题）"
+                        # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
                         cell = QTableWidgetItem(text)
                         cell.setToolTip(tip)
                         if color is not None:
@@ -1040,8 +1096,10 @@ class DevicePage(QWidget):
                         # 只预览前 30 个：行高固定，tooltip 过长会顶出屏幕可视区
                         tip = "\n".join(val[:30]) + ("..." if len(val) > 30 else "")
                     else:
+                        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                         display = str(val if val is not None else "")
                         tip = display
+                    # 连续完成中间变量计算以及显示文案，每一步都在为下一句做铺垫
                     cell = QTableWidgetItem(display)
                     cell.setToolTip(tip if tip else "(空)")
                     if key in self._FILE_VIEW_FIELDS:
@@ -1050,6 +1108,7 @@ class DevicePage(QWidget):
                         cell.setToolTip("点击查看文件列表")
                     self._table.setItem(r, c, cell)
         finally:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._table.blockSignals(False)
             self._table.setUpdatesEnabled(True)
         # 行高统一在这里定：单元格内容长度不同，逐行自适应会让整表高度抖动
@@ -1061,6 +1120,7 @@ class DevicePage(QWidget):
             return
         key = DEVICE_COLUMNS[column][0]
         if key == self._sort_key and self._sort_desc:
+            # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
             self._sort_key = ""
             self._sort_desc = False
             self._table.horizontalHeader().setSortIndicatorShown(False)
@@ -1072,6 +1132,7 @@ class DevicePage(QWidget):
             self._table.setSortIndicator(column, order)
             self._sort_key = key
             self._sort_desc = desc
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._page_no = 1
         self._load_local()
 
@@ -1097,6 +1158,7 @@ class DevicePage(QWidget):
 
     def _do_search(self):
         """搜索防抖到期：回第一页重查，kd 数据源额外向服务端拉匹配设备。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._page_no = 1
         self._load_local()
         # 搜索状态：同步向服务端发起带 keyword 的请求，只拉取匹配设备并增量更新本地库本地结果先出，服务端拉取在后台补全：等接口回来再刷会让人以为搜索没反应
@@ -1107,12 +1169,14 @@ class DevicePage(QWidget):
     def _on_prev_page(self):
         """上一页首页时静默忽略，按钮此时已置灰，连点也不会越界。"""
         if self._page_no > 1:
+            # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
             self._page_no -= 1
             self._load_local()
 
     def _on_next_page(self):
         """下一页末页保护：总页数按 _total 现算，不读按钮的 enabled 状态。"""
         if self._page_no < max(1, math.ceil(self._total / self._page_size)):
+            # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
             self._page_no += 1
             self._load_local()
 
@@ -1123,6 +1187,7 @@ class DevicePage(QWidget):
         except ValueError:
             return
         if size != self._page_size:
+            # 把传入的尺寸间距和运行字段保存到成员属性里，后续方法不用再问外面要
             self._page_size = size
             self._page_no = 1
             self._load_local()
@@ -1136,6 +1201,7 @@ class DevicePage(QWidget):
 
     def _request_full_row(self, row_idx, on_ready):
         """按 id 懒加载完整行：查询放到后台线程：修复卡死：此前在 GUI 线程直连 MySQL，一旦连接被服务端断开，点击文件统计列要一直等到 TCP 超时。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         row = self._get_row_at(row_idx)
         row_id = row.get("id") if row else None
         if not row or row_id is None:
@@ -1172,9 +1238,11 @@ class DevicePage(QWidget):
         idx = self._table.indexAt(pos)
         if not idx.isValid():
             return
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         self._table.selectRow(idx.row())
         menu = RoundMenu(parent=self._table)
 
+        # 先把中间变量计算准备好，再接着处理信号回调，几步连着做完
         act_files = Action(FluentIcon.LIBRARY, "查看文件列表", self._table)
         act_files.triggered.connect(lambda: self._show_files_dialog(idx.row()))
         menu.addAction(act_files)
@@ -1183,12 +1251,14 @@ class DevicePage(QWidget):
         col_key = DEVICE_COLUMNS[idx.column()][0]
         cell_item = self._table.item(idx.row(), idx.column())
         if col_key.endswith("_count") and cell_item:
+            # 把中间变量计算和信号回调放在一起做，处理完的结果直接给后面用
             act_copy_files = Action(FluentIcon.COPY, f"复制文件列表", self._table)
             field = col_key.replace("_count", "_files")
             act_copy_files.triggered.connect(
                 lambda: self._copy_file_field(idx.row(), field))
             menu.addAction(act_copy_files)
 
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         menu.addSeparator()
         act_copy = Action(FluentIcon.COPY, "复制单元格", self._table)
         act_copy.triggered.connect(lambda: _copy_table_selection(self._table))
@@ -1218,6 +1288,7 @@ class DevicePage(QWidget):
             return
         menu.addSeparator()
         for info in infos:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             code = str(info.get("device_code") or "")
             local_dir = str(info.get("local_dir") or "")
             src = "自动" if str(info.get("source") or "auto") == "auto" else "手动"
@@ -1259,6 +1330,7 @@ class DevicePage(QWidget):
 
     def _add_remote_actions(self, menu, row_idx):
         """右键菜单追加远程连接入口。三个入口的共同前提是球桌管理里配了 snk；缺 snk 时菜单项保留可见但置灰，直接隐藏会让人以为功能没做。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         row = self._get_row_at(row_idx)
         table_id = str(row.get("table_id") or "").strip()
         snk = table_db.get_snk_by_name(table_id)
@@ -1278,6 +1350,7 @@ class DevicePage(QWidget):
             tip.setEnabled(False)
             menu.addAction(tip)
         for kind, icon, label in remote_items:
+            # 连续完成中间变量计算以及控件状态，每一步都在为下一句做铺垫
             act = Action(icon, label if snk else f"{label}（无 snk）", self._table)
             act.setEnabled(bool(snk))
             if snk:
@@ -1311,6 +1384,7 @@ class DevicePage(QWidget):
     def _copy_file_field(self, row_idx, field):
         """复制指定文件字段的全部文件名到剪贴板。名单取自按 id 懒加载的完整行：列表页缓存的行不含文件 JSON，直接读缓存只会复制出空内容。"""
         def _do(row):
+            # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
             files = (row or {}).get(field) or []
             QApplication.clipboard().setText("\n".join(files))
             show_info_bar(f"{len(files)} 个文件名已复制到剪贴板", "success",
@@ -1334,6 +1408,7 @@ class DevicePage(QWidget):
 
     def _on_cell_clicked(self, row, col):
         """点击文件统计列：滑出右侧文件面板展示对应分类。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         key = DEVICE_COLUMNS[col][0]
         cfg = self._FILE_VIEW_FIELDS.get(key)
         if not cfg:
@@ -1393,6 +1468,7 @@ class DevicePage(QWidget):
 
     def _on_migrate_ok(self, fname, src_cat, dest_cat, device_code=""):
         """迁移成功：本地即时生效 + 提示，随后静默刷新以服务端口径对账。"""
+        # 这一段连着处理日志和用户提示和中间变量计算，前后顺序接起来看更清楚
         show_info_bar(f"{fname} 已移动到「{dest_cat}」", "success",
                       title="迁移成功", parent=self, duration=2500,
                       bottom_offset=self._info_raise())
@@ -1419,6 +1495,7 @@ class DevicePage(QWidget):
 
     def _apply_local_move(self, fname, src_cat, dest_cat, device_code=""):
         """迁移成功即时回显：文件面板清单 + 表格行计数就地更新并异步落库。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         panel = getattr(self, "_file_panel", None)
         panel_row = getattr(panel, "_row", None) or {}
         # device_code 为空时不设防，按面板当前行处理
@@ -1428,6 +1505,7 @@ class DevicePage(QWidget):
         src_field = FIELD_CATEGORY.get(src_cat, "")
         dest_field = FIELD_CATEGORY.get(dest_cat, "")
         if on_panel:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             changes = panel.apply_local_move(fname, src_cat, dest_cat)
             row = panel_row
         else:
@@ -1475,6 +1553,7 @@ class DevicePage(QWidget):
             cell = self._table.item(row_idx, col)
             if cell is None:
                 continue
+            # 统一更新这组控件的显示文案，用户看到的内容都在这里改
             text = str(changes[key] if changes[key] is not None else "")
             cell.setText(text)
             cell.setToolTip(text or "(空)")
@@ -1511,6 +1590,7 @@ class DevicePage(QWidget):
 
     def _on_migrate_fail(self, msg):
         """迁移失败：提示错误首行并静默刷新。失败也刷新：接口可能部分成功，以服务端口径重拉一次才能把界面对齐到真实状态。"""
+        # 把日志和用户提示和业务方法调用放在一起做，处理完的结果直接给后面用
         show_info_bar(msg.split("\n")[0], "error",
                       title="迁移失败", parent=self, duration=4000,
                       bottom_offset=self._info_raise())
@@ -1531,6 +1611,7 @@ class DevicePage(QWidget):
 
     def collect_entries(self, row: dict, filenames: list):
         """文件面板「收集到上传区」入口：把选中文件名复制到 upload 待上传区。与自动收集共用 _collect_bases：显式收集不关联台账提交，只把文件放进待上传目录，不改变服务端分类。"""
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         bases = [clip_base_name(f) for f in (filenames or [])]
         self._collect_bases(row, bases, sub_id=None)
 
@@ -1556,6 +1637,7 @@ class DevicePage(QWidget):
                           title="无法收集", parent=self, duration=3000,
                           bottom_offset=self._info_raise())
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         candidates = [str(row.get("table_id") or "").strip(),
                       str(row.get("device_code") or "").strip()]
         device_id, fuzzy_note, _src = resolve_device_dir(videos_dir, candidates)
@@ -1646,6 +1728,7 @@ class DevicePage(QWidget):
                 pass
         # 缺失清单只列前 3 个：InfoBar 一行放不下整份清单，完整数量写在文案里，用户据此判断要不要重收
         if missing:
+            # 这一段连着处理中间变量计算和日志和用户提示，前后顺序接起来看更清楚
             shown = ", ".join(missing[:3]) + (" ..." if len(missing) > 3 else "")
             show_info_bar(f"{device_id}: 复制 {copied} 个（已存在跳过），缺失 {len(missing)} 个: {shown}",
                           "warning", title="收集完成", parent=self, duration=4000,
@@ -1685,6 +1768,7 @@ class DevicePage(QWidget):
                           title="提示", parent=self, duration=2000,
                           bottom_offset=self._info_raise())
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         settings = _load_settings()
         host, port, remote_dir, username, password = parse_upload_conn_settings(settings)
         if not password:
@@ -1720,6 +1804,7 @@ class DevicePage(QWidget):
 
     def _on_upload_done(self, info):
         """打包上传成功：回填台账上传结果并提示。清空由 Worker 在上传成功后完成，这里只负责恢复按钮与反馈；台账回填失败不回滚，文件已经传走，报错只会让用户困惑。"""
+        # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
         self._btn_package.setEnabled(True)
         self._lbl_time.setText("")
         # C1 台账：回填上传结果
@@ -1732,6 +1817,7 @@ class DevicePage(QWidget):
 
     def _on_upload_fail(self, msg):
         """打包上传失败：恢复按钮并提示错误首行。本地 upload 目录保持原样，用户修好网络或凭据后可直接重试。"""
+        # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
         self._btn_package.setEnabled(True)
         self._lbl_time.setText("")
         show_info_bar(msg.split(chr(10))[0], "error",
@@ -1750,12 +1836,14 @@ class DevicePage(QWidget):
             self._refresh_worker = SnookerOmFetchWorker(file_path=date)
         else:
             self._refresh_worker = DevicesFetchWorker(file_path=date)
+        # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
         self._refresh_worker.result_ready.connect(self._on_refresh_done)
         self._refresh_worker.error.connect(self._on_refresh_error)
         self._refresh_worker.start()
 
     def _on_refresh_done(self, data):
         """迁移后静默刷新完成：异步保存数据。这里走 save_* 整分区替换而不是 upsert：刷新拉的是当天全量，用增量更新会让服务端已删除的文件永远留在本地。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rows = data  # 拉取 Worker 翻页后 result_ready 直接发射 rows 列表
         date = self._current_date()
         if self._active_source() == "xqzg":
@@ -1769,21 +1857,25 @@ class DevicePage(QWidget):
 
     def _on_refresh_save_finished(self, _count):
         """刷新保存完成：重新加载并刷新文件面板；有排队则补一轮。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._load_local()
         self._file_panel.refresh_if_visible()
         self._refresh_worker = None          # 本轮结束，标记复位
         if self._refresh_pending:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._refresh_pending = False
             self._silent_refresh()
 
     def _on_refresh_error(self, msg):
         """静默刷新失败：复位在途标记，仅警告提示，不阻断当前操作。标记必须复位：否则后续每次迁移都会走进「已有刷新在途」分支，只记 pending 永不执行，面板计数从此停在旧值。"""
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self._refresh_worker = None
         self._refresh_pending = False
         show_info_bar(msg, "warning", title="刷新失败", parent=self, duration=3000, bottom_offset=self._info_raise())
 
     def _on_refresh_save_error(self, msg):
         """静默刷新落库失败：复位在途标记后走通用保存失败提示。落库失败不影响本地即时回显，但服务端数据没进来，必须让用户知道这次对账没完成。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._refresh_worker = None
         self._refresh_pending = False
         self._on_save_error(msg)
@@ -1807,6 +1899,7 @@ class DevicePage(QWidget):
 
     def _on_hourly_done(self, data):
         """每小时定时拉取完成：异步保存数据。不弹任何提示：这是后台保活，每小时弹一次会把用户正在做的事情打断；结果只反映在状态栏的时间上。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         rows = data  # 拉取 Worker 翻页后 result_ready 直接发射 rows 列表
         today = QDate.currentDate().toString("yyyy/MM/dd")
         # 定时拉取不带关键词，拿的是当天全量快照，按日期整分区替换；若改成 upsert，当天已从服务端消失的设备会一直留在本地
@@ -1830,6 +1923,7 @@ class DevicePage(QWidget):
 
     def _export_xlsx(self):
         """导出当前查询结果为 Excel。默认文件名带日期：导出物常被并排比对，重名会让用户分不清是哪天。数据按文本写，球桌号 532-03 等不会被 Excel 识别成日期。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         src = self._active_source()
         date = self._current_date()
         # xqzg 的导出不带日期条件，默认名刻意不带日期，避免用户以为导出的只是那一天的设备
@@ -1857,6 +1951,7 @@ class DevicePage(QWidget):
             self._export_worker = _DBQueryWorker(
                 table_db.query_kd_page, 1, 0, keyword, date,
                 self._sort_key, self._sort_desc, unpaged=True)
+        # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
         self._export_worker.result_ready.connect(
             lambda result, p=path, s=src: self._on_export_query(result, p, s))
         self._export_worker.error.connect(
@@ -1896,10 +1991,12 @@ class DevicePage(QWidget):
             return
         src = self._active_source()
         if src == "kd":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             save_func = table_db.save_kd
             get_dates = table_db.get_kd_dates
             get_synced = table_db.get_kd_synced_dates
         elif src == "xqzg":
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             save_func = table_db.save_xqzg
             get_dates = table_db.get_xqzg_dates
             get_synced = table_db.get_xqzg_synced_dates
@@ -1923,11 +2020,13 @@ class DevicePage(QWidget):
 
     def _on_backfill_dates_error(self, msg):
         """已覆盖日期查询失败：放弃本次补漏，缺口仍在库里下次启动再补。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._backfill_running = False
         logger.warning("历史补漏日期查询失败: %s", str(msg).split(chr(10))[0])
 
     def _on_backfill_dates_ready(self, covered, src, save_func):
         """已覆盖日期就绪：纯 Python 算缺失日期并启动串行补漏链。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         today = QDate.currentDate()
         start = None
         if covered:
@@ -1935,6 +2034,7 @@ class DevicePage(QWidget):
         # 库里一天数据都没有时按近 60 天补：更早的数据接口多半也已清理，一次铺太长只会让首次启动的补漏跑上几个小时
         if start is None or not start.isValid():
             start = today.addDays(-59)
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         missing = []
         d = start
         # 逐日推进而不是按周步进：分区键是 yyyy/MM/dd 字符串，逐日比较最直接，补漏量本来就以「天」为单位
@@ -1946,6 +2046,7 @@ class DevicePage(QWidget):
         if not missing:
             self._backfill_running = False
             return
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._backfill_queue = missing[:self._BACKFILL_MAX]
         self._backfill_save_func = save_func
         logger.info("历史补漏[%s]：缺失 %d 天，本次补 %d 天: %s",
@@ -2019,8 +2120,10 @@ class DevicePage(QWidget):
 
     def resizeEvent(self, e):
         """窗口尺寸变化时同步滑出面板的高度与位置。面板是页面的子控件而不是独立窗口，不跟随就会在放大窗口后露出右边缘的空白，或者被压在内容下方。"""
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         super().resizeEvent(e)
         panel = getattr(self, "_file_panel", None)
         if panel and panel.isVisible():
+            # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
             panel.setFixedSize(panel.width(), self.height())
             panel.move(self.width() - panel.width(), 0)

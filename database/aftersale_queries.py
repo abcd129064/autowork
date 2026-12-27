@@ -36,6 +36,7 @@ def _append_cycle_where(where: str, params: list, cycle_start: str) -> tuple:
         # 非本模式真实周期起点 → 无记录命中
         where += (" AND " if where else " WHERE ") + " 1 = 0"
         return where, params
+    # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
     _adb()._ensure_cycle_materialized()
     where += (" AND " if where else " WHERE ") + "cycle_start = ?"
     return where, params + [cyc]
@@ -49,6 +50,7 @@ def _append_external_where(where: str, params: list, extra: dict) -> tuple:
     """拼接排行明细/统计联动等外部精确筛选条件：region_eq：TRIM(region) = ? 精确地区，替代统计弹窗原先塞关键词 LIKE。"""
     if not extra:
         return where, params
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conds = []
     new_params = list(params)
     for key, col in (("room_name_eq", "TRIM(room_name)"),
@@ -56,14 +58,18 @@ def _append_external_where(where: str, params: list, extra: dict) -> tuple:
                      ("region_eq", "TRIM(region)")):
         val = str(extra.get(key) or "").strip()
         if val:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             conds.append(f"{col} = ?")
             new_params.append(val)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     start = str(extra.get("start") or "").strip()
     end = str(extra.get("end") or "").strip()
     if start:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append(f"{_RECORD_DATE_EXPR} >= ?")
         new_params.append(start)
     if end:
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         conds.append(f"{_RECORD_DATE_EXPR} <= ?")
         new_params.append(end)
     if not conds:
@@ -78,6 +84,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
                is_our_problem: str = "", sort_key: str = "",
                sort_order: str = "desc", extra: dict = None) -> tuple:
     """分页查询售后记录，返回 (total, rows)。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     page_no, page_size = clamp_page(page_no, page_size)
     conn = _conn()
     where, params = _build_where(keyword, issue_type, resolved,
@@ -86,6 +93,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     where, params = _append_external_where(where, params, extra)
     # COUNT 按筛选哈希短 TTL 缓存；翻页只重跑当前页 SELECT，不重复全表 COUNT，也不使用更慢的 COUNT(*) OVER()
     from database.query_cache import count_cache, make_filter_hash
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     total = count_cache.get_or_compute(
         "aftersale", make_filter_hash(where, params),
         lambda: conn.execute(
@@ -107,6 +115,7 @@ def query_with_stats(page_no: int, page_size: int, keyword: str = "",
                      is_our_problem: str = "", sort_key: str = "",
                      sort_order: str = "desc", extra: dict = None) -> tuple:
     """分页查询 + 同口径统计，返回 (total, rows, stats)。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     total, rows = query_page(page_no, page_size, keyword, cycle_start,
                              issue_type, resolved, is_initiative,
                              is_our_problem, sort_key, sort_order, extra=extra)
@@ -115,6 +124,13 @@ def query_with_stats(page_no: int, page_size: int, keyword: str = "",
     where, params = _build_where(keyword, issue_type, "")
     where, params = _append_cycle_where(where, params, cycle_start)
     where, params = _append_external_where(where, params, extra)
+    stats = _query_summary_dict(conn, where, params)
+    return total, rows, stats
+
+
+def _query_summary_dict(conn, where: str, params) -> dict:
+    """按统一 where 口径聚合总数/已解决/主动/我方问题与解决率。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     row = conn.execute(
         "SELECT COUNT(*), SUM(resolved = '是'), SUM(is_initiative = '是'), "
         "SUM(is_our_problem = '是') FROM aftersale_records" + where,
@@ -124,45 +140,37 @@ def query_with_stats(page_no: int, page_size: int, keyword: str = "",
     n_init = int(row[2] or 0)
     n_our = int(row[3] or 0)
     rate = int(round(n_resolved * 100 / n_all)) if n_all else 0
-    stats = {"total": n_all, "resolved": n_resolved,
-             "unresolved": n_all - n_resolved,
-             "initiative": n_init, "our_problem": n_our, "rate": rate}
-    return total, rows, stats
+    return {"total": n_all, "resolved": n_resolved,
+            "unresolved": n_all - n_resolved,
+            "initiative": n_init, "our_problem": n_our, "rate": rate}
 
 
 def query_stats_detail(keyword: str = "", cycle_start: str = "",
                        issue_type: str = "", trend_start: str = "",
                        trend_end: str = "") -> dict:
     """售后统计弹窗详细统计：summary: {total, resolved, unresolved, rate, initiative, our_problem}。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _conn()
     where, params = _build_where(keyword, issue_type, "")
     where, params = _append_cycle_where(where, params, cycle_start)
 
     # summary：单条 SQL 聚合
-    row = conn.execute(
-        "SELECT COUNT(*), SUM(resolved = '是'), SUM(is_initiative = '是'), "
-        "SUM(is_our_problem = '是') FROM aftersale_records" + where,
-        params).fetchone()
-    n_all = int(row[0] or 0)
-    n_resolved = int(row[1] or 0)
-    n_init = int(row[2] or 0)
-    n_our = int(row[3] or 0)
-    rate = int(round(n_resolved * 100 / n_all)) if n_all else 0
-    summary = {"total": n_all, "resolved": n_resolved,
-               "unresolved": n_all - n_resolved, "rate": rate,
-               "initiative": n_init, "our_problem": n_our}
+    summary = _query_summary_dict(conn, where, params)
 
     date_col = _RECORD_DATE_EXPR
     # 每日趋势：按记录日期聚合，trend_start/trend_end 仅作用于 daily 序列
     daily_where, daily_params = where, list(params)
     if trend_start:
+        # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
         daily_where += (" AND " if daily_where else " WHERE ") + \
                        f"{date_col} >= ?"
         daily_params.append(str(trend_start))
     if trend_end:
+        # 连续完成数值累计以及业务方法调用，每一步都在为下一句做铺垫
         daily_where += (" AND " if daily_where else " WHERE ") + \
                        f"{date_col} <= ?"
         daily_params.append(str(trend_end))
+    # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
     rows = conn.execute(
         f"SELECT {date_col} AS d, COUNT(*), SUM(resolved = '是') "
         f"FROM aftersale_records{daily_where} GROUP BY {date_col} "
@@ -211,6 +219,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
     """球房/球桌售后排行：WHERE 复用 _build_where+ _append_cycle_where，追加 region / room_name/ start~end。"""
     if level not in ("room", "table"):
         raise ValueError("level 仅支持 room/table")
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     order = _RANK_SORT.get(sort) or _RANK_SORT["total"]
     conn = _conn()
     where, params = _build_where(keyword, "", resolved, is_initiative,
@@ -218,18 +227,23 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
     where, params = _append_cycle_where(where, params, cycle_start)
     region_v = str(region or "").strip()
     if region_v:
+        # 连续完成数值累计以及业务方法调用，每一步都在为下一句做铺垫
         where += " AND TRIM(region) = ?"
         params.append(region_v)
     drill = str(room_name or "").strip()
     if drill:
+        # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
         where += " AND TRIM(room_name) = ?"
         params.append(drill)
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     start_v = str(start or "").strip()
     end_v = str(end or "").strip()
     if start_v:
+        # 连续完成数值累计以及业务方法调用，每一步都在为下一句做铺垫
         where += f" AND {_RECORD_DATE_EXPR} >= ?"
         params.append(start_v)
     if end_v:
+        # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
         where += f" AND {_RECORD_DATE_EXPR} <= ?"
         params.append(end_v)
 
@@ -271,6 +285,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
 
     rows = []
     for i, r in enumerate(cur.fetchall(), 1):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rn, tn = str(r[0] or ""), str(r[1] or "")
         n = int(r[2] or 0)
         rows.append({
@@ -291,6 +306,7 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
 def get_cycle_options() -> list:
     """周期下拉选项：库中记录实际归属的周期（按 occurred_at 动态计算，。"""
     from datetime import datetime
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _conn()
     cur = conn.execute(
         f"SELECT DISTINCT {_RECORD_DATE_EXPR} AS d FROM aftersale_records")
@@ -314,6 +330,7 @@ def query_page_cursor(page_size: int = 50, cursor: str = "", keyword: str = "",
                       resolved: str = "", is_initiative: str = "",
                       is_our_problem: str = "", extra: dict = None) -> dict:
     """keyset 游标顺序翻页。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     ps = clamp_page(1, page_size)[1]
     where, params = _build_where(keyword, issue_type, resolved,
                                  is_initiative, is_our_problem)
@@ -326,21 +343,27 @@ def query_page_cursor(page_size: int = 50, cursor: str = "", keyword: str = "",
                          ("region_eq", "TRIM(region)")):
             val = str(extra.get(key) or "").strip()
             if val:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 conds.append(f"{col} = ?")
                 params.append(val)
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         start = str(extra.get("start") or "").strip()
         end = str(extra.get("end") or "").strip()
         if start:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             conds.append(f"{_RECORD_DATE_EXPR} >= ?")
             params.append(start)
         if end:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             conds.append(f"{_RECORD_DATE_EXPR} <= ?")
             params.append(end)
         if conds:
             where += (" AND " if where else " WHERE ") + " AND ".join(conds)
     cs = str(cursor or "").strip()
     if cs:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             c_at, c_id_s = cs.rsplit("|", 1)
             c_id = int(c_id_s)
             cond = ("(created_at < ? OR (created_at = ? AND id < ?))")
@@ -348,6 +371,7 @@ def query_page_cursor(page_size: int = 50, cursor: str = "", keyword: str = "",
             params.extend([c_at, c_at, c_id])
         except (ValueError, TypeError):
             pass
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cur = _conn().execute(
         f"SELECT id, {', '.join(_record_fields())} FROM aftersale_records"
         f"{where} ORDER BY created_at DESC, id DESC LIMIT ?",

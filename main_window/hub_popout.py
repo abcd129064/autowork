@@ -20,6 +20,7 @@ class HubPopoutWindow(FluentWindow):
     """通用面板弹出窗口：一个 Hub 新实例作为唯一子界面。"""
 
     def __init__(self, hub_cls, main_win, title, nav_icons=None):
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__()
         self._main = main_win
         self.setWindowTitle(title)
@@ -33,6 +34,7 @@ class HubPopoutWindow(FluentWindow):
         self.hub.btn_popout.setVisible(False)
         self.hub.lbl_popout_hint.setVisible(False)
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         meta = getattr(self.hub, "_page_meta", None) or []
         entries = [(page, text, icon) for page, text, icon in meta
                    if nav_icons and text in nav_icons]
@@ -40,6 +42,7 @@ class HubPopoutWindow(FluentWindow):
             self._build_nav_form(entries, nav_icons)
         else:
             self.addSubInterface(self.hub, FluentIcon.LIBRARY, title)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core.perf import is_acrylic_enabled
             self.navigationInterface.setAcrylicEnabled(is_acrylic_enabled())
@@ -55,6 +58,7 @@ class HubPopoutWindow(FluentWindow):
                 self.hub.stack.removeWidget(page)  # 仅摘出，不销毁
             except Exception:
                 pass
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             page._hub_container = None
             self.addSubInterface(page, nav_icons[text], text)
         # 视图全部摘走后 Hub 空壳隐藏，关闭时随窗口一起销毁
@@ -120,6 +124,7 @@ class HubPopoutWindow(FluentWindow):
         container = getattr(page, "_hub_container", None)
         if container is not None:
             if self.stackedWidget.currentWidget() is not container:
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 container.switchTo(page)
                 self.switchTo(container)
             else:
@@ -133,7 +138,9 @@ class HubPopoutWindow(FluentWindow):
         if fn is None:
             return
         fn(table_no)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._main.raise_()
             self._main.activateWindow()
         except Exception:

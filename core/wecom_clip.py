@@ -63,6 +63,7 @@ BATCH_FILE_RE = re.compile(r"^batch_(?P<idx>\d+)\.txt$")
 class ChatMessage:
     """与 docs/售后群消息归档可行性评估2026-10-05.md 的入站契约对齐。msg_id 是稳定指纹：同一 (群, 发送人, 时间, 正文) 在任何一次采集里都得到同一个 id，因此跨批次重叠、跨次运行重复采集都靠它去重。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     source: str
     msg_id: str
     room_id: str
@@ -85,6 +86,7 @@ class ChatMessage:
 class ParseWarning:
     """解析过程中发现的可疑点，不进 messages，但要给人工核对看。code 供脚本归类统计，detail 是给人读的一句话，line_no 指向原始文本行号。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     code: str
     detail: str
     line_no: int
@@ -96,6 +98,7 @@ def normalize_clip_text(raw: str) -> str:
     """统一行尾为 LF、去掉 BOM、去掉每行尾部空白。只 strip 行尾：行首空白在 @提及场景里是有意义的位置信息，但整体首尾空白仍去掉。"""
     if raw.startswith("\ufeff"):
         raw = raw[1:]
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     text = raw.replace("\r\n", "\n").replace("\r", "\n")
     lines = [ln.rstrip() for ln in text.split("\n")]
     return "\n".join(lines).strip("\n")
@@ -171,6 +174,7 @@ def infer_years(dates: List[Tuple[int, int]], collected_at: datetime) -> List[in
             year = years[-1]
             if (month, day) < prev:
                 year += 1
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         years.append(year)
         prev = (month, day)
     return years
@@ -182,6 +186,7 @@ def parse_clip_text(raw: str, room_id: str = "",
                     collected_at: Optional[datetime] = None,
                     batch_index: int = 0) -> Tuple[List[ChatMessage], List[ParseWarning]]:
     """把一段剪贴板文本解析成结构化消息。返回 (messages, warnings)。warnings 不是错误——它们是需要人来判断的可疑点，例如正文为空、时间倒退。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     collected_at = collected_at or datetime.now()
     warnings: List[ParseWarning] = []
     lines = normalize_clip_text(raw).split("\n")
@@ -210,12 +215,14 @@ def parse_clip_text(raw: str, room_id: str = "",
     messages: List[ChatMessage] = []
     # 一条消息的正文 = 相邻两个消息头之间的行；尾部空行是消息间分隔符，必须先弹掉，否则每条正文都带一个换行，指纹跟着不稳定
     for idx, (line_no, m) in enumerate(heads):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         end = heads[idx + 1][0] if idx + 1 < len(heads) else len(lines)
         body_lines = lines[line_no + 1:end]
         while body_lines and not body_lines[-1].strip():
             body_lines.pop()
         content = "\n".join(body_lines)
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         month, day = dates[idx]
         hour = int(m.group("hour"))
         minute = int(m.group("minute"))
@@ -229,6 +236,7 @@ def parse_clip_text(raw: str, room_id: str = "",
                                          "{}: {}".format(m.group(0), exc), line_no + 1))
             continue
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         stamp = "{}/{} {:02d}:{:02d}:{:02d}".format(month, day, hour, minute, second)
         msg_type, content_norm = classify_content(content)
         sender_name, sender_kind = split_sender(m.group("sender"))
@@ -277,17 +285,20 @@ def _norm_for_dup(text: str) -> str:
 
 def dedup_messages(messages: List[ChatMessage]) -> List[ChatMessage]:
     """按 msg_id 去重，并按时间升序返回：跨批次重叠是常态，所以去重是必需的。必须两个条件同时满足才合并，避免把同一秒里发的两条不同消息误并。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     seen = set()
     uniq: List[ChatMessage] = []
     for msg in messages:
         if msg.msg_id in seen:
             continue
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         seen.add(msg.msg_id)
         uniq.append(msg)
 
     kept: List[ChatMessage] = []
     index_of = {}
     for msg in uniq:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         slots = index_of.setdefault((msg.sender_raw, msg.msg_ts), [])
         cur = _norm_for_dup(msg.content)
         hit = None
@@ -297,6 +308,7 @@ def dedup_messages(messages: List[ChatMessage]) -> List[ChatMessage]:
                 hit = i
                 break
         if hit is None:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             slots.append(len(kept))
             kept.append(msg)
         elif len(cur) > len(_norm_for_dup(kept[hit].content)):
@@ -310,11 +322,13 @@ def dedup_messages(messages: List[ChatMessage]) -> List[ChatMessage]:
 def parse_batches(texts, room_id: str = "",
                   collected_at: Optional[datetime] = None):
     """按批次顺序解析多段剪贴板文本并跨批次去重：texts 是 (batch_index, 文本) 序列。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     collected_at = collected_at or datetime.now()
     all_msgs: List[ChatMessage] = []
     warnings: List[ParseWarning] = []
     per_batch = []
     for idx, raw in texts:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         msgs, warns = parse_clip_text(raw, room_id=room_id,
                                       collected_at=collected_at,
                                       batch_index=idx)
@@ -322,6 +336,7 @@ def parse_batches(texts, room_id: str = "",
                           "warnings": len(warns)})
         all_msgs.extend(msgs)
         warnings.extend(warns)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     unique = dedup_messages(all_msgs)
     stats = {"batches": len(per_batch), "raw": len(all_msgs),
              "unique": len(unique), "per_batch": per_batch}
@@ -358,6 +373,7 @@ def import_messages(messages, room_id: str = "", room_name: str = "",
     """把解析结果幂等写入归档库，并推进采集断点：返回 {"inserted", "skipped", "invalid", "cursor"}。"""
     from database import chat_archive_db as db
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     rows = [message_to_row(m, room_name=room_name, pull_batch=pull_batch)
             for m in messages]
     result = db.insert_messages(rows, default_room_id=room_id)
@@ -370,6 +386,7 @@ def import_messages(messages, room_id: str = "", room_name: str = "",
     scope = room_id or "default"
     # 全批都撞库重复时也得断点前移，否则下次还会从同一批重头采；反过来没有新时间戳也没插进任何一条时，不动断点才是对的
     if latest or result["inserted"]:
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         prev = db.get_cursor(scope)
         db.set_cursor(scope,
                       next_cursor=latest or prev.get("next_cursor", ""),
@@ -417,6 +434,7 @@ def import_batches_dir(out_dir: str, room_id: str, room_name: str = "",
     if not texts:
         # 目录在但一个 batch_NN.txt 都没有，多半是指错目录或采集半途停了；必须报错返回，否则拿空列表入库会安静地什么都不做
         return {"error": "目录下没有 batch_*.txt：{}".format(out_dir)}
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     messages, warnings, stats = parse_batches(texts, room_id=room_id,
                                               collected_at=collected_at)
     batch_label = os.path.basename(os.path.normpath(out_dir))
@@ -447,6 +465,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         messages, warnings, stats = parse_batches(
             load_batches(args.path), room_id=args.room_id)
     else:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(args.path, "rb") as fh:
             raw = fh.read().decode("utf-8-sig", errors="replace")
         messages, warnings = parse_clip_text(raw, room_id=args.room_id)
@@ -462,6 +481,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         }, ensure_ascii=False, indent=2))
         return 0
 
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     print("输入：{}".format(args.path))
     print("批次 {} / 去重后 {} 条消息，{} 条告警\n".format(
         stats["batches"], len(messages), len(warnings)))

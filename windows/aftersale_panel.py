@@ -7,6 +7,7 @@ import os as _os
 import importlib.util as _qt_iu
 import sys as _sys
 _qt_handles = []
+# 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
 try:
     _qt_spec = _qt_iu.find_spec('PySide6')
     if _qt_spec is not None:
@@ -20,6 +21,7 @@ try:
                         _qt_handles.append(_os.add_dll_directory(_d))
                     except OSError:
                         pass
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             _os.environ['QT_PLUGIN_PATH'] = _os.path.join(_qt_pkg, 'plugins')
             _os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH',
                                    _os.path.join(_qt_pkg, 'plugins', 'platforms'))
@@ -33,17 +35,21 @@ except Exception:
 if (getattr(_sys, 'frozen', False)
         and getattr(_sys, '_MEIPASS', None)
         and _os.path.basename(_sys._MEIPASS).startswith('_MEI')):
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import shutil as _shutil
         from core.app_paths import get_app_dir as _get_app_dir
         from database import table_db as _tdb
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         _data_dir = _os.path.join(_get_app_dir(), 'database')
         _db_file = _os.path.join(_data_dir, 'tables.db')
         if not _os.path.isfile(_db_file):
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             _os.makedirs(_data_dir, exist_ok=True)
             _seed = _os.path.join(_sys._MEIPASS, 'database', 'tables.db')
             if _os.path.isfile(_seed):
                 _shutil.copy2(_seed, _db_file)
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         _tdb._DB_DIR = _data_dir
         _tdb.DB_PATH = _db_file
         _tdb._conn = None          # 连接尚未创建，置空保险
@@ -67,6 +73,7 @@ if __name__ == "__main__":
 
     def _debug_theme():
         """读取配置门面主题配置。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             cfg = app_settings.get_merged()
@@ -79,6 +86,7 @@ if __name__ == "__main__":
     _table_arg = next((a.split("=", 1)[1] for a in sys.argv[1:]
                        if a.startswith("--table=")), "")
 
+    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     theme, color = _debug_theme()
@@ -87,5 +95,6 @@ if __name__ == "__main__":
     win = AftersalePanelWindow()
     if _table_arg:
         win.open_records_for_table(_table_arg)
+    # 连续完成控件状态以及业务方法调用，每一步都在为下一句做铺垫
     win.show()
     sys.exit(app.exec())

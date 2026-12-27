@@ -32,6 +32,7 @@ class UIMixin(StatusBarMixin, ContextMenuMixin, MenuBarMixin,
               SettingsDialogsMixin, NavigationMixin, AppearanceMixin):
     """主窗口的 UI 能力装配层：状态栏、右键菜单、菜单栏、主题、字体、布局。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     ui: 'Ui_MainWindow'
     videos_dir: str
 

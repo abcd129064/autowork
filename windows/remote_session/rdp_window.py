@@ -30,6 +30,7 @@ class RDPPanel(QWidget):
     _DEAD_ROUNDS = 8
 
     def __init__(self, host, port, username, password, server_name='', log_callback=None, parent=None):
+        # 把传入的连接地址和账号凭据保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._host = host
         self._port = port
@@ -63,6 +64,7 @@ class RDPPanel(QWidget):
         return f"RDP - {self._host}:{self._port}"
 
     def _init_ui(self):
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -93,6 +95,7 @@ class RDPPanel(QWidget):
 
     # 连接流程
     def showEvent(self, event):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().showEvent(event)
         self._try_start_rdp()
 
@@ -104,6 +107,7 @@ class RDPPanel(QWidget):
         # 布局没完成时容器宽高可能是 0 或极小值，用 200 阈值挡掉，否则拿无效分辨率启动 mstsc 会得到畸形会话画面
         if w < 200 or h < 200:
             return  # 尺寸无效，等下一次 resizeEvent/showEvent 再试
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._rdp_started = True
         self._start_rdp(w, h)
 
@@ -113,13 +117,16 @@ class RDPPanel(QWidget):
             return
         # 拿不到屏幕工作区时的保底分辨率，防止永远不启动
         w, h = 1280, 800
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             screen = QGuiApplication.primaryScreen()
             if screen is not None:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 area = screen.availableGeometry()
                 w, h = int(area.width() * 0.8), int(area.height() * 0.8)
         except Exception:
             pass
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._rdp_started = True
         self._log(f'[RDP] 容器尺寸未就绪，使用默认分辨率 {w}x{h} 启动')
         self._start_rdp(w, h)
@@ -144,10 +151,12 @@ class RDPPanel(QWidget):
         try:
             self._mstsc_proc = subprocess.Popen(cmd)
         except Exception as e:
+            # 先把业务方法调用准备好，再接着处理显示文案，几步连着做完
             conn_logger.exception('RDP', '启动 mstsc.exe 失败', exc=e,
                                   host=self._host, port=self._port)
             self._status_label.setText(f'启动远程桌面失败: {e}')
             return
+        # 先把日志和用户提示准备好，再接着处理显示文案，几步连着做完
         conn_logger.info('RDP', f'已启动 mstsc: {self._host}:{self._port}',
                          host=self._host, port=self._port, user=self._username)
         self._status_label.setText(f'正在连接 {self._host}:{self._port} ...')
@@ -172,6 +181,7 @@ class RDPPanel(QWidget):
         """持续监控：保持嵌入状态，窗口丢失时自动重新查找并嵌入。"""
         if self._session_ended:
             return
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 情况 1：已有嵌入窗口且有效
             if self._embedded_hwnd:
@@ -181,6 +191,7 @@ class RDPPanel(QWidget):
                     if cls not in RDP_SESSION_CLASSES:
                         better = self._find_session_window_strict()
                         if better and better != self._embedded_hwnd:
+                            # 连续完成日志和用户提示以及实例字段赋值，每一步都在为下一句做铺垫
                             self._log(f'[RDP] 找到真正的会话窗口，'
                                       f'替换误嵌入的 {cls!r} 窗口')
                             self._embedded_hwnd = None
@@ -196,6 +207,7 @@ class RDPPanel(QWidget):
             # 情况 2：无有效嵌入窗口 → 查找并嵌入
             hwnd = self._find_mstsc_window()
             if hwnd:
+                # 构造时把运行字段存到 self 上，整个对象生命周期都能用
                 self._dead_count = 0
                 self._embed_window(hwnd)
             else:
@@ -274,6 +286,7 @@ class RDPPanel(QWidget):
     # 嵌入
     def _embed_window(self, hwnd):
         """将 mstsc 窗口嵌入容器。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not _user32.IsWindow(hwnd):
                 return
@@ -307,17 +320,21 @@ class RDPPanel(QWidget):
             self._embedded_hwnd = hwnd
             # 嵌入成功：若处于重连流程，移除“会话结束”覆盖层
             if self._reconnecting:
+                # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
                 self._reconnecting = False
                 self._reconnect_overlay.hide()
+            # 把业务方法调用和显示文案放在一起做，处理完的结果直接给后面用
             self._resize_embedded()
             self._status_label.setText(f'已连接: {self._host}:{self._port}')
             self._log(f"[RDP] 远程桌面已嵌入: {self._host}:{self._port} "
                       f"(class={get_window_class_name(hwnd)})")
             # 嵌入成功说明凭据已用完，立刻删掉防明文密码长期驻留 Windows 凭据管理器删除临时凭据
             if not self._cred_removed:
+                # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
                 self._remove_cred()
                 self._cred_removed = True
         except Exception as e:
+            # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
             conn_logger.exception('RDP', '嵌入窗口失败', exc=e,
                                   host=self._host, port=self._port)
             self._embedded_hwnd = None
@@ -327,6 +344,7 @@ class RDPPanel(QWidget):
         self._session_ended = True
         if self._watch_timer is not None:
             self._watch_timer.stop()
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._embedded_hwnd = None
         self._status_label.setText(message)
         self._log(f'[RDP] {message}')
@@ -336,6 +354,7 @@ class RDPPanel(QWidget):
             # 覆盖容器区域
             if self._reconnect_overlay.geometry() != self._container.geometry():
                 self._reconnect_overlay.setGeometry(self._container.geometry())
+            # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
             self._reconnect_overlay.show()
             self._reconnect_overlay.raise_()
 
@@ -344,6 +363,7 @@ class RDPPanel(QWidget):
         """点击重连：清理旧状态，复用 _start_rdp 完整路径重新建连。"""
         if self._closing or self._reconnecting:
             return
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self._reconnecting = True
         self._reconnect_overlay.hide()
         self._session_ended = False
@@ -356,11 +376,13 @@ class RDPPanel(QWidget):
         if self._mstsc_proc is not None:
             try:
                 if self._mstsc_proc.poll() is None:
+                    # 连续完成生命周期状态以及业务方法调用，每一步都在为下一句做铺垫
                     self._mstsc_proc.terminate()
                     self._mstsc_proc.wait(timeout=2)
             except Exception:
                 pass
             self._mstsc_proc = None
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._cred_removed = False
         self._status_label.setText('正在重新连接...')
         self._log('[RDP] 用户请求重新连接')
@@ -370,9 +392,11 @@ class RDPPanel(QWidget):
             w, h = getattr(self, '_pending_size', (0, 0))
         if w < 200 or h < 200:
             w, h = 1280, 800
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 screen = QGuiApplication.primaryScreen()
                 if screen is not None:
+                    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                     area = screen.availableGeometry()
                     w, h = int(area.width() * 0.8), int(area.height() * 0.8)
             except Exception:
@@ -391,6 +415,7 @@ class RDPPanel(QWidget):
     def _resize_embedded(self):
         if not self._embedded_hwnd:
             return
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not _user32.IsWindow(self._embedded_hwnd):
                 self._embedded_hwnd = None
@@ -411,10 +436,12 @@ class RDPPanel(QWidget):
         if self._closing:
             return
         self._closing = True
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             self._reconnect_overlay.hide()
             if self._watch_timer is not None and self._watch_timer.isActive():
                 self._watch_timer.stop()
+            # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
             hwnd = self._embedded_hwnd
             self._embedded_hwnd = None
             # 1. 先把嵌入窗口从容器摘除
@@ -433,11 +460,14 @@ class RDPPanel(QWidget):
                 try:
                     self._mstsc_proc.wait(timeout=3)
                 except Exception:
+                    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                     try:
+                        # 把生命周期状态和业务方法调用放在一起做，处理完的结果直接给后面用
                         self._mstsc_proc.kill()
                         self._mstsc_proc.wait(timeout=2)
                     except Exception:
                         pass
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._mstsc_proc = None
             self._remove_cred()
         except Exception:
@@ -448,6 +478,7 @@ class RDPWindow(QDialog):
     """远程桌面独立窗口。"""
 
     def __init__(self, host, port, username, password, server_name='', log_callback=None, parent=None):
+        # 连续完成业务方法调用以及布局和间距，每一步都在为下一句做铺垫
         super().__init__(parent)
         apply_window_qss(self)
         title = f"远程桌面 - {server_name} ({host}:{port})" if server_name else f"远程桌面 - {host}:{port}"
@@ -463,5 +494,6 @@ class RDPWindow(QDialog):
         layout.addWidget(self._panel)
 
     def closeEvent(self, event):
+        # 把生命周期状态和业务方法调用放在一起做，处理完的结果直接给后面用
         self._panel.shutdown()
         super().closeEvent(event)

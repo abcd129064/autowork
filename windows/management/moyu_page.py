@@ -76,6 +76,7 @@ class GamePage(QWidget):
         """首次显示时才装配 Pivot 与游戏堆栈；置位后不再重复装配。放在 showEvent 而不是 __init__，是因为页面切换前不可见，提前装配等于把构造开销转嫁给所有打开管理面板的用户。"""
         super().showEvent(event)
         if not self._lazy_built:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._lazy_built = True
             self._build_content()
 
@@ -83,10 +84,12 @@ class GamePage(QWidget):
         """装配 ScrollArea、Pivot 与游戏堆栈，由 showEvent 触发且只执行一次。与触发点分开是为了让懒构建只依赖 _lazy_built 一个布尔位，装配细节的改动不会牵动显示逻辑。"""
         layout = self.layout()
 
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         area = ScrollArea(self)
         area.setWidgetResizable(True)
         area.setStyleSheet("QScrollArea { border: none; background: transparent; }")
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         container = QWidget()
         box = QVBoxLayout(container)
         box.setContentsMargins(10, 6, 10, 10)
@@ -100,15 +103,18 @@ class GamePage(QWidget):
         self.game_mines = MinesweeperWidget(self.stack)
         # lambda 必须用 k=key 绑定当前值：否则所有回调都读循环结束后的 key，点哪个页签都会跳到最后一个
         for key, title, attr in self._TABS:
+            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             page = getattr(self, attr)
             self._pages[key] = page
             self.pivot.addItem(routeKey=key, text=title,
                                onClick=lambda *_, k=key: self._switch_game(k))
             self.stack.addWidget(page)
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         self.pivot.setCurrentItem("reader")
         box.addWidget(self.pivot, 0, Qt.AlignmentFlag.AlignLeft)
         box.addWidget(self.stack, 1)
 
+        # 先把业务方法调用准备好，再接着处理布局和间距，几步连着做完
         area.setWidget(container)
         layout.addWidget(area)
         # 点击页签与代码切换都会走 currentChanged，暂停/恢复只在这一处处理
@@ -119,6 +125,7 @@ class GamePage(QWidget):
         page = self._pages.get(key)
         if page is None:
             return
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.pivot.setCurrentItem(key)
         self.stack.setCurrentWidget(page)
 

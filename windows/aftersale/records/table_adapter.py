@@ -34,6 +34,7 @@ class CellSpec(object):
 
     def __init__(self, text="", font=FONT_NORMAL, fg=None, bg=None,
                  align_center=False, links=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self.text = text
         self.font = font
         self.fg = fg
@@ -51,6 +52,7 @@ def row_background(rec: dict):
 
 
 def _badge_color(key: str, is_yes: bool) -> str:
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     yes_c, _no_c = _YES_NO_COLORS[key]
     color = yes_c if is_yes else SEMANTIC["neutral"]
     if isDarkTheme():
@@ -61,6 +63,7 @@ def _badge_color(key: str, is_yes: bool) -> str:
 
 def _badge_cell(key: str, rec: dict, row_bg) -> CellSpec:
     """是/否徽章文本化：只用语义色加粗文字强调「是」，不再铺整格半透明底色。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     is_yes = str(rec.get(key) or "") == "是"
     color = _badge_color(key, is_yes)
     return CellSpec(text="是" if is_yes else "否", font=FONT_BOLD,

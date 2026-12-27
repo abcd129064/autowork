@@ -9,6 +9,7 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
                                  restore_shadow, start_snapshot_fade,
                                  cleanup_snapshot_fade) -> None:
     """把淡入/淡出逻辑挂到 MaskDialogBase 上，重复调用不会重复打补丁。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from PySide6.QtCore import QEasingCurve, QPropertyAnimation
         from PySide6.QtGui import QColor
@@ -19,6 +20,7 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
         return
     if getattr(MaskDialogBase, "_perf_dialog_patched", False):
         return
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     orig_show = MaskDialogBase.showEvent
     orig_done = MaskDialogBase.done
 
@@ -41,7 +43,9 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
 
     def _show(self, e):
         """按动画开关、降级档位与 fade mode 选择显示路径。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             anim_on = animation_enabled(self)
             degrade = over_degrade(self)
             # 动画关掉时直接当作 none，不再询问 resolve_mode，省一次判定
@@ -69,6 +73,7 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
                             30, (0, 10), QColor(0, 0, 0, 100))
                     except Exception:
                         pass
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 _stop_fade(self)
                 cleanup_snapshot_fade(self)
                 self.setGraphicsEffect(None)
@@ -77,9 +82,12 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
                 super(MaskDialogBase, self).showEvent(e)
                 return
             if mode == "card":
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 _stop_fade(self)
                 cleanup_snapshot_fade(self)
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 这组调用配合完成一段连贯处理，结果留给后面接着用
                     self.setGraphicsEffect(None)
                     _restore_shadow(self, 60)
                     # card 模式只给内容控件套透明度，不动整窗，快照成本为零
@@ -105,12 +113,14 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
 
     def _done(self, code):
         """关闭弹窗：按模式决定同步关闭还是先淡出再关。snapshot/none/direct 直接走 QDialog.done，保证关闭一定发生；card 模式播 100ms 淡出，播完才真正 done，异常时回落到原始 done。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 先清快照，避免关闭动画期间还挂着上一帧的整窗位图
             cleanup_snapshot_fade(self)
             anim_on = animation_enabled(self)
             mode = "none" if not anim_on else resolve_mode(self)
             if mode in ("none", "direct", "snapshot"):
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 _stop_fade(self)
                 self.setGraphicsEffect(None)
                 self.widget.setGraphicsEffect(None)
@@ -118,7 +128,9 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
                 return
             if mode == "card":
                 _stop_fade(self)
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 下面几步连续调用方法把这段流程走完，顺序有先后
                     self.setGraphicsEffect(None)
                     eff = QGraphicsOpacityEffect(self.widget)
                     eff.setOpacity(1)
@@ -130,13 +142,16 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
 
                     def _finish(code=code):
                         """淡出结束：清掉图形效果再真正关闭。先清效果再 done，否则关闭瞬间会闪一帧旧 opacity。"""
+                        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                         try:
+                            # 这组调用配合完成一段连贯处理，结果留给后面接着用
                             self.setGraphicsEffect(None)
                             self.widget.setGraphicsEffect(None)
                         except Exception:
                             pass
                         QDialog.done(self, code)
 
+                    # 先把信号回调准备好，再接着处理实例字段赋值，几步连着做完
                     ani.finished.connect(_finish)
                     self._perf_fade_ani = ani
                     ani.start()
@@ -148,6 +163,7 @@ def apply_dialog_animation_patch(animation_enabled, over_degrade, resolve_mode,
         # 兜底走原始 done，关闭语义不能被动画补丁改变
         orig_done(self, code)
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     MaskDialogBase.showEvent = _show
     MaskDialogBase.done = _done
     MaskDialogBase._perf_dialog_patched = True

@@ -26,6 +26,7 @@ def legacy_record_uuid(table: str, values) -> str:
         items = list(values)
     if len(items) != len(cols):
         raise ValueError(f"{table} 旧业务键需要 {len(cols)} 个值")
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     normalized = ["" if v is None else str(v) for v in items]
     payload = json.dumps(normalized, ensure_ascii=False,
                          separators=(",", ":"))
@@ -44,6 +45,7 @@ def backfill_record_uuids(conn, table: str, column: str = "record_uuid") -> int:
     """为空身份列的存量行做幂等回填；重复旧键在写任何行前 fail fast。同一旧键在 SQLite/MySQL 会得到同一哈希。`column` 仅允许本模块登记过身份表的固定列名，防止拼接受外部输入影响。"""
     if column not in ("record_uuid", "log_uuid"):
         raise ValueError(f"非法身份列: {column}")
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     key_cols = LEGACY_KEY_COLS[table]
     select_cols = ", ".join(("id",) + key_cols + (column,))
     rows = conn.execute(
@@ -52,10 +54,12 @@ def backfill_record_uuids(conn, table: str, column: str = "record_uuid") -> int:
     seen = set()
     updates = []
     for row in rows:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         record_id, values = row[0], row[1:-1]
         rid = legacy_record_uuid(table, values)
         if rid in seen:
             raise RuntimeError(f"{table} 存在重复旧业务键，不能自动回填 {column}")
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         seen.add(rid)
         updates.append((rid, record_id))
     if updates:

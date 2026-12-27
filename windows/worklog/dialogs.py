@@ -29,6 +29,7 @@ class _FieldRow(QWidget):
 
     def __init__(self, label: str, parent=None, required: bool = False,
                  top_align: bool = False):
+        # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -44,6 +45,7 @@ class _FieldRow(QWidget):
         else:
             lbl.setAlignment(Qt.AlignmentFlag.AlignLeft
                              | Qt.AlignmentFlag.AlignVCenter)
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         row.addWidget(lbl)
         self.ctl = QHBoxLayout()
         self.ctl.setContentsMargins(0, 0, 0, 0)
@@ -58,6 +60,7 @@ class EditWorklogDialog(QDialog):
                  continuous: bool = False, on_saved=None,
                  members: list = None, categories: list = None,
                  projects: list = None):
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         super().__init__(parent)
         self._record = dict(record or {})
         # 连续录入只适用于新增：带 id 的是已有记录，保存即关窗
@@ -69,6 +72,7 @@ class EditWorklogDialog(QDialog):
                             else "新增工作记录")
         self.setModal(True)
 
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -76,6 +80,7 @@ class EditWorklogDialog(QDialog):
         self._build_body(root)
         self._build_foot(root)
 
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._fill_options(members or [], categories or [], projects or [])
         self.set_values(self._record)
 
@@ -87,28 +92,33 @@ class EditWorklogDialog(QDialog):
 
     def _build_head(self, root):
         """稿 214-215：padding 16/20/10，16px/700 标题 + 连续录入标签靠右。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         head = QWidget(self)
         lay = QHBoxLayout(head)
         lay.setContentsMargins(SPACE[4], SPACE[4], SPACE[4], SPACE[2])
         lay.setSpacing(SPACE[2])
         lay.addWidget(TitleLabel(self.windowTitle(), head))
         if self._continuous:
+            # 这一段连着处理样式外观和界面控件，前后顺序接起来看更清楚
             tag = QLabel("连续录入", head)
             tag.setFont(px_font(TYPE_SCALE_PX["sm"], FONT_WEIGHTS["semibold"]))
             tag.setStyleSheet(
                 "QLabel { color: %s; background: %s; border-radius: 4px; "
                 "padding: 1px 7px; }" % (accent_press(), accent_soft()))
             lay.addWidget(tag)
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         lay.addStretch(1)
         root.addWidget(head)
 
     def _build_body(self, root):
         """稿 215 的 .dlg-body：padding 6/20/16，字段行间距 11。"""
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         body = QWidget(self)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(SPACE[4], SPACE[1], SPACE[4], SPACE[4])
         lay.setSpacing(SPACE[3])
 
+        # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         r = _FieldRow("成员", body, required=True)
         self.cbo_member = ComboBox(body)
         r.ctl.addWidget(self.cbo_member, 1)
@@ -120,6 +130,7 @@ class EditWorklogDialog(QDialog):
         r.ctl.addWidget(self.date_box, 1)
         lay.addWidget(r)
 
+        # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         r = _FieldRow("工作内容", body, required=True)
         self.edt_title = LineEdit(body)
         self.edt_title.setPlaceholderText("做了什么，一句话讲清")
@@ -132,6 +143,7 @@ class EditWorklogDialog(QDialog):
         r.ctl.addWidget(self.cbo_project, 1)
         lay.addWidget(r)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         r = _FieldRow("分类 / 状态", body)
         self.cbo_category = ComboBox(body)
         self.cbo_status = ComboBox(body)
@@ -155,6 +167,7 @@ class EditWorklogDialog(QDialog):
         r.ctl.addStretch(1)
         lay.addWidget(r)
 
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         r = _FieldRow("完成进度", body)
         self.slider = Slider(body)
         self.slider.setOrientation(Qt.Orientation.Horizontal)
@@ -172,6 +185,7 @@ class EditWorklogDialog(QDialog):
         self.slider.valueChanged.connect(self._on_progress)
         lay.addWidget(r)
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         r = _FieldRow("备注", body, top_align=True)
         self.edt_note = LineEdit(body)
         self.edt_note.setPlaceholderText("做了什么、结果如何、遗留问题…")
@@ -182,6 +196,7 @@ class EditWorklogDialog(QDialog):
 
     def _build_foot(self, root):
         """稿 229-231：1px 上沿 + 白底，「保存并继续」靠左、取消/保存靠右。"""
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         root.addWidget(Hairline(self))
         foot = QWidget(self)
         lay = QHBoxLayout(foot)
@@ -205,11 +220,13 @@ class EditWorklogDialog(QDialog):
     # 取值 / 填值
 
     def _fill_options(self, members, categories, projects):
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._members = list(members)
         self.cbo_member.clear()
         for m in self._members:
             self.cbo_member.addItem(m.get("alias") or m.get("name") or "",
                                     userData=m.get("id"))
+        # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
         cats = [c.get("name") if isinstance(c, dict) else str(c)
                 for c in categories] or list(CATEGORIES)
         self.cbo_category.clear()
@@ -220,6 +237,7 @@ class EditWorklogDialog(QDialog):
         self.cbo_project.addItems([str(p) for p in projects])
 
     def set_values(self, record: dict):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         rec = record or {}
         mid = rec.get("member_id")
         idx = self.cbo_member.findData(mid) if mid else -1
@@ -233,9 +251,11 @@ class EditWorklogDialog(QDialog):
         if rec.get("project"):
             self.cbo_project.setCurrentText(str(rec["project"]))
         if rec.get("category"):
+            # 把中间变量计算和控件状态放在一起做，处理完的结果直接给后面用
             i = self.cbo_category.findText(str(rec["category"]))
             self.cbo_category.setCurrentIndex(max(0, i))
         if rec.get("status"):
+            # 先把中间变量计算准备好，再接着处理控件状态，几步连着做完
             i = self.cbo_status.findText(str(rec["status"]))
             self.cbo_status.setCurrentIndex(max(0, i))
         self.spin_hours.setValue(float(rec.get("hours") or 0))
@@ -262,6 +282,7 @@ class EditWorklogDialog(QDialog):
 
     def clear_form(self):
         """连续录入的清场：保留成员/日期/项目/分类，清掉内容与工时。"""
+        # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
         self.edt_title.clear()
         self.edt_note.clear()
         self.spin_hours.setValue(0)
@@ -293,6 +314,7 @@ class EditWorklogDialog(QDialog):
         if not self.edt_title.text().strip():
             missing.append(("工作内容", self.edt_title))
         if missing:
+            # 这一段连着处理日志和用户提示和业务方法调用，前后顺序接起来看更清楚
             show_info_bar("请先填写必填项: %s"
                           % "、".join(m[0] for m in missing), "warning",
                           title="无法保存", parent=self, duration=3000)
@@ -323,9 +345,11 @@ class EditWorklogDialog(QDialog):
         for btn in (self.btn_continue, self.btn_cancel, self.btn_save):
             btn.setEnabled(True)
         if not continue_after:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._notify()
             self.accept()
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         show_info_bar("已保存，可继续录入下一条", "success", title="连续录入",
                       parent=self, duration=2500)
         self._notify()

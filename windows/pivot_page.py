@@ -16,6 +16,7 @@ class _PivotScrollArea(QScrollArea):
     """切换条的横向滚动承载层：Pivot 保持内容原宽，窄窗口可左右滑动而不裁标签。"""
 
     def __init__(self, pivot, parent=None):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
         self._pivot = pivot
         self.setWidgetResizable(True)
@@ -39,6 +40,7 @@ class _PivotScrollArea(QScrollArea):
         """鼠标悬停切换条滚轮即左右滑动；未溢出时放行默认事件不拦截页面滚动。"""
         hbar = self.horizontalScrollBar()
         if hbar.maximum() > 0:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             dy = event.angleDelta().y()
             dx = event.angleDelta().x()
             step = -dy if abs(dy) >= abs(dx) else dx
@@ -55,6 +57,7 @@ class PivotPage(QWidget):
     """Pivot + QStackedWidget 二级导航容器。"""
 
     def __init__(self, parent=None):
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         super().__init__(parent)
         self.setObjectName("pivotPage")
         lay = QVBoxLayout(self)
@@ -97,16 +100,19 @@ class PivotPage(QWidget):
         self.pivot_row.addWidget(self.btn_popout, 0, Qt.AlignVCenter)
 
     def _on_popout(self):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         win = self.window()
         fn = getattr(win, "open_hub_popout", None)
         if fn is not None:
             fn(self)
 
     def showEvent(self, event):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().showEvent(event)
         self._sync_popout_hint()
 
     def resizeEvent(self, event):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().resizeEvent(event)
         self._sync_popout_hint()
 
@@ -125,6 +131,7 @@ class PivotPage(QWidget):
         if not page.objectName():
             raise ValueError(
                 f"PivotPage.addPage: {type(page).__name__} 需要非空 objectName")
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         self.stack.addWidget(page)
         page._hub_container = self
 
@@ -132,6 +139,7 @@ class PivotPage(QWidget):
             # itemClicked 会回传参数，得用 *_args 接住，不然会顶掉 w 导致切页报错
             self.switchTo(w)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.pivot.addItem(routeKey=page.objectName(), text=text,
                            onClick=_go, icon=icon)
         self._pages.append(page)
@@ -158,6 +166,7 @@ class PivotPage(QWidget):
         if idx < 0:
             # 未注册在本容器的页面不强行切栈
             return
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.pivot.setCurrentItem(page.objectName())
         self._stack_transition.switch(idx, invalid_raise=False)
 
@@ -166,6 +175,7 @@ class PivotPage(QWidget):
 
     def lock_pivot_width(self):
         """按内容锁定切换条宽度。"""
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         self._shrink_items()
         self.pivot.setFixedWidth(max(self.pivot.sizeHint().width(),
                                      self.pivot.minimumSizeHint().width()))
@@ -173,9 +183,11 @@ class PivotPage(QWidget):
 
     def _shrink_items(self):
         """把二级切换条缩成 13px 字、24px 高，看着紧凑。"""
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         self.pivot.setItemFontSize(13)
         qss = "PivotItem { padding: 1px 12px; }"
         for item in self.pivot.items.values():
+            # 先把业务方法调用准备好，再接着处理布局和间距，几步连着做完
             setCustomStyleSheet(item, qss, qss)
             item.setFixedHeight(24)
 
@@ -224,6 +236,7 @@ class CardPage(QWidget):
 
     def __init__(self, title, desc, actions, parent=None, footer=None):
         """actions: [(key, icon, label, sub_text)]；footer: 额外挂到页尾的 widget。"""
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         super().__init__(parent)
         self.setObjectName("cardPage")
         outer = QVBoxLayout(self)
@@ -243,10 +256,12 @@ class CardPage(QWidget):
         # setWidget() 会重建视口，透明设置必须在其后补
         set_transparent_bg(scroll.viewport())
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         lay = QVBoxLayout(body)
         lay.setContentsMargins(24, 20, 24, 20)
         lay.setSpacing(8)
 
+        # 连续完成布局和间距以及业务方法调用，每一步都在为下一句做铺垫
         lay.addWidget(TitleLabel(title, self))
         d = CaptionLabel(desc, self)
         d.setWordWrap(True)
@@ -255,6 +270,7 @@ class CardPage(QWidget):
 
         self._buttons = {}
         for key, icon, label, sub in actions:
+            # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
             card = CardWidget(self)
             v = QVBoxLayout(card)
             v.setContentsMargins(16, 12, 16, 12)

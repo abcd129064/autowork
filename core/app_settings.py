@@ -157,6 +157,7 @@ KEY_DOMAIN = {
 
 # 运行时状态
 
+# 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
 _lock = threading.RLock()
 _cache: dict = {}          # domain -> 明文 dict
 _migrated = False          # 惰性迁移只跑一次
@@ -207,7 +208,9 @@ def backup_root() -> str:
 
 def _log(level: str, msg: str, error_type: str = "", detail: str = ""):
     """写配置读写日志；优先写 app_dir/logs，若安装目录 logs 无权限写入则退写到外置备份根目录的 logs/ 下。绝不抛异常。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         etype = f" | {error_type}" if error_type else ""
         # 正文里的换行压平成单行：事后按行 grep 时间戳/级别才不会漏判
@@ -220,8 +223,10 @@ def _log(level: str, msg: str, error_type: str = "", detail: str = ""):
             os.path.join(backup_root(), "logs", "app_settings.log"),
         ]
         for p in candidates:
+            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
             try:
                 os.makedirs(os.path.dirname(p), exist_ok=True)
+                # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
                 with open(p, "a", encoding="utf-8") as f:
                     f.write(line)
                 return
@@ -234,7 +239,9 @@ def _log(level: str, msg: str, error_type: str = "", detail: str = ""):
 def _rmtree_force(path: str):
     """删除目录时容忍只读文件。"""
     def _onerr(func, p, _exc):
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             os.chmod(p, stat.S_IWRITE)
             func(p)
         except OSError:
@@ -257,6 +264,7 @@ def _has_any_domain_json(cdir: str) -> bool:
 
 
 def _load_json_file(path: str) -> dict:
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
@@ -267,8 +275,11 @@ def _load_json_file(path: str) -> dict:
 def _write_text_atomic(path: str, text: str):
     """先写 .tmp 再 os.replace，避免写一半进程被杀留下 0 字节/半截 JSON。Windows 下目标带只读属性时 os.replace 会抛 PermissionError：去只读后重试。"""
     tmp = path + ".tmp"
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(tmp, "w", encoding="utf-8") as f:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
@@ -294,10 +305,14 @@ def _backup_existing_if_valid(path: str):
         _load_json_file(path)
     except Exception:
         return
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     bak = path + ".bak"
     tmp_bak = bak + ".tmp"
+    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "rb") as src, open(tmp_bak, "wb") as dst:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             shutil.copyfileobj(src, dst)
             dst.flush()
             os.fsync(dst.fileno())
@@ -325,6 +340,7 @@ def _try_read_backup(domain: str) -> tuple:
     bak = domain_path(domain) + ".bak"
     if not os.path.isfile(bak):
         return {}, False
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         data = _load_json_file(bak)
         if domain in ENCRYPTED_DOMAINS:
@@ -343,6 +359,7 @@ def _read_domain_raw(domain: str) -> dict:
     if not os.path.isfile(path):
         _read_errors.pop(domain, None)
         return {}
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         data = _load_json_file(path)
         if domain in ENCRYPTED_DOMAINS:
@@ -352,10 +369,12 @@ def _read_domain_raw(domain: str) -> dict:
         # JSON 解析失败或编码损坏 → 回退 .bak；找不到备份才标 fatal 禁止写覆盖
         bak_data, ok = _try_read_backup(domain)
         if ok:
+            # 连续完成业务方法调用以及日志和用户提示，每一步都在为下一句做铺垫
             _read_errors.pop(domain, None)
             _log("WARN", f"主配置损坏，已自动回退 .bak 备份 domain={domain}",
                  error_type=type(e).__name__, detail=str(e))
             return bak_data
+        # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
         _read_errors[domain] = f"corrupt: {e}"
         _log("ERROR", f"配置文件损坏且无可用 .bak 备份 domain={domain}",
              error_type=type(e).__name__, detail=str(e))
@@ -378,6 +397,7 @@ def _read_domain_raw(domain: str) -> dict:
 def _write_domain_raw(domain: str, data: dict) -> bool:
     """整域原子落盘；写失败记日志并返回 False。"""
     from core.secrets import encrypt_settings
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     payload = encrypt_settings(data) if domain in ENCRYPTED_DOMAINS else data
     path = domain_path(domain)
     try:
@@ -386,7 +406,9 @@ def _write_domain_raw(domain: str, data: dict) -> bool:
         _log("ERROR", f"配置序列化失败 domain={domain}", error_type=type(e).__name__,
              detail=str(e))
         return False
+    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
     try:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         os.makedirs(config_dir(), exist_ok=True)
         _backup_existing_if_valid(path)
         _write_text_atomic(path, text)
@@ -404,7 +426,9 @@ def _write_domain_raw(domain: str, data: dict) -> bool:
 
 def _sync_mirror_snapshot():
     """把当前各域 json 镜像到外置 mirror/ 目录。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         src_dir = config_dir()
         mdir = os.path.join(backup_root(), _MIRROR_DIRNAME)
         os.makedirs(mdir, exist_ok=True)
@@ -412,9 +436,12 @@ def _sync_mirror_snapshot():
             src = os.path.join(src_dir, fn)
             if not os.path.isfile(src):
                 continue
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             dst = os.path.join(mdir, fn)
             tmp = dst + ".tmp"
+            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
             try:
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 shutil.copyfile(src, tmp)
                 os.replace(tmp, dst)
             except OSError:
@@ -430,6 +457,7 @@ def _sync_mirror_snapshot():
 
 def snapshot_for_update(app_dir: str) -> str:
     """更新安装前打一份带时间戳的配置外置快照。复制 config/ 与根目录 frp 持久配置到 %LOCALAPPDATA% 下独立目录；任何异常只记日志不抛出——快照是保险，不能反过来阻断正常升级。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     app_dir = os.path.normpath(app_dir)
     base = os.path.join(backup_root(), _PRE_UPDATE_DIRNAME)
     # 定长微秒时间戳：目录名字典序即时间先后顺序，裁剪最旧 N 份不会受同秒后缀干扰
@@ -437,11 +465,14 @@ def snapshot_for_update(app_dir: str) -> str:
     dest = os.path.join(base, stamp)
     idx = 1
     while os.path.exists(dest):
+        # 先把数值累计准备好，再接着处理中间变量计算，几步连着做完
         idx += 1
         dest = os.path.join(base, f"{stamp}_{idx}")
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         src_cfg = os.path.join(app_dir, "config")
         if _has_any_domain_json(src_cfg):
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             os.makedirs(dest, exist_ok=True)
             shutil.copytree(src_cfg, os.path.join(dest, "config"),
                             dirs_exist_ok=True,
@@ -466,6 +497,7 @@ def snapshot_for_update(app_dir: str) -> str:
 
 def recover_missing_config_dir() -> str:
     """启动自愈：若 exe 旁 config/ 缺失或无任何域 json，从更新前备份自动恢复。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         cdir = config_dir()
         if _has_any_domain_json(cdir):
@@ -496,19 +528,24 @@ def recover_missing_config_dir() -> str:
             candidates.append(mirror)
 
         for src in candidates:
+            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
             try:
+                # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
                 os.makedirs(cdir, exist_ok=True)
                 copied = 0
                 for fn in DOMAIN_FILES.values():
+                    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                     sf = os.path.join(src, fn)
                     df = os.path.join(cdir, fn)
                     if os.path.isfile(sf) and not os.path.isfile(df):
+                        # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
                         shutil.copy2(sf, df)
                         copied += 1
                 if copied > 0 or _has_any_domain_json(cdir):
                     # 配套恢复根目录 frp 配置：_old/config 与 pre_update/<ts>/config 的上一级就是旧安装根/快照根；mirror 无则自动跳过
                     base_dir = os.path.dirname(src)
                     for fn in ROOT_CONFIG_FILES:
+                        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                         sf = os.path.join(base_dir, fn)
                         df = os.path.join(app_dir, fn)
                         if os.path.isfile(sf) and not os.path.isfile(df):
@@ -531,6 +568,7 @@ def recover_missing_config_dir() -> str:
 def get_domain(domain: str) -> dict:
     """整域明文副本。"""
     _ensure_migrated()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
         if domain not in _cache:
             _cache[domain] = _read_domain_raw(domain)
@@ -540,6 +578,7 @@ def get_domain(domain: str) -> dict:
 def update_domain(domain: str, data: dict) -> bool:
     """合并写整域：锁内读现值 → 用 data 覆盖同键 → 落盘 → 失效缓存。若磁盘上确有该域文件但本次读取失败，拒绝在空 dict 上合并覆写，防止把原配置里未涉及的键全部冲掉。"""
     _ensure_migrated()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
         if domain not in _cache:
             _cache[domain] = _read_domain_raw(domain)
@@ -547,6 +586,7 @@ def update_domain(domain: str, data: dict) -> bool:
             _log("ERROR", f"拒绝合并写配置域 {domain}：读取异常未恢复"
                  f"（{_read_errors[domain]}），防止残缺字典覆盖原配置")
             return False
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         current = get_domain(domain)
         current.update(data)
         ok = _write_domain_raw(domain, current)
@@ -558,6 +598,7 @@ def update_domain(domain: str, data: dict) -> bool:
 def replace_domain(domain: str, data: dict) -> bool:
     """整域覆写。"""
     _ensure_migrated()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
         if domain not in _cache:
             _cache[domain] = _read_domain_raw(domain)
@@ -572,7 +613,9 @@ def replace_domain(domain: str, data: dict) -> bool:
 
 def invalidate_cache():
     """清空进程缓存与读取失败标记。"""
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
+        # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
         _cache.clear()
         _read_errors.clear()
 
@@ -599,8 +642,10 @@ def set(key: str, value) -> bool:
 
 def remove(key: str) -> bool:
     """按键删除。"""
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     d = domain_of(key)
     _ensure_migrated()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
         if d not in _cache:
             _cache[d] = _read_domain_raw(d)
@@ -610,6 +655,7 @@ def remove(key: str) -> bool:
         current = get_domain(d)
         if key not in current:
             return True
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         current.pop(key, None)
         ok = _write_domain_raw(d, current)
         if ok:
@@ -619,8 +665,10 @@ def remove(key: str) -> bool:
 
 def get_merged() -> dict:
     """全域合并视图。供「读整文件后多处取键」的调用点零逻辑改动迁移；加密域贡献明文值。"""
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     merged: dict = {}
     _ensure_migrated()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
         for domain in DOMAIN_FILES:
             merged.update(get_domain(domain))
@@ -632,16 +680,19 @@ def get_merged() -> dict:
 def migrate_legacy() -> bool:
     """旧 settings.json → config/*.json 按域分拣 + 改名 .bak 兜底。"""
     global _migrated
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with _lock:
         # 注意 main.py 启动会先显式调 migrate_legacy()：必须在迁移前先跑自愈，否则 _recover_done 置位会让随后的 _ensure_migrated 跳过自愈
         _ensure_recovered_locked()
         if _migrated:
             return False
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         _migrated = True
         legacy = legacy_settings_path()
         if not os.path.isfile(legacy):
             return False
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(legacy, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError):
@@ -654,6 +705,7 @@ def migrate_legacy() -> bool:
         for k, v in data.items():
             per_domain.setdefault(KEY_DOMAIN.get(k, "misc"), {})[k] = v
 
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         os.makedirs(config_dir(), exist_ok=True)
         all_ok = True
         for domain, section in per_domain.items():
@@ -670,6 +722,7 @@ def migrate_legacy() -> bool:
 
         # 全部域写盘成功才改名旧文件；部分失败时保留 settings.json 待下次启动重试
         if not all_ok:
+            # 先把日志和用户提示准备好，再接着处理控件状态，几步连着做完
             _log("ERROR", "旧 settings.json 分拣迁移部分失败，保留原文件待重试")
             _cache.clear()
             return False
@@ -686,12 +739,14 @@ def _ensure_recovered_locked():
     """锁内确保启动自愈已执行一次。"""
     global _recover_done
     if not _recover_done:
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         _recover_done = True
         recover_missing_config_dir()
 
 
 def _ensure_migrated():
     """惰性初始化入口：任何读写前先跑启动自愈，再做旧 settings.json 迁移。"""
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _lock:
         _ensure_recovered_locked()
         if not _migrated:

@@ -17,7 +17,9 @@ from core.perf import is_acrylic_enabled, is_animation_enabled
 def _ensure_menu_fit(menu, anchor=None):
     """① 按完整条目高度重算 view/菜单尺寸；② 清除动画残留 mask。"""
     view = menu.view
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         view.adjustSize()  # 无参 = 完整条目高度
         menu.adjustSize()
         menu.clearMask()
@@ -30,6 +32,7 @@ def _ensure_menu_fit(menu, anchor=None):
                     parent.window().geometry().center())
         if scr is None:
             scr = QApplication.primaryScreen()
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         rect = scr.availableGeometry()
         w = menu.width() + 5
         h = menu.height()
@@ -42,6 +45,7 @@ def _ensure_menu_fit(menu, anchor=None):
             # 优先向上翻转，仍放不下则钳制底边
             flipped = rect.top() + 4
             y = flipped if flipped + h <= rect.bottom() else rect.bottom() - h
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         menu.move(max(rect.left(), x), y)
         view.viewport().update()
     except Exception:
@@ -61,6 +65,7 @@ def _patch_acrylic_exec(menu):
             if is_acrylic_enabled():
                 menu.view.acrylicBrush.grabImage(
                     QRect(p, menu.layout().sizeHint()))
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             menu.clearMask()
             menu.move(p)
             menu.show()
@@ -117,6 +122,7 @@ class VisibleAcrylicMenu(AcrylicMenu):
     """亚克力菜单：深色/浅色主题均有明显磨砂玻璃效果。"""
 
     def __init__(self, title="", parent=None):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(title, parent)
         self.setUpMenu(_VisibleAcrylicView(self))
         _patch_acrylic_exec(self)
@@ -132,6 +138,7 @@ def _patch_dropdown_button(btn):
     orig = btn._showMenu
 
     def _show_menu_fixed():
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         orig()
         m = btn.menu()
         if m is not None:

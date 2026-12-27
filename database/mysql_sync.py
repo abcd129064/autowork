@@ -12,6 +12,7 @@ def _load_mysql_config() -> dict:
 
 def _get_pymysql():
     """延迟导入 pymysql，未安装时返回 None。"""
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
         import pymysql
         return pymysql
@@ -48,10 +49,12 @@ def test_connection(cfg: dict = None) -> tuple:
     pymysql = _get_pymysql()
     if pymysql is None:
         return False, "pymysql 未安装，请执行 pip install pymysql"
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # 先无 database 连接，测试基础连通性
         conn = _connect(cfg, use_database=False)
         with conn.cursor() as cur:
+            # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
             cur.execute("SELECT VERSION()")
             ver = cur.fetchone()
         conn.close()

@@ -16,6 +16,7 @@ from .acrylic_menu import _create_menu, _exec_menu
 
 def init_context_menus(host):
     """接管三个列表的右键菜单：改策略、预构建、把菜单挂在 host 上。"""
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     host.ui.id_list.setContextMenuPolicy(Qt.CustomContextMenu)
     host.ui.log_list.setContextMenuPolicy(Qt.CustomContextMenu)
     host.ui.local_video_list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -29,6 +30,7 @@ def init_context_menus(host):
 
 def build_id_list_menu(host):
     """预构建设备列表菜单：两个动作都在触发瞬间才读取 host 状态。「打开目录」取设备列表当前项，「查看 CPP 日志」取当前日志路径，都不依赖构建时选中的行，所以菜单对象可以常驻复用，不会拿到过期数据。"""
+    # 连续完成中间变量计算以及信号回调，每一步都在为下一句做铺垫
     menu = _create_menu(parent=host)
     action_open_dir = Action(FluentIcon.FOLDER, "打开目录", host)
     action_cpp_log = Action(FluentIcon.DOCUMENT, "查看 CPP 日志", host)
@@ -41,6 +43,7 @@ def build_id_list_menu(host):
 
 def build_log_list_menu(host):
     """预构建日志内容菜单：所有动作在触发时重新读取 log_list 的当前行。行数据不能绑进闭包，菜单是常驻对象，绑定的行会过期；每次触发重新取 currentItem() 才能跟上用户当前的选择。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     menu = _create_menu(parent=host)
     action_copy = Action(FluentIcon.COPY, "复制此行", host)
     action_copy_frame = Action(FluentIcon.LIBRARY, "复制帧数", host)
@@ -51,6 +54,7 @@ def build_log_list_menu(host):
         item = host.ui.log_list.currentItem()
         if not item:
             return
+        # 先把显示文案准备好，再接着处理业务方法调用，几步连着做完
         QApplication.clipboard().setText(item.text())
         host._show_status_message("已复制到剪贴板", 2000)
         host._append_log("[复制] 已复制当前行文本到剪贴板")
@@ -62,6 +66,7 @@ def build_log_list_menu(host):
         # 只复制编号本身，方便直接粘进检索框；行内没有 frame_id 时只记日志，这类「该行不适用」属于常态，弹提示条会显得吵
         frame_match = re.search(r'frame_id:(\d+)', item.text())
         if frame_match:
+            # 这一段连着处理中间变量计算和显示文案，前后顺序接起来看更清楚
             frame_id = frame_match.group(1)
             QApplication.clipboard().setText(frame_id)
             host._show_status_message(f"帧数 {frame_id} 已复制到剪贴板", 2000)
@@ -81,6 +86,7 @@ def build_log_list_menu(host):
     action_add_upload_log.triggered.connect(
         lambda: add_file_to_upload(host, host._current_log_path))
 
+    # 这一段连着处理业务方法调用和信号回调，前后顺序接起来看更清楚
     action_copy.triggered.connect(_do_copy)
     action_copy_frame.triggered.connect(_do_copy_frame)
     action_locate.triggered.connect(_do_locate)
@@ -94,6 +100,7 @@ def build_log_list_menu(host):
 
 def build_video_list_menu(host):
     """预构建日志文件菜单：复制名称、定位视频、复制路径，全部按当前行现算。这一列展示的是本地日志文件名，视频路径要由文件名反推，所以每个动作都先调用 _resolve_video_path()，而不是把某个具体路径缓存下来。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     menu = _create_menu(parent=host)
     action_copy_name = Action(FluentIcon.COPY, "复制视频名", host)
     action_open_video_loc = Action(FluentIcon.FOLDER, "打开视频位置", host)
@@ -114,6 +121,7 @@ def build_video_list_menu(host):
         item = host.ui.local_video_list.currentItem()
         if not item:
             return None
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         log_filename = item.text()
         video_name = os.path.splitext(log_filename)[0] + '.mp4'
         video_path_primary = os.path.join(host.videos_dir, "videos", video_name)
@@ -122,6 +130,7 @@ def build_video_list_menu(host):
         # 平铺布局没有命中时才退到设备目录，避免同名视频跨设备误取
         current_device = host.ui.id_list.currentItem()
         if current_device:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             device_code = current_device.text()
             video_path_device = os.path.join(host.videos_dir, device_code, video_name)
             if os.path.exists(video_path_device):
@@ -134,11 +143,13 @@ def build_video_list_menu(host):
             return
         # 文件存在就定位到文件本身；已被清理时退化为打开所在目录，这比只弹一句「不存在」有用，用户还能看到同批次的其它文件
         if os.path.exists(video_path):
+            # 连续完成业务方法调用以及日志和用户提示，每一步都在为下一句做铺垫
             subprocess.run(['explorer', '/select,', video_path])
             host._append_log(f"[定位] 已定位视频: {video_path}")
         else:
             video_dir = os.path.dirname(video_path)
             if os.path.exists(video_dir):
+                # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
                 os.startfile(video_dir)
                 host._append_log(f"[定位] 视频不存在，已打开目录: {video_dir}")
             else:
@@ -148,6 +159,7 @@ def build_video_list_menu(host):
         video_path = _resolve_video_path()
         if not video_path:
             return
+        # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
         QApplication.clipboard().setText(video_path)
         host._show_status_message("视频路径已复制到剪贴板", 2000)
         host._append_log(f"[复制] 视频路径: {video_path}")
@@ -157,6 +169,7 @@ def build_video_list_menu(host):
         item = host.ui.local_video_list.currentItem()
         if not item:
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         log_filename = item.text()
         device_item = host.ui.id_list.currentItem()
         if not device_item:
@@ -173,9 +186,11 @@ def build_video_list_menu(host):
                 full_path = alt_path
         add_file_to_upload(host, full_path)
 
+    # 先把中间变量计算准备好，再接着处理信号回调，几步连着做完
     action_add_upload = Action(FluentIcon.SEND, "添加到上传目录", host)
     action_add_upload.triggered.connect(_do_add_to_upload)
 
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     action_copy_name.triggered.connect(_do_copy_name)
     action_open_video_loc.triggered.connect(_do_open_video_loc)
     action_copy_video_loc.triggered.connect(_do_copy_video_loc)
@@ -214,6 +229,7 @@ def add_file_to_upload(host, file_path):
     """把一个日志/文本文件收进 upload/{设备} 目录。"""
     # 入参来自右键菜单，可能指向已被外部删除的文件；先判存在再收集，否则 worker 会在后台抛出一串难以理解的 FileNotFoundError
     if not file_path or not os.path.isfile(file_path):
+        # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
         host._append_log("[上传] 文件不存在或未被选中，无法添加到上传目录")
         host._show_info_bar("文件不存在，无法添加到上传目录", "warning")
         return
@@ -243,6 +259,7 @@ def add_file_to_upload(host, file_path):
         # 必须由 host 持有 worker 引用：局部变量出栈后 Qt 对象可能被回收，线程还在跑就会出现信号发不出、日志停在「正在收集」
         if not hasattr(host, "_upload_collect_workers"):
             host._upload_collect_workers = []
+        # 这一段连着处理业务方法调用和生命周期状态，前后顺序接起来看更清楚
         host._upload_collect_workers.append(worker)
         worker.start()
         host._append_log(f"[上传] 正在收集 {device_code}: {base} 的视频/日志...")
@@ -254,6 +271,7 @@ def add_file_to_upload(host, file_path):
     # 同名文件已存在视为重复添加，不覆盖：用户可能已手工改过那份拷贝
     dst = os.path.join(upload_dir, fname)
     if os.path.exists(dst):
+        # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
         host._show_info_bar(f"{fname} 已在上传目录中（跳过）", "info")
         host._append_log(f"[上传] 已存在跳过: {dst}")
     else:
@@ -262,17 +280,21 @@ def add_file_to_upload(host, file_path):
             # 回调结束即摘掉引用，worker 可被 GC 回收，不会随 host 生命周期累积
             if hasattr(host, '_file_copy_workers') and w in host._file_copy_workers:
                 host._file_copy_workers.remove(w)
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             host._show_info_bar(f"{n} 已添加到上传目录", "success")
             host._append_log(f"[上传] 已收集: {d}")
         def _on_copy_err(err, w=worker, n=fname):
             if hasattr(host, '_file_copy_workers') and w in host._file_copy_workers:
                 host._file_copy_workers.remove(w)
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             host._append_log(f"[上传] 收集失败: {err}")
             host._show_info_bar(f"添加到上传目录失败: {err}", "error", duration=4000)
+        # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
         worker.copy_finished.connect(_on_copy_ok)
         worker.error.connect(_on_copy_err)
         if not hasattr(host, '_file_copy_workers'):
             host._file_copy_workers = []
+        # 连续完成业务方法调用以及生命周期状态，每一步都在为下一句做铺垫
         host._file_copy_workers.append(worker)
         worker.start()
 
@@ -284,6 +306,7 @@ def on_upload_collect_done(host, device_id, copied, missing, worker):
         workers.remove(worker)
     # 缺文件不算失败，只降级提示；全部命中时才用 success 语气
     if missing:
+        # 把当前结果反馈给用户并记进日志，出了问题好回溯
         shown = ", ".join(missing[:3]) + (" ..." if len(missing) > 3 else "")
         host._append_log(
             f"[上传] {device_id} 收集完成: 复制 {copied} 个，缺失 {len(missing)} 个: {shown}")
@@ -291,6 +314,7 @@ def on_upload_collect_done(host, device_id, copied, missing, worker):
             f"{device_id}: 复制 {copied} 个，缺失 {len(missing)} 个: {shown}",
             "warning", duration=4000)
     else:
+        # 把当前结果反馈给用户并记进日志，出了问题好回溯
         host._append_log(f"[上传] {device_id} 收集完成: 复制 {copied} 个文件到 upload 目录")
         host._show_info_bar(
             f"{device_id}: {copied} 个文件已添加到上传目录", "success")

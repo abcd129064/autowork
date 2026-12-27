@@ -45,6 +45,7 @@ class _DbSettingsDialog(MessageBoxBase):
     """数据库设置对话框：内嵌 MysqlSyncCard。"""
 
     def __init__(self, card, parent=None):
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self._card = card
         self.viewLayout.addWidget(card)
@@ -57,20 +58,25 @@ class _DbSettingsDialog(MessageBoxBase):
 
 class _LogLoadWorker(QThread):
     """后台读取日志文件并匹配高亮。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     loaded = Signal(list, int, bool, float)  # lines_data(line,color,name,notify), line_count, truncated, size_mb
     error = Signal(str)
 
     # tail_bytes 做成参数而不是常量，是为了让测试用很小的阈值验证截断路径，不必为了造一个超大文件而写几十 MB 的临时内容
     def __init__(self, path, rules, tail_bytes=2 * 1024 * 1024):
+        # 把传入的文件路径和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__()
         self.path = path
         self.rules = rules
         self.tail_bytes = tail_bytes
     def run(self):
         """读日志尾部 → 逐行匹配高亮规则 → loaded 信号回传。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             file_size = os.path.getsize(self.path)
             truncated = False
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(self.path, 'rb') as f:
                 if file_size > self.tail_bytes:
                     # 大文件只读尾部 tail_bytes(默认 2MB)：整读几十 MB 日志会卡住 UI
@@ -91,9 +97,11 @@ class _LogLoadWorker(QThread):
             # 预计算高亮信息
             lines_data = []
             for line in lines:
+                # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
                 color, name, notify = _match_log_rule(line, self.rules)
                 lines_data.append((line, color, name, notify))
 
+            # 这一段连着处理中间变量计算和结果通知，前后顺序接起来看更清楚
             size_mb = file_size / (1024 * 1024)
             self.loaded.emit(lines_data, len(lines_data), truncated, size_mb)
         except Exception as e:
@@ -110,6 +118,7 @@ class _LazyHubContainer(QWidget):
     COALESCE_MS = 60
 
     def __init__(self, key, parent=None):
+        # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         self.setObjectName(key)
         self._key = key
@@ -127,6 +136,7 @@ class _LazyHubContainer(QWidget):
         super().showEvent(event)
         # 首次可见才排构建：普通宿主仍 singleShot(0) 下一轮构建；主窗口导航场景给 60ms 合并窗口，连点时划走的中间容器先返回骨架，真 Hub 不白建
         if not self._requested:
+            # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
             self._requested = True
             win = self.window()
             delay = self.COALESCE_MS if (win is not None and hasattr(win, "stackedWidget")) else 0
@@ -142,6 +152,7 @@ class _LazyHubContainer(QWidget):
         # 已填入真 Hub 不重复构建；已不可见或外层当前容器已不是自己时放弃本次延迟构建，避免用户快切走后后台还在建一个用不上的重型 Hub
         if self.layout().count() > 0:
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         win = self.window()
         stack = getattr(win, "stackedWidget", None)
         if not self.isVisible() or (stack is not None and stack.currentWidget() is not self):
@@ -154,6 +165,7 @@ class _LazyHubContainer(QWidget):
         super().paintEvent(event)
         if self.layout().count() > 0:
             return  # 真 Hub 已填入，骨架让位
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         # 中性半透明灰带：深浅主题都成立，不引入主题色硬编码
@@ -237,6 +249,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def showEvent(self, event):
         """显示事件：qfw 已在 showEvent 内 reapply 云母；主窗口构造流程复杂，DWM backdrop 可能被后续操作清掉——显示后 400ms 再补一次。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(event)
         QTimer.singleShot(400, self._reapply_mica)
 
@@ -254,12 +267,14 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         from core.frp_remote import get_session_manager
         from qfluentwidgets import NavigationItemPosition
         from main_window.hub_pages import AboutPage
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 可用性预检与旧行为一致：NetSDK 缺失时不注册相机导航；只导入不构建，构建成本仍摊到首次进入相机页
             from windows.camera import CameraHub  # noqa: F401
             _camera_ok = True
         except Exception as e:  # noqa: BLE001
             import logging
+            # 这一段连着处理日志和用户提示和中间变量计算，前后顺序接起来看更清楚
             logging.getLogger(__name__).warning("相机面板加载失败（已跳过）: %s", e)
             _camera_ok = False
 
@@ -286,6 +301,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             ("worklogHub", FluentIcon.EDIT, "工作留痕"),
         ]
         for key, icon, text in specs:
+            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             container = _LazyHubContainer(key, self)
             self._hub_containers[key] = container
             self.addSubInterface(container, icon, text)
@@ -356,9 +372,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             import logging
             logging.getLogger(__name__).warning("面板构建失败（%s）: %s", key, e)
             return None
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._hub_built[key] = hub
         container = self._hub_containers.get(key)
         if container is not None:
+            # 这一段连着处理中间变量计算和布局和间距，前后顺序接起来看更清楚
             container._requested = True
             container.layout().addWidget(hub)
             # switchTo(真 Hub) 经此映射回占位容器
@@ -392,6 +410,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             return WorkLogHub(parent)
         if key == "settingsHub":
             from main_window.hub_pages import SettingsHubPage
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             hub = SettingsHubPage(parent)
             self._wire_settings_signals(hub)
             return hub
@@ -399,6 +418,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _wire_settings_signals(self, settings_hub):
         """设置页信号 → 各 Hub。"""
+        # 集中连接这批信号，后面不用在每个按钮点下去时手动分派
         settings_hub.aftersale_cycle_saved.connect(
             lambda: self.aftersale_hub.reload_cycles())
         settings_hub.aftersale_auto_refresh_changed.connect(
@@ -420,6 +440,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         import importlib
         import threading
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         modules = (
             "main_window.hub_pages",
             "windows.management.table_page",
@@ -454,6 +475,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _apply_startup_default_page(self):
         """按配置 startup_default_page 切换启动展示的界面。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             key = str(self._load_settings().get(
                 "startup_default_page", "homeInterface") or "homeInterface")
@@ -495,6 +517,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                     mgmt._apply_remote_table_smooth()
                 except Exception:
                     pass
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from PySide6.QtWidgets import QApplication
             for w in QApplication.topLevelWidgets():
@@ -504,6 +527,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                 if fn is None or not callable(fn):
                     continue
                 if target_keys is not None:
+                    # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     cls = type(w).__name__
                     ok = (scope in cls
                           or (scope == "aftersale" and cls in (
@@ -556,13 +580,16 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def open_hub_popout(self, hub):
         """Hub 右上「弹出面板」入口：把该面板复刻为独立窗口打开。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         key = hub.objectName()
         existing = getattr(self, "_hub_popouts", None)
         if existing is None:
             existing = self._hub_popouts = {}
         win = existing.get(key)
         if win is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 win.show()
                 win.raise_()
                 win.activateWindow()
@@ -625,6 +652,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         except Exception as e:
             self._show_info_bar(f"面板弹出失败：{e}", "error", duration=5000)
             return None
+        # 这一段连着处理中间变量计算和信号回调，前后顺序接起来看更清楚
         existing[key] = win
         win.destroyed.connect(lambda _o=None, k=key: existing.pop(k, None))
         win.show()
@@ -777,6 +805,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if self._backup_worker and self._backup_worker.isRunning():
             return
         from workers.backup_worker import BackupWorker
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._backup_worker = BackupWorker(self)
         self._backup_worker.result.connect(self._on_backup_result)
         self._backup_worker.start()
@@ -793,6 +822,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _init_data_retention(self):
         """数据保留清理：启动延迟首次检查 + 每 24h 重复。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._cleanup_worker = None
         self._cleanup_timer = QTimer(self)
         self._cleanup_timer.setInterval(24 * 60 * 60 * 1000)  # 24h
@@ -803,6 +833,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _start_cleanup_worker(self):
         """后台执行数据保留清理。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from database.data_retention import is_enabled
             if not is_enabled():
@@ -813,6 +844,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if self._cleanup_worker and self._cleanup_worker.isRunning():
             return
         from workers.cleanup_worker import CleanupWorker
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._cleanup_worker = CleanupWorker(self)
         self._cleanup_worker.result.connect(self._on_cleanup_result)
         self._cleanup_worker.start()
@@ -822,6 +854,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if not ok:
             self._show_info_bar(f"数据清理失败：{msg}", "warning", duration=4000)
         elif count > 0:
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._append_log(f"[数据清理] {msg}")
             self._show_info_bar(f"数据清理完成：{msg}", "success", duration=3000)
 
@@ -856,6 +889,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         from database import backend
         label = self.ui.db_status_label
         if backend.get_state() == backend.STATE_ONLINE:
+            # 连续完成显示文案以及样式外观，每一步都在为下一句做铺垫
             label.setText("数据库: MySQL 在线")
             label.setStyleSheet("color: #1D9E75;")
         else:
@@ -869,6 +903,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         from database import backend
         cur = backend.get_state()
         if cur != self._last_backend_state:
+            # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
             prev = self._last_backend_state
             self._last_backend_state = cur
             if cur == backend.STATE_DEGRADED:
@@ -881,6 +916,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _db_test_cfg(self) -> dict:
         """从 settings 读取 mysql_sync 连接配置。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 配置文件里的 mysql_sync 密码是 DPAPI 密文，不解密直接交给 MysqlTestWorker 只会得到认证失败，让人误以为密码配错了
             from core.secrets import decrypt_settings
@@ -921,15 +957,18 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         label = self.ui.db_status_label
         set_tip = getattr(label, "setToolTip", None)
         if callable(set_tip):
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             now = QDateTime.currentDateTime().toString("HH:mm:ss")
             verdict = "连接成功" if ok else "连接失败"
             set_tip(f"最近测试 {now}：{verdict}（{msg}）\n"
                     "左键：测试数据库连通性；右键：打开数据库设置")
         if ok:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log(f"[数据库] 连接成功: {msg}")
             self._show_info_bar(msg, "success", title="MySQL 连接成功",
                                 duration=3000)
         else:
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._append_log(f"[数据库] 连接失败: {msg}")
             self._show_info_bar(msg, "error", title="MySQL 连接失败",
                                 duration=4000)
@@ -1053,6 +1092,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _on_log_scroll_changed(self, value):
         """滚动条值变化时更新底部状态标志。"""
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         sb = self.ui.show_log.verticalScrollBar()
         self._log_at_bottom = (value >= sb.maximum() - 2)
         # 用户自己滚回底部就撤销待执行的滚动：否则 1s 后那次强制滚动会打断正在进行的拖动，表现为滚动条被"抢"回底部
@@ -1061,6 +1101,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _scroll_log_to_bottom(self):
         """将日志控件滚动到底部。"""
+        # 连续完成中间变量计算以及控件状态，每一步都在为下一句做铺垫
         sb = self.ui.show_log.verticalScrollBar()
         sb.setValue(sb.maximum())
 
@@ -1108,6 +1149,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             fmt = QTextCharFormat()
             if color:
                 fmt.setForeground(QColor(color))
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             cur.setCharFormat(fmt)
             cur.insertText(line)
             cur.insertBlock()
@@ -1129,6 +1171,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         now = time.time()
         for name in hit_names:
             if now - self._rule_last_notify.get(name, 0) >= 10:
+                # 先把账号凭据收进实例字段，后面的方法直接读这些成员
                 self._rule_last_notify[name] = now
                 self._show_info_bar(f"日志命中「{name}」规则", "warning",
                                     duration=3000)
@@ -1181,6 +1224,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self.ui.choose_exe.clear()
         # 按文件名排序：glob 的返回顺序不保证，不排的话每次刷新同一程序会跳位
         for exe_path in sorted(exe_files):
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             exe_name = os.path.basename(exe_path)
             self.ui.choose_exe.addItem(exe_name)
         # 限制下拉列表最多显示 8 项，超出自动滚动
@@ -1203,11 +1247,13 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                 if os.path.isdir(item_path):
                     device_codes.append(item)
         except OSError as e:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log(f"[警告] 无法读取目录 {videos_dir}: {e}")
             self._show_info_bar(f"无法读取 videos 目录: {e}", "warning", duration=4000)
             return
 
         if not device_codes:
+            # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
             self._append_log(f"[警告] videos 目录下没有找到设备文件夹")
             self._update_empty_hint(self.ui.id_list)
             return
@@ -1220,11 +1266,13 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self.ui.id_list.addItem(code)
         self.ui.id_list.setUpdatesEnabled(True)
 
+        # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
         self._update_empty_hint(self.ui.id_list)
         self._append_log(f"[设备] 找到 {len(device_codes)} 个设备代码")
 
     def _load_videos_for_device(self, device_code):
         """根据设备代码和选中日期加载日志文件到 local_video_list。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         videos_dir = self.videos_dir
         device_dir = os.path.join(videos_dir, device_code)
 
@@ -1243,6 +1291,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
         # 路径 1：日期子目录下的 txt 和 log 文件两种扩展名都收：.txt 是程序按天汇总的文本日志，.log 是旧版直接落盘的原始输出，只收一种就会漏掉另一批
         if os.path.exists(date_dir):
+            # 把这几项的统计值一起累加起来，后面统一取总数
             log_files += glob.glob(os.path.join(date_dir, '*.txt'))
             log_files += glob.glob(os.path.join(date_dir, '*.log'))
 
@@ -1261,10 +1310,12 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                     if not any(os.path.basename(p) == fname for p in log_files):
                         log_files.append(fpath)
         except OSError as e:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log(f"[警告] 扫描设备目录失败: {device_code} ({e})")
             self._show_info_bar(f"扫描 {device_code} 设备目录失败: {e}", "warning", duration=4000)
 
         if not log_files:
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._update_empty_hint(self.ui.local_video_list)
             self._append_log(f"[提示] {device_code} 下没有 {date_str} 的日志 (查找路径: {date_dir} 及设备根目录)")
             self._show_info_bar(f"{device_code} 下未找到 {date_str} 的日志", "warning")
@@ -1287,6 +1338,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     # 切换设备时必须立刻清空第三列：残留下来的上一台设备日志会被误读成当前设备的记录，接着算出的帧号也就跟着错
     def _load_logs_for_device(self, device_code):
         """初始化第三列为空，等待点击日志后展示内容。"""
+        # 把控件状态和业务方法调用放在一起做，处理完的结果直接给后面用
         self.ui.log_list.clear()
         self._update_empty_hint(self.ui.log_list)
 
@@ -1294,17 +1346,20 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _on_id_search_debounce(self, text):
         """id_search 输入防抖：150ms 内的连续输入合并为一次过滤。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._search_debounce_callback = lambda: self._on_id_search_changed(text)
         self._search_debounce_timer.start()
 
     def _on_video_search_debounce(self, text):
         """video_search 输入防抖。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._search_debounce_callback = lambda: self._on_video_search_changed(text)
         self._search_debounce_timer.start()
 
     def _search_debounce_fire(self):
         """防抖到期：执行最近一次注册的搜索回调。"""
         if self._search_debounce_callback:
+            # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
             self._search_debounce_callback()
             self._search_debounce_callback = None
 
@@ -1317,6 +1372,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if self.ui.log_filter.isVisible():
                 self._hide_log_filter()
             else:
+                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._log_filter_shown = True
                 self.ui.log_filter.show()
                 self.ui.log_filter.setFocus()
@@ -1327,6 +1383,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if self.ui.video_search.isVisible():
                 self._hide_video_search()
             else:
+                # 把控件状态和业务方法调用放在一起做，处理完的结果直接给后面用
                 self.ui.video_search.show()
                 self.ui.video_search.setFocus()
         # 焦点在设备列表及其他情况 → 操作 id_search
@@ -1334,6 +1391,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if self.ui.id_search.isVisible():
                 self._hide_id_search()
             else:
+                # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
                 self.ui.id_search.show()
                 self.ui.id_search.setFocus()
 
@@ -1373,6 +1431,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _hide_all_search(self):
         """隐藏所有搜索框。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._hide_id_search()
         self._hide_video_search()
         self._hide_log_filter()
@@ -1381,6 +1440,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         """实时过滤设备列表：不区分大小写子串匹配，用 setHidden 控制显隐。"""
         kw = text.strip().lower()
         for i in range(self.ui.id_list.count()):
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             item = self.ui.id_list.item(i)
             item.setHidden(bool(kw) and kw not in item.text().lower())
         self._update_empty_hint(self.ui.id_list)
@@ -1389,6 +1449,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         """实时过滤日志文件列表：不区分大小写子串匹配。"""
         kw = text.strip().lower()
         for i in range(self.ui.local_video_list.count()):
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             item = self.ui.local_video_list.item(i)
             item.setHidden(bool(kw) and kw not in item.text().lower())
         self._update_empty_hint(self.ui.local_video_list)
@@ -1398,6 +1459,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     def _init_log_filter(self):
         """B3: 在第三列顶部安装过滤输入框。"""
         from autowork_with_table import _create_search_line_edit
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         filt = _create_search_line_edit()
         filt.setObjectName(u"log_filter")
         filt.setPlaceholderText("过滤日志内容...")
@@ -1405,6 +1467,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         filt.setVisible(False)
         self.ui.log_filter = filt
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         container = QWidget()
         container.setObjectName(u"log_list_container")
         lay = QVBoxLayout(container)
@@ -1414,6 +1477,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 注意：log_list 不在此处装入容器——若先装入，下方 _place_log_list_container 会因 parent is container 直接 return，导致容器永远不被放回布局
         self.ui.log_list_container = container
 
+        # 先把信号回调准备好，再接着处理实例字段赋值，几步连着做完
         filt.textChanged.connect(self._on_log_filter_debounce)
         self._log_filter_shown = False  # 过滤框显示状态
         self._place_log_list_container()
@@ -1422,6 +1486,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         orig_switch = self.ui.switch_layout
 
         def _switch_layout_with_log_container(classic=False):
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             orig_switch(classic)
             self._place_log_list_container()
             # 容器曾被旧布局 removeWidget 连带标记为隐藏，需显式恢复可见
@@ -1434,6 +1499,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _place_log_list_container(self):
         """把 log_list 装回过滤容器，并将容器放回 log_list 原位置。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         container = self.ui.log_list_container
         log_list = self.ui.log_list
         parent = log_list.parentWidget()
@@ -1452,6 +1518,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _on_log_filter_debounce(self, text):
         """log_filter 输入防抖：150ms 内的连续输入合并为一次过滤。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._search_debounce_callback = lambda: self._on_log_filter_changed(text)
         self._search_debounce_timer.start()
 
@@ -1459,6 +1526,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         """实时过滤日志内容列表：不区分大小写子串匹配。"""
         kw = text.strip().lower()
         for i in range(self.ui.log_list.count()):
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             item = self.ui.log_list.item(i)
             item.setHidden(bool(kw) and kw not in item.text().lower())
         self._update_empty_hint(self.ui.log_list)
@@ -1473,6 +1541,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         """实时过滤远程面板 visitor/服务器列表：不区分大小写子串匹配。"""
         kw = text.strip().lower()
         for i in range(self.ui.p2p_visitor_list.count()):
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             item = self.ui.p2p_visitor_list.item(i)
             item.setHidden(bool(kw) and kw not in item.text().lower())
 
@@ -1480,6 +1549,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _warmup_calendar_view(self):
         """预热日历面板：缓存 CalendarView 实例并复用，避免每次点击都重新创建。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from qfluentwidgets.components.date_time.calendar_view import CalendarView
             from PySide6.QtCore import QPoint
@@ -1495,15 +1565,18 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                 cached_view.setResetEnabled(picker.isRestEnabled())
                 # 重新连接信号
                 with warnings.catch_warnings():
+                    # 下面几步连续调用方法把这段流程走完，顺序有先后
                     warnings.simplefilter("ignore", RuntimeWarning)
                     cached_view.resetted.disconnect()
                     cached_view.dateChanged.disconnect()
+                # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
                 cached_view.resetted.connect(picker.reset)
                 cached_view.dateChanged.connect(picker._onDateChanged)
 
                 if picker.date.isValid():
                     cached_view.setDate(picker.date)
 
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 x = int(picker.width() / 2 - cached_view.sizeHint().width() / 2)
                 y = picker.height()
                 cached_view.exec(picker.mapToGlobal(QPoint(x, y)))
@@ -1520,6 +1593,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _restore_frame_offset(self):
         """B5: 启动时从 settings.json 恢复帧偏移，并挂接持久化。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         settings = self._load_settings()
         saved = settings.get("frame_offset")
         try:
@@ -1543,11 +1617,13 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             return
         # 与已存值比较后再写：_save_settings 要整份解密-合并-加密，光标移动等不改变数值的触发不该白白多一次写盘
         if val != self._load_settings().get("frame_offset"):
+            # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
             self._save_settings({"frame_offset": val})
             self._append_log(f"[配置] 已保存帧偏移: {val}")
 
     def _get_selected_date_str(self):
         """获取日期选择器中的日期，格式如。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         qdate = self.ui.date.date
         date_str = qdate.toString("yyyy-MM-dd")
         return date_str
@@ -1563,10 +1639,12 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     def _compute_video_start_frame(self, log_frame_id):
         """根据单选按钮模式计算 video_start_frame。"""
         if self.ui.input_frame_before.isChecked():
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             offset = self._get_frame_input_value()
             result = log_frame_id - offset
             # 起始帧不允许为负：负值会直接写进 video_start_frame，三端程序按负帧定位会失败，钳到 0 保底
             if result < 0:
+                # 这一段连着处理日志和用户提示和中间变量计算，前后顺序接起来看更清楚
                 self._append_log(
                     f"  [警告] 帧前偏移后起始帧为负值({result})，已修正为 0。"
                     f"log_frame_id={log_frame_id}, offset={offset}")
@@ -1580,6 +1658,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self._append_log(f"  [模式] 帧后: {log_frame_id} + {offset} = {result}")
             return result
         elif self.ui.input_frame_custom.isChecked():
+            # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
             custom = self._get_frame_input_value()
             self._append_log(f"  [模式] 自定义: {custom}")
             return custom
@@ -1588,6 +1667,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             offset = self._get_frame_input_value()
             result = log_frame_id - offset
             if result < 0:
+                # 把日志和用户提示和中间变量计算放在一起做，处理完的结果直接给后面用
                 self._append_log(
                     f"  [警告] 帧前偏移后起始帧为负值({result})，已修正为 0。"
                     f"log_frame_id={log_frame_id}, offset={offset}")
@@ -1624,12 +1704,14 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             # 刷新后列表项都是新建的，只能按文本重新定位；找不到就保持无选中，不要退而选第一项，否则用户会莫名跳到别的设备上
             for i in range(self.ui.id_list.count()):
                 if self.ui.id_list.item(i).text() == saved_device_code:
+                    # 这组调用配合完成一段连贯处理，结果留给后面接着用
                     self.ui.id_list.setCurrentItem(self.ui.id_list.item(i))
                     self._load_videos_for_device(saved_device_code)
                     break
             # 设备重载后第三列内容已经失效，清空避免旧日志挂在新设备名下
             self.ui.log_list.clear()
 
+        # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
         self._append_log("[刷新] 完成")
         self._show_info_bar("数据刷新完成", "success")
 
@@ -1637,10 +1719,12 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     def on_open_daily_clicked(self):
         """打开 CPP 日志文件。"""
         if not self.ui.id_list.currentItem():
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._append_log("[提示] 请先选择设备代码")
             self._show_info_bar("请先选择设备代码", "warning")
             return
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         device_code = self.ui.id_list.currentItem().text()
         date_str = self._get_selected_date_str()
         # 文件名由采集端按天固定为 daily_{日期}.txt，这里直接拼而不扫目录：
@@ -1650,6 +1734,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         )
 
         if not os.path.exists(daily_path):
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._append_log(f"[提示] CPP 日志文件不存在: {daily_path}")
             self._show_info_bar(f"CPP 日志文件不存在: {daily_path}", "warning")
             return
@@ -1662,14 +1747,17 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     def on_open_dir_clicked(self):
         """打开目录按钮点击事件 - 打开当前选中设备的目录。"""
         if not self.ui.id_list.currentItem():
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log("[提示] 请先选择设备代码")
             self._show_info_bar("请先选择设备代码", "warning")
             return
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         device_code = self.ui.id_list.currentItem().text()
         device_dir = os.path.join(self.videos_dir, device_code)
 
         if not os.path.exists(device_dir):
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._append_log(f"[提示] 目录不存在: {device_dir}")
             self._show_info_bar("目录不存在", "warning")
             return
@@ -1682,6 +1770,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _current_ledger_context(self) -> dict:
         """收集当前球桌会话上下文。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         device_code = (self.ui.id_list.currentItem().text()
                        if self.ui.id_list.currentItem() else "")
         video_item = self.ui.local_video_list.currentItem()
@@ -1695,6 +1784,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             except ValueError:
                 frame = "400"
         sig = ""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             sig = str(app_settings.get("newlog_target_name", "") or "")
@@ -1714,6 +1804,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         hub = getattr(self, 'ledger_hub', None)
         if hub is None:
             return
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         ctx = self._current_ledger_context()
         self.switchTo(hub)
         hub.open_entry_with_context(ctx)
@@ -1734,6 +1825,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if not os.path.exists(path):
                 self._append_log(f"[配置] 目录不存在: {path}")
                 return
+            # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
             os.startfile(path)
             self._append_log(f"[配置] 已打开配置目录: {path}")
             return
@@ -1747,6 +1839,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self._append_log(f"[配置] 文件不存在: {path}")
             return
 
+        # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
         os.startfile(path)
         self._append_log(f"[配置] 已打开: {path}")
 
@@ -1756,6 +1849,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _upgrade_toolbar(self):
         """工具栏接线补充：日期步进键点击。刷新按钮与日期步进键已在 Ui_MainWindow 中直接创建为图标按钮，不在运行时改动布局结构。「配置」按钮已迁移至菜单栏「配置」下拉菜单。"""
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         self.ui.date_prev.clicked.connect(lambda _=False: self._step_date(-1))
         self.ui.date_next.clicked.connect(lambda _=False: self._step_date(1))
 
@@ -1767,6 +1861,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def on_id_selected(self, item):
         """ID 列表项选中事件 - 加载对应设备的日志目录。"""
+        # 把日志和用户提示和中间变量计算放在一起做，处理完的结果直接给后面用
         device_code = item.text()
         self._append_log(f"\n[设备选中] {device_code}")
         self._show_info_bar(f"设备选中：{device_code}", "success")
@@ -1785,6 +1880,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     @Slot()
     def on_video_selected(self, item):
         """日志目录项选中事件 - 在第三列展示日志内容。"""
+        # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
         log_filename = item.text()
         self._append_log(f"\n[日志选中] {log_filename}")
 
@@ -1809,6 +1905,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
         # 取消前一个正在运行的 worker
         if self._log_worker is not None and self._log_worker.isRunning():
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._log_worker.requestInterruption()
             self._log_worker.wait(500)
 
@@ -1831,6 +1928,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _update_kd_record_status(self, device_code, log_filename):
         """C6 正向：选中日志时用时间戳前缀反查 kd_status 文件分类并展示。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from workers.collect_worker import clip_base_name
             base = clip_base_name(log_filename)
@@ -1848,11 +1946,13 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _on_kd_status_queried(self, info):
         """kd 反查结果回主线程：状态栏展示。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 查无记录是常态，只更新状态栏不弹 InfoBar，否则逐条点日志会被弹窗糊满屏
             if not info:
                 self._show_kd_status_message("未找到对应 kd 记录")
                 return
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             cn = info.get("category_cn") or info.get("category") or ""
             accent = self._KD_STATUS_ACCENTS.get(info.get("category"))
             self._show_kd_status_message(f"对应 kd 记录：已标【{cn}】", accent)
@@ -1879,6 +1979,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self.showNormal()
         else:
             self.show()
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.raise_()
         self.activateWindow()
 
@@ -1903,6 +2004,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         reload_pending = True
         qdate = QDate.fromString(str(date_str), "yyyy-MM-dd")
         if qdate.isValid() and qdate != self.ui.date.date:
+            # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
             self.ui.date.setDate(qdate)
             reload_pending = False
         if reload_pending and self.ui.id_list.currentItem() is target:
@@ -1913,6 +2015,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self._on_video_search_changed("")
         search = getattr(self.ui, 'video_search', None)
         if search is not None and search.text():
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             search.blockSignals(True)
             search.clear()
             search.blockSignals(False)
@@ -1929,12 +2032,14 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if color:
                 item.setForeground(QBrush(QColor(color)))
             self.ui.log_list.addItem(item)
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.ui.log_list.setUpdatesEnabled(True)
         self._update_empty_hint(self.ui.log_list)
         # 命中通知规则 → InfoBar。放到渲染循环之后单独扫一遍：在批量填充里弹窗会打断填充，拖慢整次加载
         now = time.time()
         for _line, _color, name, notify in lines_data:
             if notify and name and now - self._rule_last_notify.get(name, 0) >= 10:
+                # 构造时把账号凭据存到 self 上，整个对象生命周期都能用
                 self._rule_last_notify[name] = now
                 self._show_info_bar(f"日志文件命中「{name}」规则", "warning",
                                     duration=3000)
@@ -1943,9 +2048,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
         # 截断时必须说明「只显示尾部」：否则用户会以为日志从第一行开始，照着缺失的开头去排查问题
         if truncated:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log(f"[日志内容] 文件 {size_mb:.1f}MB 过大，仅显示尾部 {line_count} 行")
             self._show_info_bar(f"大文件仅加载尾部 {line_count} 行", "warning")
         else:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._append_log(f"[日志内容] 已加载 {line_count} 行")
             self._show_info_bar(f"日志已加载 {line_count} 行", "success")
         self._update_status_logs(line_count)
@@ -1965,6 +2072,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     @Slot()
     def on_log_selected(self, item):
         """日志列表项选中事件 - 解析日志并更新 cfg.json。"""
+        # 这一段连着处理中间变量计算和日志和用户提示，前后顺序接起来看更清楚
         log_line = item.text()
         self._append_log(f"\n[日志选中] {log_line}")
 
@@ -1975,6 +2083,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self._append_log("[警告] 日志中未找到 frame_id")
             return
 
+        # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
         log_frame_id = int(frame_match.group(1))
         self.current_frame = log_frame_id
 
@@ -2016,6 +2125,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 如果已有程序在运行，先自动结束旧程序
         # 先结束旧进程再开新的：两个播放实例会抢同一份 cfg.json，后启动的读到的是被前一个改过的帧号
         if self.running_process is not None:
+            # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
             self._append_log("\n[双击] 检测到已有程序运行，自动结束旧程序...")
             self.on_end_clicked()
 
@@ -2030,6 +2140,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 日期一变，当天日志集合就是另一批文件，只能整体重扫；没选设备时直接跳过，否则会用空设备码去拼路径
         current_device = self.ui.id_list.currentItem()
         if current_device:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             device_code = current_device.text()
             self._load_videos_for_device(device_code)
             # 换日期后第二列整体换了内容，第三列留着旧日志会与所选文件对不上
@@ -2039,6 +2150,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         """程序下拉框改变时保存选择到配置文件。"""
         # 下拉框清空重建时会短暂给出空字符串，空值不该覆盖上次保存的选择
         if exe_name:
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._save_settings({"last_exe": exe_name})
             self._append_log(f"[配置] 已保存程序选择: {exe_name}")
             self._show_info_bar(f"已保存程序选择: {exe_name}", "success")
@@ -2060,6 +2172,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     @Slot(str, str, int)
     def _on_sftp_file_downloaded(self, device_code, file_path, batch_count):
         """A1 接收端槽：刷新设备/日志文件列表并定位高亮刚下载的文件。"""
+        # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
         fname = os.path.basename(file_path) if file_path else ""
         self._append_log(f"[SFTP] 接收到下载文件: {file_path}")
         self._show_info_bar(f"已接收 SFTP 下载文件 {fname}", "success")
@@ -2083,6 +2196,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 2. 日期选择器对齐下载文件所属日期
         qdate = self._parse_download_file_date(file_path, device_code)
         if qdate is not None and qdate.isValid() and qdate != self.ui.date.date:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             self.ui.date.setDate(qdate)
             reload_pending = False
 
@@ -2124,6 +2238,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _locate_video_item(self, fname):
         """在第二列定位并闪烁高亮匹配 basename 的项。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         list_w = self.ui.local_video_list
         target = None
         for i in range(list_w.count()):
@@ -2142,6 +2257,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     def _flash_list_item(self, item, times=4, interval=250):
         """列表项背景色闪烁提示。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         accent = QBrush(QColor(self._theme_color))  # 与主题强调色一致
         orig = item.data(Qt.BackgroundRole)
         # 计数放进可变容器：闭包里对局部变量赋值只会新建绑定，_tick 读到的永远是初始值，闪烁就不会停止
@@ -2152,6 +2268,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if state['n'] > times:
                 item.setData(Qt.BackgroundRole, orig)
                 return
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             item.setData(Qt.BackgroundRole,
                          accent if state['n'] % 2 == 1 else orig)
             QTimer.singleShot(interval, _tick)

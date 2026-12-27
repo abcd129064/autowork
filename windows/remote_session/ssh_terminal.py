@@ -71,6 +71,7 @@ _CWD_TIP_UNKNOWN = (
 
 def _load_settings() -> dict:
     """读配置门面合并视图；配置损坏或只读时退化为空字典，不拖垮终端面板初始化。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         return app_settings.get_merged()
@@ -80,6 +81,7 @@ def _load_settings() -> dict:
 
 def _save_settings(data: dict):
     """按键逐个经配置门面合并写入。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         for k, v in data.items():
@@ -107,6 +109,7 @@ class SSHTerminalPanel(QWidget):
 
     def __init__(self, host, port, username, password, log_callback=None, parent=None,
                  server_name='', start_dir=''):
+        # 把传入的连接地址和账号凭据保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._host = host
         self._port = port
@@ -164,6 +167,7 @@ class SSHTerminalPanel(QWidget):
         self._auto_reconnect_timer.setInterval(500)
         self._auto_reconnect_timer.timeout.connect(self._auto_reconnect_tick)
 
+        # 先把业务方法调用准备好，再接着处理信号回调，几步连着做完
         self._init_ui()
         _LIVE_SSH_PANELS.add(self)
         self._refresh_cwd_label()
@@ -217,6 +221,7 @@ class SSHTerminalPanel(QWidget):
 
     def _on_cwd_changed(self, path):
         """缓存远端上报的 cwd 并刷新状态条。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._last_cwd = str(path or '')
         self._refresh_cwd_label()
 
@@ -225,6 +230,7 @@ class SSHTerminalPanel(QWidget):
         cwd = self.remote_path
         if not cwd:
             return ''
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         user = str(getattr(self, '_username', '') or '')
         home = '/root' if user == 'root' else (f'/home/{user}' if user else '')
         if home and (cwd == home or cwd.startswith(home + '/')):
@@ -234,6 +240,7 @@ class SSHTerminalPanel(QWidget):
     def _refresh_cwd_label(self):
         """刷新 cwd chip 文案/提示与跳转按钮可用性。"""
         cwd = self.remote_path
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             disp = self._display_cwd()
             if self._lbl_cwd.text() != disp:
@@ -253,11 +260,13 @@ class SSHTerminalPanel(QWidget):
         cwd = self.remote_path
         if not cwd:
             return
+        # 把日志和用户提示和结果通知放在一起做，处理完的结果直接给后面用
         self._log(f"[SSH] 在 SFTP 中打开: {cwd}")
         self.open_sftp_here.emit(cwd)
 
     def _open_sftp_any(self):
         """工具条「SFTP 打开」入口：有已知目录带过去，没上报就传空串让上层用默认路径。"""
+        # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
         cwd = self.remote_path or ''
         self._log(f"[SSH] 打开 SFTP: {cwd or '默认目录'}")
         self.open_sftp_here.emit(cwd)
@@ -267,6 +276,7 @@ class SSHTerminalPanel(QWidget):
         target = str(path or '').strip()
         if not target or not self._can_send_input():
             return
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._on_key_input(f"cd {shlex.quote(target)}\r")
         self._last_cwd = target
         self._refresh_cwd_label()
@@ -275,10 +285,12 @@ class SSHTerminalPanel(QWidget):
 
     def _init_ui(self):
         """三段式布局：断线通知条 + 终端控件 + 单行工具条。"""
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(4)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         self._reconnect_bar = QFrame(self)
         self._reconnect_bar.setStyleSheet(
             "QFrame { background-color: rgba(255, 152, 0, 0.15);"
@@ -298,6 +310,7 @@ class SSHTerminalPanel(QWidget):
         self._reconnect_bar.hide()
         layout.addWidget(self._reconnect_bar)
 
+        # 连续完成信号回调以及实例字段赋值，每一步都在为下一句做铺垫
         self._terminal = ANSITerminalWidget(self)
         self._terminal.key_input.connect(self._on_key_input)
         self._terminal.grid_resized.connect(self._on_grid_resized)
@@ -311,11 +324,13 @@ class SSHTerminalPanel(QWidget):
         bottom_lay.setContentsMargins(0, 0, 0, 0)
         bottom_lay.setSpacing(4)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         self._quick_cmd_bar = QFrame(self._bottom_bar_widget)
         qbar_lay = QHBoxLayout(self._quick_cmd_bar)
         qbar_lay.setContentsMargins(2, 0, 2, 0)
         qbar_lay.setSpacing(6)
 
+        # 把显示文案和界面控件放在一起做，处理完的结果直接给后面用
         self._quick_cmd_edit = LineEdit(self._quick_cmd_bar)
         self._quick_cmd_edit.setPlaceholderText('输入命令')
         self._quick_cmd_edit.setToolTip('回车执行，Shift+Enter 上屏')
@@ -324,11 +339,13 @@ class SSHTerminalPanel(QWidget):
         self._quick_cmd_edit.installEventFilter(self)
         qbar_lay.addWidget(self._quick_cmd_edit, stretch=1)
 
+        # 这一段连着处理界面控件和显示文案，前后顺序接起来看更清楚
         self._broadcast_check = CheckBox('多会话广播', self._quick_cmd_bar)
         self._broadcast_check.setToolTip('命令同步发到其它会话')
         self._broadcast_check.setFocusPolicy(Qt.NoFocus)
         qbar_lay.addWidget(self._broadcast_check)
 
+        # 连续完成业务方法调用以及界面控件，每一步都在为下一句做铺垫
         self._encoding_combo = ComboBox(self._quick_cmd_bar)
         self._encoding_combo.setToolTip('终端字符编码')
         self._encoding_combo.setFixedWidth(96)
@@ -339,6 +356,7 @@ class SSHTerminalPanel(QWidget):
         self._encoding_combo.installEventFilter(self)
         qbar_lay.addWidget(self._encoding_combo)
 
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         self._quick_cmd_btn = PrimaryPushButton('发送', self._quick_cmd_bar)
         self._quick_cmd_btn.setFixedWidth(56)
         self._quick_cmd_btn.setFocusPolicy(Qt.NoFocus)
@@ -354,13 +372,16 @@ class SSHTerminalPanel(QWidget):
         self._apply_encoding(init_label, notify=False)
         self._quick_cmd_bar.setVisible(self._quick_bar_visible)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(4)
 
+        # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
         self._cmd_menu_btn = DropDownPushButton("常用命令")
         self._cmd_menu_btn.setFocusPolicy(Qt.NoFocus)
         btn_layout.addWidget(self._cmd_menu_btn)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         self._manage_cmd_btn = TransparentToolButton(FluentIcon.EDIT, self)
         self._manage_cmd_btn.setToolTip("管理常用命令（增删，保存到 settings.json）")
         self._manage_cmd_btn.setFocusPolicy(Qt.NoFocus)
@@ -368,11 +389,13 @@ class SSHTerminalPanel(QWidget):
         btn_layout.addWidget(self._manage_cmd_btn)
         btn_layout.addStretch()
 
+        # 先把界面控件准备好，再接着处理样式外观，几步连着做完
         self._lbl_cwd = BodyLabel('')
         self._lbl_cwd.setStyleSheet('color: gray;')
         self._lbl_cwd.setToolTip('远端工作目录（shell 通过 OSC 7 上报）')
         btn_layout.addWidget(self._lbl_cwd)
 
+        # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
         self._btn_sftp_here = TransparentToolButton(FluentIcon.FOLDER, self)
         self._btn_sftp_here.setFocusPolicy(Qt.NoFocus)
         self._btn_sftp_here.setToolTip('在 SFTP 中打开此目录')
@@ -399,12 +422,14 @@ class SSHTerminalPanel(QWidget):
         self._forensic_btn.setMenu(forensic_menu)
         btn_layout.addWidget(self._forensic_btn)
 
+        # 连续完成界面控件以及业务方法调用，每一步都在为下一句做铺垫
         self._session_dir_btn = PushButton("会话记录")
         self._session_dir_btn.setFocusPolicy(Qt.NoFocus)
         self._session_dir_btn.setToolTip("在资源管理器中打开会话日志目录")
         self._session_dir_btn.clicked.connect(self._open_session_dir)
         btn_layout.addWidget(self._session_dir_btn)
 
+        # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
         self._forensic_dir_btn = PushButton("取证记录")
         self._forensic_dir_btn.setFocusPolicy(Qt.NoFocus)
         self._forensic_dir_btn.setToolTip("在资源管理器中打开取证报告目录（logs/forensic）")
@@ -418,16 +443,19 @@ class SSHTerminalPanel(QWidget):
         self._btn_open_sftp.clicked.connect(self._open_sftp_any)
         btn_layout.addWidget(self._btn_open_sftp)
 
+        # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
         self._cmd_btn = PushButton("CMD 打开")
         self._cmd_btn.setFocusPolicy(Qt.NoFocus)
         self._cmd_btn.clicked.connect(self._open_in_cmd)
         btn_layout.addWidget(self._cmd_btn)
 
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         self._xshell_btn = PushButton("Xshell 打开")
         self._xshell_btn.setFocusPolicy(Qt.NoFocus)
         self._xshell_btn.clicked.connect(self._open_in_xshell)
         btn_layout.addWidget(self._xshell_btn)
 
+        # 先把界面控件准备好，再接着处理样式外观，几步连着做完
         self._lbl_health = BodyLabel('●')
         self._lbl_health.setStyleSheet('color: gray; font-size: 14px;')
         self._lbl_health.setToolTip('连接状态: 未连接')
@@ -437,6 +465,7 @@ class SSHTerminalPanel(QWidget):
         self._health_timer.timeout.connect(self._on_health_tick)
         self._health_timer.start()
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         bottom_lay.addLayout(btn_layout)
         layout.addWidget(self._bottom_bar_widget)
         self._rebuild_cmd_menu()
@@ -447,6 +476,7 @@ class SSHTerminalPanel(QWidget):
         """用 worker 线程异步建连；失败由 _on_connect_error 统一处理。"""
         if self._closing:
             return
+        # 连续完成业务方法调用以及信号回调，每一步都在为下一句做铺垫
         self._cleanup_connect_worker()
         self._conn_seq += 1
         self._terminal.write_output(f"正在连接 {self._host}:{self._port} ...\r\n")
@@ -463,11 +493,14 @@ class SSHTerminalPanel(QWidget):
         if self._closing or (sender is not None and sender is not self._connect_worker):
             close_ssh_client(client, join_timeout=0)
             return
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._client = client
         self._cleanup_connect_worker()
         self._reconnecting = True
         self._set_health('gray', '连接中...')
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             self._terminal.sync_grid(force=True)
             cols, rows = self._terminal.grid_size()
             self._opening_pty_size = (cols, rows)
@@ -482,6 +515,7 @@ class SSHTerminalPanel(QWidget):
 
     def _on_shell_opened(self, channel):
         """PTY 创建成功 → 启动后台 I/O 会话并开放终端输入。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         w = self.sender()
         is_current = (not self._closing and self._client is not None
                       and (w is None or w is self._shell_worker))
@@ -494,6 +528,7 @@ class SSHTerminalPanel(QWidget):
             if w is not None and w is self._shell_worker:
                 self._shell_worker = None
             return
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._shell_worker = None
         self._channel = channel
         self._pty_size_sent = self._opening_pty_size
@@ -501,6 +536,7 @@ class SSHTerminalPanel(QWidget):
         self._pty_timer.stop()
         self._pending_pty_size = None
 
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         gen = self._conn_seq
         session = SSHShellSession(
             channel,
@@ -514,6 +550,7 @@ class SSHTerminalPanel(QWidget):
         self._terminal.set_input_enabled(True)
         if self.isVisible():
             self._terminal.setFocus()
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._disconnected = False
         self._reconnecting = False
         self._auto_reconnect_timer.stop()
@@ -530,6 +567,7 @@ class SSHTerminalPanel(QWidget):
         self._set_health('green', '已连接')
 
         if self._start_dir:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             cmd = f"cd {shlex.quote(self._start_dir)}\r"
             self._feed_session_input(cmd)
             session.send(cmd)
@@ -539,6 +577,7 @@ class SSHTerminalPanel(QWidget):
         self._shell_worker = None
         if self._closing:
             return
+        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._terminal.write_output(f"[错误] 创建交互式 Shell 失败: {error}\r\n")
         conn_logger.error('SSH', f'创建交互式 Shell 失败: {error}',
                           host=self._host, port=self._port, user=self._username)
@@ -554,6 +593,7 @@ class SSHTerminalPanel(QWidget):
         self._cleanup_connect_worker()
         if self._closing:
             return
+        # 把业务方法调用和控件状态放在一起做，处理完的结果直接给后面用
         self._terminal.write_output(f"[连接失败] {error}\r\n")
         self._log(f"[SSH] 连接失败: {self._target_desc()} - {error}")
         self._reconnecting = False
@@ -575,6 +615,7 @@ class SSHTerminalPanel(QWidget):
 
     def _reconnect_clicked(self):
         """手动重连入口：取消待触发的自动重连倒计时并重置退避次数。"""
+        # 连续完成生命周期状态以及实例字段赋值，每一步都在为下一句做铺垫
         self._auto_reconnect_timer.stop()
         self._auto_reconnect_attempts = 0
         self._begin_reconnect()
@@ -583,6 +624,7 @@ class SSHTerminalPanel(QWidget):
         """执行一次重连：先拆旧会话再复用首次建连流程，_reconnecting 做连点闸门。"""
         if self._reconnecting or self._closing:
             return
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         self._reconnecting = True
         self._reconnect_btn.setEnabled(False)
         self._reconnect_btn.setText("重连中...")
@@ -602,6 +644,7 @@ class SSHTerminalPanel(QWidget):
             rest = session.take_output()
             if rest:
                 self._write_terminal_and_log(rest)
+        # 连续完成业务方法调用以及控件状态，每一步都在为下一句做铺垫
         self._disconnected = True
         self._reconnecting = False
         self._close_session_log("断开")
@@ -656,15 +699,18 @@ class SSHTerminalPanel(QWidget):
             w.deleteLater()
 
     def _close_client_nonblocking(self):
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         c, self._client = self._client, None
         close_ssh_client(c, join_timeout=0)
 
     def _cleanup_dead_connection(self):
         """按「停 I/O 会话 → 关 channel → 非阻塞关 Transport/client」拆连接，不卡 GUI。"""
+        # 连续完成数值累计以及中间变量计算，每一步都在为下一句做铺垫
         self._conn_seq += 1
         session, self._shell_session = self._shell_session, None
         if session is not None:
             session.stop(join_timeout=0.3)
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         self._cleanup_shell_worker()
         ch, self._channel = self._channel, None
         if ch is not None and session is None:
@@ -691,6 +737,7 @@ class SSHTerminalPanel(QWidget):
         """后台会话结束回调：只响应匹配当前代次且非主动关闭的事件。"""
         if self._closing or gen != self._conn_seq or self._disconnected:
             return
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         marker = "\r\n[连接已断开]\r\n" if reason == 'eof' else "\r\n[连接异常断开]\r\n"
         self._write_terminal_and_log(marker)
         self._on_link_lost()
@@ -703,6 +750,7 @@ class SSHTerminalPanel(QWidget):
 
     def _write_terminal_and_log(self, text: str):
         """把文本同时写入终端控件与后台日志记录器。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._terminal.write_output(text)
         self._session_log.write_output(text, self._terminal.alt_screen)
 
@@ -736,12 +784,15 @@ class SSHTerminalPanel(QWidget):
             return
         session = self._shell_session
         if session is not None:
+            # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
             session.resize(size[0], size[1])
             self._pty_size_sent = size
             return
         ch = self._channel
         if ch is not None and not ch.closed:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
                 ch.resize_pty(width=size[0], height=size[1])
                 self._pty_size_sent = size
             except Exception:
@@ -752,13 +803,17 @@ class SSHTerminalPanel(QWidget):
     def _open_session_log(self):
         """开启本次连接的会话录像文件；清理历史日志也在后台写入线程执行。"""
         self._close_session_log()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             settings = _load_settings()
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 max_age = int(settings.get("ssh_session_log_retention_days", 30))
                 max_files = int(settings.get("ssh_session_log_max_files", 500))
             except (TypeError, ValueError):
                 max_age, max_files = 30, 500
+            # 构造时把运行字段和文件路径存到 self 上，整个对象生命周期都能用
             self._session_log.retention_days = max_age
             self._session_log.max_files = max_files
             target = f"{self._username}@{self._host}:{self._port}"
@@ -767,6 +822,7 @@ class SSHTerminalPanel(QWidget):
             self._session_path = self._session_log.open_session(
                 self._server_name or self._host, target, cleanup=True)
         except Exception as e:
+            # 把传入的文件路径保存到成员属性里，后续方法不用再问外面要
             self._session_path = None
             conn_logger.exception('SSH', '创建会话日志文件失败', exc=e,
                                   host=self._host, port=self._port)
@@ -774,7 +830,9 @@ class SSHTerminalPanel(QWidget):
     @staticmethod
     def _cleanup_session_logs(session_dir: str):
         """按设置清理历史会话日志。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             settings = _load_settings()
             max_age = int(settings.get("ssh_session_log_retention_days", 30))
             max_files = int(settings.get("ssh_session_log_max_files", 500))
@@ -791,6 +849,7 @@ class SSHTerminalPanel(QWidget):
 
     def _close_session_log(self, reason: str = "结束"):
         """幂等关闭录像文件。"""
+        # 把生命周期状态和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._session_log.close(reason)
         self._session_path = None
 
@@ -802,7 +861,9 @@ class SSHTerminalPanel(QWidget):
     def _open_session_dir(self):
         """在资源管理器中打开会话日志目录。"""
         path = get_session_log_dir()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             os.makedirs(path, exist_ok=True)
             subprocess.Popen(['explorer', path])
         except Exception as e:
@@ -816,6 +877,7 @@ class SSHTerminalPanel(QWidget):
             self._update_conn_health()
 
     def showEvent(self, event):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(event)
         self._update_conn_health()
 
@@ -828,7 +890,9 @@ class SSHTerminalPanel(QWidget):
             return
         active = False
         if self._client is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 t = self._client.get_transport()
                 active = bool(t is not None and t.is_active())
             except Exception:
@@ -845,8 +909,10 @@ class SSHTerminalPanel(QWidget):
     def _set_health(self, color, text):
         """设置状态灯颜色与提示；颜色未变时不重复 setStyleSheet 触发样式重算。"""
         tip = f'连接状态: {text}'
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if color != self._last_health_color:
+                # 先把中间变量计算准备好，再接着处理样式外观，几步连着做完
                 c = _HEALTH_COLORS.get(color, "gray")
                 self._lbl_health.setStyleSheet(f'color: {c}; font-size: 14px;')
                 self._last_health_color = color
@@ -864,11 +930,13 @@ class SSHTerminalPanel(QWidget):
             return
         w = self._forensic_worker
         if qthread_running(w):
+            # 先把业务方法调用准备好，再接着处理控件状态，几步连着做完
             w.cancel()
             self._forensic_btn.setEnabled(False)
             self._forensic_btn.setText("正在取消...")
             self._log(f"[SSH] 已请求取消取证: {self._target_desc()}")
             return
+        # 这一段连着处理信号回调和实例字段赋值，前后顺序接起来看更清楚
         self._forensic_btn.setEnabled(True)
         self._forensic_mode = "死机取证" if crash_mode else "取证中"
         self._forensic_btn.setText(f"{self._forensic_mode}...")
@@ -895,6 +963,7 @@ class SSHTerminalPanel(QWidget):
     def _on_forensic_cancelled(self):
         if self._closing:
             return
+        # 把当前结果反馈给用户并记进日志，出了问题好回溯
         self._restore_forensic_btn()
         self._log(f"[SSH] 取证已取消（未生成报告）: {self._target_desc()}")
         show_info_bar("取证已取消，未生成报告", "warning",
@@ -903,6 +972,7 @@ class SSHTerminalPanel(QWidget):
     def _on_forensic_done(self, path: str):
         if self._closing:
             return
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         self._restore_forensic_btn()
         self._log(f"[SSH] 取证完成，报告: {path}")
         bar = show_info_bar(f"报告已生成：{os.path.basename(path)}", "success",
@@ -914,12 +984,14 @@ class SSHTerminalPanel(QWidget):
     def _on_forensic_failed(self, msg: str):
         if self._closing:
             return
+        # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
         self._restore_forensic_btn()
         first_line = str(msg or "未知错误").splitlines()[0] if msg else "未知错误"
         self._log(f"[SSH] 取证失败: {first_line}")
         show_info_bar(first_line, "error", title="取证失败", parent=self, duration=5000)
 
     def _restore_forensic_btn(self):
+        # 这一段连着处理显示文案和中间变量计算，前后顺序接起来看更清楚
         self._forensic_btn.setText("一键取证")
         self._forensic_btn.setToolTip(_FORENSIC_BTN_TIP)
         connected = (self._client is not None and not self._disconnected
@@ -929,7 +1001,9 @@ class SSHTerminalPanel(QWidget):
     def _open_forensic_dir(self):
         """在资源管理器中打开取证报告目录。"""
         path = get_forensic_dir()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             os.makedirs(path, exist_ok=True)
             subprocess.Popen(['explorer', path])
         except Exception as e:
@@ -945,6 +1019,7 @@ class SSHTerminalPanel(QWidget):
     # 常用命令条
 
     def _get_commands(self) -> list:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         settings = _load_settings()
         commands = settings.get("ssh_commands")
         if not isinstance(commands, list) or not commands:
@@ -953,13 +1028,16 @@ class SSHTerminalPanel(QWidget):
 
     def _rebuild_cmd_menu(self):
         """用配置里的命令列表整棵替换下拉菜单。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         commands = self._get_commands()
         self._auto_run = bool(_load_settings().get("ssh_cmd_auto_run", False))
         menu = RoundMenu("常用命令", self)
         for cmd in commands:
+            # 把中间变量计算和信号回调放在一起做，处理完的结果直接给后面用
             act = QAction(str(cmd), menu)
             act.triggered.connect(lambda checked=False, c=str(cmd): self._send_command(c))
             menu.addAction(act)
+        # 先把业务方法调用准备好，再接着处理信号回调，几步连着做完
         menu.addSeparator()
         self._auto_run_act = QAction("发送后自动执行（追加回车）", menu)
         self._auto_run_act.setCheckable(True)
@@ -976,11 +1054,13 @@ class SSHTerminalPanel(QWidget):
         if self._channel is None or self._channel.closed or self._disconnected:
             self._terminal.write_output("[提示] 未连接，无法发送命令\r\n")
             return
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         payload = cmd + ('\r' if self._auto_run else '')
         self._on_key_input(payload)
         self._terminal.setFocus()
 
     def _toggle_auto_run(self, checked: bool):
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._auto_run = checked
         _save_settings({"ssh_cmd_auto_run": checked})
 
@@ -988,6 +1068,7 @@ class SSHTerminalPanel(QWidget):
         """命令增删对话框：只有 Accepted 才写配置并重建菜单。"""
         dlg = SshCommandEditDialog(self._get_commands(), self)
         if dlg.exec() == QDialog.Accepted:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             _save_settings({"ssh_commands": dlg.commands()})
             self._rebuild_cmd_menu()
 
@@ -996,6 +1077,7 @@ class SSHTerminalPanel(QWidget):
     def _open_in_cmd(self):
         """用系统 OpenSSH 在独立 CMD 窗口打开同一目标。"""
         if not shutil.which('ssh'):
+            # 连续完成中间变量计算以及显示文案，每一步都在为下一句做铺垫
             w = MessageBox(
                 "未找到 SSH 客户端",
                 "系统中未安装 OpenSSH 客户端。\n"
@@ -1046,6 +1128,7 @@ class SSHTerminalPanel(QWidget):
         if edit is not None and obj is edit and event.type() == QEvent.Type.KeyPress:
             key = event.key()
             if key in (Qt.Key_Return, Qt.Key_Enter):
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 execute = not bool(event.modifiers() & Qt.ShiftModifier)
                 self._send_quick_command(execute=execute)
                 return True
@@ -1060,6 +1143,7 @@ class SSHTerminalPanel(QWidget):
     def _quick_history_step(self, delta: int):
         if not self._quick_cmd_history:
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         pos = self._quick_cmd_history_pos + delta
         pos = max(0, min(len(self._quick_cmd_history), pos))
         self._quick_cmd_history_pos = pos
@@ -1081,11 +1165,13 @@ class SSHTerminalPanel(QWidget):
 
         if text:
             if not self._quick_cmd_history or self._quick_cmd_history[-1] != text:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 self._quick_cmd_history.append(text)
                 self._quick_cmd_history = self._quick_cmd_history[-50:]
                 _save_settings({'ssh_quick_cmd_history': list(self._quick_cmd_history)})
             self._quick_cmd_history_pos = len(self._quick_cmd_history)
 
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         payload = text + ('\r' if execute else '')
         self._on_key_input(payload)
 
@@ -1100,6 +1186,7 @@ class SSHTerminalPanel(QWidget):
             if targets:
                 self._log(f"[SSH] 广播命令到 {len(targets)} 个其它会话: {text[:60]}")
 
+        # 先把控件状态准备好，再接着处理实例字段赋值，几步连着做完
         self._quick_cmd_edit.clear()
         self._quick_cmd_history_pos = len(self._quick_cmd_history)
         self._terminal.setFocus()
@@ -1123,11 +1210,13 @@ class SSHTerminalPanel(QWidget):
                     break
         if label is None:
             label, codec = 'UTF-8', 'utf-8'
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._encoding_label = label
         self._encoding_codec = codec
 
         for i, (lab, _) in enumerate(_ENCODING_OPTIONS):
             if lab == label:
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 self._encoding_combo.blockSignals(True)
                 self._encoding_combo.setCurrentIndex(i)
                 self._encoding_combo.blockSignals(False)
@@ -1150,12 +1239,14 @@ class SSHTerminalPanel(QWidget):
 
     def _apply_initial_term_prefs(self):
         """启动时静默恢复字体/配色/鼠标偏好并接持久化信号。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         s = _load_settings()
         t = self._terminal
         try:
             pt = int(s.get('ssh_terminal_font_size', 10))
         except (TypeError, ValueError):
             pt = 10
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         fam = str(s.get('ssh_terminal_font_family', '') or '')
         t.set_font_config(fam, pt, emit=False)
         t.set_palette(str(s.get('ssh_terminal_palette', '') or '深色经典'), emit=False)
@@ -1163,12 +1254,14 @@ class SSHTerminalPanel(QWidget):
         t.right_click_paste = bool(s.get('ssh_right_click_paste', False))
         t.set_blink_enabled(bool(s.get('ssh_cursor_blink', True)))
 
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._prefs_save_timer = QTimer(self)
         self._prefs_save_timer.setSingleShot(True)
         self._prefs_save_timer.setInterval(300)
         self._font_prefs_pending = None
         self._prefs_save_timer.timeout.connect(self._flush_font_prefs)
 
+        # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
         t.font_prefs_changed.connect(self._on_font_prefs_changed)
         t.palette_changed.connect(self._on_palette_changed)
         t.term_prefs_changed.connect(self._on_term_prefs_changed)
@@ -1183,6 +1276,7 @@ class SSHTerminalPanel(QWidget):
     def _flush_font_prefs(self):
         if self._font_prefs_pending is None:
             return
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         family, pt = self._font_prefs_pending
         self._font_prefs_pending = None
         _save_settings({'ssh_terminal_font_family': family,
@@ -1200,34 +1294,41 @@ class SSHTerminalPanel(QWidget):
 
     def _extend_terminal_menu(self, menu):
         """给终端右键菜单追加会话级入口。"""
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         menu.addSeparator()
         act_sftp = menu.addAction('SFTP 打开目录')
         act_sftp.setEnabled(bool(self.remote_path))
         act_sftp.triggered.connect(lambda checked=False: self._open_sftp_here())
 
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         act_auto = menu.addAction('断线自动重连')
         act_auto.setCheckable(True)
         act_auto.setChecked(self._auto_reconnect)
         act_auto.toggled.connect(self._on_auto_reconnect_toggled)
 
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         act_qbar = menu.addAction('快捷命令栏')
         act_qbar.setCheckable(True)
         act_qbar.setChecked(self._quick_bar_visible)
         act_qbar.toggled.connect(self._on_quick_bar_toggled)
 
     def _on_auto_reconnect_toggled(self, on: bool):
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._auto_reconnect = bool(on)
         _save_settings({'ssh_auto_reconnect': self._auto_reconnect})
         if not self._auto_reconnect:
+            # 把生命周期状态和实例字段赋值放在一起做，处理完的结果直接给后面用
             self._auto_reconnect_timer.stop()
             self._auto_reconnect_attempts = 0
             if self._disconnected and not self._reconnecting:
                 self._reconnect_label.setText('连接已断开')
         elif self._disconnected and not self._closing:
+            # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
             self._reconnect_bar.show()
             self._schedule_auto_reconnect()
 
     def _on_quick_bar_toggled(self, on: bool):
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._quick_bar_visible = bool(on)
         _save_settings({'ssh_quick_bar_visible': self._quick_bar_visible})
         self._quick_cmd_bar.setVisible(self._quick_bar_visible and not self._fullscreen_active)
@@ -1240,10 +1341,12 @@ class SSHTerminalPanel(QWidget):
         active = bool(active)
         if active == self._fullscreen_active:
             return
+        # 把控件状态和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._fullscreen_active = active
         self._terminal.set_fullscreen_state(active)
         self._bottom_bar_widget.setVisible(not active)
         self._quick_cmd_bar.setVisible(self._quick_bar_visible and not active)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             win = self.window()
             if win is not None and hasattr(win, 'set_terminal_immersive'):
@@ -1255,6 +1358,7 @@ class SSHTerminalPanel(QWidget):
                     win.showNormal()
         except RuntimeError:
             pass
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._terminal.setFocus()
         self._terminal._update_cursor_overlay()
 
@@ -1265,9 +1369,11 @@ class SSHTerminalPanel(QWidget):
             return
         max_n = len(_AUTO_RECONNECT_DELAYS)
         if self._auto_reconnect_attempts >= max_n:
+            # 先把生命周期状态准备好，再接着处理显示文案，几步连着做完
             self._auto_reconnect_timer.stop()
             self._reconnect_label.setText('多次重连未成功，请手动重连')
             return
+        # 这一段连着处理中间变量计算和数值累计，前后顺序接起来看更清楚
         delay = _AUTO_RECONNECT_DELAYS[self._auto_reconnect_attempts]
         self._auto_reconnect_attempts += 1
         self._auto_reconnect_at = time.monotonic() + delay
@@ -1275,6 +1381,7 @@ class SSHTerminalPanel(QWidget):
         self._auto_reconnect_timer.start()
 
     def _update_auto_reconnect_label(self):
+        # 这一段连着处理中间变量计算和显示文案，前后顺序接起来看更清楚
         rem = max(0, int(round(self._auto_reconnect_at - time.monotonic())))
         self._reconnect_label.setText(
             f'连接已断开，{rem} 秒后自动重连，第 {self._auto_reconnect_attempts} 次')
@@ -1304,12 +1411,15 @@ class SSHTerminalPanel(QWidget):
         """释放面板持有的全部会话与后台任务。先置 _closing 并递增代次，再断开内部信号连接、停定时器、停 I/O 会话、非阻塞关闭 Transport，最后关闭后台录像文件。"""
         if self._closing:
             return
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._closing = True
         self._conn_seq += 1
         self._auto_reconnect_timer.stop()
         if hasattr(self, '_prefs_save_timer'):
+            # 这一段连着处理生命周期状态和业务方法调用，前后顺序接起来看更清楚
             self._prefs_save_timer.stop()
             self._flush_font_prefs()
+        # 连续完成生命周期状态以及实例字段赋值，每一步都在为下一句做铺垫
         _LIVE_SSH_PANELS.discard(self)
         self._pty_timer.stop()
         self._health_timer.stop()
@@ -1339,6 +1449,7 @@ class SSHTerminalPanel(QWidget):
                 except Exception:
                     pass
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._cleanup_connect_worker()
         self._close_session_log("关闭")
 
@@ -1347,19 +1458,23 @@ class SshCommandEditDialog(QDialog):
     """常用命令的新增/删除对话框，确认后由调用方写回配置。"""
 
     def __init__(self, commands, parent=None):
+        # 连续完成业务方法调用以及显示文案，每一步都在为下一句做铺垫
         super().__init__(parent)
         self.setWindowTitle("管理常用命令")
         self.resize(420, 360)
         self._commands = [str(c) for c in commands]
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._list = QListWidget(self)
         self._list.addItems(self._commands)
         layout.addWidget(self._list, stretch=1)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         add_row = QHBoxLayout()
         self._edit = LineEdit(self)
         self._edit.setPlaceholderText("输入新命令，如 systemctl status snooker")
@@ -1370,6 +1485,7 @@ class SshCommandEditDialog(QDialog):
         add_row.addWidget(add_btn)
         layout.addLayout(add_row)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         op_row = QHBoxLayout()
         del_btn = PushButton("删除选中")
         del_btn.clicked.connect(self._remove)
@@ -1384,6 +1500,7 @@ class SshCommandEditDialog(QDialog):
         text = self._edit.text().strip()
         if not text:
             return
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._commands.append(text)
         self._list.addItem(text)
         self._edit.clear()
@@ -1405,6 +1522,7 @@ class SSHTerminalWindow(QDialog):
 
     def __init__(self, host, port, username, password, log_callback=None, parent=None,
                  start_dir=''):
+        # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
         super().__init__(parent)
         apply_window_qss(self)
         self.setWindowTitle(f"SSH 终端 - {host}:{port}")
@@ -1422,6 +1540,7 @@ class SSHTerminalWindow(QDialog):
     def _open_sftp_for_panel(self, cwd: str):
         """独立窗口壳接到 SFTP 请求时，经全局会话管理器打开同目标 SFTP 会话。"""
         from core.frp_remote import get_session_manager
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         p = self._panel
         get_session_manager().open_panel_session(
             "sftp", p._host, p._port, p._username, p._password,
@@ -1433,5 +1552,6 @@ class SSHTerminalWindow(QDialog):
         return False
 
     def closeEvent(self, event):
+        # 先把生命周期状态准备好，再接着处理业务方法调用，几步连着做完
         self._panel.shutdown()
         super().closeEvent(event)

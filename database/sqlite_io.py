@@ -16,6 +16,7 @@ def read_sqlite_table(conn: sqlite3.Connection,
         return []  # 表不存在：无数据可读
     cols = [c for c in columns if c in exist]
     if cols:
+        # 连续完成数据库读写以及中间变量计算，每一步都在为下一句做铺垫
         rows = conn.execute(
             f"SELECT {', '.join(cols)} FROM {table}").fetchall()
         records = []

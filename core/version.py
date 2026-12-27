@@ -20,8 +20,10 @@ VERSION_FILENAME = "version.json"
 
 def _read_frozen_version() -> str:
     """冻结环境读 exe 旁 version.json 的 version 字段；失败返回空串。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         path = os.path.join(get_app_dir(), VERSION_FILENAME)
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         v = str(data.get("version") or "").strip()
@@ -32,6 +34,7 @@ def _read_frozen_version() -> str:
 
 def _git(*args) -> str:
     """在应用目录执行 git 命令，返回去尾输出；失败返回空串。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         out = subprocess.run(
             ["git", *args], cwd=get_app_dir(), capture_output=True,
@@ -63,6 +66,7 @@ def get_app_version() -> str:
         v = _read_frozen_version()
         if v:
             return v
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     v = f"{BASE_VERSION}.{get_commit_count()}"
     b = get_branch_name()
     if b and b not in _MAIN_BRANCHES:

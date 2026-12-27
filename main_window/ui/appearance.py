@@ -22,6 +22,7 @@ def apply_theme_color(host):
 
 def apply_global_font(host):
     """统一应用全局字体到所有顶层窗口。两项都没配就保持 qfw 按 DPI 自算的默认字体，不去覆盖。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     settings = host._load_settings()
     family = settings.get("font_family", None)
     size = settings.get("font_size", None)
@@ -73,14 +74,17 @@ def set_widget_font_recursive(widget, app_font):
 
 def _iter_mica_windows():
     """收集启用了 Mica 云母的 FluentWindow 顶层实例。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     out = []
     top_fn = getattr(QApplication, "topLevelWidgets", None)
     if not callable(top_fn):
         return out
     for w in top_fn():
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not isinstance(w, QWidget):
                 continue
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             eff = getattr(w, "windowEffect", None)
             mica_fn = getattr(w, "isMicaEffectEnabled", None)
             if eff is not None and callable(mica_fn) and mica_fn():
@@ -98,16 +102,20 @@ def _set_mica_dark_no_transition(is_dark):
     targets = _iter_mica_windows()
     if not targets:
         return
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import ctypes
         from ctypes import byref, c_int
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         dwm = ctypes.windll.dwmapi
         dwmsbt_none = 1
         dwmwa_immersive_dark = 20
         dwmwa_system_backdrop_type = 38
         dark_val = 1 if is_dark else 0
         for w in targets:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 hwnd = int(w.winId())
                 dwm.DwmSetWindowAttribute(
                     hwnd, dwmwa_system_backdrop_type, byref(c_int(dwmsbt_none)), 4)
@@ -129,6 +137,7 @@ def _suppress_plain_mica_reset():
     except Exception:
         yield
         return
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     orig_set_mica = WindowsWindowEffect.setMicaEffect
     WindowsWindowEffect.setMicaEffect = lambda self, *a, **k: None
     try:
@@ -142,10 +151,12 @@ def _repaint_visible_toplevels():
     top_fn = getattr(QApplication, "topLevelWidgets", None)
     if not callable(top_fn):
         return
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     mask = getattr(Qt, "WindowType_Mask", 0xFF)
     skip_types = {int(Qt.WindowType.Popup), int(Qt.WindowType.ToolTip),
                   int(Qt.WindowType.SplashScreen)}
     for w in top_fn():
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not isinstance(w, QWidget) or not w.isVisible():
                 continue
@@ -179,6 +190,7 @@ def _instant_background_colors():
             color = self._hoverBackgroundColor()
         else:
             color = self._normalBackgroundColor()
+        # 这一段连着处理生命周期状态和业务方法调用，前后顺序接起来看更清楚
         self.backgroundColorAni.stop()
         self.setBackgroundColor(color)
 
@@ -211,6 +223,7 @@ def apply_theme(host):
                 if qconfig.theme != target_theme:
                     qconfig.theme = target_theme
             elif qconfig.theme != target_theme:
+                # 这一段连着处理中间变量计算和结果通知，前后顺序接起来看更清楚
                 qconfig.theme = target_theme
                 qconfig.themeChanged.emit(target_theme)
 
@@ -278,10 +291,12 @@ def sync_theme_polling(host):
 
 def poll_system_theme(host):
     """轮询系统深浅色：变化时自动重应用主题并记日志。只在 auto 模式下由定时器调到，手动模式已经停表。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         sys_dark = host._system_is_dark()
         # 值真变了才重应用：_apply_theme 要重建整棵 QSS 合并树，代价不低
         if sys_dark != host._last_applied_dark:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             host._last_applied_dark = sys_dark
             host._apply_theme()
             actual = "深色" if sys_dark else "浅色"
@@ -309,12 +324,14 @@ def on_theme_selected(host, action):
     elif mode == "light":
         host._append_log("[主题] 已切换为浅色主题")
     else:
+        # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
         actual = "深色" if host._system_is_dark() else "浅色"
         host._append_log(f"[主题] 已切换为跟随系统（当前系统为{actual}）")
 
 
 def on_layout_selected(host, action):
     """布局子菜单互斥选择。"""
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     is_classic = (action == host._act_layout_classic)
     host._save_settings({"classic_layout": is_classic})
     # switch_layout 重建页面后 QSS 合并树全部失效，必须重跑 _apply_theme

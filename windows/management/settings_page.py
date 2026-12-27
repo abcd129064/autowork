@@ -76,6 +76,7 @@ class AddTableRecordCard(QWidget):
         vbox.addWidget(CaptionLabel(
             "直接在下方填写并提交，写入本地数据库（下次同步可能被接口数据覆盖）", card))
 
+        # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
         form = QFormLayout()
         form.setSpacing(8)
         self._edit_name = LineEdit(card)
@@ -95,6 +96,7 @@ class AddTableRecordCard(QWidget):
         form.addRow("备注:", self._edit_remark)
         vbox.addLayout(form)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         add_row = QHBoxLayout()
         add_row.addStretch(1)
         self._btn_add = PrimaryPushButton(FluentIcon.ADD, "添加记录", card)
@@ -107,6 +109,7 @@ class AddTableRecordCard(QWidget):
         """从内嵌表单读取 → 写入本地数据库 → 刷新球桌管理页。写入的是本地表，下一次从接口同步时可能被覆盖，所以卡片上明确写了「下次同步可能被接口数据覆盖」，避免有人把它当权威数据源。"""
         name = self._edit_name.text().strip()
         if not name:
+            # 先把显示文案准备好，再接着处理业务方法调用，几步连着做完
             self._edit_name.setPlaceholderText("球桌号不能为空")
             self._edit_name.setFocus()
             return
@@ -172,20 +175,24 @@ class AdminSettingsPage(QWidget):
         # 首次显示时才建 UI：本页控件数量在管理面板里最多，构造耗时占到面板打开的可见延迟，而多数用户不会一进来就改设置
         super().showEvent(event)
         if not self._lazy_built:
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._lazy_built = True
             self._lazy_init()
 
     def _init_ui(self):
         """构建数据源/接口/上传/添加卡片 + 保存按钮。独立页模式：外层包 ScrollArea 由本页自行滚动；embedded 模式：直接平铺卡片，跳过性能卡，滚动由外层统一处理。"""
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
 
         # 两种宿主布局不同：独立页自己包滚动区，嵌入模式交给外层统一滚动，否则会出现嵌套滚动条，滚轮事件归属也会互相抢
         if self._embedded:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             layout = root
             host = self
         else:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             scroll = ScrollArea(self)
             scroll.setWidgetResizable(True)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -197,6 +204,7 @@ class AdminSettingsPage(QWidget):
             scroll.setWidget(view)
             root.addWidget(scroll)
 
+            # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
             layout = QVBoxLayout(view)
             layout.setContentsMargins(24, 20, 24, 20)
             layout.setSpacing(12)
@@ -221,6 +229,7 @@ class AdminSettingsPage(QWidget):
         self._mysql_card.load()
         layout.addWidget(self._mysql_card)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self._btn_save = PrimaryPushButton(FluentIcon.SAVE, "保存设置", host)
@@ -234,6 +243,7 @@ class AdminSettingsPage(QWidget):
 
     def _build_perf_card(self, parent) -> QWidget:
         """性能卡片：管理面板表格 / 远程会话表格平滑滚动开关。开关即时生效；未单独拨动时跟随主界面全局开关。"""
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         card = CardWidget(parent)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 14, 16, 14)
@@ -243,6 +253,7 @@ class AdminSettingsPage(QWidget):
             "管理面板表格与远程会话表格的平滑滚动动画；"
             "未单独拨动时跟随主界面全局开关", card))
 
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         row_mgmt = QHBoxLayout()
         row_mgmt.setSpacing(8)
         lbl_mgmt = BodyLabel("管理面板表格平滑滚动", card)
@@ -260,6 +271,7 @@ class AdminSettingsPage(QWidget):
         row_mgmt.addWidget(self.sw_mgmt_smooth)
         vbox.addLayout(row_mgmt)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         row_remote = QHBoxLayout()
         row_remote.setSpacing(8)
         lbl_remote = BodyLabel("远程会话表格平滑滚动", card)
@@ -278,11 +290,13 @@ class AdminSettingsPage(QWidget):
 
     def _on_mgmt_smooth_toggled(self, checked):
         """管理面板表格平滑滚动切换：持久化 + 通知管理窗口刷新各子页表格。持久化只保证下次打开生效，已构建的表格要立刻改行为，必须靠信号让管理窗口逐个回填滚动模式，否则用户会看到「开关变了但没反应」。"""
+        # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
         set_table_smooth("management", checked)
         self.table_smooth_changed.emit(checked)
 
     def _on_remote_smooth_toggled(self, checked):
         """远程会话表格平滑滚动切换：持久化 + 通知管理窗口刷新已打开窗口。"""
+        # 连续完成业务方法调用以及结果通知，每一步都在为下一句做铺垫
         set_table_smooth("remote", checked)
         self.remote_smooth_changed.emit(checked)
 
@@ -292,6 +306,7 @@ class AdminSettingsPage(QWidget):
 
     def _build_upload_card(self, parent):
         """收集与上传：与主界面设置对话框同款配置。刻意复用 settings.json 的同名字段而不是另起一套键：主界面设置对话框和这里改的是同一份上传目标，分键会导致两边显示不一致。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         card = CardWidget(parent)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 14, 16, 14)
@@ -300,6 +315,7 @@ class AdminSettingsPage(QWidget):
         vbox.addWidget(CaptionLabel(
             "精度/问题文件收集打包上传；文件收集到 视频/日志目录/upload", card))
 
+        # 把显示文案和业务方法调用放在一起做，处理完的结果直接给后面用
         form = QFormLayout()
         form.setSpacing(8)
         self._edit_upload_host = LineEdit(card)
@@ -322,6 +338,7 @@ class AdminSettingsPage(QWidget):
 
     def _build_source_card(self, parent):
         """数据源选择卡片，在 kd 与 xqzg 两套运维接口之间切换。切换只写 active_source，不迁移已有数据：两套接口的球桌号口径不同，自动合并会造出重复记录，交给下一次全量同步覆盖更安全。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         card = CardWidget(parent)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 14, 16, 14)
@@ -338,6 +355,7 @@ class AdminSettingsPage(QWidget):
 
     def _build_api_card(self, parent, api_key, title, desc):
         """单个接口账号卡片：账号/密码表单 + 测试连接按钮。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         card = CardWidget(parent)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 14, 16, 14)
@@ -345,6 +363,7 @@ class AdminSettingsPage(QWidget):
         vbox.addWidget(BodyLabel(title, card))
         vbox.addWidget(CaptionLabel(desc, card))
 
+        # 连续完成布局和间距以及显示文案，每一步都在为下一句做铺垫
         form = QFormLayout()
         form.setSpacing(8)
         user_edit = LineEdit(card)
@@ -357,6 +376,7 @@ class AdminSettingsPage(QWidget):
         self._user_edits[api_key] = user_edit
         self._pass_edits[api_key] = pass_edit
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         test_btn = PushButton(FluentIcon.LINK, "测试连接", card)
@@ -374,9 +394,11 @@ class AdminSettingsPage(QWidget):
 
     def _load_current(self):
         """从 settings.json 加载当前配置填充到界面。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         settings = _load_settings()
         creds = settings.get("api_credentials", {})
         for api_key in ("api1", "api2"):
+            # 把这几处界面文字刷新一遍，内容跟当前状态对上
             cfg = creds.get(api_key, {})
             self._user_edits[api_key].setText(cfg.get("username", ""))
             self._pass_edits[api_key].setText(cfg.get("password", ""))
@@ -459,6 +481,7 @@ class AdminSettingsPage(QWidget):
 
     def _on_test_done(self, api_key, ok, msg):
         """测试完成：恢复按钮并按成败提示。无论成败都恢复按钮：登录失败最常见的原因就是密码写错，此时用户需要立刻改完重测，按钮若保持禁用就只能关页面重开。"""
+        # 连续完成控件状态以及中间变量计算，每一步都在为下一句做铺垫
         self._test_btns[api_key].setEnabled(True)
         label = self._API_LABELS.get(api_key, api_key)
         if ok:

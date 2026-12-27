@@ -32,6 +32,7 @@ def format_degrade_diagnostics(limit: int, explicit: bool,
     elif explicit:
         base = f"{limit / 1e4:.0f} 万像素（配置指定）"
     elif auto_pixels is not None:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         rate = raster_rate or 0.0
         base = (f"{limit / 1e4:.0f} 万像素（自适应：本机合成 "
                 f"{rate:.3f} ms/百万像素，基准 {ref_ms_per_mpx:.3f}）")

@@ -30,6 +30,7 @@ class _EntryCard(CardBox):
     clicked = Signal(dict)
 
     def __init__(self, rec, show_date=False, parent=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(padding=(10, 14), gap=4, parent=parent)
         self._rec = rec
         self.dot_color = (color_hex("success")
@@ -37,6 +38,7 @@ class _EntryCard(CardBox):
                           else color_hex("accent"))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(SPACE[2])                     # 稿 189 gap:8px
@@ -46,19 +48,23 @@ class _EntryCard(CardBox):
         head.addWidget(title)
         name = rec.get("member_alias") or rec.get("member_name") or ""
         if name:
+            # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
             dot = AvatarDot(self)
             dot.set_member(name[:1], rec.get("member_id"))
             head.addWidget(dot)
             who = BodyLabel(name, self)
             who.setFont(px_font(12.5))
             head.addWidget(who)
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         head.addStretch(1)
         self.lay.addLayout(head)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         meta = QHBoxLayout()
         meta.setContentsMargins(0, 0, 0, 0)
         meta.setSpacing(SPACE[3])                     # 稿 190 gap:12px
         if show_date:
+            # 先把中间变量计算准备好，再接着处理布局和间距，几步连着做完
             d = parse_iso(rec.get("work_date"))
             meta.addWidget(_meta_label(
                 "%s %s" % (day_label(d), weekday_zh(d)) if d.isValid()
@@ -69,6 +75,7 @@ class _EntryCard(CardBox):
                                       lambda c=cat: category_color(c)))
         if rec.get("project"):
             meta.addWidget(_meta_label("📁 " + rec.get("project")))
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         meta.addWidget(_meta_label("⏱ %sh" % fmt_hours(rec.get("hours"))))
         meta.addWidget(_meta_label("进度 %d%%" % (rec.get("progress") or 0)))
         pill = TagPill(rec.get("status") or "", self)
@@ -87,16 +94,19 @@ class _TimelineBody(QWidget):
     """稿 181-188：左缩进 22 的条目容器，竖线与圆点在本层自绘。"""
 
     def __init__(self, parent=None):
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         super().__init__(parent)
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(22, 0, 0, 0)      # 稿 181 padding-left:22
         self.lay.setSpacing(SPACE[2])                 # 稿 185 margin-bottom:8
         from qfluentwidgets import qconfig
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         qconfig.themeChanged.connect(self.update)
         qconfig.themeColorChanged.connect(self.update)
 
     def paintEvent(self, _event):
         from qfluentwidgets import isDarkTheme
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         tokens = GRAY_DARK if isDarkTheme() else GRAY_LIGHT
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -106,6 +116,7 @@ class _TimelineBody(QWidget):
         painter.drawRoundedRect(QRectF(6, 6, 2, max(0, self.height() - 12)),
                                 1.0, 1.0)
         for i in range(self.lay.count()):
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             item = self.lay.itemAt(i)
             card = item.widget() if item else None
             color = getattr(card, "dot_color", None)
@@ -121,6 +132,7 @@ class _TimelineBody(QWidget):
 
 def _meta_label(text) -> BodyLabel:
     """meta 行的 12px 灰字。"""
+    # 连续完成界面控件以及样式外观，每一步都在为下一句做铺垫
     lbl = BodyLabel(text)
     lbl.setFont(px_font(TYPE_SCALE_PX["sm"]))
     lbl.setTextColor(*text_color_tier(2))
@@ -133,12 +145,14 @@ class TimelinePage(WorklogPage):
     locate_requested = Signal(dict)
 
     def __init__(self, parent=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._ctl = WorklogController(self)
         self._seq = 0
         self._rows = None
         self._loaded_once = False
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         self._build_toolbar()
         self._host = QWidget(self)
         self._host_lay = QVBoxLayout(self._host)
@@ -146,6 +160,7 @@ class TimelinePage(WorklogPage):
         self._host_lay.setSpacing(SPACE[2])           # 稿 176 .tl-day mb:6
         self.lay.addWidget(self._host, 1)
 
+        # 先把业务方法调用准备好，再接着处理界面控件，几步连着做完
         self._lbl_state = BodyLabel("", self)
         self._lbl_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._lbl_state.setFont(px_font(TYPE_SCALE_PX["base"]))
@@ -153,6 +168,7 @@ class TimelinePage(WorklogPage):
         self._lbl_state.hide()
         self.lay.addWidget(self._lbl_state)
 
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         self._ctl.rows_ready.connect(self._on_rows)
         self._ctl.load_failed.connect(self._on_load_failed)
 
@@ -160,6 +176,7 @@ class TimelinePage(WorklogPage):
 
     def _build_toolbar(self):
         """稿 414-419：轴向下拉 + 日期组，右端只读说明。"""
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         bar = FlowToolbar(self)
         self.cbo_mode = ComboBox(bar)
         self.cbo_mode.setMinimumWidth(150)
@@ -167,10 +184,12 @@ class TimelinePage(WorklogPage):
         self.cbo_mode.currentIndexChanged.connect(lambda _i: self._populate())
         bar.addWidget(self.cbo_mode)
 
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.date_box = DateBox(bar, caption=week_scope_zh)
         self.date_box.dateChanged.connect(lambda _d: self.refresh())
         bar.addWidget(self.date_box)
 
+        # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
         bar.addRight()
         self._note = CaptionLabel(
             "时间轴为只读回看视图", bar)
@@ -184,6 +203,7 @@ class TimelinePage(WorklogPage):
     def showEvent(self, event):
         super().showEvent(event)
         if not self._loaded_once:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._loaded_once = True
             self.refresh()
 
@@ -191,6 +211,7 @@ class TimelinePage(WorklogPage):
         self._ctl.stop_all()
 
     def refresh(self):
+        # 这一段连着处理中间变量计算和数值累计，前后顺序接起来看更清楚
         self._seq += 1
         seq = self._seq
         self._rows = None
@@ -202,17 +223,20 @@ class TimelinePage(WorklogPage):
     def _on_rows(self, rows, seq):
         if seq != self._seq:
             return
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._rows = rows or []
         self._populate()
 
     def _on_load_failed(self, msg, seq):
         if seq != self._seq:
             return
+        # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
         self._set_state("加载失败，请稍后重试")
         show_info_bar(msg, "error", title="时间轴加载失败", parent=self,
                       duration=4000)
 
     def _set_state(self, text):
+        # 把显示文案和控件状态放在一起做，处理完的结果直接给后面用
         self._lbl_state.setText(text)
         self._lbl_state.setVisible(bool(text))
 
@@ -243,6 +267,7 @@ class TimelinePage(WorklogPage):
             for rec in rows:
                 key = rec.get("work_date") or ""
                 if key not in index:
+                    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                     index[key] = len(out)
                     out.append((key, []))
                 out[index[key]][1].append(rec)
@@ -251,6 +276,7 @@ class TimelinePage(WorklogPage):
         for rec in rows:
             key = int(rec.get("member_id") or 0)
             if key not in order:
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 order[key] = (len(out), rec.get("member_sort") or 0, key)
                 out.append((key, []))
             out[order[key][0]][1].append(rec)
@@ -258,31 +284,37 @@ class TimelinePage(WorklogPage):
         return out
 
     def _build_section(self, key, recs):
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         section = QWidget(self)
         lay = QVBoxLayout(section)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(SPACE[3])                      # 稿 177 head mb:10
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(SPACE[2])                     # 稿 177 gap:10
         by_member = self.cbo_mode.currentIndex() == 1
         if by_member:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             name = recs[0].get("member_alias") or recs[0].get("member_name")
             dot = AvatarDot(section)
             dot.set_member((name or "？")[:1], key)
             head.addWidget(dot)
             title_text, sub_text = name or "未命名成员", ""
         else:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             d = parse_iso(key)
             title_text = ("%s %s" % (day_label(d), weekday_zh(d))
                           if d.isValid() else str(key))
             sub_text = str(key)
+        # 连续完成界面控件以及样式外观，每一步都在为下一句做铺垫
         title = QLabel(title_text, section)
         title.setFont(px_font(TYPE_SCALE_PX["md"],
                                      FONT_WEIGHTS["bold"]))
         head.addWidget(title)
         if sub_text:
+            # 这一段连着处理界面控件和样式外观，前后顺序接起来看更清楚
             sub = CaptionLabel(sub_text, section)
             sub.setFont(px_font(TYPE_SCALE_PX["sm"]))
             sub.setTextColor(*text_color_tier(3))
@@ -294,6 +326,7 @@ class TimelinePage(WorklogPage):
 
         body = _TimelineBody(section)
         for rec in recs:
+            # 先把中间变量计算准备好，再接着处理信号回调，几步连着做完
             card = _EntryCard(rec, show_date=by_member, parent=body)
             card.clicked.connect(self.locate_requested)
             body.lay.addWidget(card)
@@ -302,6 +335,7 @@ class TimelinePage(WorklogPage):
 
     def _sum_pills(self, recs, parent):
         """稿 424 日头右侧三枚：⏱ 工时 / 📋 项数 / ✅ 完成率。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         hours = sum(float(r.get("hours") or 0) for r in recs)
         done = sum(1 for r in recs
                    if r.get("status") == worklog_db.DONE_STATUS)
@@ -311,6 +345,7 @@ class TimelinePage(WorklogPage):
                  ("✅ %d%%" % rate, tag_colors("success")))
         out = []
         for text, (fg, bg) in specs:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             pill = TagPill(text, parent)
             pill.set_tag(text, fg, bg)
             out.append(pill)

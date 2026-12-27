@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 def init_statusbar(host):
     """初始化底部状态栏并显示 3 秒「就绪」，超时由定时器自动清空。五个属性名沿用 ui_mixin 时代的命名，main_window 的 addWidget 与 smoke 断言都按这些名字取控件，改名会连带炸掉外层布局。"""
+    # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
     host._statusbar_widget = QWidget()
     host._statusbar_widget.setObjectName(u"statusbar_widget")
     host._statusbar_widget.setFixedHeight(24)
@@ -50,6 +51,7 @@ def update_status_running(host, exe_name):
 
 def update_status_preparing(host, detail=""):
     """状态栏置准备中，detail 说明当前阶段。启动识别端前要先等 detect.json 就绪，这段时间程序还没起来，不能沿用「运行中」；状态栏如实写准备中，按钮才不会被误当成可结束。"""
+    # 连续完成中间变量计算以及显示文案，每一步都在为下一句做铺垫
     suffix = f" - {detail}" if detail else ""
     host.status_state.setText(f"状态: 准备中{suffix}")
 

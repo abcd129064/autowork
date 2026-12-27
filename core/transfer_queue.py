@@ -57,6 +57,7 @@ def normalize_record(raw):
     op = str(raw.get("op", "") or "")
     if op not in VALID_OPS:
         return None
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     local_path = str(raw.get("local_path", "") or "")
     remote_path = str(raw.get("remote_path", "") or "")
     # 路径缺一即弃：没有源或目标的记录重放不了，留着只会在提示框里报假数
@@ -141,6 +142,7 @@ def describe_pending(records) -> str:
         rec = normalize_record(raw)
         if rec is None:
             continue
+        # 先把数值累计准备好，再接着处理中间变量计算，几步连着做完
         valid += 1
         label = OP_LABELS.get(rec["op"], rec["op"])
         # dict 保序：按首次出现顺序排，提示框里上传/下载的次序才稳定
@@ -161,6 +163,7 @@ def prune_store(store, max_targets=50):
     dropped = 0
     # 上限由调用方给：默认 50 覆盖日常几台机器，又不至于让设置文件失控
     while len(keys) > max_targets:
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         key = keys.pop(0)      # 字典保序：丢最早写入的目标
         new_store.pop(key, None)
         dropped += 1

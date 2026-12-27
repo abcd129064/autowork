@@ -34,6 +34,7 @@ class AboutDialog(MessageBoxBase):
         self.titleLabel = self.about_view.title_label
         self.viewLayout.addWidget(self.about_view, 1)
 
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         s = UI_V2["space"]
         self.viewLayout.setContentsMargins(s["md"], s["md"], s["md"], s["md"])
         self.viewLayout.setSpacing(s["sm"])

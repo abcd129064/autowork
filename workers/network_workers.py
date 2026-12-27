@@ -31,6 +31,7 @@ install_paramiko_console_filter()
 def _new_ssh_client():
     """新建带 AutoAddPolicy 的 SSHClient。"""
     import paramiko
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     return client
@@ -38,6 +39,7 @@ def _new_ssh_client():
 
 def _connect_ssh_client(client, host, port, username, password) -> None:
     """执行 SSHClient.connect 并开启 30s 保活，超时口径与历史连接一致。"""
+    # 连续完成信号回调以及中间变量计算，每一步都在为下一句做铺垫
     client.connect(host, port=port, username=username, password=password,
                    timeout=10, banner_timeout=15, auth_timeout=15)
     transport = client.get_transport()
@@ -50,6 +52,7 @@ def _connect_ssh_client(client, host, port, username, password) -> None:
 
 def _connect_transport(transport, host, port, username, password, keepalive=30) -> None:
     """在已创建的 paramiko.Transport 上完成认证并配置超时/保活。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     transport.banner_timeout = 15
     transport.auth_timeout = 15
     transport.connect(username=username, password=password)
@@ -72,7 +75,9 @@ def _transport_usable(t) -> bool:
 
 def _set_sftp_timeout(sftp, seconds: float) -> None:
     """给 SFTP 子通道设超时，绝不改共享 Transport 底层 socket 的超时。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         getter = getattr(sftp, 'get_channel', None)
         chan = getter() if callable(getter) else getattr(sftp, 'sock', None)
         if chan is not None and hasattr(chan, 'settimeout'):
@@ -120,6 +125,7 @@ class TCPWorker(QThread):
     error = Signal(str)
 
     def __init__(self, host, port, username, password):
+        # 构造时把连接地址和账号凭据存到 self 上，整个对象生命周期都能用
         super().__init__()
         self.host = host
         self.port = port
@@ -129,7 +135,9 @@ class TCPWorker(QThread):
 
     def run(self):
         """连接并执行 hostname/whoami 验证，结果经 result_ready 回传并在 finally 关闭。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
             conn_logger.info('SSH', '开始连接', host=self.host, port=self.port, user=self.username)
             client = _new_ssh_client()
             self._client = client
@@ -139,6 +147,7 @@ class TCPWorker(QThread):
             conn_logger.info('SSH', f'连接验证成功: {result}', host=self.host, port=self.port, user=self.username)
             self.result_ready.emit(result)
         except Exception as e:
+            # 把业务方法调用和结果通知放在一起做，处理完的结果直接给后面用
             conn_logger.exception('SSH', f'连接失败: {classify_conn_error(e)}', exc=e,
                                   host=self.host, port=self.port, user=self.username)
             self.error.emit(classify_conn_error(e))
@@ -147,16 +156,19 @@ class TCPWorker(QThread):
 
     def close(self):
         """安全关闭 transport/client，幂等且不向外抛异常。"""
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         client, self._client = self._client, None
         close_ssh_client(client, join_timeout=2)
 
 
 class SFTPListWorker(QThread):
     """异步 SFTP 列目录工作线程：在既有 transport 上开独立 sftp 子通道。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     result = Signal(str, list)
     error = Signal(str)
 
     def __init__(self, transport, remote_path):
+        # 构造时把连接地址和文件路径存到 self 上，整个对象生命周期都能用
         super().__init__()
         self.transport = transport
         self.remote_path = remote_path
@@ -164,6 +176,7 @@ class SFTPListWorker(QThread):
     def run(self):
         """用 listdir_attr 单次往返取回属性列表；坏条目字段降级为空而不是整表失败。"""
         sftp = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             import paramiko
             sftp = paramiko.SFTPClient.from_transport(self.transport)
@@ -171,7 +184,9 @@ class SFTPListWorker(QThread):
             _set_sftp_timeout(sftp, 30)
             entries = []
             for attr in sftp.listdir_attr(self.remote_path):
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     is_dir = stat.S_ISDIR(attr.st_mode) if attr.st_mode else False
                     size = attr.st_size if attr.st_size else 0
                     mtime = datetime.fromtimestamp(attr.st_mtime).strftime('%Y-%m-%d %H:%M') if attr.st_mtime else ''
@@ -184,6 +199,7 @@ class SFTPListWorker(QThread):
                 })
             self.result.emit(self.remote_path, entries)
         except Exception as e:
+            # 把业务方法调用和结果通知放在一起做，处理完的结果直接给后面用
             conn_logger.exception('SFTP', f'列目录失败: {self.remote_path}', exc=e)
             self.error.emit(classify_conn_error(e))
         finally:
@@ -197,11 +213,13 @@ class SFTPListWorker(QThread):
 class _BaseSFTPWorker(QThread):
     """SFTP 文件/目录任务公共基类：暂停/取消控制、进度节流、SFTP 会话借用与归还。"""
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     success = Signal(str)
     error = Signal(str)
     progress = Signal(int, int)  # (transferred_bytes, total_bytes)
 
     def __init__(self, conn_params, operation, verify_size=True, transport=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__()
         self.conn_params = conn_params  # (host, port, username, password)
         self.operation = operation
@@ -225,9 +243,11 @@ class _BaseSFTPWorker(QThread):
 
     def stop(self):
         """取消传输：置停止标志、解除暂停阻塞；若还在建连则顺手断开底层 socket 加速退出。"""
+        # 构造时把状态标记存到 self 上，整个对象生命周期都能用
         self._stop_flag = True
         self._pause_event.set()
         if self._connecting and self._owned_transport is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 sock = self._owned_transport.sock
                 if sock is not None:
@@ -245,10 +265,12 @@ class _BaseSFTPWorker(QThread):
         """paramiko 块回调：先查取消、再等暂停，最后按 100ms 节流发进度信号。大文件按 32KB 一块回调，100MB 会产生三千多次信号；不节流会把 Qt 事件队列刷满。首次与最后一次必定发射，进度条首尾不滞后。"""
         if self._stop_flag:
             raise InterruptedError('传输已取消')
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         self._pause_event.wait()
         now = time.monotonic()
         if (transferred == 0 or transferred >= total
                 or now - self._last_progress_emit >= 0.1):
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._last_progress_emit = now
             self.progress.emit(transferred, total)
 
@@ -274,24 +296,31 @@ class _BaseSFTPWorker(QThread):
     def _sftp_session(self, idle_timeout=60):
         """获取本次任务专用的 sftp 句柄，退出时只关自己开的资源。"""
         import paramiko
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         transport = self._resolve_borrowed_transport()
         borrowed = transport is not None
         if not borrowed:
+            # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
             host, port, username, password = self.conn_params
             self._connecting = True
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 import paramiko as _pm
+                # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
                 transport = _pm.Transport((host, port))
                 self._owned_transport = transport
                 _connect_transport(transport, host, port, username, password, keepalive=30)
             except Exception:
+                # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
                 safe_close_transport(transport, join_timeout=1)
                 self._owned_transport = None
                 raise
             finally:
                 self._connecting = False
         sftp = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             sftp = paramiko.SFTPClient.from_transport(transport)
             _set_sftp_timeout(sftp, idle_timeout)
             yield sftp
@@ -302,6 +331,7 @@ class _BaseSFTPWorker(QThread):
                 except Exception:
                     pass
             if not borrowed:
+                # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                 t, self._owned_transport = self._owned_transport, None
                 safe_close_transport(t if t is not None else transport, join_timeout=2)
 
@@ -311,6 +341,7 @@ class SFTPOperationWorker(_BaseSFTPWorker):
 
     def __init__(self, conn_params, operation, local_path='', remote_path='', file_size=0,
                  verify_size=True, transport=None):
+        # 先把文件路径收进实例字段，后面的方法直接读这些成员
         super().__init__(conn_params, operation, verify_size=verify_size, transport=transport)
         self.local_path = local_path
         self.remote_path = remote_path
@@ -335,6 +366,7 @@ class SFTPOperationWorker(_BaseSFTPWorker):
         """下载后核对本地大小 == 远端现场 stat 大小，不一致抛错判失败。"""
         if not self.verify_size:
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         name = os.path.basename(self.remote_path)
         expected = self._remote_size(sftp, self.remote_path)
         actual = self._local_size()
@@ -353,21 +385,26 @@ class SFTPOperationWorker(_BaseSFTPWorker):
         """按 operation 执行具体 SFTP 动作并发 success；校验在 success 之前。"""
         op = self.operation
         if op == 'upload':
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             expected = self._local_size()
             sftp.put(self.local_path, self.remote_path, callback=self._progress_cb)
             self._verify_upload(sftp, expected)
             self.success.emit(f"已上传: {os.path.basename(self.local_path)}")
         elif op == 'download':
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             sftp.get(self.remote_path, self.local_path, callback=self._progress_cb)
             self._verify_download(sftp)
             self.success.emit(f"已下载: {os.path.basename(self.remote_path)}")
         elif op == 'delete':
+            # 连续完成业务方法调用以及结果通知，每一步都在为下一句做铺垫
             sftp.remove(self.remote_path)
             self.success.emit(f"已删除: {os.path.basename(self.remote_path)}")
         elif op == 'rmdir':
+            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
             sftp.rmdir(self.remote_path)
             self.success.emit(f"已删除目录: {os.path.basename(self.remote_path)}")
         elif op == 'mkdir':
+            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
             sftp.mkdir(self.remote_path)
             self.success.emit(f"已创建目录: {os.path.basename(self.remote_path)}")
         elif op == 'rename':
@@ -378,6 +415,7 @@ class SFTPOperationWorker(_BaseSFTPWorker):
                 sftp.rename(self.local_path, self.remote_path)
             self.success.emit(f"已重命名: {os.path.basename(self.local_path)} -> {os.path.basename(self.remote_path)}")
         elif op == 'create_file':
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with sftp.open(self.remote_path, 'w'):
                 pass
             self.success.emit(f"已创建文件: {os.path.basename(self.remote_path)}")
@@ -395,6 +433,7 @@ class SFTPOperationWorker(_BaseSFTPWorker):
                 # stop() 后底层 channel 被远端/网络断开而抛异常也按取消处理
                 conn_logger.info('SFTP', f'操作取消: {self.operation}', host=host, port=port)
                 return
+            # 连续完成业务方法调用以及结果通知，每一步都在为下一句做铺垫
             conn_logger.exception('SFTP', f'操作失败 [{self.operation}]', exc=e,
                                   host=host, port=port, user=self.conn_params[2])
             self.error.emit(classify_conn_error(e))
@@ -405,6 +444,7 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
 
     def __init__(self, conn_params, operation, local_dir='', remote_dir='', dir_name='',
                  verify_size=True, transport=None):
+        # 把传入的文件路径和账号凭据保存到成员属性里，后续方法不用再问外面要
         super().__init__(conn_params, operation, verify_size=verify_size, transport=transport)
         self.local_dir = local_dir
         self.remote_dir = remote_dir
@@ -425,21 +465,25 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
             if self._stop_flag:
                 conn_logger.info('SFTP', f'目录传输取消: {self.dir_name}', host=host, port=port)
                 return
+            # 连续完成业务方法调用以及结果通知，每一步都在为下一句做铺垫
             conn_logger.exception('SFTP', f'目录传输失败 [{self.dir_name}]', exc=e,
                                   host=host, port=port, user=self.conn_params[2])
             self.error.emit(f"目录传输失败 [{self.dir_name}]: {classify_conn_error(e)}")
 
     def _upload_dir(self, sftp):
         """单次 os.walk 收集文件与目录清单后先建目录再逐文件上传。先列全清单是为了拿到稳定进度分母；暂停/取消检查点放在文件边界，避免半截文件长期留在远端且续传并不认它。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         total_size = 0
         file_list = []  # [(local_file_path, rel_posix_path), ...]
         dir_list = []   # [rel_posix_dir_path, ...]
         base_remote = self.remote_dir.rstrip('/')
         for root, dirs, files in os.walk(self.local_dir):
             for dname in dirs:
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 rel_dir = os.path.relpath(os.path.join(root, dname), self.local_dir)
                 dir_list.append(rel_dir.replace('\\', '/'))
             for fname in files:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 fpath = os.path.join(root, fname)
                 rel = os.path.relpath(fpath, self.local_dir).replace('\\', '/')
                 try:
@@ -455,9 +499,12 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
         transferred = 0
         errors = []
         for fpath, rel in file_list:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             self._check_pause_stop()  # 放在内层 try 外：InterruptedError 不能被记成单文件失败
             remote_file = f'{base_remote}/{rel}'
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
                 file_size = os.path.getsize(fpath)
                 sftp.put(fpath, remote_file)
                 self._verify_dir_file(sftp, remote_file, file_size, rel,
@@ -479,6 +526,7 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
 
     def _download_dir(self, sftp):
         """先收全远端文件清单与总大小，再逐文件下载到本地对应子目录。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         file_list = []  # [(remote_file_path, rel_path, size), ...]
         self._collect_remote_files(sftp, self.remote_dir, '', file_list)
         total_size = sum(sz for _, _, sz in file_list)
@@ -492,9 +540,12 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
         transferred = 0
         errors = []
         for remote_file, rel, sz in file_list:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             self._check_pause_stop()
             local_file = os.path.join(self.local_dir, rel.replace('/', os.sep))
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 os.makedirs(os.path.dirname(local_file), exist_ok=True)
                 sftp.get(remote_file, local_file)
                 self._verify_dir_file(sftp, remote_file, _local_size_of(local_file), rel,
@@ -540,20 +591,24 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
         except Exception:
             return
         for attr in entries:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             name = attr.filename
             full_path = remote_base.rstrip('/') + '/' + name
             rel_path = (rel_prefix + '/' + name) if rel_prefix else name
             if stat.S_ISDIR(attr.st_mode) if attr.st_mode else False:
                 self._collect_remote_files(sftp, full_path, rel_path, file_list)
             else:
+                # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
                 size = attr.st_size if attr.st_size else 0
                 file_list.append((full_path, rel_path, size))
 
     def _mkdir_p_remote(self, sftp, remote_path):
         """类似 mkdir -p：先向上找已存在祖先，再自顶向下逐级 mkdir。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         dirs_to_create = []
         path = remote_path
         while path and path != '/':
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 sftp.stat(path)
                 break
@@ -570,6 +625,7 @@ class SFTPDirTransferWorker(_BaseSFTPWorker):
 
 class _BaseConnectWorker(QThread):
     """连接 Worker 基类：统一重试、中止与错误归一，子类只提供连接细节。几个连接 Worker 的重试策略必须一致，所以循环提到基类，避免各写一份后行为慢慢漂移。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     connected = Signal(object)
     error = Signal(str)
 
@@ -588,10 +644,12 @@ class _BaseConnectWorker(QThread):
 
     def abort(self):
         """请求中止连接与重试：立即唤醒退避 sleep，并断开正在握手的底层 socket。若 connected 已发出，连接所有权已移交面板，这里直接返回，绝不能误关刚交到界面手里的新连接。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._abort = True
         self._abort_event.set()
         if self._succeeded:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         transport = getattr(self, '_transport', None)
         client = getattr(self, '_client', None)
         if transport is None and client is not None:
@@ -602,12 +660,15 @@ class _BaseConnectWorker(QThread):
         # 优先走 transport.close() 先停 packetizer 再关 socket：直接裸关底层 sock 会让 paramiko 读线程抛 WinError 10038 并按 ERROR 打大段 banner traceback
         closed_cleanly = False
         if transport is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这一段连着处理生命周期状态和中间变量计算，前后顺序接起来看更清楚
                 transport.close()
                 closed_cleanly = True
             except Exception:
                 closed_cleanly = False
         if not closed_cleanly:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 sock = getattr(transport, 'sock', None) if transport is not None else None
                 if sock is not None:
@@ -641,11 +702,13 @@ class _BaseConnectWorker(QThread):
                                  host=self.host, port=self.port, user=self.username)
                 return
             self._log_before_connect(attempt)
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 obj = self._do_connect()
                 if self._abort:
                     self._safe_close()
                     return
+                # 先把日志和用户提示准备好，再接着处理实例字段赋值，几步连着做完
                 conn_logger.info(self._log_name, f'连接成功 (第{attempt}次尝试)',
                                  host=self.host, port=self.port, user=self.username)
                 self._succeeded = True
@@ -655,6 +718,7 @@ class _BaseConnectWorker(QThread):
                 self._safe_close()
                 if self._abort:
                     return
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 err_msg = str(e)
                 friendly = classify_conn_error(e)
                 # 只对超时/抖动类错误退避重试；认证失败等确定性错误重试无意义
@@ -681,6 +745,7 @@ class SFTPConnectWorker(_BaseConnectWorker):
     """异步建立 paramiko.Transport 连接，带自动重试与 30s 保活。连上后 transport 交给调用方共享，本类只负责建立，不负责正常关闭。"""
 
     def __init__(self, host, port, username, password, *, max_retries=None):
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(host, port, username, password, max_retries=max_retries)
         self._transport = None
 
@@ -691,6 +756,7 @@ class SFTPConnectWorker(_BaseConnectWorker):
     def _do_connect(self):
         """建立 Transport 并认证；self._transport 在 connect 前赋值供 abort 中断握手。"""
         import paramiko
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         transport = paramiko.Transport((self.host, self.port))
         self._transport = transport
         _connect_transport(transport, self.host, self.port,
@@ -698,6 +764,7 @@ class SFTPConnectWorker(_BaseConnectWorker):
         return transport
 
     def _safe_close(self):
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         t, self._transport = self._transport, None
         safe_close_transport(t, join_timeout=2)
 
@@ -706,6 +773,7 @@ class SSHConnectWorker(_BaseConnectWorker):
     """异步建立 paramiko.SSHClient 连接，带自动重试与 30s 保活。与 SFTPConnectWorker 的区别是保留完整 client：后续 exec_command / invoke_shell 要用它。"""
 
     def __init__(self, host, port, username, password):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(host, port, username, password)
         self._client = None
 
@@ -719,22 +787,26 @@ class SSHConnectWorker(_BaseConnectWorker):
 
     def _do_connect(self):
         """建立 SSHClient 并开启保活；self._client 在 connect 前赋值供 abort 中断握手。"""
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         client = _new_ssh_client()
         self._client = client
         _connect_ssh_client(client, self.host, self.port, self.username, self.password)
         return client
 
     def _safe_close(self):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         c, self._client = self._client, None
         close_ssh_client(c, join_timeout=2)
 
 
 class SSHShellOpenWorker(QThread):
     """在已连接的 SSHClient 上异步打开交互式 shell Channel。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     opened = Signal(object)  # paramiko.Channel
     error = Signal(str)
 
     def __init__(self, client, cols, rows, term='xterm-256color'):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__()
         self._client = client
         self._cols = int(cols)
@@ -748,7 +820,9 @@ class SSHShellOpenWorker(QThread):
 
     def run(self):
         channel = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             channel = self._client.invoke_shell(
                 term=self._term, width=self._cols, height=self._rows)
             channel.settimeout(0.5)
@@ -764,23 +838,27 @@ class SSHShellOpenWorker(QThread):
                     pass
             if self._abort:
                 return
+            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
             conn_logger.exception('SSH', '创建交互式 Shell 失败', exc=e)
             self.error.emit(classify_conn_error(e))
 
 
 class SSHExecWorker(QThread):
     """异步执行 SSH 命令的工作线程。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     output = Signal(str)
     error = Signal(str)
     # 注意：不能命名为 finished，会遮蔽 QThread 内置 finished 信号导致崩溃
     done = Signal()
 
     def __init__(self, client, command):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__()
         self._client = client
         self._command = command
 
     def run(self):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             out, err = exec_command_capture(
                 self._client, self._command, timeout=30, errors='ignore')
@@ -789,6 +867,7 @@ class SSHExecWorker(QThread):
             if err:
                 self.error.emit(err)
         except Exception as e:
+            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
             conn_logger.exception('SSH-EXEC', f'命令执行失败: {self._command[:100]}', exc=e)
             self.error.emit(f'[命令执行异常] {classify_conn_error(e)}')
         finally:

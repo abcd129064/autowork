@@ -24,6 +24,7 @@ def extract_break(log_text, start_frame, end_frame, player):
         if not m:
             continue
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         frame_id = int(m.group(1))
         p = int(m.group(2))
         s = int(m.group(3))
@@ -142,14 +143,17 @@ def generate_json(
         ]
     }
 
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(video_json, f, ensure_ascii=False, indent=2)
 
+    # 把当前结果反馈给用户并记进日志，出了问题好回溯
     logger.info("json 已生成: %s", json_path)
     logger.info("预期视频输出路径: %s", expected_video_path)
 
     # 直接同步调用源码生成视频
     try:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         logger.info("开始生成单杆视频 ...")
         server = SingleShotVideoServer(
             source_dir=pending_root,

@@ -41,6 +41,7 @@ def pager_text(page_no: int, total: int, page_size: int) -> str:
 
 def format_rate_pct(count: int, total: int) -> str:
     """占比文案：小样本保留 1 位小数、大样本半进位取整，避免 round(12.5)=12。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     total = int(total or 0)
     count = int(count or 0)
     if total <= 0 or count <= 0:

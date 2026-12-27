@@ -71,6 +71,7 @@ __all__ = [
 
 def _dir_similarity(name: str, candidates: list) -> int:
     """计算候选目录名与目标设备码的相似度分数。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     n = str(name or "").strip()
     best = 0
     # 遍历全部候选码取最高分：任一码对上目录就算命中
@@ -82,6 +83,7 @@ def _dir_similarity(name: str, candidates: list) -> int:
         # 一字不差直接满分返回，后面不用再比，省得被字符级相似度拉低
         if n == c:
             return 100
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         score = 0
         np, _, ns = n.rpartition("-")
         cp, _, cs = c.rpartition("-")
@@ -312,10 +314,12 @@ def _query_xqzg_page_with_stats(page_no, page_size, keyword, date,
 def _sort_rows_by_frps(rows, desc=False):
     """按 frps 实时感知状态排序。该列是 get_frps_client 实时缓存值不落库，无法下推 SQL ORDER BY；表格与导出共用这一份口径，稳定排序在初序 id DESC 上保持并列 id DESC。"""
     from core.frps_admin import get_frps_client
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     client = get_frps_client()
     ranks = {"online": 0, "offline": 1, "unregistered": 2}
 
     def _rank(rec):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         snk = str(rec.get("snk_code") or "").strip()
         state = client.online(snk) if snk else None
         return ranks.get(state, 3)
@@ -331,6 +335,7 @@ def _query_tables_page_with_stats(page_no, page_size, keyword, hf_days,
                                   order_by="", desc=False):
     """球桌分页查询 + 高频问题统计。"""
     if order_by == "frps_online":
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         total, all_rows = table_db.query_page(
             page_no, page_size, keyword, include_test=include_test,
             include_manual=include_manual, include_tuidan=include_tuidan,
@@ -357,6 +362,7 @@ def _query_tables_page_with_stats(page_no, page_size, keyword, hf_days,
 
 def _confirm_offline_connect(parent, last_report: str) -> bool:
     """A2 离线确认：设备下线时弹醒目确认框，返回是否仍要继续连接。按钮文案必须显式改写：默认 Yes/Cancel 会以英文出现在中文界面。"""
+    # 统一更新这组控件的显示文案，用户看到的内容都在这里改
     box = MessageBox(
         "设备离线", f"设备离线（最后上报时间 {last_report}），仍要尝试连接吗？", parent)
     box.yesButton.setText("仍要连接")
@@ -377,6 +383,7 @@ def _open_in_explorer(path: str):
 
 def _show_export_bar(parent, path: str, count: int):
     """导出成功提示条，附「打开文件夹」动作。用 InfoBar 而不是模态弹窗：导出是后台动作，不该逼用户点掉对话框。"""
+    # 这一段连着处理中间变量计算和界面控件，前后顺序接起来看更清楚
     bar = show_info_bar(f"共 {count} 条 → {os.path.basename(path)}", "success",
                         title="导出成功", parent=parent, duration=6000)
     btn = PushButton(FluentIcon.FOLDER, "打开文件夹")
@@ -391,18 +398,21 @@ def write_rows_xlsx(path, header, keys, rows, *, sheet_title="数据",
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     wb = Workbook()
     ws = wb.active
     ws.title = str(sheet_title or "数据")[:31]
     header_font = Font(bold=True)
     header_fill = PatternFill("solid", fgColor="D9F2F4")
     for c, text in enumerate(header, 1):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cell = ws.cell(row=1, column=c, value=str(text))
         cell.font = header_font
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center", vertical="center")
     for r, item in enumerate(rows, 2):
         for c, k in enumerate(keys, 1):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             val = str(item.get(k) if item.get(k) is not None else "")
             cell = ws.cell(row=r, column=c, value=val)
             # value 传 str 已是字符串单元格；再标 '@' 让 Excel 内二次编辑也按文本存；'=' 开头会被 openpyxl 当公式，强制改回文本不当公式执行
@@ -410,15 +420,18 @@ def write_rows_xlsx(path, header, keys, rows, *, sheet_title="数据",
                 cell.data_type = "s"
             cell.number_format = "@"
     if columns:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         col = 1
         key_set = set(keys)
         for col_def in columns:
             k, _text, px = col_def[0], col_def[1], col_def[2]
             if k not in key_set:
                 continue  # 派生列不导出时自然跳过
+            # 把中间变量计算和数值累计放在一起做，处理完的结果直接给后面用
             ws.column_dimensions[get_column_letter(col)].width = max(
                 10, min(48, int(px / 8) + 4))
             col += 1
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     ws.freeze_panes = "A2"
     wb.save(path)
     return len(rows)
@@ -432,11 +445,13 @@ _running = set()
 
 class _DBQueryWorker(QThread):
     """后台数据库查询/保存 Worker，将 table_db 的同步操作移到工作线程，避免阻塞 GUI。取消是协作式的：requestInterruption 只置标志，真正生效依赖 run()在开跑前后各查一次，因此回调端必须容忍「没有结果」。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     result_ready = Signal(object)  # 查询/保存结果
     error = Signal(str)
 
     def __init__(self, func, *args, **kwargs):
         """保存待执行函数并入保活集合，参数原样透传给 func。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__()
         self.func = func
         self.args = args
@@ -452,6 +467,7 @@ class _DBQueryWorker(QThread):
 
     def run(self):
         """执行查询；被取代的任务在开跑前与回抛前各拦一次。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 中断检查点：页面快速切换会 requestInterruption 旧的排队 Worker
             # 它们虽然已断开信号，但若不在此拦截，仍会照常打一次库——MySQL 闪断窗口里每个陈旧 Worker 都要挂到 TCP 读超时才退出，堆积起来就是连接风暴
@@ -491,6 +507,7 @@ class _ReadOnlySelectDelegate(LeanTableDelegate):
 
     def createEditor(self, parent, option, index):
         """用 QTextEdit 而非 QLineEdit：多行堆栈要能换行显示完整内容。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         editor = QTextEdit(parent)
         editor.setReadOnly(True)
         editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -531,6 +548,7 @@ class TextDragSelectTableMixin:
     _TEXT_INSET = (16, 16)
 
     def __init__(self, *args, **kwargs):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(*args, **kwargs)
         self._sel_anchor = None   # (row, col, char_idx) 拖选起点
         self._sel_cur = None      # (row, col, char_idx) 拖选当前点
@@ -557,6 +575,7 @@ class TextDragSelectTableMixin:
 
     def _text_rect(self, row, col):
         """单元格文本绘制矩形。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         vr = self.visualRect(self.model().index(row, col))
         left, right = self._TEXT_INSET
         return QRectF(vr.x() + left, vr.y(),
@@ -567,6 +586,7 @@ class TextDragSelectTableMixin:
         text = self._cell_text(row, col)
         if not text:
             return 0
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         r = self._text_rect(row, col)
         fm = QFontMetrics(self.font())
         x = pos.x() - r.x()
@@ -592,6 +612,7 @@ class TextDragSelectTableMixin:
         pair = self._ordered_sel()
         if not pair:
             return ""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         (r1, c1, i1), (r2, c2, i2) = pair
         parts = []
         for row in range(r1, r2 + 1):
@@ -624,6 +645,7 @@ class TextDragSelectTableMixin:
         """写剪贴板并给轻提示；空文本直接返回，不覆盖用户已有剪贴板。"""
         if not text:
             return
+        # 把显示文案和日志和用户提示放在一起做，处理完的结果直接给后面用
         QApplication.clipboard().setText(text)
         show_info_bar("已复制到剪贴板", "success", title="复制",
                       parent=self, duration=1500)
@@ -654,12 +676,14 @@ class TextDragSelectTableMixin:
         if self._dragging and self._sel_anchor is not None:
             hit = self._index_at_text_col(event.position().toPoint())
             if hit is not None:
+                # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
                 self._sel_cur = hit
                 self.viewport().update()
             event.accept()
             return
         # 悬停文本列时给 I 型光标提示可选中
         if event.buttons() == Qt.MouseButton.NoButton:
+            # 先把中间变量计算准备好，再接着处理样式外观，几步连着做完
             hit = self._index_at_text_col(event.position().toPoint())
             self.viewport().setCursor(
                 Qt.CursorShape.IBeamCursor if hit is not None
@@ -669,6 +693,7 @@ class TextDragSelectTableMixin:
     def mouseReleaseEvent(self, event):
         """结束拖动；起终点重合视为单击并清空，免得多出一个字符选区。"""
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._dragging = False
             hit = self._index_at_text_col(event.position().toPoint())
             if hit is not None:
@@ -688,6 +713,7 @@ class TextDragSelectTableMixin:
                 if self._on_text_double_clicked(row, col):
                     event.accept()
                     return
+                # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
                 self._sel_anchor = (row, col, 0)
                 self._sel_cur = (row, col, len(self._cell_text(row, col)))
                 self.viewport().update()
@@ -709,12 +735,15 @@ class TextDragSelectTableMixin:
         if event.matches(QKeySequence.StandardKey.Copy):
             text = self.selection_text() if self._has_selection() else ""
             if not text:
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 rows = self._fallback_rows()
                 text = "\n".join(self.row_text(r) for r in rows)
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._copy_text(text)
             event.accept()
             return
         if event.key() == Qt.Key.Key_Escape and self._has_selection():
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._sel_anchor = self._sel_cur = None
             self.viewport().update()
             event.accept()
@@ -723,6 +752,7 @@ class TextDragSelectTableMixin:
 
     def contextMenuEvent(self, event):
         """右键菜单按有无选区决定「复制选中」可用，另给整行复制兜底。"""
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         menu = RoundMenu(parent=self)
         has_sel = bool(self.selection_text())
         act_sel = Action(FluentIcon.COPY, "复制选中", self)
@@ -743,10 +773,12 @@ class TextDragSelectTableMixin:
 
     def paintEvent(self, event):
         """先让基类画表格，再叠加自绘选区。只画真实字符覆盖到的区间：空串或 hi<=lo 的格子跳过，避免出现宽度为 0 的杂线。"""
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         super().paintEvent(event)
         pair = self._ordered_sel()
         if not pair:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         (r1, c1, i1), (r2, c2, i2) = pair
         p = QPainter(self.viewport())
         p.setPen(Qt.PenStyle.NoPen)
@@ -759,6 +791,7 @@ class TextDragSelectTableMixin:
                     continue
                 if row == r2 and col > c2:
                     continue
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 text = self._cell_text(row, col)
                 r = self._text_rect(row, col)
                 if row == r1 and row == r2 and col == c1 == c2:
@@ -771,6 +804,7 @@ class TextDragSelectTableMixin:
                     lo, hi = 0, len(text)
                 if hi <= lo:
                     continue
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 x0 = r.x() + fm.horizontalAdvance(text[:lo])
                 x1 = r.x() + fm.horizontalAdvance(text[:hi])
                 p.drawRect(QRectF(x0, r.y(), max(2.0, x1 - x0), r.height()))
@@ -785,12 +819,14 @@ def _copy_table_selection(table):
         if tc_getter is not None:
             tc = focus.textCursor()
             if tc.hasSelection():
+                # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
                 text = tc.selectedText().replace("\u2029", "\n")
                 QApplication.clipboard().setText(text)
                 return
     items = table.selectedItems()
     if not items:
         return
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     cells = sorted((it.row(), it.column(), it.text()) for it in items)
     lines, cur_row, parts = [], None, []
     for row, col, text in cells:
@@ -810,6 +846,7 @@ _FIXED_ROW_HEIGHT = 38
 
 def _fit_table_rows(table):
     """统一行高。固定行高后长文本只能靠省略号 + tooltip 呈现，这是换取千行表滚动流畅的代价，因此列宽要留够可见字符。"""
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     vh = table.verticalHeader()
     vh.setDefaultSectionSize(_FIXED_ROW_HEIGHT)
     for r in range(table.rowCount()):

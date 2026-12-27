@@ -32,6 +32,7 @@ class _NameDialog(QDialog):
     """添加 / 重命名分类的单词输入框。"""
 
     def __init__(self, title, initial="", parent=None):
+        # 把布局和间距和显示文案放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setModal(True)
@@ -44,6 +45,7 @@ class _NameDialog(QDialog):
         self.edt.setText(initial)
         lay.addWidget(self.edt)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 0, 0, 0)
         foot.setSpacing(SPACE[2])
@@ -65,6 +67,7 @@ class _MemberDialog(QDialog):
     """成员新增 / 编辑：名字手输，别名与排序号可选。"""
 
     def __init__(self, member=None, parent=None):
+        # 连续完成布局和间距以及业务方法调用，每一步都在为下一句做铺垫
         super().__init__(parent)
         self._member = member or {}
         self.setWindowTitle("编辑成员" if member else "添加成员")
@@ -74,6 +77,7 @@ class _MemberDialog(QDialog):
         lay.setContentsMargins(SPACE[5], SPACE[4], SPACE[5], SPACE[4])
         lay.setSpacing(SPACE[3])
 
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         self.edt_name = self._row(lay, "成员名 *")
         self.edt_name.setPlaceholderText("如「张工」，录入下拉靠它记忆写法")
         self.edt_alias = self._row(lay, "别名")
@@ -91,6 +95,7 @@ class _MemberDialog(QDialog):
         row.addStretch(1)
         lay.addLayout(row)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 0, 0, 0)
         foot.setSpacing(SPACE[2])
@@ -104,11 +109,13 @@ class _MemberDialog(QDialog):
         lay.addLayout(foot)
 
         if member:
+            # 连续更新几处标签文字，界面显示跟当前数据保持一致
             self.edt_name.setText(member.get("name") or "")
             self.edt_alias.setText(member.get("alias") or "")
             self.spin_sort.setValue(int(member.get("sort") or 0))
 
     def _row(self, lay, label_text):
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(SPACE[2])
@@ -123,6 +130,7 @@ class _MemberDialog(QDialog):
 
     def _try_accept(self):
         if not self.edt_name.text().strip():
+            # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
             show_info_bar("成员名不能为空", "warning", parent=self,
                           duration=2500)
             self.edt_name.setFocus()
@@ -143,12 +151,14 @@ class MembersPage(WorklogPage):
     changed = Signal()
 
     def __init__(self, parent=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._ctl = WorklogController(self)
         self._members = []
         self._categories = []
         self._loaded_once = False
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         wrap = QWidget(self)
         grid = QGridLayout(wrap)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -157,6 +167,7 @@ class MembersPage(WorklogPage):
         grid.addWidget(self._build_categories_card(wrap), 0, 1)
         self.lay.addWidget(wrap, 1)
 
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         self._ctl.options_ready.connect(self._on_options)
         self._ctl.options_failed.connect(
             lambda msg: show_info_bar(msg, "error", title="加载失败",
@@ -170,6 +181,7 @@ class MembersPage(WorklogPage):
 
     def _card_head(self, card, title, btn_text, on_click):
         """稿 98-100 的 .card-h：15px/600 标题 + 右端 sm 主色按钮。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(SPACE[2])
@@ -188,10 +200,12 @@ class MembersPage(WorklogPage):
         return head
 
     def _build_members_card(self, parent):
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         card = CardBox(parent=parent)
         self._card_members = card
         self._card_head(card, "成员管理", "＋ 添加成员", self._on_add_member)
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._table = TableWidget(card)
         self._table.setColumnCount(len(_COLUMNS))
         self._table.setHorizontalHeaderLabels([c[0] for c in _COLUMNS])
@@ -212,11 +226,13 @@ class MembersPage(WorklogPage):
                 self._table.setColumnWidth(i, w)
             else:
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
+        # 先把业务方法调用准备好，再接着处理布局和间距，几步连着做完
         install_worklog_delegate(self._table, self._on_ops, None)
         card.lay.addWidget(self._table, 1)
         return card
 
     def _build_categories_card(self, parent):
+        # 构造时把运行字段和连接地址存到 self 上，整个对象生命周期都能用
         card = CardBox(parent=parent)
         self._card_categories = card
         self._card_head(card, "分类管理", "＋ 添加分类", self._on_add_category)
@@ -226,6 +242,7 @@ class MembersPage(WorklogPage):
 
     def _new_cat_host(self, parent):
         """标签流宿主：整块重建而不是运行时增删 FlowLayout 的项。qfw FlowLayout 的 takeAt/replaceWidget 会把它内部索引与实际位置弄错位，整块换宿主 Widget 就没有这个问题。"""
+        # 这一段连着处理业务方法调用和界面控件，前后顺序接起来看更清楚
         host = QWidget(parent)
         flow = FlowLayout(host, needAni=False)
         flow.setContentsMargins(0, 0, 0, 0)
@@ -238,6 +255,7 @@ class MembersPage(WorklogPage):
     def showEvent(self, event):
         super().showEvent(event)
         if not self._loaded_once:
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._loaded_once = True
             self._ctl.fetch_options()
 
@@ -245,15 +263,18 @@ class MembersPage(WorklogPage):
         self._ctl.stop_all()
 
     def _on_options(self, data):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._members = data.get("members") or []
         self._categories = data.get("categories") or []
         self._fill_members()
         self._fill_categories()
 
     def _fill_members(self):
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         table = self._table
         table.setRowCount(0)
         for m in self._members:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             row = table.rowCount()
             table.insertRow(row)
             table.setRowHeight(row, _ROW_H)
@@ -261,10 +282,12 @@ class MembersPage(WorklogPage):
             values = (name, m.get("alias") or "", "",
                       str(int(m.get("sort") or 0)), "")
             for col, text in enumerate(values):
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 item = QTableWidgetItem(text)
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled
                               | Qt.ItemFlag.ItemIsSelectable)
                 table.setItem(row, col, item)
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             table.item(row, 0).setData(
                 ROLE_AVATAR, (name[:1] or "？", member_color(m.get("id")),
                               name))
@@ -279,9 +302,11 @@ class MembersPage(WorklogPage):
                   else ("启用", "primary", "on"))])
 
     def _fill_categories(self):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         host = self._new_cat_host(self._card_categories)
         flow = host.layout()
         for cat in self._categories:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             name = cat.get("name") or ""
             active = bool(cat.get("active"))
             text = name if active else "%s（已停用）" % name
@@ -293,6 +318,7 @@ class MembersPage(WorklogPage):
             pill.customContextMenuRequested.connect(
                 lambda _pos, c=cat: self._on_pill_menu(c))
             flow.addWidget(pill)
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         old, self._cat_host = self._cat_host, host
         self._card_categories.lay.replaceWidget(old, host)
         old.deleteLater()
@@ -319,6 +345,7 @@ class MembersPage(WorklogPage):
         dlg = _MemberDialog(parent=self.window())
         if not dlg.exec():
             return
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         v = dlg.values()
         self._ctl.mutate("member_add", worklog_db.insert_member,
                          v["name"], v["alias"], v["sort"])
@@ -337,13 +364,16 @@ class MembersPage(WorklogPage):
         self._ctl.mutate("cat_add", worklog_db.add_category, dlg.text())
 
     def _on_pill_menu(self, cat):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         name = cat.get("name") or ""
         menu = RoundMenu(parent=self)
         if not cat.get("builtin"):
+            # 这一段连着处理中间变量计算和信号回调，前后顺序接起来看更清楚
             act_rename = Action("重命名", self)
             act_rename.triggered.connect(lambda _=False:
                                            self._on_rename_category(name))
             menu.addAction(act_rename)
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         active = bool(cat.get("active"))
         act_toggle = Action("启用" if active else "停用", self)
         act_toggle.triggered.connect(
@@ -361,6 +391,7 @@ class MembersPage(WorklogPage):
                          dlg.text())
 
     def _on_mutation_done(self, tag, payload):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         texts = {
             "member_add": ("成员已添加", "成员名为空，未保存"),
             "member_edit": ("成员已保存", "保存失败，成员可能已不存在"),

@@ -16,6 +16,7 @@ COALESCE_WINDOW_MS = 140
 
 def default_over_degrade(widget: QWidget) -> bool:
     """默认大屏/超高 DPI 降级判定。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import perf
         return bool(perf._over_dpi_degrade(widget))
@@ -25,6 +26,7 @@ def default_over_degrade(widget: QWidget) -> bool:
 
 def default_anim_enabled(panel: str | None = None) -> bool:
     """默认读取性能设置里的动画总开关。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import perf
         return bool(perf.get_animation(panel))
@@ -36,6 +38,7 @@ def _widget_alive(widget: QWidget | None) -> bool:
     """判断 Python 包装对应的 C++ QWidget 是否仍存在。"""
     if widget is None:
         return False
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         widget.objectName()
         return True
@@ -53,6 +56,7 @@ class PageStackTransition:
         anim_enabled: Callable[[str | None], bool] | None = None,
         panel_getter: Callable[[], str | None] | None = None,
     ) -> None:
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._stack = stack
         self._over_degrade = over_degrade or default_over_degrade
         self._anim_enabled = anim_enabled or default_anim_enabled
@@ -101,6 +105,7 @@ class PageStackTransition:
         if index == stack.currentIndex():
             return
 
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         now = time.monotonic()
         rapid = (self.is_running()
                  or (now - self._last_switch_ts) * 1000 < COALESCE_WINDOW_MS)
@@ -141,11 +146,13 @@ class PageStackTransition:
                else min(int(duration), TRANSITION_DURATION_MS))
 
         if self._ani is None:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._ani = QPropertyAnimation(self._stack)
             self._ani.setPropertyName(b"pos")
             # 只在创建时连接一次，中断/复用都无需 disconnect，外部监听不受影响
             self._ani.finished.connect(self._on_finished)
 
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         ani = self._ani
         self._target = target
         self._end_pos = end_pos
@@ -168,6 +175,7 @@ class PageStackTransition:
 
     def _animation_allowed(self, stack: QStackedWidget) -> bool:
         """综合 widget 动画开关、全局/面板动画开关与大屏降级判定。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         flag = getattr(stack, "isAnimationEnabled", True)
         flag_on = bool(flag() if callable(flag) else flag)
         if not flag_on:

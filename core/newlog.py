@@ -22,6 +22,7 @@ _DEFAULT_OUT_DIR = os.path.expanduser(r"~\Desktop")
 
 def _load_settings() -> dict:
     """读取配置门面合并视图，失败时返回空配置。配置读不到只该让各处路径回退到桌面默认值，不该让整个工具不可用；core.app_settings 会连带引入 Qt 依赖，独立 CLI 环境下导入失败也走这条兜底。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         return app_settings.get_merged()
@@ -32,6 +33,7 @@ def _load_settings() -> dict:
 
 def parse_time_from_line(line):
     """解析日志行开头的 [时间戳] 前缀，取不到合法时间就返回 None。日志里混着启动横幅、分隔线这类无时间戳的行，调用方靠 None 判断该行是否参与时间窗口过滤；这里刻意用裸 except 把所有解析异常统一归成 None。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # 取首个 [ 与首个 ]：时间戳固定行首，行内其它方括号不参与解析
         left = line.find('[')
@@ -46,12 +48,15 @@ def parse_time_from_line(line):
 
 def get_log_start_end_time(log_path):
     """取日志首/末行时间戳作为时间范围，任一端取不到就返回 None。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(log_path, "r", encoding="gbk", errors="ignore") as f:
             lines = [line.strip() for line in f if line.strip()]
         # 空文件视为没有时间范围
         if not lines:
             return None, None
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         start_t = parse_time_from_line(lines[0])
         end_t = parse_time_from_line(lines[-1])
         return start_t, end_t
@@ -62,10 +67,13 @@ def get_log_start_end_time(log_path):
 
 def filter_daily_log(daily_path, expand_start, expand_end, save_path):
     """按时间窗口截取 daily 日志行另存为 UTF-8，返回是否写成功。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         result = []
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(daily_path, "r", encoding="gbk", errors="ignore") as f:
             for line in f:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
                     line = line.strip()
                     if not line:
@@ -90,6 +98,7 @@ def read_excel_data(excel_path, target_name=DEFAULT_TARGET_NAME):
     result = []
     # 球房去重后用来拼总文件夹名，同一球房的多条记录只算一次
     all_rooms = set()
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         wb = openpyxl.load_workbook(excel_path, data_only=True)
         # 三个 sheet 是业务固定分类，写死名字；表名改了要同步改这里，不做模糊匹配
@@ -114,15 +123,18 @@ def read_excel_data(excel_path, target_name=DEFAULT_TARGET_NAME):
                 print(f"  ⚠️ 工作表 '{sheet_name}' 缺少必要的列（署名/球房/视频名），跳过")
                 continue
 
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             sig_col = headers["署名"]
             room_col = headers["球房"]
             video_col = headers["视频名"]
 
             for row_idx in range(2, ws.max_row + 1):
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
                     sig_cell = ws.cell(row_idx, sig_col).value
                     # 署名精确匹配：包含匹配会把「沈喆」和「沈喆 1」的记录混到一起
                     if sig_cell and sig_cell.strip() == target_name:
+                        # 这几行连续准备后续要用的数据，中间变量都在这里算好
                         room_val = ws.cell(row_idx, room_col).value
                         video_val = ws.cell(row_idx, video_col).value
 
@@ -130,6 +142,7 @@ def read_excel_data(excel_path, target_name=DEFAULT_TARGET_NAME):
                         if not room_val or not video_val:
                             continue
 
+                        # 下面几步连续调用方法把这段流程走完，顺序有先后
                         room = str(room_val).strip()
                         video = str(video_val).strip()
                         result.append((room, video))
@@ -153,9 +166,11 @@ def read_excel_data(excel_path, target_name=DEFAULT_TARGET_NAME):
 
 def get_video_date_from_name(video_name):
     """把视频名前 8 位数字日期转成 YYYY-MM-DD，格式不符返回 None。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         date_part = video_name.split('_')[0]
         if len(date_part) == 8 and date_part.isdigit():
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             year = date_part[0:4]
             month = date_part[4:6]
             day = date_part[6:8]
@@ -178,7 +193,9 @@ def find_daily_log(table_path, date_str):
 
 def find_log_file(table_path, video_name):
     """找与视频同名的 .log 文件，不存在返回 None。录像程序把 log 写在视频旁边并用视频名命名，所以只做同名探测；不做模糊匹配，避免把别的场次日志一起带进归档目录。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         log_file = f"{video_name}.log"
         log_path = os.path.join(table_path, log_file)
         if os.path.exists(log_path):
@@ -202,6 +219,7 @@ def get_today_excel_path():
 
 def main(target_name=None, interactive=False):
     """整理主流程：读 Excel、逐条归档、汇总打印，返回输出总目录。"""
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     print("==================================================")
     print("     斯诺克视频日志自动整理工具（Excel驱动版）")
     print("        根据Excel署名筛选，自动归档")
@@ -220,6 +238,7 @@ def main(target_name=None, interactive=False):
 
     # 检查 Excel 文件是否存在
     if not os.path.exists(excel_path):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         print(f"❌ Excel文件不存在: {excel_path}")
         print(f"   请确保今天的Excel文件已放置在: {os.path.dirname(excel_path)}")
         print(f"   文件名格式应为: {datetime.now().strftime('%Y %m %d')}.xlsx")
@@ -227,6 +246,7 @@ def main(target_name=None, interactive=False):
             input("\n按下回车键退出...")
         return
 
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     print(f"📄 使用Excel文件: {os.path.basename(excel_path)}")
     print("📖 正在读取Excel文件...")
     # 读取失败与「当天没有本人记录」都返回空列表，这里统一按无数据处理
@@ -243,6 +263,7 @@ def main(target_name=None, interactive=False):
     main_out_path = os.path.join(out_save_dir, folder_name)
 
     if not os.path.exists(main_out_path):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         os.makedirs(main_out_path)
         print(f"\n📁 创建总文件夹: {folder_name}")
 
@@ -256,11 +277,13 @@ def main(target_name=None, interactive=False):
     for idx, (room, video_name) in enumerate(records, 1):
         print(f"\n[{idx}/{len(records)}] 处理: 球房={room}, 视频名={video_name}")
 
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 1. 构建球桌路径
             table_path = os.path.join(work_root, room)
             # 球桌目录不存在通常是 videos_dir 配错，或 Excel 里的球房号写法不一致
             if not os.path.exists(table_path):
+                # 把业务方法调用和数值累计放在一起做，处理完的结果直接给后面用
                 print(f"  ❌ 球桌文件夹不存在: {table_path}")
                 fail_count += 1
                 continue
@@ -268,6 +291,7 @@ def main(target_name=None, interactive=False):
             # 2. 在总文件夹下创建球桌子文件夹输出侧按球房再分一层，与源目录结构一致，方便整桌打包发人
             table_out_path = os.path.join(main_out_path, room)
             if not os.path.exists(table_out_path):
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 os.makedirs(table_out_path)
                 print(f"  📁 创建子文件夹: {room}")
 
@@ -289,6 +313,7 @@ def main(target_name=None, interactive=False):
             # 5. 查找并复制 log 文件日志与视频同名只差扩展名，直接按名拼接，不做目录扫描
             src_log = find_log_file(table_path, video_name)
             if src_log:
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 dst_log = os.path.join(table_out_path, f"{video_name}.log")
                 shutil.copy2(src_log, dst_log)
                 print(f"  ✅ log复制完成: {video_name}.log")
@@ -301,6 +326,7 @@ def main(target_name=None, interactive=False):
             if date_str:
                 daily_log = find_daily_log(table_path, date_str)
                 if daily_log and os.path.exists(daily_log):
+                    # 这组调用配合完成一段连贯处理，结果留给后面接着用
                     dst_daily = os.path.join(table_out_path, os.path.basename(daily_log))
                     shutil.copy2(daily_log, dst_daily)
                     print(f"  ✅ daily日志复制完成: {os.path.basename(daily_log)}")
@@ -312,6 +338,7 @@ def main(target_name=None, interactive=False):
             # 7. 复制 detect.bin 标定文件整个球桌共用一份、不分日期，缺了只能回源头重新标定
             src_bin = os.path.join(table_path, "detect.bin")
             if os.path.exists(src_bin):
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 dst_bin = os.path.join(table_out_path, "detect.bin")
                 shutil.copy2(src_bin, dst_bin)
                 print(f"  ✅ detect.bin复制完成")
@@ -337,6 +364,7 @@ def main(target_name=None, interactive=False):
                 else:
                     print(f"  ⚠️ 日期文件夹不存在，跳过")
 
+            # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
             success_count += 1
             print(f"  ✅ 处理完成!")
 
@@ -346,6 +374,7 @@ def main(target_name=None, interactive=False):
             fail_count += 1
             continue
 
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     print("\n" + "=" * 50)
     print(f"📊 处理完成！")
     print(f"   ✅ 成功: {success_count} 条")

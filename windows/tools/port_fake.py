@@ -28,6 +28,7 @@ class PortFakeWidget(QWidget):
         # 字典同时是唯一数据源：列表项、按钮状态都从它派生，不再维护第二份计数
         self._sockets = {}  # port -> socket，保持引用防止 GC 关闭
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         v = QVBoxLayout(self)
         v.setContentsMargins(12, 10, 12, 12)
         v.setSpacing(8)
@@ -38,6 +39,7 @@ class PortFakeWidget(QWidget):
         tip.setWordWrap(True)
         v.addWidget(tip)
 
+        # 这一段连着处理布局和间距和实例字段赋值，前后顺序接起来看更清楚
         row = QHBoxLayout()
         self._spin = FittedSpinBox(self)
         # 下限写 1 而不是 0：填 0 会被内核当成「随机分配」，用户看到的端口与实际监听的对不上
@@ -73,7 +75,9 @@ class PortFakeWidget(QWidget):
             port = random.randint(self._RANDOM_MIN, self._RANDOM_MAX)
             # 每个候选各起一个探测 socket：bind 成功即证端口空闲，随即关闭交给真正的监听
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
             try:
+                # 连续完成业务方法调用以及生命周期状态，每一步都在为下一句做铺垫
                 s.bind(("0.0.0.0", port))
                 s.close()
                 return port
@@ -95,6 +99,7 @@ class PortFakeWidget(QWidget):
                           title="提示", parent=self, duration=2000)
             return
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             # SO_REUSEADDR 让上次关闭留下的 TIME_WAIT 不至于让端口在几分钟内不可再占
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -153,5 +158,6 @@ class PortFakeWidget(QWidget):
 
     def closeEvent(self, e):
         """页面/窗口关闭时释放全部端口，避免占用残留。进程被强杀的情况覆盖不到，那时 socket 由系统回收，属于可接受残留。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._release_all(notify=False)
         super().closeEvent(e)

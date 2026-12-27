@@ -49,6 +49,7 @@ _MYSQL_TABLE_OPTIONS = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
 class ColumnDef:
     """单列定义。"""
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     name: str
     sqlite_type: str
     mysql_type: str
@@ -64,6 +65,7 @@ class ColumnDef:
 class IndexDef:
     """索引定义。"""
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     sqlite_name: str
     sqlite_cols: Tuple[str, ...] = ()
     mysql_name: str = ""
@@ -549,6 +551,7 @@ OBSOLETE_INDEXES = {
 class ColumnMigration:
     """列级迁移注册条目。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     table: str
     col: str
     sqlite_type: str
@@ -790,6 +793,7 @@ def to_sqlite_ddl(table: str, include_indexes: bool = True) -> str:
     """生成指定表的 SQLite 方言 DDL。"""
     if table not in TABLE_COLUMNS:
         raise KeyError(f"未知表名: {table}")
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cols = [_render_sqlite_column(c) for c in TABLE_COLUMNS[table]]
     extra = [line.strip() for line in _table_constraint_lines(table)]
     col_block = ",\n".join(f"    {c}" for c in (cols + extra))
@@ -807,6 +811,7 @@ def mysql_create_index_sql(table: str, idx: IndexDef) -> str:
         raise KeyError(f"未知表名: {table}")
     if not idx.mysql_name or not (idx.mysql_cols or idx.mysql_expression):
         raise ValueError(f"{table} 的索引缺少 MySQL 名称、列或表达式")
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     unique = "UNIQUE " if idx.mysql_unique else ""
     target = idx.mysql_expression or ", ".join(idx.mysql_cols)
     # 表达式索引在 MySQL DDL 中需要额外一层括号
@@ -823,11 +828,13 @@ def to_mysql_ddl(table: str) -> str:
     # 索引内联为表内 INDEX 行
     for idx in TABLE_INDEXES.get(table, []):
         if idx.mysql_name and (idx.mysql_cols or idx.mysql_expression):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             unique = "UNIQUE " if idx.mysql_unique else ""
             target = idx.mysql_expression or ", ".join(idx.mysql_cols)
             if idx.mysql_expression:
                 target = f"({target})"
             lines.append(f"    {unique}INDEX {idx.mysql_name} ({target})")
+    # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
     lines.extend(_table_constraint_lines(table))
     col_block = ",\n".join(lines)
     return (f"CREATE TABLE IF NOT EXISTS {table} (\n{col_block}\n) "

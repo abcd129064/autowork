@@ -8,6 +8,7 @@ _CTRL_ATTR = "_page_stack_transition_ctrl"
 
 def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
     """安装统一页面切换过渡补丁。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from qfluentwidgets.components.widgets.stacked_widget import (
             PopUpAniStackedWidget,
@@ -20,6 +21,7 @@ def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
         return
 
     def _panel_of(stack):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import perf
             return perf._window_panel_key(stack)
@@ -33,6 +35,7 @@ def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
             raise ValueError(f"The index `{index}` is illegal")
         controller = getattr(self, _CTRL_ATTR, None)
         if controller is None:
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             controller = PageStackTransition(
                 self,
                 over_degrade=lambda w: over_degrade(w),
@@ -48,5 +51,6 @@ def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
             invalid_raise=True,
         )
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     PopUpAniStackedWidget.setCurrentIndex = _setCurrentIndex
     PopUpAniStackedWidget._perf_switch_patched = True

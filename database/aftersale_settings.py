@@ -25,6 +25,7 @@ def load_hidden_table_columns() -> list:
 
 def save_hidden_table_columns(keys) -> None:
     """持久化隐藏列 key 列表。"""
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     clean = [str(k) for k in (keys or []) if str(k).strip()]
     app_settings.set(_HIDDEN_COLUMNS_KEY, clean)
 
@@ -72,6 +73,7 @@ def load_quick_phrases() -> list:
 
 def add_quick_phrase(text: str) -> list:
     """新增常用句，写回配置，返回更新后的列表。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     phrases = load_quick_phrases()
     t = str(text or "").strip()
     if t and t not in phrases:
@@ -107,6 +109,7 @@ def load_last_resolver() -> str:
 
 def save_last_people(creator: str, resolver: str) -> None:
     """记住本次填写的填写人/解决人，供下次打开面板恢复；空值不写入。只写非空的一侧：用户清空一个输入框通常只是想换另一个，两侧一起覆盖会把另一个已有记忆顺手抹掉。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     creator = (creator or "").strip()
     resolver = (resolver or "").strip()
     if not creator and not resolver:

@@ -57,6 +57,7 @@ def parse_log_text(text: str, source: str):
     for line in text.splitlines():
         m = _LINE_RE.match(line)
         if m:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             ts_s, level, op, rest = m.groups()
             host = port = user = etype = ''
             # rest 形如 "host:port user=x | ErrType | msg"，无目标时以 '|' 开头
@@ -64,6 +65,7 @@ def parse_log_text(text: str, source: str):
             if rest.startswith('|'):
                 body = [p.strip() for p in rest[1:].split(' | ')]
             else:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 segs = rest.split(' | ')
                 tm = _TARGET_RE.match(segs[0].strip())
                 if tm:
@@ -78,6 +80,7 @@ def parse_log_text(text: str, source: str):
                 dt = datetime.strptime(ts_s, '%Y-%m-%d %H:%M:%S.%f')
             except ValueError:
                 dt = datetime.min
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             cur = {
                 'ts': ts_s, 'dt': dt, 'level': level, 'op': op,
                 'host': host, 'port': port, 'user': user,
@@ -94,6 +97,7 @@ def parse_log_text(text: str, source: str):
 
 def load_all_records(log_dir: str):
     """按从旧到新顺序读取归档+ 当前日志，合并为全局时序列表。单文件读取失败直接跳过：归档可能正被写或被杀软占用，不能因此让整个面板打不开；seq 在合并后统一编号，供表格的稳定倒序使用。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     base = os.path.join(log_dir, LOG_NAME)
     files = [f'{base}.{i}' for i in (3, 2, 1)] + [base]
     records = []
@@ -102,6 +106,7 @@ def load_all_records(log_dir: str):
             continue
         # 读失败只跳过该文件，保留其余归档的可诊断性
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(path, 'r', encoding='utf-8', errors='replace') as f:
                 text = f.read()
         except Exception:
@@ -136,6 +141,7 @@ def is_conn_fail_record(r) -> bool:
 
 def aggregate_stats(records):
     """对记录列表聚合连接质量统计：total 统计的是"有目标主机"的记录，因此 ok/fail 不一定等于 total：超时、认证失败等也算 total，但没有落在成功或连接失败的标记里。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     by_host = {}
     etypes = Counter()
     retries = Counter()
@@ -148,6 +154,7 @@ def aggregate_stats(records):
         # 无主机的 QT-FATAL 等记录只参与重试统计，进设备表会把主机名画成空行
         if not host:
             continue
+        # 连续完成中间变量计算以及数值累计，每一步都在为下一句做铺垫
         h = by_host.setdefault(host, {
             'host': host, 'total': 0, 'ok': 0, 'fail': 0,
             'etypes': Counter(), 'last_dt': None, 'last_ts': '',
@@ -156,6 +163,7 @@ def aggregate_stats(records):
         if is_success_record(r):
             h['ok'] += 1
         if is_conn_fail_record(r):
+            # 把这几项的统计值一起累加起来，后面统一取总数
             h['fail'] += 1
             et = r['etype'] or '(未标注)'
             h['etypes'][et] += 1
@@ -164,6 +172,7 @@ def aggregate_stats(records):
             h['last_dt'], h['last_ts'] = r['dt'], r['ts']
     hosts = []
     for h in by_host.values():
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         rate = h['ok'] / h['total'] if h['total'] else 0.0
         top = h['etypes'].most_common(1)
         hosts.append({
@@ -209,6 +218,7 @@ _LEVEL_COLORS = {
 
 def _level_color(level: str):
     """级别着色，深色主题略微提亮。深色下提亮是因为原色在暗底上对比不足；先 split('-') 再查表，让 QT-ERROR 这类带前缀的级别也能命中同一套颜色。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     key = level.upper().split('-')[-1]
     color = _LEVEL_COLORS.get(key)
     if color is None:
@@ -227,11 +237,13 @@ class ConnDiagWidget(QWidget):
         """建立三个缓存字段并加载一次日志，构造期不做任何网络操作。"""
         super().__init__(parent)
 
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._records = []      # 全量记录
         self._filtered = []     # 当前过滤后的记录
         self._stats_dirty = True  # 统计数据待重建
         self._log_dir = os.path.join(get_app_dir(), 'logs')
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._init_ui()
         self.reload()
 
@@ -242,6 +254,7 @@ class ConnDiagWidget(QWidget):
     # UI 构建
 
     def _init_ui(self):
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 8)
         root.setSpacing(8)
@@ -266,6 +279,7 @@ class ConnDiagWidget(QWidget):
         self._search_edit.returnPressed.connect(self._apply_filter)
         toolbar.addWidget(self._search_edit)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         toolbar.addWidget(QLabel("时间:", self))
         self._range_combo = ComboBox(self)
         self._range_combo.addItems(_TIME_RANGES)
@@ -283,11 +297,13 @@ class ConnDiagWidget(QWidget):
 
         toolbar.addStretch(1)
 
+        # 先把界面控件准备好，再接着处理显示文案，几步连着做完
         self._refresh_btn = PushButton(FluentIcon.SYNC, "刷新", self)
         self._refresh_btn.setToolTip("重新读取日志文件及归档")
         self._refresh_btn.clicked.connect(self.reload)
         toolbar.addWidget(self._refresh_btn)
 
+        # 连续完成界面控件以及信号回调，每一步都在为下一句做铺垫
         self._open_dir_btn = PushButton(FluentIcon.FOLDER, "打开日志目录", self)
         self._open_dir_btn.clicked.connect(self._open_log_dir)
         toolbar.addWidget(self._open_dir_btn)
@@ -316,6 +332,7 @@ class ConnDiagWidget(QWidget):
         QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
             self._copy_selected_row)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(True)
@@ -358,6 +375,7 @@ class ConnDiagWidget(QWidget):
 
     def reload(self):
         """重新读取日志文件。全量重读而不是增量追尾：日志可能被轮转或清空，增量游标会错位；文件总量在 MB 级，重读一次的代价可以接受。"""
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         start = datetime.now()
         self._records = load_all_records(self._log_dir)
         self._apply_filter()
@@ -368,6 +386,7 @@ class ConnDiagWidget(QWidget):
 
     def _time_cutoff(self):
         """按时间范围下拉框计算截止时刻。返回 None 表示不限时间；"今天"取本地零点而不是 24 小时前，这样凌晨查看时不会把昨天下午的记录算进今天。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         idx = self._range_combo.currentIndex()
         now = datetime.now()
         if idx == 1:      # 今天
@@ -382,6 +401,7 @@ class ConnDiagWidget(QWidget):
 
     def _apply_filter(self):
         """按设备关键词 + 时间范围 + 只看失败过滤，失败记录置顶后刷新表格。关键词同时匹配 host/user/msg/etype：诊断时用户往往只记得其中一段。seq 是全局旧→新序号，取负后即为"最新在前"，比解析时间戳稳。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         kw = self._search_edit.text().strip().lower()
         cutoff = self._time_cutoff()
         only_fail = self._sw_fail.isChecked()
@@ -406,17 +426,22 @@ class ConnDiagWidget(QWidget):
 
     def _populate(self, rows):
         """记录列表 → 表格。updates 关闭期间仍会 setItem，只是不触发重绘；finally 必须恢复，否则后续过滤会看到一张"永远不刷新"的表。"""
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         table = self._table
         table.setUpdatesEnabled(False)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             table.setRowCount(0)
             table.setRowCount(len(rows))
             for i, r in enumerate(rows):
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 host = f"{r['host']}:{r['port']}" if r['host'] else ''
                 values = (r['ts'], r['level'], r['op'], host, r['user'],
                           r['etype'], r['msg'], r['source'])
                 color = _level_color(r['level'])
                 for col, text in enumerate(values):
+                    # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
                     item = QTableWidgetItem(text)
                     item.setToolTip(text)
                     if color is not None:
@@ -424,6 +449,7 @@ class ConnDiagWidget(QWidget):
                     table.setItem(i, col, item)
         finally:
             table.setUpdatesEnabled(True)
+        # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         shown_fail = sum(1 for r in rows if r['fail'])
         self._lbl_info.setText(
             f"显示 {len(rows)} 条（失败 {shown_fail} 条）/ 共 {len(self._records)} 条")
@@ -443,6 +469,7 @@ class ConnDiagWidget(QWidget):
         row = self._table.currentRow()
         if row < 0 or row >= len(self._filtered):
             return
+        # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         text = self._record_full_text(self._filtered[row])
         QApplication.clipboard().setText(text)
         first_line = text.splitlines()[0][:60] if text else ''
@@ -472,10 +499,12 @@ class ConnDiagWidget(QWidget):
         if route_key == 'stats':
             if self._stats_dirty:
                 self._refresh_stats()
+            # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
             self._stack.setCurrentIndex(1)
             self._lbl_hint.setText(
                 "双击设备行可跳转明细视图")
         else:
+            # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
             self._stack.setCurrentIndex(0)
             self._lbl_hint.setText(
                 "失败记录置顶　右键行可复制完整内容")
@@ -491,6 +520,7 @@ class ConnDiagWidget(QWidget):
         if not self._filtered:
             self._stats_body.insertWidget(0, QLabel("当前过滤条件下无记录", self))
         else:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             stats = aggregate_stats(self._filtered)
             self._stats_body.insertWidget(0, self._build_host_table(stats['hosts']))
             self._stats_body.insertWidget(1, self._build_etype_table(stats['etypes']))
@@ -501,6 +531,7 @@ class ConnDiagWidget(QWidget):
     @staticmethod
     def _make_table(headers, widths, row_count):
         """创建只读、整行选中、隔行变色的统计子表。统计表不允许编辑也不允许多选：数据是聚合结果，改它没有意义。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         t = QTableWidget(row_count, len(headers))
         t.setHorizontalHeaderLabels(headers)
         t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -518,11 +549,13 @@ class ConnDiagWidget(QWidget):
     @staticmethod
     def _fill_cell(t, row, col, text, color=None, bold=False):
         """向统计子表写一格，并统一处理 tooltip/前景色/加粗。"""
+        # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
         item = QTableWidgetItem(text)
         item.setToolTip(text)
         if color is not None:
             item.setForeground(color)
         if bold:
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             f = item.font()
             f.setBold(True)
             item.setFont(f)
@@ -530,6 +563,7 @@ class ConnDiagWidget(QWidget):
 
     def _build_host_table(self, hosts):
         """设备连接质量汇总；双击行跳明细并过滤。三档阈值只是视觉分诊，真正的判断仍看百分比数字；双击联动让"哪台最差"能立刻落到明细。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         headers = ["设备", "连接总次数", "成功", "失败", "成功率",
                    "失败原因 TOP1", "最近连接时间"]
         widths = [180, 90, 70, 70, 90, 240, 160]
@@ -542,6 +576,7 @@ class ConnDiagWidget(QWidget):
                 rc = QColor(245, 124, 0)
             else:
                 rc = QColor(67, 160, 71)
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._fill_cell(t, i, 0, h['host'], bold=True)
             self._fill_cell(t, i, 1, str(h['total']))
             self._fill_cell(t, i, 2, str(h['ok']))
@@ -550,6 +585,7 @@ class ConnDiagWidget(QWidget):
             self._fill_cell(t, i, 4, f"{rate * 100:.1f}%", rc, bold=True)
             self._fill_cell(t, i, 5, h['top_etype'])
             self._fill_cell(t, i, 6, h['last_ts'])
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         t.cellDoubleClicked.connect(
             lambda row, _col: self._jump_to_detail(hosts[row]['host']))
         wrap = QWidget(self)
@@ -567,11 +603,14 @@ class ConnDiagWidget(QWidget):
 
     def _build_etype_table(self, etypes, top_n=10):
         """失败原因 TOP N。默认只取前 10：长尾错误类型往往各出现一次，列全了反而看不清主因。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         rows = etypes[:top_n]
         t = self._make_table(["错误类型", "失败次数"], [360, 100], len(rows))
         for i, (et, cnt) in enumerate(rows):
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._fill_cell(t, i, 0, et)
             self._fill_cell(t, i, 1, str(cnt), QColor(229, 57, 53), bold=True)
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         wrap = QWidget(self)
         lay = QVBoxLayout(wrap)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -586,8 +625,10 @@ class ConnDiagWidget(QWidget):
         """重试分布。只有存在重试记录时才渲染这张表；无重试是正常状态，不该占版面。"""
         t = self._make_table(["设备", "重试次数"], [360, 100], len(retries))
         for i, (host, cnt) in enumerate(retries):
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._fill_cell(t, i, 0, host)
             self._fill_cell(t, i, 1, str(cnt), QColor(245, 124, 0), bold=True)
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         wrap = QWidget(self)
         lay = QVBoxLayout(wrap)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -600,6 +641,7 @@ class ConnDiagWidget(QWidget):
 
     def _jump_to_detail(self, host):
         """从统计视图跳转明细：设置设备过滤关键词并切回明细页。复用搜索框而不是另设隐藏过滤：跳转后用户能直接看到并改这个条件。"""
+        # 把显示文案和业务方法调用放在一起做，处理完的结果直接给后面用
         self._search_edit.setText(host)
         self._apply_filter()
         self._pivot.setCurrentItem('detail')
@@ -611,6 +653,7 @@ class ConnDiagPanel(QDialog):
 
     def __init__(self, parent=None):
         """窗口只负责外壳：QSS、尺寸约束与内嵌 widget，逻辑全部下沉。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(parent)
         apply_window_qss(self)
         self.setWindowTitle("连接诊断")
@@ -618,6 +661,7 @@ class ConnDiagPanel(QDialog):
         self.setMinimumSize(760, 420)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -645,12 +689,14 @@ if __name__ == '__main__':
 
     def _debug_theme_color():
         """调试入口读取配置门面主题强调色。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             return app_settings.get("theme_color", "#00BCD4")
         except Exception:
             return "#00BCD4"
 
+    # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
     app = QApplication(sys.argv)
     setTheme(Theme.DARK)
     setThemeColor(_debug_theme_color(), lazy=True)

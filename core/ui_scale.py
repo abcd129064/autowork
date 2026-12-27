@@ -6,6 +6,7 @@ import os
 
 def apply_dpi_scale(settings):
     """按合并配置 dict 应用 DPI 缩放；任何异常都静默，不阻断启动。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         scale = settings.get("dpi_scale", 100)
         if scale != 100:

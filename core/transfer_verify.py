@@ -15,6 +15,7 @@ class TransferSizeMismatch(Exception):
 
     def __init__(self, name: str, expected: int, actual, *,
                  direction: str = DIRECTION_UPLOAD, side: str = ""):
+        # 把传入的账号凭据和运行字段保存到成员属性里，后续方法不用再问外面要
         self.name = str(name)
         self.expected = int(expected)
         self.actual = None if actual is None else int(actual)

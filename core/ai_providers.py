@@ -52,10 +52,12 @@ def get_provider(vendor_id: str) -> dict:
 
 def resolve_ai_config(settings: dict) -> dict:
     """从 settings 解析完整的 AI 调用配置。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     settings = settings if isinstance(settings, dict) else {}
     vendor = str(settings.get("ai_vendor") or DEFAULT_VENDOR).strip()
     provider = get_provider(vendor)
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     keys = settings.get("ai_api_keys")
     keys = keys if isinstance(keys, dict) else {}
     api_key = str(keys.get(provider["id"]) or "").strip()

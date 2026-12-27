@@ -51,7 +51,9 @@ if _IS_WINDOWS:
 
     def _dpapi_call(func, data: bytes) -> bytes | None:
         """调用 CryptProtectData/CryptUnprotectData，失败返回 None。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             blob_in = _blob_from_bytes(data)
             blob_out = _DATA_BLOB()
             if func(ctypes.byref(blob_in), None, None, None, None, 0,
@@ -122,12 +124,14 @@ def _transform_nested(settings: dict, path, convert):
     top = path[0]
     if not isinstance(settings.get(top), dict):
         return
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     node = dict(settings[top])
     settings[top] = node
     for key in path[1:-1]:
         child = node.get(key)
         if not isinstance(child, dict):
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         child = dict(child)
         node[key] = child
         node = child
@@ -215,6 +219,7 @@ def migrate_settings_file(path: str | None = None) -> bool:
         from core.app_paths import get_app_dir
         path = os.path.join(get_app_dir(), "settings.json")
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "r", encoding="utf-8") as f:
             settings = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError, OSError):
@@ -222,8 +227,10 @@ def migrate_settings_file(path: str | None = None) -> bool:
     if not isinstance(settings, dict) or not has_plaintext_secret(settings):
         # 用「是否还有明文敏感字段」当迁移标记：首次加密回写后此检查不再命中，天然防止每次启动重复迁移，不需要额外落盘标记文件
         return False
+    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
     try:
         encrypted = encrypt_settings(settings)
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "w", encoding="utf-8") as f:
             json.dump(encrypted, f, ensure_ascii=False, indent=2)
         return True

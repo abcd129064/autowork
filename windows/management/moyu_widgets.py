@@ -39,7 +39,9 @@ def _state_path():
 
 def load_moyu_state() -> dict:
     """读摸鱼状态，文件缺失/损坏返回空字典。这是启动路径的一部分，任何异常都只能降级为「没有数据」，不能让摸鱼功能把主窗口拦在启动阶段。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(_state_path(), "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
@@ -49,11 +51,14 @@ def load_moyu_state() -> dict:
 
 def save_moyu_state(patch: dict):
     """读-改-写合并落盘，失败静默，摸鱼状态丢失不影响主业务。各玩法只提交自己那几个 key，先读后写才不会把别的玩法进度冲掉。临时文件加 os.replace 是为了原子替换，写到一半断电不会留下残缺 JSON。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     data = load_moyu_state()
     data.update(patch)
     path = _state_path()
     tmp = path + ".tmp"
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
@@ -65,6 +70,7 @@ def save_moyu_state(patch: dict):
 
 def _level_bests(name: str, legacy_level: str) -> dict:
     """读分难度成绩表；旧版单值 int 视为 legacy_level 的历史纪录。贪吃蛇改版前只有一档速度，best_snake 是裸整数；直接当字典用会 AttributeError，故两种形态在此收敛为 {难度: 成绩}。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     raw = load_moyu_state().get(name)
     table = {}
     if isinstance(raw, dict):
@@ -82,10 +88,12 @@ def _level_bests(name: str, legacy_level: str) -> dict:
 def _submit_level_best(name: str, level: str, value: int, *, minimize: bool,
                        legacy_level: str) -> bool:
     """刷新单难度成绩并落盘，破纪录返回 True。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     table = _level_bests(name, legacy_level)
     old = table.get(level)
     # 用时取小、得分取大；没纪录时 None 也算破纪录，0 秒同样是有效成绩
     if old is None or (value < old if minimize else value > old):
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         table[level] = value
         save_moyu_state({name: table})
         return True
@@ -122,6 +130,7 @@ def _grid_geom(avail_w, avail_h, cols, rows, cell_min, cell_max, margin=6):
 
 def _draw_overlay(p, x, y, w, h, title, subtitle):
     """棋盘通用遮罩层：半透明黑底 + 居中标题/副标题。字号随盘面高度收放，窗口压矮时不至于把标题顶出遮罩。"""
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     p.setBrush(QBrush(QColor(0, 0, 0, 150)))
     p.setPen(Qt.PenStyle.NoPen)
     p.drawRect(x, y, w + 1, h + 1)
@@ -161,12 +170,14 @@ _TILE_COLORS = {
 class _Board2048(QWidget):
     """2048 棋盘：QPainter 绘制 + 键盘操作 + 合并逻辑。必须拿 StrongFocus，否则方向键会被外层滚动容器当成滚屏操作吃掉。"""
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     SIZE = 4
     score_changed = Signal(int)  # 本次合并新增分数
     round_reset = Signal()       # 重开一局
 
     def __init__(self, parent=None):
         """初始化空盘：棋盘内容全部交给 reset 生成，避免两处初始化漂移。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         # 420 是 4x4 布局的下限，再小单格不足 90px，四位数会挤出格子
@@ -182,6 +193,7 @@ class _Board2048(QWidget):
 
     def reset(self):
         """重开一局：清盘并预置两个方块。R 键与「重新开始」按钮共用这一入口，胜利/结束遮罩的状态也在这里一并清掉。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._grid = [[0] * self.SIZE for _ in range(self.SIZE)]
         self._over = False
         self._won = False
@@ -205,26 +217,31 @@ class _Board2048(QWidget):
     @staticmethod
     def _merge_line(line, gained_box):
         """向左压缩合并一行，gained_box[0] 累加得分。gained_box 用单元素列表是为了让静态方法能就地回传得分，免得多造一个返回值。每个方块一步内只合并一次，[2,2,2,2] 得到 [4,4] 而非 [8]。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         vals = [v for v in line if v]
         out = []
         i = 0
         while i < len(vals):
             if i + 1 < len(vals) and vals[i] == vals[i + 1]:
+                # 把这几项的统计值一起累加起来，后面统一取总数
                 out.append(vals[i] * 2)
                 gained_box[0] += vals[i] * 2
                 i += 2
             else:
+                # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
                 out.append(vals[i])
                 i += 1
         return out + [0] * (4 - len(out))
 
     def _move(self, direction):
         """四方向移动：行/列归一为向左压缩合并，返回是否发生移动。右/下方向先把序列反转，复用同一套向左逻辑，合并优先级才不会反。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         g = self._grid
         moved = False
         box = [0]
         if direction in ("left", "right"):
             for r in range(self.SIZE):
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 line = g[r] if direction == "left" else list(reversed(g[r]))
                 new = self._merge_line(line, box)
                 if direction == "right":
@@ -277,6 +294,7 @@ class _Board2048(QWidget):
             # 达成 2048 提示覆盖层：回车/空格继续游戏
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter,
                        Qt.Key.Key_Space):
+                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._won_cont = True
                 self.update()
             return
@@ -311,17 +329,20 @@ class _Board2048(QWidget):
         side = min(self.width(), self.height()) - margin * 2
         if side <= 0:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         x0 = (self.width() - side) // 2
         y0 = (self.height() - side) // 2
         gap = 10
         cell = (side - gap * (self.SIZE + 1)) / self.SIZE
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor("#bbada0")))
         p.drawRoundedRect(x0, y0, side, side, 10, 10)
 
         for r in range(self.SIZE):
             for c in range(self.SIZE):
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 v = self._grid[r][c]
                 cx = x0 + gap + c * (cell + gap)
                 cy = y0 + gap + r * (cell + gap)
@@ -331,6 +352,7 @@ class _Board2048(QWidget):
                 p.drawRoundedRect(int(cx), int(cy), int(cell), int(cell),
                                   6, 6)
                 if v:
+                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     p.setPen(QPen(QColor(fg)))
                     f = QFont("Segoe UI", 10, QFont.Weight.Bold)
                     digits = len(str(v))
@@ -373,11 +395,13 @@ class Game2048Widget(QWidget):
 
     def __init__(self, parent=None):
         """信息栏在上、棋盘占满剩余高度；最高分直接读持久化值。"""
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self._score = 0
         # 历史最高分是裸整数；读坏了按 0 处理，不让坏值带崩整页
         self._best = int(load_moyu_state().get("best_2048") or 0)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
@@ -399,6 +423,7 @@ class Game2048Widget(QWidget):
         bar.addWidget(self._btn_restart)
         layout.addLayout(bar)
 
+        # 连续完成信号回调以及实例字段赋值，每一步都在为下一句做铺垫
         self._board = _Board2048(self)
         self._board.score_changed.connect(self._on_score)
         self._board.round_reset.connect(self._on_round_reset)
@@ -406,25 +431,30 @@ class Game2048Widget(QWidget):
 
     def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
         """页签切入时由 GamePage 调用，把键盘焦点转给棋盘。容器本身不接收按键，必须显式转交一次。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().setFocus(reason)
         self._board.setFocus(reason)
 
     def _on_score(self, gained):
         """累加得分，刷新最高分并落盘。只在刷新纪录时写文件；得分每步都变，落盘次数因此被压到很少。"""
+        # 这一段连着处理数值累计和显示文案，前后顺序接起来看更清楚
         self._score += gained
         self._lbl_score.setText(f"得分：{self._score}")
         if self._score > self._best:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._best = self._score
             self._lbl_best.setText(f"最高分：{self._best}")
             save_moyu_state({"best_2048": self._best})
 
     def _on_round_reset(self):
         """棋盘重开：同步清零本局得分。R 键直接作用在棋盘上，不经过按钮回调；分数归零只听这一个信号，两条重开路径才不会漏掉任何一条。"""
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._score = 0
         self._lbl_score.setText("得分：0")
 
     def _restart(self):
         """重新开始：只清棋盘，得分随 round_reset 信号归零。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._board.reset()
         self._board.setFocus()
 
@@ -444,6 +474,7 @@ _SNAKE_DEFAULT_LEVEL = "normal"
 class _SnakeBoard(QWidget):
     """贪吃蛇棋盘：QTimer 驱动 + QPainter 绘制，难度决定走格节奏。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     COLS, ROWS = 24, 17
     CELL_MIN, CELL_MAX = 14, 30   # 边长区间：小面板保得住、大屏不失控
     score_changed = Signal(int)
@@ -452,6 +483,7 @@ class _SnakeBoard(QWidget):
 
     def __init__(self, parent=None, level=_SNAKE_DEFAULT_LEVEL):
         """按难度建盘：格子尺寸交给 _grid_geom，蛇身与食物由 _reset 生成。难度只决定速度与初始长度，不改变盘面尺寸，切档无需重建控件。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         # 只钉最小占位，多余空间由父布局的 stretch 交给本控件
@@ -471,6 +503,7 @@ class _SnakeBoard(QWidget):
 
     def _reset(self):
         """重置蛇身/方向/食物与节奏，回到待开始态。蛇身用 deque 且头在左端，走格只需 appendleft/pop，代价恒为 O(1)。"""
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._timer.stop()
         self._step = _SNAKE_LEVELS[self._level]["step"]
         self._timer.setInterval(self._step)
@@ -485,6 +518,7 @@ class _SnakeBoard(QWidget):
 
     def _spawn_food(self):
         """在非蛇身格随机放食物；占满全场返回 None。None 是「没有空格」的合法状态，调用方据此判定通关，不按异常处理。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         occupied = set(self._snake)
         free = [(x, y) for x in range(self.COLS) for y in range(self.ROWS)
                 if (x, y) not in occupied]
@@ -502,6 +536,7 @@ class _SnakeBoard(QWidget):
         """切难度：换节奏并回到待开始态，避开低难度续刷高难度纪录。直接续玩会把当前长度带进新档，同一局分数在两档之间不可比。"""
         if level not in _SNAKE_LEVELS or level == self._level:
             return
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         self._level = level
         self._reset()
         self.state_changed.emit(self._state)
@@ -511,6 +546,7 @@ class _SnakeBoard(QWidget):
         """开始/重开游戏并启动走格定时器。暂停态不走这里，恢复走 resume；这里只处理开局与终局重开。"""
         if self._state in ("idle", "over"):
             self._reset()
+        # 把传入的状态标记保存到成员属性里，后续方法不用再问外面要
         self._state = "running"
         self._timer.start()
         self.state_changed.emit(self._state)
@@ -518,6 +554,7 @@ class _SnakeBoard(QWidget):
 
     def restart(self):
         """强制重开一局：运行中点「重开」也应清盘。"""
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         self._reset()
         self._state = "running"
         self._timer.start()
@@ -528,6 +565,7 @@ class _SnakeBoard(QWidget):
     def pause(self):
         """运行中暂停。"""
         if self._state == "running":
+            # 构造时把状态标记存到 self 上，整个对象生命周期都能用
             self._state = "paused"
             self._timer.stop()
             self.state_changed.emit(self._state)
@@ -536,6 +574,7 @@ class _SnakeBoard(QWidget):
     def resume(self):
         """从暂停恢复走格。"""
         if self._state == "paused":
+            # 把传入的状态标记保存到成员属性里，后续方法不用再问外面要
             self._state = "running"
             self._timer.start()
             self.state_changed.emit(self._state)
@@ -548,6 +587,7 @@ class _SnakeBoard(QWidget):
         # 每拍只消费一个转向，连续按键不会在同一拍内拐两次弯
         if self._queue:
             self._dir = self._queue.popleft()
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         hx, hy = self._snake[0]
         nx, ny = hx + self._dir[0], hy + self._dir[1]
         eating = self._food is not None and (nx, ny) == self._food
@@ -563,6 +603,7 @@ class _SnakeBoard(QWidget):
         # 新头先入队；吃到食物时不弹尾，等效于长一格
         self._snake.appendleft((nx, ny))
         if eating:
+            # 把结果通知和业务方法调用放在一起做，处理完的结果直接给后面用
             self.score_changed.emit(_SNAKE_LEVELS[self._level]["gain"])
             self._speed_up()
             self._food = self._spawn_food()
@@ -579,11 +620,13 @@ class _SnakeBoard(QWidget):
         cfg = _SNAKE_LEVELS[self._level]
         if not cfg["accel"] or self._step <= cfg["floor"]:
             return
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._step = max(cfg["floor"], self._step - cfg["accel"])
         self._timer.setInterval(self._step)
 
     def _die(self):
         """判死：停表并切 over 态。死后必须立刻停表：继续走秒会让结算界面的用时一直增长。"""
+        # 构造时把状态标记存到 self 上，整个对象生命周期都能用
         self._state = "over"
         self._timer.stop()
         self.state_changed.emit(self._state)
@@ -603,6 +646,7 @@ class _SnakeBoard(QWidget):
 
     def keyPressEvent(self, e):
         """键盘入口：方向键/WASD 转向，回车/空格在待开始或结束时开局。转向键在 idle/over 下先开局再入队，省掉「先按开始」这一步。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         dirs = {
             Qt.Key.Key_Up: (0, -1), Qt.Key.Key_W: (0, -1),
             Qt.Key.Key_Down: (0, 1), Qt.Key.Key_S: (0, 1),
@@ -628,6 +672,7 @@ class _SnakeBoard(QWidget):
         """页面不可见时停表，避免后台空转。只登记「因隐藏而暂停」，这样手动暂停的局在切回时不会被误恢复。"""
         super().hideEvent(e)
         if self._state == "running":
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._resume_on_show = True
             self.pause()
 
@@ -647,6 +692,7 @@ class _SnakeBoard(QWidget):
 
     def paintEvent(self, _e):
         """绘制网格、食物、蛇身与状态遮罩。与 _geom 共用坐标换算，窗口缩放后命中测试不会与画面错位；食物与蛇身按格边长等比内缩，大小屏观感一致。"""
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         # 与 _geom 共用同一套坐标，鼠标命中测试才不会与画面错位
@@ -657,14 +703,17 @@ class _SnakeBoard(QWidget):
         # 淡网格
         p.setPen(QPen(QColor(255, 255, 255, 10), 1))
         for i in range(1, self.COLS):
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             gx = x0 + i * cell
             p.drawLine(gx, y0, gx, y0 + h)
         for i in range(1, self.ROWS):
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             gy = y0 + i * cell
             p.drawLine(x0, gy, x0 + w, gy)
         # 食物与蛇身的内缩/圆角按边长等比，否则大格下看着挤成一团
         inset = max(3, cell // 5)
         if self._food:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(QColor("#ff6b6b")))
             fx, fy = self._food
@@ -674,6 +723,7 @@ class _SnakeBoard(QWidget):
         pad = max(1, cell // 11)
         radius = max(3, cell // 6)
         for i, (x, y) in enumerate(self._snake):
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             color = "#86efac" if i == 0 else "#4ade80"
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(QColor(color)))
@@ -694,6 +744,7 @@ class SnakeWidget(QWidget):
 
     def __init__(self, parent=None):
         """恢复上次难度与该档最高分，走格规则全部由 _SnakeBoard 负责。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._level = _saved_level("snake_level", _SNAKE_LEVELS,
                                    _SNAKE_DEFAULT_LEVEL)
@@ -703,10 +754,12 @@ class SnakeWidget(QWidget):
         # 只有页签切换引起的暂停才自动恢复，手动暂停必须由用户自己继续
         self._auto_paused = False
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         bar = QHBoxLayout()
         self._lbl_score = BodyLabel("得分：0", self)
         self._lbl_best = BodyLabel(f"最高分：{self._best}", self)
@@ -739,6 +792,7 @@ class SnakeWidget(QWidget):
         bar.addWidget(self._btn_restart)
         layout.addLayout(bar)
 
+        # 统一接好这组信号槽，后面用户点按钮或状态变化会自动触发处理
         self._board = _SnakeBoard(self, level=self._level)
         self._board.score_changed.connect(self._on_score)
         self._board.state_changed.connect(self._on_state)
@@ -748,6 +802,7 @@ class SnakeWidget(QWidget):
 
     def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
         """页签切入时把焦点转给棋盘，保证方向键立即可用。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().setFocus(reason)
         self._board.setFocus(reason)
 
@@ -756,6 +811,7 @@ class SnakeWidget(QWidget):
         level = self._combo_level.currentData()
         if not level:
             return
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         self._level = level
         self._board.set_level(level)
         self._best = _level_bests("best_snake",
@@ -777,21 +833,25 @@ class SnakeWidget(QWidget):
 
     def _on_round_reset(self):
         """新局开始：同步清零本局得分。「开始」在终局后开新局、「重开」按钮、切难度三条路都经棋盘 _reset 发射此信号，得分归零不需要每条调用路径各自记得清。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._score = 0
         self._lbl_score.setText("得分：0")
 
     def _restart(self):
         """重开：清盘重新开局。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._board.restart()
         self._board.setFocus()
 
     def _on_score(self, gained):
         """吃食物加分，刷新当前难度最高分并落盘。"""
+        # 先把数值累计准备好，再接着处理显示文案，几步连着做完
         self._score += gained
         self._lbl_score.setText(f"得分：{self._score}")
         if _submit_level_best("best_snake", self._level, self._score,
                               minimize=False,
                               legacy_level=_SNAKE_DEFAULT_LEVEL):
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._best = self._score
             self._lbl_best.setText(f"最高分：{self._best}")
 
@@ -805,12 +865,14 @@ class SnakeWidget(QWidget):
     def auto_pause(self):
         """页签切走：运行中则暂停并记录，供切回恢复。棋盘自己也会在 hideEvent 停表；这里多一层是为了区分「自动暂停」与「用户手动暂停」两种来源。"""
         if self._board.state() == "running":
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._auto_paused = True
             self._board.pause()
 
     def auto_resume(self):
         """页签切回：自动恢复被 auto_pause 暂停的局。"""
         if self._auto_paused:
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._auto_paused = False
             self._board.resume()
 
@@ -845,12 +907,14 @@ _MINES_NUM_COLORS = ("#60a5fa", "#4ade80", "#f87171", "#c084fc",
 class _MinesBoard(QWidget):
     """扫雷棋盘：左键翻开、右键插旗、双击数字快速展开。雷在首次翻开时才生成，保证第一下不踩雷且能自动展开一片；计时也从那一刻起跳。格子边长按可用宽高现算，绘制与命中测试共用 _geom 一套坐标，盘面缩放后不会点偏。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     time_changed = Signal(int)    # 已用时秒
     left_changed = Signal(int)    # 剩余雷数
     state_changed = Signal(str)   # idle / running / paused / over / win
 
     def __init__(self, parent=None, level=_MINES_DEFAULT_LEVEL):
         """按难度建盘：尺寸只钉最小值，多余空间由父布局 stretch 分配。雷在首点后才生成，构造阶段只清空状态，不提前布雷。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._level = level if level in _MINES_LEVELS else _MINES_DEFAULT_LEVEL
@@ -871,11 +935,13 @@ class _MinesBoard(QWidget):
 
     def _reset(self, keep_layout=False):
         """重开一局：清雷清旗，回到等待首点的态。keep_layout=True 保留已布的雷与提示数，只清翻开/旗标/计时，首点不再重新布雷，雷位与上一局完全一致。"""
+        # 把传入的状态标记和运行字段保存到成员属性里，后续方法不用再问外面要
         self._timer.stop()
         self._state = "idle"
         self._seconds = 0
         self._grid = [[_HIDDEN] * self._cols for _ in range(self._rows)]
         if not keep_layout:
+            # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
             self._numbers = [[0] * self._cols for _ in range(self._rows)]
             self._mineset = set()
             self._planted = False
@@ -916,6 +982,7 @@ class _MinesBoard(QWidget):
         """切难度：换棋盘尺寸与雷数并重开。"""
         if level not in _MINES_LEVELS or level == self._level:
             return
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._level = level
         _, self._cols, self._rows, self._mines = _MINES_LEVELS[level]
         self.setMinimumSize(self._cols * _MINES_CELL_MIN + 2,
@@ -924,6 +991,7 @@ class _MinesBoard(QWidget):
 
     def set_custom(self, cols, rows, mines):
         """自定义规格：夹取合法范围后换盘重开。夹取兜底在棋盘侧做一份，调用侧弹窗校验只拦明显非法输入。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         (c_lo, c_hi), (r_lo, r_hi) = _MINES_CUSTOM_BOUNDS
         cols = min(max(int(cols), c_lo), c_hi)
         rows = min(max(int(rows), r_lo), r_hi)
@@ -938,6 +1006,7 @@ class _MinesBoard(QWidget):
     def _begin(self):
         """首次操作起表；暂停中被点击则顺带恢复计时。扫雷没有「开始」按钮，任何一次有效操作都是开局信号，这样操作路径只有一条，不必在按钮与棋盘之间同步状态。"""
         if self._state == "idle":
+            # 把传入的状态标记保存到成员属性里，后续方法不用再问外面要
             self._state = "running"
             self._timer.start()
             self.state_changed.emit(self._state)
@@ -947,6 +1016,7 @@ class _MinesBoard(QWidget):
     def pause(self):
         """运行中暂停。"""
         if self._state == "running":
+            # 先把状态标记收进实例字段，后面的方法直接读这些成员
             self._state = "paused"
             self._timer.stop()
             self.state_changed.emit(self._state)
@@ -955,6 +1025,7 @@ class _MinesBoard(QWidget):
     def resume(self):
         """从暂停恢复计时。"""
         if self._state == "paused":
+            # 把传入的状态标记保存到成员属性里，后续方法不用再问外面要
             self._state = "running"
             self._timer.start()
             self.state_changed.emit(self._state)
@@ -962,6 +1033,7 @@ class _MinesBoard(QWidget):
 
     def _on_second(self):
         """秒表 tick：只累加并广播，界面文案由外层标签负责。"""
+        # 连续完成数值累计以及结果通知，每一步都在为下一句做铺垫
         self._seconds += 1
         self.time_changed.emit(self._seconds)
 
@@ -973,6 +1045,7 @@ class _MinesBoard(QWidget):
 
     def _plant(self, safe):
         """首点后布雷：避开首点及其邻域，保证开局可展开一片。禁区最多 9 格；雷数超过可布格数时退化成只避开首点，否则 random.sample 会直接抛 ValueError。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         banned = {safe}
         banned.update((safe[0] + dx, safe[1] + dy) for dx, dy in _MINES_ADJ)
         cells = [(x, y) for y in range(self._rows) for x in range(self._cols)
@@ -980,6 +1053,7 @@ class _MinesBoard(QWidget):
         if len(cells) < self._mines:  # 雷密到禁区容不下时只避开首点
             cells = [(x, y) for y in range(self._rows) for x in range(self._cols)
                      if (x, y) != safe]
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._mineset = set(random.sample(cells, self._mines))
         self._numbers = [[self._adj_count(x, y) for x in range(self._cols)]
                          for y in range(self._rows)]
@@ -1005,9 +1079,11 @@ class _MinesBoard(QWidget):
         if not self._planted:
             self._plant((x, y))
         if (x, y) in self._mineset:
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._boom = (x, y)
             self._lose()
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._flood(x, y)
         self._check_win()
         self.update()
@@ -1019,6 +1095,7 @@ class _MinesBoard(QWidget):
             cx, cy = stack.popleft()
             if self._grid[cy][cx] != _HIDDEN or (cx, cy) in self._mineset:
                 continue
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._grid[cy][cx] = _OPEN
             self._opened += 1
             if self._numbers[cy][cx]:
@@ -1057,10 +1134,12 @@ class _MinesBoard(QWidget):
             if self._grid[ny][nx] != _HIDDEN:
                 continue
             if (nx, ny) in self._mineset:
+                # 构造时把运行字段存到 self 上，整个对象生命周期都能用
                 self._boom = (nx, ny)
                 self._lose()
                 return
             self._flood(nx, ny)
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._check_win()
         self.update()
 
@@ -1077,6 +1156,7 @@ class _MinesBoard(QWidget):
                 n = self._numbers[y][x]
                 if not n:
                     continue
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 around = self._neighbors(x, y)
                 hidden = [(nx, ny) for nx, ny in around
                           if self._grid[ny][nx] == _HIDDEN]
@@ -1084,9 +1164,11 @@ class _MinesBoard(QWidget):
                             if self._grid[ny][nx] == _FLAG)
                 if hidden and n - flags == len(hidden):
                     for nx, ny in hidden:
+                        # 先把运行字段收进实例字段，后面的方法直接读这些成员
                         self._grid[ny][nx] = _FLAG
                         added += 1
         if added:
+            # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
             self._flags += added
             self.left_changed.emit(self._mines - self._flags)
             self._check_win()
@@ -1107,12 +1189,14 @@ class _MinesBoard(QWidget):
             return
         if self._opened != self._cols * self._rows - self._mines:
             return
+        # 构造时把状态标记存到 self 上，整个对象生命周期都能用
         self._state = "win"
         self._timer.stop()
         for y in range(self._rows):
             for x in range(self._cols):
                 if self._grid[y][x] == _HIDDEN and (x, y) in self._mineset:
                     self._grid[y][x] = _FLAG
+        # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
         self._flags = self._mines
         self.left_changed.emit(0)
         self.state_changed.emit(self._state)
@@ -1172,6 +1256,7 @@ class _MinesBoard(QWidget):
         """页面不可见时停表，避免后台空跑计时。"""
         super().hideEvent(e)
         if self._state == "running":
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._resume_on_show = True
             self.pause()
 
@@ -1186,6 +1271,7 @@ class _MinesBoard(QWidget):
 
     def paintEvent(self, _e):
         """绘制全部格子与状态遮罩；终局时摊开所有雷。逐格内容交给 _draw_cell，这里只负责盘底、整盘状态与遮罩，保证绘制路径只有一条。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         cell, x0, y0, w, h = self._geom()
@@ -1214,6 +1300,7 @@ class _MinesBoard(QWidget):
         st = self._grid[y][x]
         is_mine = (x, y) in self._mineset
         if st == _HIDDEN and not (dead and is_mine):
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(QColor("#3b4553")))
             p.drawRoundedRect(px, py, size, size, 3, 3)
@@ -1225,6 +1312,7 @@ class _MinesBoard(QWidget):
         p.drawRect(px, py, size, size)
         if st == _FLAG:
             if dead and not is_mine:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 cut = max(4, cell * 27 // 100)   # 错旗红叉的内缩
                 p.setPen(QPen(QColor("#f87171"), 2))
                 p.drawLine(px + cut, py + cut, px + size - cut, py + size - cut)
@@ -1237,6 +1325,7 @@ class _MinesBoard(QWidget):
             return
         n = self._numbers[y][x]
         if n:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             f = QFont("Segoe UI", 10, QFont.Weight.Bold)
             f.setPixelSize(max(11, cell * 15 // 26))
             p.setFont(f)
@@ -1246,6 +1335,7 @@ class _MinesBoard(QWidget):
     @staticmethod
     def _draw_flag(p, px, py, cell, mine=False):
         """旗子：橙色三角旗面 + 旗杆；终局已标对的雷改用中性灰。所有尺寸从 cell 推导，格子缩到 18px 时旗面仍能看清。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         cx = px + cell // 2
         p.setPen(QPen(QColor("#cbd5e1"), 2))
         p.drawLine(cx, py + max(4, cell * 6 // 26),
@@ -1260,6 +1350,7 @@ class _MinesBoard(QWidget):
     @staticmethod
     def _draw_mine(p, px, py, cell):
         """雷：中心圆 + 八向短刺。坐标全部走整数除法，高 DPI 下线条不会因半像素偏移发虚。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cx, cy = px + cell // 2, py + cell // 2
         spike = max(5, cell * 9 // 26)
         diag = spike * 7 // 9
@@ -1268,6 +1359,7 @@ class _MinesBoard(QWidget):
                        (-diag, -diag), (diag, -diag), (-diag, diag),
                        (diag, diag)):
             p.drawLine(cx + dx * 3 // 5, cy + dy * 3 // 5, cx + dx, cy + dy)
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         ball = max(5, cell * 11 // 26)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor("#cbd5e1")))
@@ -1292,6 +1384,7 @@ class _CustomMinesDialog(MessageBoxBase):
         self.viewLayout.addWidget(tip)
         self._edits = []
         for label, val in zip(("宽（列）", "高（行）", "雷数"), current):
+            # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
             row = QHBoxLayout()
             cap = CaptionLabel(label, self)
             cap.setFixedWidth(64)
@@ -1303,6 +1396,7 @@ class _CustomMinesDialog(MessageBoxBase):
             row.addWidget(edit, 1)
             self.viewLayout.addLayout(row)
             self._edits.append(edit)
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         self.yesButton.setText("开始")
         self.cancelButton.setText("取消")
 
@@ -1314,6 +1408,7 @@ class _CustomMinesDialog(MessageBoxBase):
             show_info_bar("请把宽、高、雷数都填成整数", "warning",
                           title="自定义棋盘", parent=self, duration=2500)
             return False
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         (c_lo, c_hi), (r_lo, r_hi) = _MINES_CUSTOM_BOUNDS
         max_mines = cols * rows - _MINES_CUSTOM_SAFE
         if not (c_lo <= cols <= c_hi and r_lo <= rows <= r_hi
@@ -1332,6 +1427,7 @@ class MinesweeperWidget(QWidget):
 
     def __init__(self, parent=None):
         """恢复难度/自定义规格/该档纪录，并把三个信号接到信息栏。"""
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._level = _saved_level("mines_level", _MINES_LEVELS,
                                    _MINES_DEFAULT_LEVEL)
@@ -1340,6 +1436,7 @@ class MinesweeperWidget(QWidget):
         self._best = _level_bests("best_mines", _MINES_DEFAULT_LEVEL).get(
             self._level)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
@@ -1386,6 +1483,7 @@ class MinesweeperWidget(QWidget):
         bar.addWidget(self._btn_restart)
         layout.addLayout(bar)
 
+        # 集中连接这批信号，后面不用在每个按钮点下去时手动分派
         self._board = _MinesBoard(self, level=self._level)
         self._board.time_changed.connect(self._on_time)
         self._board.left_changed.connect(self._on_left)
@@ -1398,6 +1496,7 @@ class MinesweeperWidget(QWidget):
 
     def setFocus(self, reason=Qt.FocusReason.OtherFocusReason):
         """页签切入时由 GamePage 调用，把键盘焦点转给棋盘。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().setFocus(reason)
         self._board.setFocus(reason)
 
@@ -1419,6 +1518,7 @@ class MinesweeperWidget(QWidget):
         if not level:
             return
         if level == "custom":
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             dlg = _CustomMinesDialog(self._custom, self.window())
             dlg.exec()
             if dlg.values is None:
@@ -1428,15 +1528,18 @@ class MinesweeperWidget(QWidget):
                 self._combo_level.setCurrentIndex(idx)
                 self._combo_level.blockSignals(False)
                 return
+            # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
             self._custom = dlg.values
             self._level = "custom"
             self._board.set_custom(*self._custom)
             save_moyu_state({"mines_level": "custom",
                              "mines_custom": list(self._custom)})
         else:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._level = level
             self._board.set_level(level)
             save_moyu_state({"mines_level": level})
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._best = _level_bests("best_mines",
                                   _MINES_DEFAULT_LEVEL).get(self._level)
         self._lbl_best.setText(self._best_text())
@@ -1452,11 +1555,13 @@ class MinesweeperWidget(QWidget):
 
     def _restart(self):
         """重开：换一份新雷图，随后把焦点还给棋盘。焦点必须还回去，否则 R/T/A 快捷键在点过按钮后失效。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._board.restart()
         self._board.setFocus()
 
     def _auto_flag(self):
         """自动标雷按钮：推理插旗后焦点还给棋盘。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._board.auto_flag()
         self._board.setFocus()
 
@@ -1470,6 +1575,7 @@ class MinesweeperWidget(QWidget):
 
     def _on_state(self, state):
         """状态机变化：按钮联动 + 胜利时按难度刷新最快纪录。提交的是棋盘计时器累计值，而不是界面文本解析出来的数字。"""
+        # 连续完成显示文案以及控件状态，每一步都在为下一句做铺垫
         self._btn_toggle.setText("继续" if state == "paused" else "暂停")
         self._btn_toggle.setEnabled(state in ("running", "paused"))
         if state == "win" and self._level != "custom":
@@ -1477,6 +1583,7 @@ class MinesweeperWidget(QWidget):
             if _submit_level_best("best_mines", self._level, used,
                                   minimize=True,
                                   legacy_level=_MINES_DEFAULT_LEVEL):
+                # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
                 self._best = used
                 self._lbl_best.setText(self._best_text())
 
@@ -1497,6 +1604,7 @@ class MinesweeperWidget(QWidget):
 class _TextExtractor(HTMLParser):
     """html.parser 提取纯文本：剔除 script/style，块级标签转换行。仅作为 trafilatura 提取失败/结果过短时的兜底方案。skip_depth 用计数而不是布尔，是因为 script 里还可能嵌套模板标签。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     _SKIP = {"script", "style", "noscript", "head", "template", "iframe"}
     _BREAK = {"p", "br", "div", "li", "tr", "ul", "ol", "table", "section",
               "article", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"}
@@ -1540,9 +1648,11 @@ def _compress_lines(text: str) -> str:
     out, blank = [], False
     for s in lines:
         if s:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             out.append(s)
             blank = False
         elif not blank:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             out.append("")
             blank = True
     return "\n".join(out).strip()
@@ -1550,6 +1660,7 @@ def _compress_lines(text: str) -> str:
 
 def _extract_web_text(html: str) -> str:
     """网页正文提取：优先 trafilatura。失败或结果过短时回退 _TextExtractor，保证旧行为兜底、不引入新风险。trafilatura 在函数内导入：它是可选依赖，缺失时模块本身仍要能加载。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from trafilatura import extract
         text = extract(html, output_format="txt", favor_precision=True,
@@ -1560,6 +1671,7 @@ def _extract_web_text(html: str) -> str:
             return text
     except Exception:
         pass
+    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
     parser = _TextExtractor()
     parser.feed(html)
     return parser.text()
@@ -1634,6 +1746,7 @@ class _HtmlText:
     @classmethod
     def extract(cls, node) -> str:
         """lxml 子树 → 压缩后的段落纯文本。"""
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         parts = []
         cls._walk(node, parts)
         return _compress_lines("".join(parts))
@@ -1652,6 +1765,7 @@ def _same_site(url_a: str, url_b: str) -> bool:
 
 def _extract_by_rules(doc, url: str) -> str:
     """站点规则 + 通用正文容器 XPath 提取；首个 ≥50 字结果即采纳。站点规则排在通用规则之前，命中专属容器时就不再浪费后续 XPath 查询。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     host = _norm_host(url)
     xpaths = []
     for kw, paths in _SITE_RULES:
@@ -1676,6 +1790,7 @@ def _extract_by_rules(doc, url: str) -> str:
 
 def _extract_title(doc) -> str:
     """章节标题：lastread.set→ h1 → title 逐级降级。lastread.set 是部分书站写给阅读器记进度用的 JS，参数里带干净的书名与章节名，比 title 标签少一堆站点后缀。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     js = "".join(doc.xpath("//script/text()"))
     m = re.search(r"lastread\.set\(([^)]+)\)", js)
     if m:
@@ -1697,6 +1812,7 @@ def _extract_title(doc) -> str:
 
 def _decrypt_writeln_text(html: str) -> str:
     """解密 JS 加密正文。此类站点把段落 HTML 经 base64 编码后由 JS 写入页面，Python 侧直接解码还原明文 HTML 再转纯文本。bb() 只是 base64 的马甲，不含真正的加密，所以能直接解。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     parts = []
     pat = re.compile(r"document\.writeln\(\s*[\w.$]+\.bb\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\)")
     for m in pat.finditer(html):
@@ -1708,8 +1824,10 @@ def _decrypt_writeln_text(html: str) -> str:
             continue
     if not parts:
         return ""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from lxml import html as _lh
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         doc = _lh.fromstring("<div>" + "".join(parts) + "</div>")
         text = _HtmlText.extract(doc)
     except Exception:
@@ -1726,6 +1844,7 @@ def _chapter_key(url: str) -> str:
 def _same_site_links(nodes, base_url):
     """遍历 a 节点产出同站非空链接 (text, target)，滤掉空 href/文本和站外广告。"""
     for a in nodes:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         href = (a.get("href") or "").strip()
         text = "".join(a.itertext()).strip()
         if not href or not text:
@@ -1737,6 +1856,7 @@ def _same_site_links(nodes, base_url):
 
 def _parse_nav(doc, url: str):
     """解析导航：返回 (prev_url, next_url, chapters, toc_url)。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     prev_url = next_url = toc_url = None
     chapters = []
     seen = set()
@@ -1745,6 +1865,7 @@ def _parse_nav(doc, url: str):
     def _add_chapter(text, target):
         """收录一条章节：按目标 URL 去重并保留首次出现的顺序。同一章常同时出现在「最新章节」与「目录」两个容器里，按 URL 去重比按标题可靠——标题里可能夹着分页后缀。"""
         if text and target not in seen:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             seen.add(target)
             chapters.append((text, target))
 
@@ -1789,6 +1910,7 @@ def _parse_nav(doc, url: str):
     book_base = urljoin(url, path.rsplit("/", 1)[0] + "/") if "/" in path else ""
     toc_candidates = []
     for a in doc.xpath("//a[@href]"):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         href = (a.get("href") or "").strip()
         text = "".join(a.itertext()).strip()
         if not href or not text:
@@ -1805,6 +1927,7 @@ def _parse_nav(doc, url: str):
                     not u[len(book_base):].lstrip("/").lower().endswith(".html"):
                 return 0
             return 1 if u.startswith(book_base) else 2
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         toc_candidates.sort(key=_score)
         toc_url = toc_candidates[0]
     elif book_base and re.search(r"/\d+/\d+(?:_\d+)?\.html?$", path):
@@ -1814,6 +1937,7 @@ def _parse_nav(doc, url: str):
 
 def _parse_toc_page(html: str, url: str):
     """目录页解析：复用 _parse_nav 的容器逻辑，返回章节列表。目录页没有正文，nav 里的上下章结果用不上，只取章节列表。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from lxml import html as _lh
         doc = _lh.fromstring(html)
@@ -1828,12 +1952,14 @@ def _parse_web_page(html: str, url: str) -> dict:
     result = {"url": url, "title": "", "text": "",
               "prev_url": "", "next_url": "", "chapters": [], "toc_url": ""}
     doc = None
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from lxml import html as _lh
         doc = _lh.fromstring(html)
     except Exception:
         doc = None
     if doc is not None:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         result["title"] = _extract_title(doc)
         result["text"] = _extract_by_rules(doc, url)
         prev, nxt, chapters, toc = _parse_nav(doc, url)
@@ -1855,6 +1981,7 @@ def _parse_web_page(html: str, url: str) -> dict:
 class _FetchWorker(QThread):
     """一次性网页抓取 worker：requests 拉取 + 正文/章节导航解析，完成即退。"""
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     ok = Signal(dict)  # _parse_web_page 结果：正文/标题/上下章/章节列表
     failed = Signal(str)
 
@@ -1864,6 +1991,7 @@ class _FetchWorker(QThread):
 
     def __init__(self, url, parent=None):
         """记录目标 URL；worker 一次性使用，重定向后的地址在 run 内解析。worker 不持有界面引用，正文与导航全靠信号回传。"""
+        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         self._url = url
 
@@ -1881,6 +2009,7 @@ class _FetchWorker(QThread):
     def _fetch_text(self, url):
         """requests 拉取页面并规范编码，返回 (html, final_url)。final_url 是重定向后的真实地址，后续上下章推导必须基于它，用请求前的 URL 会对不上章节列表。"""
         import requests
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         resp = requests.get(url, headers=self._headers(),
                             timeout=10, allow_redirects=True)
         resp.raise_for_status()
@@ -1894,12 +2023,16 @@ class _FetchWorker(QThread):
 
     def run(self):
         """拉取页面 → 解析正文/导航；章节不足自动补目录页，上下章缺失按目录推导。所有异常都转成 failed 信号：worker 线程里抛异常只会打印堆栈，界面拿不到任何提示。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
             html, final_url = self._fetch_text(self._url)
             result = _parse_web_page(html, final_url)
             # 章节列表不足 10 条时自动抓目录页补齐
             if len(result["chapters"]) < 10 and result["toc_url"]:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
+                    # 连续完成数据库读写以及中间变量计算，每一步都在为下一句做铺垫
                     toc_html, toc_url = self._fetch_text(result["toc_url"])
                     toc_chapters = _parse_toc_page(toc_html, toc_url)
                     # 目录页可能在重定向后换了域名，按书号去重而不是整串 URL
@@ -1908,6 +2041,7 @@ class _FetchWorker(QThread):
                     for t, u in toc_chapters:
                         k = _chapter_key(u)
                         if k not in seen:
+                            # 这组调用配合完成一段连贯处理，结果留给后面接着用
                             seen.add(k)
                             merged.append((t, u))
                     result["chapters"] = merged
@@ -1933,6 +2067,7 @@ class _FetchWorker(QThread):
 
 def _fake_log_text() -> str:
     """生成静态假日志文本，供老板键伪装的「系统日志」视图使用。固定种子让每次打开都是同一份日志，时间戳又随当前时刻滚动，比完全随机更经得起同事多看一眼。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     rnd = random.Random(20260808)
     hosts = ("collector-01", "collector-02", "edge-gw", "api-node")
     tpls = (
@@ -1948,6 +2083,7 @@ def _fake_log_text() -> str:
     lines = []
     # 96 行足够撑满一屏并留出滚动余量，再多没有视觉收益
     for _ in range(96):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         lvl, tpl = rnd.choice(tpls)
         msg = tpl.format(a=rnd.randint(3, 45), b=rnd.randint(10, 500),
                          c=rnd.randint(60, 99), d=rnd.randint(30, 40),
@@ -1965,6 +2101,7 @@ class MoyuReaderWidget(QWidget):
 
     def __init__(self, parent=None):
         """恢复字号/上次来源/滚动比例，再搭工具栏与正文/伪装双视图。"""
+        # 把传入的尺寸间距和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         st = load_moyu_state()
         self._font_size = min(max(int(st.get("reader_font_size") or 16),
@@ -1978,6 +2115,7 @@ class MoyuReaderWidget(QWidget):
         self._next_url = ""
         self._chapters = []
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(4)
@@ -2044,6 +2182,7 @@ class MoyuReaderWidget(QWidget):
         # 正文 / 伪装视图
         self._stack = QStackedWidget(self)
 
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._browser = QTextBrowser(self._stack)
         self._browser.setReadOnly(True)
         # 链接交给我们自己的跳转逻辑，QTextBrowser 自行导航会把当前正文冲掉
@@ -2056,6 +2195,7 @@ class MoyuReaderWidget(QWidget):
             self._schedule_save)
         self._stack.addWidget(self._browser)
 
+        # 连续完成界面控件以及布局和间距，每一步都在为下一句做铺垫
         boss_view = QWidget(self._stack)
         bv = QVBoxLayout(boss_view)
         bv.setContentsMargins(0, 0, 0, 0)
@@ -2100,6 +2240,7 @@ class MoyuReaderWidget(QWidget):
 
     def _apply_font(self):
         """把当前字号套到正文样式并同步按钮可用态。setDefaultStyleSheet 只对之后解析出的 document 生效，所以每次 setPlainText 之后都要重新调用一次。"""
+        # 先把控件状态准备好，再接着处理业务方法调用，几步连着做完
         self._browser.document().setDefaultStyleSheet(
             f"body {{ font-size: {self._font_size}pt; line-height: 1.6; }}")
         self._lbl_font.setText(f"{self._font_size}pt")
@@ -2112,6 +2253,7 @@ class MoyuReaderWidget(QWidget):
                   self._FONT_MAX)
         if new == self._font_size:
             return
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._font_size = new
         self._apply_font()
         save_moyu_state({"reader_font_size": self._font_size})
@@ -2120,6 +2262,7 @@ class MoyuReaderWidget(QWidget):
 
     def _set_text(self, text, source):
         """正文载入浏览器并更新来源标签。setPlainText 会重建 document，字号样式必须紧跟其后重套。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._browser.setPlainText(text)
         self._apply_font()  # setPlainText 重建 document 后需重新套用字号
         self._lbl_source.setText(source)
@@ -2127,6 +2270,7 @@ class MoyuReaderWidget(QWidget):
     @staticmethod
     def _read_text_file(path):
         """UTF-8 / GBK 自动探测读取。中文 txt 两种编码都很常见，逐个试解码比猜编码可靠；全部失败时用 replace 兜底，宁可个别乱码也不要让阅读面板崩掉。"""
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(path, "rb") as f:
             data = f.read()
         # UTF-8 优先；GB18030 是 GBK 的超集，放最后兜底
@@ -2145,6 +2289,7 @@ class MoyuReaderWidget(QWidget):
             show_info_bar(f"{os.path.basename(path)}: {e.strerror or e}", "error",
                           title="打开失败", parent=self, duration=4000)
             return
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._last_txt = path
         self._set_text(text, f"正在阅读：{os.path.basename(path)}")
         # 只记路径不记内容：txt 原文留在磁盘原位置，状态文件保持轻量
@@ -2166,6 +2311,7 @@ class MoyuReaderWidget(QWidget):
 
     def _paste_read(self):
         """粘贴阅读：弹窗贴文本后直接载入。粘贴内容只存在内存里，关掉面板即丢失，避免往磁盘写来历不明的文本。"""
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         dlg = QDialog(self)
         dlg.setWindowTitle("粘贴阅读")
         dlg.resize(560, 420)
@@ -2187,6 +2333,7 @@ class MoyuReaderWidget(QWidget):
         text = edit.toPlainText().strip()
         if not text:
             return
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._current_ratio = 0.0
         self._set_text(text, "正在阅读：粘贴内容")
 
@@ -2233,6 +2380,7 @@ class MoyuReaderWidget(QWidget):
 
     def _finish_fetch(self, w):
         """抓取线程结束：恢复输入框/按钮并销毁 worker。无论成功失败都要走到这里，否则输入框会一直禁用。"""
+        # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
         self._fetch_worker = None
         self._url_edit.setEnabled(True)
         self._btn_fetch.setEnabled(True)
@@ -2279,6 +2427,7 @@ class MoyuReaderWidget(QWidget):
         """章节目录弹窗：双击跳转，当前章节高亮。只展示当前页解析出的章节，不再额外请求目录页——目录页的内容已由 worker 合并进 _chapters。"""
         if not self._chapters:
             return
+        # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         dlg = QDialog(self)
         dlg.setWindowTitle("章节目录")
         dlg.resize(420, 560)
@@ -2293,6 +2442,7 @@ class MoyuReaderWidget(QWidget):
             lst.addItem(item)
             if cur_key and _chapter_key(url) == cur_key:
                 lst.setCurrentRow(idx)
+        # 这一段连着处理布局和间距和信号回调，前后顺序接起来看更清楚
         v.addWidget(lst, 1)
         h = QHBoxLayout()
         h.addStretch(1)
@@ -2305,6 +2455,7 @@ class MoyuReaderWidget(QWidget):
 
     def _jump_from_toc(self, item, dlg):
         """目录双击：先关弹窗再加载，避免模态窗口挡住新章节的提示条。加载仍走 _load_url，防重复与状态锁一并生效。"""
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         url = item.data(Qt.ItemDataRole.UserRole) or ""
         dlg.accept()
         if url:
@@ -2325,10 +2476,12 @@ class MoyuReaderWidget(QWidget):
     def toggle_boss(self):
         """老板键：正文 ⇄ 假日志伪装视图切换。伪装视图不参与滚动记忆，切回来时按切换前记下的比例恢复。"""
         if self._stack.currentIndex() == 0:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._flush_save()  # 切走前保存阅读进度
             self._stack.setCurrentIndex(1)
             self._boss_log.setFocus()
         else:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._stack.setCurrentIndex(0)
             self._restore_scroll(self._current_ratio)
             self._browser.setFocus()
@@ -2346,6 +2499,7 @@ class MoyuReaderWidget(QWidget):
         """延迟到布局完成后按比例恢复滚动位置。singleShot(0) 把恢复推迟到本轮事件循环之后，这时布局已完成、滚动条 maximum 才是最终值，否则会滚到错误位置。"""
         # 闭包捕获 ratio：singleShot 只接受无参可调用对象
         def _do():
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             bar = self._browser.verticalScrollBar()
             span = bar.maximum() - bar.minimum()
             if span > 0:
@@ -2356,11 +2510,13 @@ class MoyuReaderWidget(QWidget):
         """滚动停止 1.2s 后落盘进度，避免高频写文件。_save_pending 做防抖：连续滚动只登记一个定时器，期间的事件全部忽略，停止后才真正写一次。"""
         if self._save_pending:
             return
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._save_pending = True
         QTimer.singleShot(1200, self._flush_save)
 
     def _flush_save(self):
         """落盘阅读进度。字号一起写是因为这个入口同时承担「切走前保存」，分成两次写只会多一次磁盘 IO。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._save_pending = False
         self._current_ratio = round(self._scroll_ratio(), 4)
         save_moyu_state({

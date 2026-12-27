@@ -24,6 +24,7 @@ _COLD_FIRST_TIMEOUT_MS = 3000
 
 def _load_quality() -> dict:
     """读取 frp_quality 配置并夹逼到安全区间，坏配置一律回落默认值。探测是旁路功能，任何一项配错都不该影响被观测的隧道本身，因此这里吞掉异常、逐项夹逼，而不是校验失败就抛给调用方。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core import app_settings
         q = app_settings.get("frp_quality") or {}
@@ -49,12 +50,14 @@ def _load_quality() -> dict:
 
 def tcp_connect_rtt_ms(host: str, port: int, timeout_ms: int) -> float | None:
     """测一次到目标端口的 TCP connect 耗时，失败或超时返回 None。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     deadline = timeout_ms / 1000.0
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     # 关掉 Nagle：握手只有一两个往返，等凑包只会虚增 RTT 读数
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.settimeout(deadline)
     start = time.perf_counter()
+    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
     try:
         sock.connect((host, int(port)))
         return (time.perf_counter() - start) * 1000.0
@@ -70,11 +73,13 @@ def tcp_connect_rtt_ms(host: str, port: int, timeout_ms: int) -> float | None:
 class VisitorProber(QObject):
     """visitor RTT 探测调度器，进程级唯一实例，由 get_prober() 持有。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     sample = Signal(str, object)   # (snk, rtt_ms 或 None=超时)
     changed = Signal()             # 一轮探测完成
     verdict_changed = Signal(str)  # snk 判定翻转时告警刷新
 
     def __init__(self, targets_provider=None, parent=None):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(parent)
         self._targets_provider = targets_provider or self._default_targets
         # 探测线程写、UI 线程读，deque 本身不保证跨线程安全，必须配锁
@@ -94,6 +99,7 @@ class VisitorProber(QObject):
         # 未启用或已在运行就直接返回：重复 start 不能起出第二个线程
         if not q["enabled"] or self._thread is not None:
             return
+        # 构造时把超时与重试和运行字段存到 self 上，整个对象生命周期都能用
         self._timeout_ms = q["timeout_ms"]
         self._fail_bad = q["fail_bad"]
         # 先清停止标志再起线程，否则新线程第一轮 wait 立刻返回就直接退出
@@ -130,6 +136,7 @@ class VisitorProber(QObject):
 
     def _default_targets(self) -> dict:
         """返回 {snk: bindPort}，只含 frpc 运行中且已注册的 visitor。任一环取不到都返回空字典，让 run_once 退化成 no-op；探测失败不该反过来影响会话管理。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core.frp_remote import get_session_manager
             m = get_session_manager()
@@ -149,9 +156,11 @@ class VisitorProber(QObject):
         # 模块级名延迟解析：单测 monkeypatch visitor_probe.tcp_connect_rtt_ms 注入假结果
         probe = globals()["tcp_connect_rtt_ms"]
         seen_stale = False
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             stale = [k for k in self._data if k not in targets]
             for k in stale:
+                # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
                 self._data.pop(k, None)  # 隧道消失：样本随之清理
                 seen_stale = True
         # 本轮没有可探隧道：只有清理过样本时才通知 UI，否则会刷出大量空刷新
@@ -162,6 +171,7 @@ class VisitorProber(QObject):
         for snk, port in targets.items():
             # 冷洞首拍判定：该 snk 从未探测过 → 用长超时 connect，给首次 XTCP 打洞留足时间
             with self._lock:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 ent = self._data.get(snk)
                 cold = ent is None or not ent.get("warmed")
             timeout_ms = (max(self._timeout_ms, _COLD_FIRST_TIMEOUT_MS)
@@ -171,6 +181,7 @@ class VisitorProber(QObject):
                 rtt = probe("127.0.0.1", port, timeout_ms)
             except Exception:
                 rtt = None
+            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
             self._record(snk, rtt, cold=cold)
             self.sample.emit(snk, rtt)
         self.changed.emit()
@@ -178,6 +189,7 @@ class VisitorProber(QObject):
     def _record(self, snk: str, rtt, cold: bool = False):
         """把一次探测结果并入样本，并在判定翻转时通知界面。判定是有状态的：连续 fail_bad 次超时才置 bad，任意一次成功立刻回 ok；中间的超时样本保留为 None 用来算丢失率，因此不能直接丢弃。"""
         flip = None
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             ent = self._data.setdefault(snk, {
                 "rtts": deque(maxlen=_RING_POINTS),
@@ -198,6 +210,7 @@ class VisitorProber(QObject):
             new_v = "bad" if bad else ("ok" if rtt is not None
                                        else ent["verdict"])
             if new_v != ent["verdict"]:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 ent["verdict"] = new_v
                 flip = snk
         if flip:
@@ -207,10 +220,13 @@ class VisitorProber(QObject):
 
     def stats(self, snk: str) -> dict:
         """返回单隧道质量快照，grade 由平均 RTT 与丢失率共同决定。p95 取排序后的近似秩位，样本少于 20 条时只是参考值；verdict 为 bad 时直接压过 RTT 分级，不再用平均值粉饰成「良」。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             ent = self._data.get(snk)
             rtts = list(ent["rtts"]) if ent else []
             verdict = ent["verdict"] if ent else "unknown"
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         good = [r for r in rtts if r is not None]
         n = len(rtts)
         avg = sum(good) / len(good) if good else None
@@ -239,6 +255,7 @@ class VisitorProber(QObject):
 
     def verdict(self, snk: str) -> str:
         """读当前判定，从未探测过的隧道返回 unknown。调用方据此显示「未测」，与「已测且正常」区分开，否则新建隧道会被误报成绿色。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             ent = self._data.get(snk)
             return ent["verdict"] if ent else "unknown"

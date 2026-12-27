@@ -80,6 +80,7 @@ def _paint(label, text, color):
 
 def _page_head(parent, title, sub):
     """稿 78-80：20px/700 标题 + 13px 副标题，五子页共用同一套页头规格。"""
+    # 连续完成业务方法调用以及布局和间距，每一步都在为下一句做铺垫
     head = QWidget(parent)
     _transparent(head)
     v = QVBoxLayout(head)
@@ -102,6 +103,7 @@ def _page_head(parent, title, sub):
 
 def _card(parent, title, sub=""):
     """卡片 + 卡头，返回 (卡片, 内容 VBox, 卡头右端 HBox)。"""
+    # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
     card = CardWidget(parent)
     v = QVBoxLayout(card)
     v.setContentsMargins(16, 14, 16, 14)
@@ -110,11 +112,13 @@ def _card(parent, title, sub=""):
     h.setSpacing(8)
     h.addWidget(StrongBodyLabel(title, card))
     if sub:
+        # 连续完成界面控件以及业务方法调用，每一步都在为下一句做铺垫
         s = CaptionLabel(sub, card)
         s.setWordWrap(True)
         h.addWidget(s, 1)
     else:
         h.addStretch(1)
+    # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
     right = QHBoxLayout()
     right.setSpacing(4)
     h.addLayout(right)
@@ -124,6 +128,7 @@ def _card(parent, title, sub=""):
 
 def _field(parent, label):
     """稿 89 ``.fld``：96px 标签列 + 控件区，返回已放好标签的 HBox。"""
+    # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
     row = QHBoxLayout()
     row.setSpacing(8)
     lab = BodyLabel(label, parent)
@@ -133,6 +138,7 @@ def _field(parent, label):
 
 
 def _hint(parent, text):
+    # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
     h = CaptionLabel(text, parent)
     h.setWordWrap(True)
     return h
@@ -150,6 +156,7 @@ def _combo(parent, pairs, width=None):
 
 def _combo_set(c, value):
     """按 userData 选中；找不到就退回第 0 项。"""
+    # 连续完成中间变量计算以及控件状态，每一步都在为下一句做铺垫
     i = c.findData(value)
     c.setCurrentIndex(i if i >= 0 else 0)
 
@@ -165,6 +172,7 @@ class _FSlider(QWidget):
     valueChanged = Signal(float)
 
     def __init__(self, lo, hi, step, value=0.0, parent=None):
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         super().__init__(parent)
         self._step = float(step)
         h = QHBoxLayout(self)
@@ -181,6 +189,7 @@ class _FSlider(QWidget):
         self.setValue(value)
 
     def _on_slide(self, iv):
+        # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         v = round(iv * self._step, 4)
         self.lbl.setText(f"{v:.2f}")
         self.valueChanged.emit(v)
@@ -189,6 +198,7 @@ class _FSlider(QWidget):
         return round(self.slider.value() * self._step, 4)
 
     def setValue(self, v):
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         iv = int(round(float(v or 0) / self._step))
         self.slider.blockSignals(True)
         self.slider.setValue(iv)
@@ -200,6 +210,7 @@ class _StatStrip(QWidget):
     """稿 30 ``.stat-strip``：一排等宽小卡，每张 [数字, 说明]。"""
 
     def __init__(self, labels, parent=None):
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         super().__init__(parent)
         _transparent(self)
         row = QHBoxLayout(self)
@@ -207,6 +218,7 @@ class _StatStrip(QWidget):
         row.setSpacing(8)
         self.nums = []
         for text in labels:
+            # 这一段连着处理布局和间距和业务方法调用，前后顺序接起来看更清楚
             c = CardWidget(self)
             v = QVBoxLayout(c)
             v.setContentsMargins(12, 8, 12, 8)
@@ -226,6 +238,7 @@ class _StatStrip(QWidget):
 
     def set(self, idx, text, color=None):
         """改第 idx 格的数字；color=None 表示用默认前景色。"""
+        # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         lab = self.nums[idx]
         lab.setText(str(text))
         if color is not None:
@@ -239,6 +252,7 @@ class _ImagePane(QWidget):
     """抽帧对比的一格：标题行 + 等比缩放的图。"""
 
     def __init__(self, title, parent=None):
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         super().__init__(parent)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -261,12 +275,15 @@ class _ImagePane(QWidget):
         self._pix = QPixmap()
 
     def set_image(self, path, meta=""):
+        # 先把显示文案准备好，再接着处理实例字段赋值，几步连着做完
         self.lbl_meta.setText(meta)
         self._pix = QPixmap(path) if path else QPixmap()
         if self._pix.isNull():
+            # 先把业务方法调用准备好，再接着处理显示文案，几步连着做完
             self.view.setPixmap(QPixmap())
             self.view.setText("抽帧失败" if path else "尚未抽帧")
         else:
+            # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
             self.view.setText("")
             self._rescale()
 
@@ -280,6 +297,7 @@ class _ImagePane(QWidget):
                                              Qt.SmoothTransformation))
 
     def resizeEvent(self, event):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().resizeEvent(event)
         self._rescale()
 
@@ -290,6 +308,7 @@ class VePage(QWidget):
     """子页通用外壳：页头 + 由子类决定「滚动」还是「splitter」。"""
 
     def __init__(self, hub, title, sub, parent=None):
+        # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         _transparent(self)
         self._hub = hub
@@ -314,6 +333,7 @@ class VePage(QWidget):
 
     def add_scrolled_body(self):
         """建一个带滚动的 body 挂进 outer，返回 (body, 内容布局)。"""
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         body = QWidget(self)
         _transparent(body)
         lay = QVBoxLayout(body)
@@ -331,6 +351,7 @@ class EnhanceTaskPage(VePage):
     COLS = ("", "文件", "分辨率", "帧率", "时长", "大小", "状态", "进度")
 
     def __init__(self, hub, parent=None):
+        # 把业务方法调用和布局和间距放在一起做，处理完的结果直接给后面用
         super().__init__(hub, "增强任务",
                         "批量添加录像，按「滤镜调参 / 编码输出」的当前参数逐个跑 ffmpeg；"
                         "单条失败只标红该行，不中断整批", parent)
@@ -341,6 +362,7 @@ class EnhanceTaskPage(VePage):
         bl.setContentsMargins(28, 12, 28, 20)
         bl.setSpacing(12)
 
+        # 构造时把连接地址存到 self 上，整个对象生命周期都能用
         self.strip = _StatStrip(["队列中", "进行中", "已完成", "失败", "总进度"], body)
         bl.addWidget(self.strip)
 
@@ -364,6 +386,7 @@ class EnhanceTaskPage(VePage):
         self.btn_clear.clicked.connect(self._on_clear)
         right.addWidget(self.btn_clear)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.table = TableWidget(card)
         self.table.setColumnCount(len(self.COLS))
         self.table.setHorizontalHeaderLabels(list(self.COLS))
@@ -379,6 +402,7 @@ class EnhanceTaskPage(VePage):
             hh.setSectionResizeMode(col, mode)
         for col in (2, 3, 4, 5, 6):
             hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         hh.setStretchLastSection(False)
         self.table.setColumnWidth(0, 40)
         self.table.setColumnWidth(7, 150)
@@ -387,16 +411,19 @@ class EnhanceTaskPage(VePage):
         self.table.itemChanged.connect(self._on_item_changed)
         cv.addWidget(self.table, 1)
 
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.lbl_warn = _hint(card, "")
         self.lbl_warn.hide()
         cv.addWidget(self.lbl_warn)
 
+        # 先把控件状态准备好，再接着处理布局和间距，几步连着做完
         self.progress = ProgressBar(card)
         self.progress.setRange(0, 100)
         self.progress.setFixedHeight(4)
         self.progress.hide()
         cv.addWidget(self.progress)
 
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
         self.btn_start = PrimaryPushButton(FluentIcon.PLAY, "开始增强", card)
@@ -416,6 +443,7 @@ class EnhanceTaskPage(VePage):
         bottom.addWidget(self.btn_copy_cmd)
         cv.addLayout(bottom)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         out_card = CardWidget(body)
         out_card.setMinimumHeight(140)
         ol = QVBoxLayout(out_card)
@@ -426,6 +454,7 @@ class EnhanceTaskPage(VePage):
         self.log_view = _make_terminal(out_card, None)
         ol.addWidget(self.log_view, 1)
 
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self.splitter = _make_vsplitter(body, card, out_card)
         bl.addWidget(self.splitter, 1)
         # 与同 Hub 其它子页一致改走滚动容器：最小窗口高度装不下整页时纵向滚动，不再硬压上方任务卡
@@ -443,11 +472,14 @@ class EnhanceTaskPage(VePage):
 
     def rebuild(self):
         """按 hub.rows 全量重建表格。全量而不是增量 diff：队列通常几十条，重建比维护行号映射更不容易错位。重建期间屏蔽 itemChanged，否则每行 setCheckState 都会触发一次全表扫描。"""
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         rows = self._hub.rows
         self.table.blockSignals(True)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             self.table.setRowCount(len(rows))
             for i, r in enumerate(rows):
+                # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
                 chk = QTableWidgetItem()
                 chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
                 chk.setCheckState(Qt.CheckState.Checked if r["checked"]
@@ -469,6 +501,7 @@ class EnhanceTaskPage(VePage):
 
     def _fill_row(self, i, r):
         """把一行的探测结果与运行状态写进单元格。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         info = r.get("info") or {}
         ok = bool(info.get("ok"))
         cells = {
@@ -481,6 +514,7 @@ class EnhanceTaskPage(VePage):
         for col, text in cells.items():
             it = self.table.item(i, col)
             if it is not None:
+                # 把显示文案和样式外观放在一起做，处理完的结果直接给后面用
                 it.setText(text)
                 it.setFont(_term_font())
 
@@ -489,6 +523,7 @@ class EnhanceTaskPage(VePage):
             text = f"失败：{r['reason']}"
         st = self.table.item(i, 6)
         if st is not None:
+            # 把这几处界面文字刷新一遍，内容跟当前状态对上
             st.setText(text)
             st.setToolTip(r.get("reason") or "")
             st.setForeground(color)
@@ -505,6 +540,7 @@ class EnhanceTaskPage(VePage):
                 pg.setText("输出已存在")
             else:
                 pg.setText("—")
+            # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
             pg.setToolTip(r.get("dst") or "")
             pg.setForeground(_C_SUCCESS if r["state"] == "done"
                              else (_C_DANGER if r["state"] == "failed" else _C_MUTED))
@@ -514,6 +550,7 @@ class EnhanceTaskPage(VePage):
             self._fill_row(i, self._hub.rows[i])
 
     def _refresh_stats(self):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         rows = self._hub.rows
         queued = sum(1 for r in rows if r["state"] in ("queued", "ready", "probing"))
         running = sum(1 for r in rows if r["state"] == "running")
@@ -539,6 +576,7 @@ class EnhanceTaskPage(VePage):
 
     def refresh(self):
         """参数变了：只重算耗时预警与开始按钮，表格内容不动。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         p = self._hub.params
         warn = []
         if p.get("interp_on"):
@@ -562,11 +600,13 @@ class EnhanceTaskPage(VePage):
             if not spec.get("two_pass"):
                 warn.append(f"{p.get('encoder')} 不支持两遍编码，"
                             "「目标体积」会退化为单遍定码率，实际体积会有偏差")
+        # 这一段连着处理显示文案和控件状态，前后顺序接起来看更清楚
         self.lbl_warn.setText("⚠ " + "；".join(warn))
         self.lbl_warn.setVisible(bool(warn))
         self._sync_buttons()
 
     def _sync_buttons(self):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         busy = self._hub.worker_running(W_ENHANCE)
         probing = self._hub.worker_running(W_PROBE)
         has_rows = bool(self._hub.rows)
@@ -578,6 +618,7 @@ class EnhanceTaskPage(VePage):
         for w in (self.btn_add, self.btn_add_dir, self.btn_drop, self.btn_clear,
                   self.btn_check_all):
             w.setEnabled(not busy)
+        # 把这几个控件的状态一起调整好，保证交互跟当前逻辑同步
         self.btn_open_out.setEnabled(has_rows)
         self.btn_copy_cmd.setEnabled(has_rows)
 
@@ -611,12 +652,14 @@ class EnhanceTaskPage(VePage):
 
     def _add_paths(self, paths):
         """去重后追加进队列，并起后台 ffprobe 填分辨率/帧率/时长。探测必须离开 UI 线程：ffprobe 探一个几百 MB 的录像要几十毫秒，几十条一起加会把整个 FluentWindow 冻住。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         have = {r["src"] for r in self._hub.rows}
         added = []
         for p in paths or []:
             p = os.path.normpath(p)
             if p in have or not os.path.isfile(p):
                 continue
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             have.add(p)
             added.append({"src": p, "info": None, "state": "queued",
                           "reason": "", "dst": "", "pct": 0, "speed": 0.0,
@@ -624,6 +667,7 @@ class EnhanceTaskPage(VePage):
         if not added:
             self._hub.info("没有新增文件：都是重复添加，或文件已不存在", "info")
             return
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         first = len(self._hub.rows)
         self._hub.rows.extend(added)
         self._hub.last_dir = os.path.dirname(added[0]["src"])
@@ -640,6 +684,7 @@ class EnhanceTaskPage(VePage):
         row = self._hub.row_of(W_PROBE, i)
         if row is None:
             return
+        # 构造时把运行字段和状态标记存到 self 上，整个对象生命周期都能用
         self._hub.rows[row]["info"] = info or {}
         self._hub.rows[row]["state"] = "ready" if (info or {}).get("ok") else "failed"
         self._hub.rows[row]["reason"] = "" if (info or {}).get("ok") \
@@ -648,15 +693,18 @@ class EnhanceTaskPage(VePage):
         self._refresh_stats()
 
     def _on_probe_done(self, _summary):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._hub.release(W_PROBE)
         self._sync_buttons()
         self._refresh_stats()
 
     def _on_toggle_all(self):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         target = not all(r["checked"] for r in self._hub.rows) if self._hub.rows else True
         self.table.blockSignals(True)
         try:
             for i, r in enumerate(self._hub.rows):
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 r["checked"] = target
                 it = self.table.item(i, 0)
                 if it is not None:
@@ -671,16 +719,19 @@ class EnhanceTaskPage(VePage):
         if len(keep) == len(self._hub.rows):
             self._hub.info("先勾选要移除的行", "info")
             return
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._hub.rows[:] = keep
         self.rebuild()
 
     def _on_clear(self):
         if not self._hub.rows:
             return
+        # 统一更新这组控件的显示文案，用户看到的内容都在这里改
         box = MessageBox("清空任务列表", "确定移除全部行？不会删除任何已生成的输出文件。", self)
         box.yesButton.setText("清空")
         box.cancelButton.setText("取消")
         if box.exec():
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._hub.rows[:] = []
             self.rebuild()
 
@@ -693,6 +744,7 @@ class EnhanceTaskPage(VePage):
             hub.info("增强任务正在运行中，请等待完成或先停止", "warning")
             return
         if not hub.ready():
+            # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
             hub.info(hub.ffmpeg_reason(), "error", duration=5000)
             hub.switchTo(hub.env_page)
             return
@@ -701,6 +753,7 @@ class EnhanceTaskPage(VePage):
             hub.info("没有勾选任何行", "warning")
             return
         for i in run_rows:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             hub.rows[i].update(state="queued", reason="", dst="", pct=0,
                                speed=0.0, elapsed=0.0)
             hub.rows[i].pop("_t0", None)   # 上一轮的起跑时刻不能带进这一轮
@@ -743,6 +796,7 @@ class EnhanceTaskPage(VePage):
         row = self._hub.row_of(W_ENHANCE, i)
         if row is None:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         r = self._hub.rows[row]
         r["state"] = "done" if dst else "skipped"
         r["dst"] = dst
@@ -759,6 +813,7 @@ class EnhanceTaskPage(VePage):
         row = self._hub.row_of(W_ENHANCE, i)
         if row is None:
             return
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         r = self._hub.rows[row]
         r.update(state="failed", reason=str(reason), pct=0)
         r["elapsed"] = round(time.time() - r["_t0"], 1) if "_t0" in r else 0.0
@@ -766,6 +821,7 @@ class EnhanceTaskPage(VePage):
         self._refresh_stats()
 
     def _on_batch_done(self, summary):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         s = summary or {}
         self._hub.release(W_ENHANCE)
         self.progress.hide()
@@ -785,6 +841,7 @@ class EnhanceTaskPage(VePage):
         w = self._hub.worker(W_ENHANCE)
         if w is None or not w.isRunning():
             return
+        # 统一更新这组控件的显示文案，用户看到的内容都在这里改
         box = MessageBox("停止增强", "正在跑的任务会被中断，已生成的半成品输出会被删除。确定停止？", self)
         box.yesButton.setText("确定停止")
         box.cancelButton.setText("继续")
@@ -792,6 +849,7 @@ class EnhanceTaskPage(VePage):
             return
         if not w.isRunning():
             return
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.append_line("… 正在停止，终止 ffmpeg 子进程...")
         self.btn_stop.setEnabled(False)
         w.requestInterruption()
@@ -805,6 +863,7 @@ class EnhanceTaskPage(VePage):
         return 0 if self._hub.rows else None
 
     def _on_open_out(self):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         i = self.selected_row()
         r = self._hub.rows[i] if i is not None and i < len(self._hub.rows) else None
         dst = (r or {}).get("dst") or ""
@@ -825,6 +884,7 @@ class EnhanceTaskPage(VePage):
         cmd = self._hub.preview_command(i)
         if not cmd:
             return
+        # 先把显示文案准备好，再接着处理日志和用户提示，几步连着做完
         QApplication.clipboard().setText(cmd)
         self._hub.info("完整 ffmpeg 命令已复制到剪贴板", "success")
         self.append_line(f"$ {cmd}")
@@ -841,6 +901,7 @@ class FilterPage(VePage):
                      ("fast", "fast")]
 
     def __init__(self, hub, parent=None):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(hub, "滤镜调参",
                         "滤镜固定顺序：去噪 → 放大 → 锐化 → 色彩 → 补帧。"
                         "先降噪再放大，避免把噪声一起放大；锐化放在放大之后，锐的是插值边缘。",
@@ -855,10 +916,12 @@ class FilterPage(VePage):
         row = QHBoxLayout()
         row.setSpacing(8)
         for name, spec in ve.PRESETS.items():
+            # 把界面控件和显示文案放在一起做，处理完的结果直接给后面用
             b = PushButton(spec["label"], card)
             b.setToolTip(spec["desc"])
             b.clicked.connect(lambda _=False, n=name: self._on_preset(n))
             row.addWidget(b)
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         row.addStretch(1)
         cv.addLayout(row)
         lay.addWidget(card)
@@ -877,20 +940,24 @@ class FilterPage(VePage):
         pair2.addWidget(self._build_color(body), 1)
         lay.addLayout(pair2)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         lay.addWidget(self._build_interp(body))
         lay.addWidget(self._build_preview(body))
         lay.addStretch(1)
 
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         hub.paramsChanged.connect(self.refresh)
         hub.stateChanged.connect(self.refresh)
         self.refresh()
 
     def _on_preset(self, name):
         """整套覆盖参数：走 hub.apply_preset 而不是逐个 set_param，否则中途会广播出十几份「半套预设」的中间态给预览行。"""
+        # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
         self._hub.apply_preset(name)
         self._hub.info(f"已套用预设：{ve.PRESETS[name]['label']}", "success")
 
     def _switch(self, card, key):
+        # 先把业务方法调用准备好，再接着处理界面控件，几步连着做完
         sw = SwitchButton("", card)
         sw.setChecked(bool(self._hub.params.get(key)))
         sw.checkedChanged.connect(lambda on, k=key: self._set(k, bool(on)))
@@ -899,10 +966,12 @@ class FilterPage(VePage):
         return sw
 
     def _build_denoise(self, parent):
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         card, cv, right = _card(parent, "去噪")
         self.sw_denoise = self._switch(card, "denoise_on")
         right.addWidget(self.sw_denoise)
 
+        # 把布局和间距和中间变量计算放在一起做，处理完的结果直接给后面用
         r = _field(card, "算法")
         self.cmb_denoise = _combo(card, ve.DENOISE_ALGOS)
         self.cmb_denoise.currentIndexChanged.connect(
@@ -913,6 +982,7 @@ class FilterPage(VePage):
         cv.addWidget(_hint(card, "nlmeans / bm3d 质量高但极慢；"
                                  "bm3d 需要 -filter_complex，本批处理链路不支持，选中会在开始时直接报错"))
 
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self.sld_luma = _FSlider(0, 5, 0.1, parent=card)
         self.sld_luma.valueChanged.connect(lambda v: self._set("denoise_luma", v))
         self.sld_chroma = _FSlider(0, 5, 0.1, parent=card)
@@ -922,19 +992,23 @@ class FilterPage(VePage):
             lambda v: self._set("denoise_temporal", v))
         for label, w in (("亮度强度", self.sld_luma), ("色度强度", self.sld_chroma),
                          ("时序强度", self.sld_temporal)):
+            # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
             r = _field(card, label)
             r.addWidget(w, 1)
             cv.addLayout(r)
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         cv.addWidget(_hint(card, "时序强度过高会拖影，快速移动的球会糊尾"))
         self._denoise_widgets = (self.cmb_denoise, self.sld_luma, self.sld_chroma,
                                  self.sld_temporal)
         return card
 
     def _build_sharpen(self, parent):
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         card, cv, right = _card(parent, "锐化")
         self.sw_sharpen = self._switch(card, "sharpen_on")
         right.addWidget(self.sw_sharpen)
 
+        # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         r = _field(card, "算法")
         self.cmb_sharpen = _combo(card, ve.SHARPEN_ALGOS)
         self.cmb_sharpen.currentIndexChanged.connect(
@@ -952,6 +1026,7 @@ class FilterPage(VePage):
         self.lbl_sharpen_hint = _hint(card, "")
         cv.addWidget(self.lbl_sharpen_hint)
 
+        # 连续完成布局和间距以及信号回调，每一步都在为下一句做铺垫
         r = _field(card, "USM 矩阵")
         self.spin_lx = CompactSpinBox(card)
         self.spin_lx.setRange(3, 23)
@@ -974,10 +1049,12 @@ class FilterPage(VePage):
         return card
 
     def _build_scale(self, parent):
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         card, cv, right = _card(parent, "放大 / 分辨率")
         self.sw_scale = self._switch(card, "scale_on")
         right.addWidget(self.sw_scale)
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         r = _field(card, "目标")
         self.cmb_scale_mode = _combo(card, [("ratio", "按倍率"), ("height", "指定高度")], 150)
         self.cmb_scale_mode.currentIndexChanged.connect(
@@ -987,6 +1064,7 @@ class FilterPage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
+        # 把布局和间距和中间变量计算放在一起做，处理完的结果直接给后面用
         r = _field(card, "倍率")
         self.cmb_ratio = _combo(card, self._RATIOS, 200)
         self.cmb_ratio.currentIndexChanged.connect(
@@ -996,6 +1074,7 @@ class FilterPage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         r = _field(card, "输出高度")
         self.spin_height = CompactSpinBox(card)
         self.spin_height.setRange(240, 4320)
@@ -1007,6 +1086,7 @@ class FilterPage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
+        # 构造时把尺寸间距存到 self 上，整个对象生命周期都能用
         r = _field(card, "插值算法")
         self.cmb_scale_algo = _combo(card, ve.SCALE_ALGOS)
         self.cmb_scale_algo.currentIndexChanged.connect(
@@ -1021,6 +1101,7 @@ class FilterPage(VePage):
         return card
 
     def _build_color(self, parent):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         card, cv, right = _card(parent, "色彩 eq")
         self.sw_color = self._switch(card, "color_on")
         right.addWidget(self.sw_color)
@@ -1034,9 +1115,11 @@ class FilterPage(VePage):
         self.sld_gamma.valueChanged.connect(lambda v: self._set("gamma", v))
         for label, w in (("对比度", self.sld_contrast), ("饱和度", self.sld_saturation),
                          ("亮度", self.sld_brightness), ("伽马", self.sld_gamma)):
+            # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
             r = _field(card, label)
             r.addWidget(w, 1)
             cv.addLayout(r)
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         cv.addWidget(_hint(card, "台球录像常见偏灰，对比度 +0.03~0.06、饱和度 +0.05~0.10 "
                                  "通常就够；再高会失真"))
         self._color_widgets = (self.sld_contrast, self.sld_saturation,
@@ -1044,6 +1127,7 @@ class FilterPage(VePage):
         return card
 
     def _build_interp(self, parent):
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         card, cv, right = _card(parent, "补帧",
                                 "minterpolate 运动补偿、blend 混合、GPU 光流硬件插帧")
         self.sw_interp = self._switch(card, "interp_on")
@@ -1087,6 +1171,7 @@ class FilterPage(VePage):
         self._gpu_widgets = (self.lbl_perf, self.cmb_perf, self.lbl_gpu_idx,
                              self.spin_gpu)
 
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self.lbl_interp_hint = _hint(card, "")
         cv.addWidget(self.lbl_interp_hint)
         self._interp_widgets = (self.spin_fps, self.cmb_interp)
@@ -1115,6 +1200,7 @@ class FilterPage(VePage):
                 "开启前请确认时长可接受。", _C_MUTED)
 
     def _build_preview(self, parent):
+        # 这一段连着处理界面控件和信号回调，前后顺序接起来看更清楚
         card, cv, right = _card(parent, "滤镜链实时预览",
                                "参数一动即重算，这就是最终传给 ffmpeg 的 -vf 值")
         self.btn_copy_vf = PushButton(FluentIcon.COPY, "复制", card)
@@ -1125,12 +1211,14 @@ class FilterPage(VePage):
         self.btn_frame.clicked.connect(self._on_preview)
         right.addWidget(self.btn_frame)
 
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         self.vf_edit = LineEdit(card)
         self.vf_edit.setReadOnly(True)
         self.vf_edit.setFont(_term_font())
         self.vf_edit.setPlaceholderText("—")
         cv.addWidget(self.vf_edit)
 
+        # 把布局和间距和控件状态放在一起做，处理完的结果直接给后面用
         r = QHBoxLayout()
         r.setSpacing(8)
         r.addWidget(BodyLabel("预览时间点", card))
@@ -1145,6 +1233,7 @@ class FilterPage(VePage):
         return card
 
     def _on_copy_vf(self):
+        # 先把显示文案准备好，再接着处理日志和用户提示，几步连着做完
         QApplication.clipboard().setText(self.vf_edit.text())
         self._hub.info("-vf 值已复制到剪贴板", "success")
 
@@ -1161,6 +1250,7 @@ class FilterPage(VePage):
         if not src:
             hub.info("先在「增强任务」里添加至少一个能探测成功的视频", "warning")
             return
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         info = hub.info_of(src)
         hub.start(W_CMP, "preview", {
             "src": src, "params": dict(hub.params), "info": info,
@@ -1175,6 +1265,7 @@ class FilterPage(VePage):
     def refresh(self):
         p = self._hub.params
         with self._quiet():
+            # 把这几个控件的状态一起调整好，保证交互跟当前逻辑同步
             spec = ve.PRESETS.get(p.get("preset"))
             self.lbl_preset.setText(f"当前：{spec['label'] if spec else '自定义'}")
             self.sw_denoise.setChecked(bool(p.get("denoise_on")))
@@ -1215,8 +1306,10 @@ class FilterPage(VePage):
         # GPU 控件只在补帧开启且选了光流模式时露面；提示文案随模式与探测结果变
         gpu_on = bool(p.get("interp_on")) and p.get("interp_mode") == "fruc"
         for w in self._gpu_widgets:
+            # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
             w.setVisible(gpu_on)
             w.setEnabled(gpu_on)
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         text, color = self._interp_hint(p)
         _paint(self.lbl_interp_hint, text, color)
         # 三种算法各有生效字段：cas 只看 sharpen_amount，unsharp 只看 usm_*，unsharp+cas 两组都生效
@@ -1229,12 +1322,14 @@ class FilterPage(VePage):
         on = bool(p.get("sharpen_on"))
         for w in (self.spin_lx, self.spin_ly, self.sld_usm):
             w.setEnabled(on and has_usm)
+        # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
         self.sld_sharpen.setEnabled(on and has_cas)
         self.cmb_ratio.setEnabled(bool(p.get("scale_on"))
                                   and p.get("scale_mode") == "ratio")
         self.spin_height.setEnabled(bool(p.get("scale_on"))
                                     and p.get("scale_mode") == "height")
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         src = self._hub.first_ok_source()
         info = self._hub.info_of(src) if src else None
         try:
@@ -1253,10 +1348,12 @@ class FilterPage(VePage):
             else:
                 cost.append("补帧 ≈ 0.1x 实时")
         if p.get("scale_on"):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             h = ve.target_height(dict(p), info or {})
             src_h = int((info or {}).get("height") or 0)
             if src_h and h:
                 cost.append(f"放大到 {h}p，像素数 ×{(h / src_h) ** 2:.1f}")
+        # 把显示文案和控件状态放在一起做，处理完的结果直接给后面用
         self.lbl_cost.setText("预估：" + "，".join(cost) if cost else
                               "预估：≈ 1.4x 实时，即不放大也不补帧")
         self.btn_frame.setEnabled(self._hub.ready() and bool(src))
@@ -1275,30 +1372,36 @@ class EncodePage(VePage):
     _ON_EXIST = [("skip", "跳过"), ("overwrite", "覆盖"), ("rename", "加序号")]
 
     def __init__(self, hub, parent=None):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(hub, "编码输出", "编码器、码率模式、音频与容器、输出位置与命名", parent)
         self.setObjectName("veEncodePage")
         body, lay = self.add_scrolled_body()
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         pair = QHBoxLayout()
         pair.setSpacing(12)
         pair.addWidget(self._build_encoder(body), 1)
         pair.addWidget(self._build_rate(body), 1)
         lay.addLayout(pair)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         pair2 = QHBoxLayout()
         pair2.setSpacing(12)
         pair2.addWidget(self._build_audio(body), 1)
         pair2.addWidget(self._build_output(body), 1)
         lay.addLayout(pair2)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         lay.addWidget(self._build_cmd(body))
         lay.addStretch(1)
 
+        # 集中连接这批信号，后面不用在每个按钮点下去时手动分派
         hub.paramsChanged.connect(self.refresh)
         hub.stateChanged.connect(self.refresh)
         self.refresh()
 
     def _build_encoder(self, parent):
+        # 把中间变量计算和布局和间距放在一起做，处理完的结果直接给后面用
         card, cv, _right = _card(parent, "视频编码器",
                                 "可用项按「环境检测」的探测结果动态置灰")
         r = _field(card, "编码器")
@@ -1307,6 +1410,7 @@ class EncodePage(VePage):
         r.addWidget(self.cmb_encoder, 1)
         cv.addLayout(r)
 
+        # 这一段连着处理布局和间距和实例字段赋值，前后顺序接起来看更清楚
         r = _field(card, "preset")
         self.cmb_preset = _combo(card, [])
         self.cmb_preset.currentIndexChanged.connect(
@@ -1317,6 +1421,7 @@ class EncodePage(VePage):
         self.lbl_preset_hint = _hint(card, "")
         cv.addWidget(self.lbl_preset_hint)
 
+        # 连续完成布局和间距以及实例字段赋值，每一步都在为下一句做铺垫
         r = _field(card, "码率模式")
         self.cmb_rate = _combo(card, [("crf", "CRF"),
                                       ("size", "目标体积")], 240)
@@ -1331,20 +1436,24 @@ class EncodePage(VePage):
 
     def _on_encoder(self, _i):
         """换编码器要重建 preset 列表：x264 是 ultrafast…veryslow，nvenc 是 p1…p7，传错名字 ffmpeg 直接拒绝启动。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         name = _combo_val(self.cmb_encoder, "libx264")
         spec = ve.ENCODERS.get(name, {})
         cur = self.cmb_preset.currentData()
         self.cmb_preset.clear()
         for p in spec.get("presets", []):
             self.cmb_preset.addItem(str(p), userData=str(p))
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         _combo_set(self.cmb_preset, cur if cur in (spec.get("presets") or []) else "")
         self._set("encoder", name)
 
     def _build_rate(self, parent):
+        # 先把中间变量计算准备好，再接着处理界面控件，几步连着做完
         card, cv, right = _card(parent, "质量 / 体积")
         self.lbl_rate_tag = CaptionLabel("", card)
         right.addWidget(self.lbl_rate_tag)
 
+        # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
         self.sld_crf = _FSlider(0, 51, 1, 18, card)
         self.sld_crf.valueChanged.connect(lambda v: self._set("crf", int(v)))
         r = _field(card, "CRF / CQ")
@@ -1353,6 +1462,7 @@ class EncodePage(VePage):
         self.lbl_crf_hint = _hint(card, "")
         cv.addWidget(self.lbl_crf_hint)
 
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         r = _field(card, "目标体积")
         self.spin_mb = CompactSpinBox(card)
         self.spin_mb.setRange(1, 100000)
@@ -1368,6 +1478,7 @@ class EncodePage(VePage):
         return card
 
     def _build_audio(self, parent):
+        # 这一段连着处理中间变量计算和布局和间距，前后顺序接起来看更清楚
         card, cv, _right = _card(parent, "音频与容器")
         r = _field(card, "音频")
         self.cmb_audio = _combo(card, ve.AUDIO_MODES)
@@ -1376,6 +1487,7 @@ class EncodePage(VePage):
         r.addWidget(self.cmb_audio, 1)
         cv.addLayout(r)
 
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         r = _field(card, "音频码率")
         self.spin_ab = CompactSpinBox(card)
         self.spin_ab.setRange(32, 512)
@@ -1387,6 +1499,7 @@ class EncodePage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
+        # 连续完成布局和间距以及信号回调，每一步都在为下一句做铺垫
         r = _field(card, "容器")
         self.cmb_container = _combo(card, ve.CONTAINERS, 260)
         self.cmb_container.currentIndexChanged.connect(
@@ -1403,6 +1516,7 @@ class EncodePage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         r = _field(card, "像素格式")
         self.cmb_pix = _combo(card, self._PIX_FMTS)
         self.cmb_pix.currentIndexChanged.connect(
@@ -1413,6 +1527,7 @@ class EncodePage(VePage):
         return card
 
     def _build_output(self, parent):
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         card, cv, _right = _card(parent, "输出位置与命名")
         r = _field(card, "输出目录")
         self.cmb_out_mode = _combo(card, self._OUT_MODES, 200)
@@ -1426,6 +1541,7 @@ class EncodePage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         r = _field(card, "自定义路径")
         self.out_dir_edit = LineEdit(card)
         self.out_dir_edit.setPlaceholderText("out_mode=自定义 时生效")
@@ -1435,6 +1551,7 @@ class EncodePage(VePage):
         r.addWidget(self.out_dir_edit, 1)
         cv.addLayout(r)
 
+        # 这一段连着处理布局和间距和样式外观，前后顺序接起来看更清楚
         r = _field(card, "命名模板")
         self.tpl_edit = LineEdit(card)
         self.tpl_edit.setFont(_term_font())
@@ -1447,6 +1564,7 @@ class EncodePage(VePage):
         self.lbl_tpl_out.setFont(_term_font())
         cv.addWidget(self.lbl_tpl_out)
 
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
         r = _field(card, "同名已存在")
         self.cmb_exist = _combo(card, self._ON_EXIST, 150)
         self.cmb_exist.currentIndexChanged.connect(
@@ -1463,11 +1581,13 @@ class EncodePage(VePage):
 
     def _on_out_dir(self, paths):
         if paths:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self.out_dir_edit.setText(paths[0])      # textChanged 会写回 params
             _combo_set(self.cmb_out_mode, "custom")
             self._set("out_mode", "custom")
 
     def _build_cmd(self, parent):
+        # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         card, cv, right = _card(parent, "最终命令预览",
                                "取任务列表里选中行的真实路径拼出来，没选中就用第一行")
         self.btn_copy = PushButton(FluentIcon.COPY, "复制完整命令", card)
@@ -1485,10 +1605,12 @@ class EncodePage(VePage):
     def _on_copy(self):
         text = self.cmd_view.toPlainText()
         if text.strip():
+            # 把显示文案和日志和用户提示放在一起做，处理完的结果直接给后面用
             QApplication.clipboard().setText(text)
             self._hub.info("完整命令已复制到剪贴板", "success")
 
     def refresh(self):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         hub = self._hub
         p = hub.params
         caps = hub.caps
@@ -1503,6 +1625,7 @@ class EncodePage(VePage):
                 self.cmb_encoder.addItem(text, userData=name)
                 # qfw 的 ComboBox 是 QPushButton 不是 QComboBox，没有 view()/model()，置灰只能走它自己的 setItemEnabled
                 self.cmb_encoder.setItemEnabled(self.cmb_encoder.count() - 1, not bad)
+            # 先把业务方法调用准备好，再接着处理控件状态，几步连着做完
             _combo_set(self.cmb_encoder, p.get("encoder"))
             self._rebuild_presets(p)
             _combo_set(self.cmb_rate, p.get("rate_mode"))
@@ -1518,6 +1641,7 @@ class EncodePage(VePage):
             self.tpl_edit.setText(str(p.get("name_tpl") or ""))
             _combo_set(self.cmb_exist, p.get("on_exist"))
 
+        # 先把控件状态准备好，再接着处理中间变量计算，几步连着做完
         enc = p.get("encoder") or "libx264"
         spec = ve.ENCODERS.get(enc, {})
         self.lbl_preset_hint.setText(
@@ -1542,10 +1666,12 @@ class EncodePage(VePage):
         else:
             self.lbl_enc_state.setText(f"✔ {enc} 可用" if compiled else "")
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         i = hub.task_page.selected_row()
         cmd = hub.preview_command(i if i is not None else 0, multiline=True)
         self.cmd_view.setPlainText(cmd or "任务列表为空，先在「增强任务」里添加文件")
 
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         src = hub.first_ok_source()
         info = hub.info_of(src) if src else None
         try:
@@ -1553,6 +1679,7 @@ class EncodePage(VePage):
                                          hub.videos_dir) or "<按当前策略会被跳过>"
         except Exception:
             dst = "<输出文件>"
+        # 连续完成显示文案以及中间变量计算，每一步都在为下一句做铺垫
         self.lbl_tpl_out.setText(f"示例输出：{dst}")
         dur = float((info or {}).get("duration") or 0)
         kbps = ve.target_bitrate_kbps(p.get("target_mb"), dur) if dur else 0
@@ -1560,11 +1687,13 @@ class EncodePage(VePage):
                               else "选中一条已探测成功的任务后才能算出码率")
 
     def _rebuild_presets(self, p):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         spec = ve.ENCODERS.get(p.get("encoder") or "libx264", {})
         cur = self.cmb_preset.currentData()
         self.cmb_preset.clear()
         for name in spec.get("presets", []):
             self.cmb_preset.addItem(str(name), userData=str(name))
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         legal = [str(x) for x in spec.get("presets", [])]
         _combo_set(self.cmb_preset, str(cur) if str(cur) in legal
                    else str(p.get("codec_preset") or ""))
@@ -1576,33 +1705,39 @@ class EnvPage(VePage):
     """环境检测：ffmpeg / ffprobe 定位与能力探测。"""
 
     def __init__(self, hub, parent=None):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(hub, "环境检测",
                         "ffmpeg / ffprobe 可执行文件定位与能力探测 —— "
                         "本页任何一项失败，「增强任务」的开始按钮就置灰", parent)
         self.setObjectName("veEnvPage")
         body, lay = self.add_scrolled_body()
 
+        # 连续完成界面控件以及业务方法调用，每一步都在为下一句做铺垫
         self.lbl_status = BodyLabel("", body)
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
 
         lay.addWidget(self._build_paths(body))
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         pair = QHBoxLayout()
         pair.setSpacing(12)
         pair.addWidget(self._build_version(body), 1)
         pair.addWidget(self._build_encoders(body), 1)
         lay.addLayout(pair)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         lay.addWidget(self._build_filters(body))
         lay.addWidget(self._build_degrade(body))
         lay.addStretch(1)
 
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         hub.stateChanged.connect(self.refresh)
         hub.paramsChanged.connect(self.refresh)
         self.refresh()
 
     def _build_paths(self, parent):
+        # 把界面控件和信号回调放在一起做，处理完的结果直接给后面用
         card, cv, right = _card(parent, "可执行文件路径",
                                "留空 = 用 shutil.which 从 PATH 探测；填了 = 以填写值为准")
         self.btn_redetect = PrimaryPushButton(FluentIcon.SYNC, "重新探测", card)
@@ -1614,6 +1749,7 @@ class EnvPage(VePage):
         right.addWidget(self.btn_save_paths)
 
         for key, label in (("ffmpeg", "ffmpeg"), ("ffprobe", "ffprobe")):
+            # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
             r = _field(card, label)
             edit = LineEdit(card)
             edit.setFont(_term_font())
@@ -1629,6 +1765,7 @@ class EnvPage(VePage):
             r.addWidget(tag)
             cv.addLayout(r)
 
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         self.lbl_source = _hint(card, "")
         cv.addWidget(self.lbl_source)
         cv.addWidget(_hint(card, "同一份路径也在「设置 → 应用配置 → 路径配置」里出现 "
@@ -1643,10 +1780,12 @@ class EnvPage(VePage):
 
     def _on_exe_picked(self, key, paths):
         if paths:
+            # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
             getattr(self, f"{key}_edit").setText(paths[0])
             self._on_redetect()
 
     def _on_save_paths(self):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         ff = self.ffmpeg_edit.text().strip()
         fp = self.ffprobe_edit.text().strip()
         self._hub.save({"ffmpeg_path": ff, "ffprobe_path": fp})
@@ -1654,6 +1793,7 @@ class EnvPage(VePage):
 
     def _on_redetect(self):
         """改路径 → 重新定位 → 后台跑一次能力探测。探测全程 < 1.5s，但仍在后台线程跑：ffmpeg -encoders / -filters 的输出有几千行，放主线程会看到界面顿一下。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         hub = self._hub
         ff = self.ffmpeg_edit.text().strip()
         fp = self.ffprobe_edit.text().strip()
@@ -1669,6 +1809,7 @@ class EnvPage(VePage):
         if not hub.ffmpeg:
             hub.refresh_env()
             return
+        # 先把业务方法调用准备好，再接着处理生命周期状态，几步连着做完
         _paint(self.lbl_status, "探测中…", _C_MUTED)
         hub.start(W_ENV, "env", {
             "ffmpeg": hub.ffmpeg, "ffprobe": hub.ffprobe,
@@ -1677,12 +1818,14 @@ class EnvPage(VePage):
         }, [("env_ready", hub.on_env_ready)])
 
     def _build_version(self, parent):
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         card, cv, _right = _card(parent, "版本与构建")
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(4)
         self._ver_labels = {}
         for row, key in enumerate(("version", "build", "vmaf", "ffmpeg")):
+            # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
             grid.addWidget(CaptionLabel(
                 {"version": "ffmpeg 版本", "build": "构建配置",
                  "vmaf": "质量评估", "ffmpeg": "实际路径"}[key], card), row, 0)
@@ -1692,20 +1835,24 @@ class EnvPage(VePage):
             lab.setFont(_term_font())
             grid.addWidget(lab, row, 1)
             self._ver_labels[key] = lab
+        # 把业务方法调用和布局和间距放在一起做，处理完的结果直接给后面用
         grid.setColumnStretch(1, 1)
         cv.addLayout(grid)
         return card
 
     def _build_encoders(self, parent):
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         card, cv, _right = _card(parent, "可用编码器", "解析 ffmpeg -encoders 后逐个真编一帧")
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(4)
         self._enc_labels = {}
         for i, name in enumerate(ve.ENCODERS):
+            # 连续完成界面控件以及布局和间距，每一步都在为下一句做铺垫
             lab = CaptionLabel(f"○ {name}", card)
             grid.addWidget(lab, i // 2, i % 2)
             self._enc_labels[name] = lab
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         cv.addLayout(grid)
         cv.addWidget(_hint(card, "注意：编码器编译进来 ≠ 能跑。*_nvenc 还要有 NVIDIA 驱动，"
                                  "所以每个都真编一帧黑场才算数，单次不到 200ms；"
@@ -1713,6 +1860,7 @@ class EnvPage(VePage):
         return card
 
     def _build_filters(self, parent):
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         card, cv, _right = _card(parent, "可用滤镜",
                                 "解析 ffmpeg -filters；本页结果决定「滤镜调参」里哪些选项真的能跑")
         grid = QGridLayout()
@@ -1720,6 +1868,7 @@ class EnvPage(VePage):
         grid.setVerticalSpacing(4)
         self._filter_labels = {}
         for i, name in enumerate(WANTED_FILTERS):
+            # 先把界面控件准备好，再接着处理布局和间距，几步连着做完
             lab = CaptionLabel(f"○ {name}", card)
             grid.addWidget(lab, i // 5, i % 5)
             self._filter_labels[name] = lab
@@ -1734,6 +1883,7 @@ class EnvPage(VePage):
         return card
 
     def _build_degrade(self, parent):
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         card, cv, _right = _card(parent, "缺失时的降级表现")
         cv.addWidget(_hint(card, "✘ ffmpeg 未找到：「增强任务」的开始按钮置灰，本页页顶常驻红色提示，"
                                  "并给出两条出路 —— ① 到本页填可执行文件路径；"
@@ -1747,6 +1897,7 @@ class EnvPage(VePage):
     def refresh(self):
         hub = self._hub
         with self._quiet():
+            # 把这几处界面文字刷新一遍，内容跟当前状态对上
             settings = hub.settings()
             self.ffmpeg_edit.setText(str(settings.get("ffmpeg_path") or ""))
             self.ffprobe_edit.setText(str(settings.get("ffprobe_path") or ""))
@@ -1764,6 +1915,7 @@ class EnvPage(VePage):
                    f"libvmaf {'可用' if caps.get('has_vmaf') else '不可用'}",
                    _C_SUCCESS)
 
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         ff_set = bool(str(settings.get("ffmpeg_path") or "").strip())
         self.lbl_source.setText(
             ("来源：设置项 config/paths.json" if ff_set else
@@ -1774,6 +1926,7 @@ class EnvPage(VePage):
         _paint(self.ffprobe_tag, os.path.basename(hub.ffprobe) if hub.ffprobe else "未定位",
                _C_SUCCESS if hub.ffprobe else _C_DANGER)
 
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         self._ver_labels["ffmpeg"].setText(hub.ffmpeg or "—")
         self._ver_labels["version"].setText(caps.get("version") or "—")
         build = caps.get("build") or ""
@@ -1791,16 +1944,19 @@ class EnvPage(VePage):
             else:
                 _paint(lab, f"✗ {name}", _C_DANGER)
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         tests = caps.get("tests") or {}
         compiled = set(caps.get("encoders") or [])
         for name, lab in self._enc_labels.items():
             if name in tests:
+                # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
                 ok, why = tests[name]
                 _paint(lab, f"{'✓' if ok else '✗'} {name}", _C_SUCCESS if ok else _C_DANGER)
                 lab.setToolTip(why or "")
             elif name in compiled:
                 _paint(lab, f"○ {name}　未试编", _C_MUTED)
             else:
+                # 把业务方法调用和显示文案放在一起做，处理完的结果直接给后面用
                 _paint(lab, f"✗ {name}", _C_DANGER)
                 lab.setToolTip("这个 ffmpeg 构建里没有编译该编码器")
 
@@ -1831,12 +1987,14 @@ class ComparePage(VePage):
     HIST_COLS = ("时间", "源 → 输出", "参数摘要", "VMAF", "体积", "耗时")
 
     def __init__(self, hub, parent=None):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(hub, "质量对比",
                         "对一对「源 / 输出」文件跑客观指标与抽帧对比；"
                         "也可直接从历史记录里挑一行", parent)
         self.setObjectName("veComparePage")
         body, lay = self.add_scrolled_body()
 
+        # 连续完成界面控件以及信号回调，每一步都在为下一句做铺垫
         card, cv, right = _card(body, "对比对象")
         self.btn_run = PrimaryPushButton(FluentIcon.PLAY, "开始评测", card)
         self.btn_run.clicked.connect(self._on_metric)
@@ -1849,6 +2007,7 @@ class ComparePage(VePage):
         right.addWidget(self.btn_stop)
 
         for key, label in (("src", "源文件"), ("dst", "输出文件")):
+            # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
             r = _field(card, label)
             edit = LineEdit(card)
             edit.setFont(_term_font())
@@ -1861,6 +2020,7 @@ class ComparePage(VePage):
             r.addWidget(btn)
             cv.addLayout(r)
 
+        # 先把控件状态准备好，再接着处理界面控件，几步连着做完
         r = _field(card, "抽帧时间点")
         self.spin_t = CompactSpinBox(card)
         self.spin_t.setRange(0, 86400)
@@ -1875,6 +2035,7 @@ class ComparePage(VePage):
         self.chk_ssim.setChecked(True)
         for c in (self.chk_vmaf, self.chk_psnr, self.chk_ssim):
             r.addWidget(c)
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         r.addStretch(1)
         cv.addLayout(r)
         # _hint 是纯 CaptionLabel，不解析 markdown，强调只能靠措辞不能靠
@@ -1884,9 +2045,11 @@ class ComparePage(VePage):
                                  "不把 VMAF 当唯一结论。"))
         lay.addWidget(card)
 
+        # 构造时把连接地址存到 self 上，整个对象生命周期都能用
         self.strip = _StatStrip(["VMAF", "PSNR dB", "SSIM", "体积 源→输出", "评测状态"], body)
         lay.addWidget(self.strip)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         card2, c2, _r2 = _card(body, "抽帧对比", "同一时间点各跑一次单帧 ffmpeg 输出 PNG")
         panes = QHBoxLayout()
         panes.setSpacing(12)
@@ -1899,6 +2062,7 @@ class ComparePage(VePage):
         c2.addWidget(self.lbl_png)
         lay.addWidget(card2)
 
+        # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
         card3, c3, right3 = _card(body, "运行输出", "评测命令与 ffmpeg 逐行输出")
         self.btn_clear_log = PushButton(FluentIcon.DELETE, "清空", card3)
         self.btn_clear_log.clicked.connect(lambda: self.log_view.clear())
@@ -1907,6 +2071,7 @@ class ComparePage(VePage):
         c3.addWidget(self.log_view)
         lay.addWidget(card3)
 
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         card4, c4, right4 = _card(body, "历史记录", "仅本地留档在 config/misc.json，不参与任何同步")
         self.btn_hist_clear = PushButton(FluentIcon.DELETE, "清空", card4)
         self.btn_hist_clear.clicked.connect(self._on_clear_history)
@@ -1922,6 +2087,7 @@ class ComparePage(VePage):
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         for col in (0, 2, 3, 4, 5):
             hh.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        # 把业务方法调用和布局和间距放在一起做，处理完的结果直接给后面用
         hh.setStretchLastSection(False)
         self.hist.setMinimumHeight(160)
         # 双击把该行填回「对比对象」，省得手抄两个长路径
@@ -1932,6 +2098,7 @@ class ComparePage(VePage):
         lay.addWidget(card4)
         lay.addStretch(1)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         hub.stateChanged.connect(self.refresh)
         self.reload_history()
         self.refresh()
@@ -1981,11 +2148,13 @@ class ComparePage(VePage):
             hub.info("至少勾选一个指标", "warning")
             return
         if "vmaf" in kinds and not (hub.caps or {}).get("has_vmaf", True):
+            # 先把日志和用户提示准备好，再接着处理中间变量计算，几步连着做完
             hub.info("这个 ffmpeg 没有编译 libvmaf，已自动去掉 VMAF", "warning")
             kinds = [k for k in kinds if k != "vmaf"]
             self.chk_vmaf.setChecked(False)
             if not kinds:
                 return
+        # 把业务方法调用和控件状态放在一起做，处理完的结果直接给后面用
         self.strip.set(4, "评测中…", _C_ACCENT)
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -1996,6 +2165,7 @@ class ComparePage(VePage):
         }, [("metric_ready", self._on_metric_ready)])
 
     def _on_metric_ready(self, result):
+        # 先把中间变量计算准备好，再接着处理控件状态，几步连着做完
         hub = self._hub
         hub.release(W_CMP)
         self.btn_run.setEnabled(True)
@@ -2012,6 +2182,7 @@ class ComparePage(VePage):
                                _C_SUCCESS if (kind == "vmaf" and v >= 93) or
                                (kind == "psnr" and v >= 40) or
                                (kind == "ssim" and v >= 0.98) else _C_ACCENT)
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         src, dst = r.get("src") or "", r.get("dst") or ""
         sizes = [os.path.getsize(p) for p in (src, dst) if os.path.isfile(p)]
         self.strip.set(3, f"{_fmt_size(sizes[0])} → {_fmt_size(sizes[1])}"
@@ -2042,6 +2213,7 @@ class ComparePage(VePage):
 
     def set_frames(self, result):
         """两张 PNG 落地 → 并排显示。"""
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         hub = self._hub
         hub.release(W_CMP)
         r = result or {}
@@ -2051,6 +2223,7 @@ class ComparePage(VePage):
         bits = [f"t={_fmt_dur(r.get('t'))}"]
         if r.get("reason"):
             bits.append(f"⚠ {r['reason']}")
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         bits.append(f"PNG 落 {os.path.dirname(src_png or dst_png) or '临时目录'}")
         self.lbl_png.setText("　".join(bits))
         hub.task_page.append_line(
@@ -2060,6 +2233,7 @@ class ComparePage(VePage):
     def _on_stop(self):
         w = self._hub.worker(W_CMP)
         if w is not None and w.isRunning():
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self.btn_stop.setEnabled(False)
             self.log_view.append("… 正在停止评测…")
             w.requestInterruption()
@@ -2067,8 +2241,10 @@ class ComparePage(VePage):
     # 历史
 
     def reload_history(self):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         history = self._hub.history()
         self.hist.blockSignals(True)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             self.hist.setRowCount(len(history))
             for i, h in enumerate(history):
@@ -2080,10 +2256,12 @@ class ComparePage(VePage):
                          f"{_fmt_size(h.get('size_in', 0))} → {_fmt_size(h.get('size_out', 0))}",
                          _fmt_dur(h.get("elapsed")))
                 for col, text in enumerate(cells):
+                    # 先把中间变量计算准备好，再接着处理样式外观，几步连着做完
                     it = QTableWidgetItem(str(text))
                     it.setFont(_term_font())
                     it.setToolTip(f"{h.get('src', '')}\n→ {h.get('dst', '')}")
                     if col == 3:
+                        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                         v = h.get("vmaf")
                         it.setForeground(_C_SUCCESS if isinstance(v, float) and v >= 93
                                          else (_C_MUTED if not isinstance(v, float)
@@ -2097,6 +2275,7 @@ class ComparePage(VePage):
     def _on_hist_double(self, row, _col):
         h = self._hub.history()
         if 0 <= row < len(h):
+            # 统一更新这组控件的显示文案，用户看到的内容都在这里改
             self.src_edit.setText(h[row].get("src", ""))
             self.dst_edit.setText(h[row].get("dst", ""))
             self._hub.info("已填回对比对象，可直接开始评测", "info")
@@ -2104,19 +2283,24 @@ class ComparePage(VePage):
     def _on_clear_history(self):
         if not self._hub.history():
             return
+        # 统一更新这组控件的显示文案，用户看到的内容都在这里改
         box = MessageBox("清空历史记录", f"确定删除全部 {len(self._hub.history())} 条本地留档？", self)
         box.yesButton.setText("清空")
         box.cancelButton.setText("取消")
         if box.exec():
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._hub.save({"enhance_history": []})
             self.reload_history()
 
     def refresh(self):
+        # 把中间变量计算和控件状态放在一起做，处理完的结果直接给后面用
         has_vmaf = (self._hub.caps or {}).get("has_vmaf", True)
         self.chk_vmaf.setEnabled(has_vmaf)
         if not has_vmaf:
+            # 把控件状态和显示文案放在一起做，处理完的结果直接给后面用
             self.chk_vmaf.setChecked(False)
             self.chk_vmaf.setToolTip("这个 ffmpeg 没有编译 libvmaf")
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         busy = self._hub.worker_running(W_CMP)
         self.btn_run.setEnabled(not busy and self._hub.ready())
         self.btn_frames.setEnabled(not busy and self._hub.ready())
@@ -2128,10 +2312,12 @@ class ComparePage(VePage):
 class VideoEnhanceHub(PivotPage):
     """画质提升面板：五子页 Pivot 容器。本类是五子页之间唯一的中介：参数字典、探测缓存、任务队列、ffmpeg 定位与 worker 生命周期都在这里，子页之间不互相持引用。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     paramsChanged = Signal()      # params 里任何一键变了
     stateChanged = Signal()       # ffmpeg 定位 / 能力探测 / 任务队列变了
 
     def __init__(self, win=None, parent=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self.setObjectName("videoEnhanceHub")
         self._win = win if win is not None else parent
@@ -2143,12 +2329,14 @@ class VideoEnhanceHub(PivotPage):
         self._row_maps = {}       # worker 属性名 → [表格行号]，信号里的 i 经它翻译
         self._t0 = {}             # worker 属性名 → 启动时刻，用来算单条耗时
 
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         s = self.settings()
         self.params.update({k: v for k, v in (s.get("enhance_params") or {}).items()
                             if k in self.params})
         self.last_dir = str(s.get("enhance_last_dir") or "")
         self.ffmpeg, self.ffprobe = ve.locate_ffmpeg(s)
 
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(1200)
@@ -2157,6 +2345,7 @@ class VideoEnhanceHub(PivotPage):
         # 内层 Pivot 行尾放弹出按钮。沿用基类那一颗 btn_popout，只是把它从浮动改成进布局
         self._inline_popout()
 
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self.task_page = EnhanceTaskPage(self, self)
         self.filter_page = FilterPage(self, self)
         self.encode_page = EncodePage(self, self)
@@ -2172,6 +2361,7 @@ class VideoEnhanceHub(PivotPage):
         self.lock_pivot_width()
         self.switchTo(self.task_page)
 
+        # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
         self.lbl_popout_hint.setText("弹出工作台")
         self.paramsChanged.emit()
         self.stateChanged.emit()
@@ -2234,6 +2424,7 @@ class VideoEnhanceHub(PivotPage):
 
     def apply_preset(self, name):
         """整套套用预设，只广播一次。"""
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         merged = ve.apply_preset(self.params, name)
         merged.update({k: v for k, v in merged.items()
                        if k not in _PRESET_KEYS})
@@ -2257,6 +2448,7 @@ class VideoEnhanceHub(PivotPage):
 
     def save_now(self):
         """立刻落盘：跑失败了也要保住用户刚调好的一整套参数。"""
+        # 把生命周期状态和业务方法调用放在一起做，处理完的结果直接给后面用
         self._save_timer.stop()
         self._save_params()
 
@@ -2266,6 +2458,7 @@ class VideoEnhanceHub(PivotPage):
 
     def add_history(self, row):
         """一条成功的增强 → 一条历史。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         src, dst = row["src"], row.get("dst") or ""
         info = row.get("info") or {}
         entry = {
@@ -2282,6 +2475,7 @@ class VideoEnhanceHub(PivotPage):
 
     def merge_scores(self, src, dst, scores):
         """把评测分补进历史里最近一条同源记录。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         scores = scores or {}
         history = self.history()
         for h in history:
@@ -2321,18 +2515,21 @@ class VideoEnhanceHub(PivotPage):
 
     def ffmpeg_reason(self):
         """给不出 ffmpeg 时的人话原因。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         s = self.settings()
         missing = []
         for key, exe, path in (("ffmpeg_path", "ffmpeg", self.ffmpeg),
                                ("ffprobe_path", "ffprobe", self.ffprobe)):
             if path:
                 continue
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             v = (s.get(key) or "").strip()
             missing.append(f"{exe} 路径填了但文件不存在：{v}" if v
                            else f"{exe} 没填且 PATH 里也找不到")
         return "；".join(missing) + "；到「环境检测」页填路径，或把它加进 PATH"
 
     def on_env_ready(self, result):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         self.release(W_ENV)
         self.caps = result or {}
         self.stateChanged.emit()
@@ -2353,6 +2550,7 @@ class VideoEnhanceHub(PivotPage):
                           f"mci 或 blend；原因：{ft[1]}", "warning", duration=6000)
 
     def refresh_env(self):
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.caps = {}
         self.stateChanged.emit()
 
@@ -2375,11 +2573,14 @@ class VideoEnhanceHub(PivotPage):
         """拼一条给人看的完整命令；两遍编码时把两遍都列出来。"""
         if not (0 <= (row_index or 0) < len(self.rows)):
             return ""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         r = self.rows[row_index]
         src, info = r["src"], r.get("info") or {}
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             dst = ve.resolve_output_path(src, self.params, info, self.videos_dir)
             if dst is None:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 stem = os.path.splitext(os.path.basename(src))[0]
                 dst = f"<按「{self.params.get('on_exist')}」策略会被跳过：{stem}>"
             cmds = ve.build_two_pass_commands(src, dst, dict(self.params), info,
@@ -2406,6 +2607,7 @@ class VideoEnhanceHub(PivotPage):
         """起一个后台 Worker 并挂到窗口属性上做 busy 守卫。挂窗口而不是挂页面：内嵌视图与弹出窗口是同一个 Hub 类的两个实例，守卫必须共享，否则两边能各起一个 ffmpeg 抢 CPU。"""
         if self.worker_running(attr):
             return None
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         w = VideoEnhanceWorker(stage, params)
         setattr(self._win, attr, w)
         self._row_maps[attr] = list(row_map) if row_map else None
@@ -2415,6 +2617,7 @@ class VideoEnhanceHub(PivotPage):
         w.line.connect(sink)
         for name, slot in hooks:
             getattr(w, name).connect(slot)
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         w.cancelled.connect(lambda a=attr: self._on_cancelled(a))
         w.error.connect(lambda msg, a=attr: self._on_error(a, msg))
         # lambda 绑 w 防闭包晚绑定；运行中的 QThread 交给 _release_worker_safe 延迟销毁
@@ -2424,6 +2627,7 @@ class VideoEnhanceHub(PivotPage):
 
     def row_of(self, attr, i):
         """worker 信号里的下标 → 表格行号；越界返回 None。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         mapping = self._row_maps.get(attr)
         row = i if mapping is None else (mapping[i] if i < len(mapping) else None)
         if row is None or not (0 <= row < len(self.rows)):
@@ -2432,6 +2636,7 @@ class VideoEnhanceHub(PivotPage):
 
     def release(self, attr):
         """摘掉窗口上的引用并回收线程，否则下一次会被旧引用挡住。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         w = self.worker(attr)
         setattr(self._win, attr, None)
         self._row_maps.pop(attr, None)
@@ -2444,6 +2649,7 @@ class VideoEnhanceHub(PivotPage):
             fn(w)
 
     def _on_cancelled(self, attr):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.release(attr)
         self.task_page.progress.hide()
         self.task_page.append_line("✘ 已取消，半成品输出已删除")
@@ -2451,6 +2657,7 @@ class VideoEnhanceHub(PivotPage):
         self.info("已取消", "info", duration=3000)
 
     def _on_error(self, attr, msg):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.release(attr)
         self.task_page.progress.hide()
         self.task_page.append_line(f"✘ {msg}")
@@ -2473,6 +2680,7 @@ class VideoEnhanceHub(PivotPage):
         """弹出非模态选择器，结果统一以 list 回给 on_done。"""
         if self._file_dlg is not None:
             return          # 非模态对话框允许重复点按钮，这里挡掉第二次打开
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         modes = {"files": QFileDialog.FileMode.ExistingFiles,
                  "file": QFileDialog.FileMode.ExistingFile,
                  "dir": QFileDialog.FileMode.Directory}
@@ -2481,6 +2689,7 @@ class VideoEnhanceHub(PivotPage):
         dlg.setFileMode(modes.get(mode, modes["files"]))
         if mode == "dir":
             dlg.setOption(QFileDialog.Option.ShowDirsOnly, True)
+        # 集中连接这批信号，后面不用在每个按钮点下去时手动分派
         dlg.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen
                           if mode != "save" else QFileDialog.AcceptMode.AcceptSave)
         dlg.filesSelected.connect(lambda paths, cb=on_done: cb(list(paths)))
@@ -2503,6 +2712,7 @@ def _render_cmd(cmd, multiline=False):
     breaks = {"-i", "-vf", "-c:v", "-c:a", "-movflags", "-pass"}
     for tok in cmd:
         if tok in breaks and cur:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             lines.append(" ".join(cur))
             cur = []
         cur.append(_shell_quote(tok))

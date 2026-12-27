@@ -33,6 +33,7 @@ def _apply_patch():
             pil_img = fromqpixmap(QPixmap(image))
 
         if blurPicSize:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             w, h = pil_img.size
             ratio = min(blurPicSize[0] / w, blurPicSize[1] / h)
             if ratio < 1:

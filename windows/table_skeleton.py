@@ -44,11 +44,13 @@ class TableSkeleton(QWidget):
 
     def begin(self):
         """查询发起：重启延迟计时。重复 begin 以最新一次为准。"""
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._pending = True
         self._timer.start()
 
     def end(self):
         """结果/错误落地：取消未触发的延迟并立即收起。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._pending = False
         self._timer.stop()
         self.hide()
@@ -61,6 +63,7 @@ class TableSkeleton(QWidget):
             return
         if self._table.rowCount() > 0 or not self._table.isVisible():
             return
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         self._pending = False
         self.setGeometry(self._table.viewport().rect())
         self.show()
@@ -79,9 +82,11 @@ class TableSkeleton(QWidget):
     def paintEvent(self, event):
         # 兜底：结果绕过 end 直接填了行，立刻让位
         if self._table.rowCount() > 0:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._pending = False
             self.hide()
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
@@ -95,6 +100,7 @@ class TableSkeleton(QWidget):
         for ci in range(self._table.columnCount()):
             if self._table.isColumnHidden(ci):
                 continue
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             cw = self._table.columnWidth(ci)
             cols.append((x, cw))
             x += cw
@@ -108,12 +114,14 @@ class TableSkeleton(QWidget):
                 if avail < 8:
                     # 勾选列这类窄列：居中小方块，长条塞不下也不硬塞
                     if cw >= _CHECK_SQUARE + 8:
+                        # 这组调用配合完成一段连贯处理，结果留给后面接着用
                         p.setBrush(base)
                         p.drawRoundedRect(
                             cx + (cw - _CHECK_SQUARE) // 2,
                             y + (row_h - _CHECK_SQUARE) // 2,
                             _CHECK_SQUARE, _CHECK_SQUARE, 4, 4)
                     continue
+                # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                 ratio = _WIDTH_PATTERN[(r + i) % len(_WIDTH_PATTERN)]
                 bw = max(16, int(avail * ratio))
                 p.setBrush(accent if (r + i) % _ACCENT_EVERY == 0 else base)

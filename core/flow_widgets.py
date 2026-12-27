@@ -29,6 +29,7 @@ class FlowToolbarScrollArea(QScrollArea):
 
     def setMaximumHeight(self, h):
         """重写以同步高度上限：父布局设置的 maximumHeight 也要参与钳制。"""
+        # 先把尺寸间距收进实例字段，后面的方法直接读这些成员
         self._height_cap = h
         super().setMaximumHeight(h)
 
@@ -41,6 +42,7 @@ class FlowToolbarScrollArea(QScrollArea):
         w = self.widget()
         if w is None:
             return super().heightForWidth(width)
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         margins = self.contentsMargins()
         sb = self.verticalScrollBar()
         sb_w = sb.width() if sb.isVisible() else 0
@@ -54,6 +56,7 @@ class FlowToolbarScrollArea(QScrollArea):
         self._adjust_height()
 
     def showEvent(self, event):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(event)
         self._adjust_height()
 
@@ -69,6 +72,7 @@ class FlowToolbarScrollArea(QScrollArea):
             return
         if not self.isVisible():
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         margins = self.contentsMargins()
         sb = self.verticalScrollBar()
         sb_w = sb.width() if sb.isVisible() else 0
@@ -82,6 +86,7 @@ class FlowToolbarScrollArea(QScrollArea):
 
 def make_flow_toolbar(parent, max_height=132, is_tight=True):
     """按全仓统一范式搭一条流式工具栏，返回 (滚动容器, 内容控件, FlowLayout)。"""
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     scroll = FlowToolbarScrollArea(parent)
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(

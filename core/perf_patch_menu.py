@@ -11,6 +11,7 @@ def apply_menu_animation_patch(animation_enabled, over_degrade) -> None:
         return
     if getattr(MenuAnimationManager, "_perf_patched", False):
         return
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     orig_make = MenuAnimationManager.make.__func__
     fade_map = {
         MenuAnimationType.DROP_DOWN: MenuAnimationType.FADE_IN_DROP_DOWN,
@@ -29,5 +30,6 @@ def apply_menu_animation_patch(animation_enabled, over_degrade) -> None:
             pass
         return orig_make(cls, menu, aniType)
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     MenuAnimationManager.make = _make
     MenuAnimationManager._perf_patched = True

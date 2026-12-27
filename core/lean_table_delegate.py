@@ -43,6 +43,7 @@ class LeanTableDelegate(TableItemDelegate):
     """保留 qfluentwidgets 表格全部视觉，仅替换文本绘制路径的轻量委托。"""
 
     def __init__(self, parent=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._base_font = None
         self._fm_cache = {}
@@ -62,6 +63,7 @@ class LeanTableDelegate(TableItemDelegate):
 
     def setCheckedColor(self, light, dark):
         """勾选框配色变化 → 缓存里的勾选框会过期，先清空再换色。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._invalidate()
         super().setCheckedColor(light, dark)
 
@@ -69,6 +71,7 @@ class LeanTableDelegate(TableItemDelegate):
 
     def _invalidate(self, *_args):
         """主题/字体变化后清空缓存。"""
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self._base_font = None
         self._fm_cache.clear()
         self._elide_cache.clear()
@@ -88,6 +91,7 @@ class LeanTableDelegate(TableItemDelegate):
         return self._base_font
 
     def _metrics(self, font) -> QFontMetrics:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         key = (font.family(), font.pointSizeF(), font.bold(), font.weight())
         fm = self._fm_cache.get(key)
         if fm is None:
@@ -123,7 +127,9 @@ class LeanTableDelegate(TableItemDelegate):
 
     def _paint_from_cache(self, painter, option, index) -> bool:
         """整格预渲染缓存路径。滚动帧恒命中 base 变体；行状态作为键的一部分各渲一份变体——与直绘共享 ``_bg_alpha`` 算式，全状态逐字节等价。返回 False 表示本格走直绘。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             row, col = index.row(), index.column()
             r = option.rect
             w, h = r.width(), r.height()
@@ -131,6 +137,7 @@ class LeanTableDelegate(TableItemDelegate):
                 return False
             fx, fy = r.x(), r.y()
 
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             text = index.data(_R_DISP)
             text = str(text) if text else ""
             font = index.data(_R_FONT) or self._default_font()
@@ -145,6 +152,7 @@ class LeanTableDelegate(TableItemDelegate):
                 fg_key = (cobj.rgba() if hasattr(cobj, "rgba")
                           else QColor(cobj).rgba())
 
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             align = index.data(_R_ALIGN)
             flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
 
@@ -156,6 +164,7 @@ class LeanTableDelegate(TableItemDelegate):
             else:
                 check_key = int(raw_check)
 
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             view = self.parent()
             selected = row in self.selectedRows
             is_pressed = self.pressedRow == row
@@ -182,6 +191,7 @@ class LeanTableDelegate(TableItemDelegate):
                 state_key = None
                 alpha = 0
 
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             dev = painter.device()
             dpr = dev.devicePixelRatioF() if dev is not None else 1.0
             # font 本身可按值哈希，比拆成 4 个字段再哈希元组省 3 次跨边界调用
@@ -221,11 +231,14 @@ class LeanTableDelegate(TableItemDelegate):
 
     def _render_cell_pixmap(self, w, h, index, bg, dark, alpha, dpr) -> QPixmap:
         """整格渲染进 QPixmap。"""
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         pm = QPixmap(max(1, ceil(w * dpr)), max(1, ceil(h * dpr)))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             opt = QStyleOptionViewItem()
             opt.rect = QRect(0, 0, w, h)
             p.save()
@@ -238,6 +251,7 @@ class LeanTableDelegate(TableItemDelegate):
             if bg is not None:
                 p.setBrush(bg if isinstance(bg, QBrush) else QBrush(bg))
             else:
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 c = 255 if dark else 0
                 p.setBrush(QColor(c, c, c, alpha))
             self._drawBackground(p, opt, index)
@@ -264,6 +278,7 @@ class LeanTableDelegate(TableItemDelegate):
         painter.setClipRect(option.rect)
         option.rect.adjust(0, self.margin, 0, -self.margin)
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         row = index.row()
         selected = row in self.selectedRows
         is_pressed = self.pressedRow == row
@@ -275,6 +290,7 @@ class LeanTableDelegate(TableItemDelegate):
         alpha = self._bg_alpha(selected, is_pressed, is_hover,
                                is_alternate, dark)
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         brush = index.data(Qt.ItemDataRole.BackgroundRole)
         painter.setBrush(brush if brush is not None
                          else QColor(255 if dark else 0,
@@ -305,9 +321,11 @@ class LeanTableDelegate(TableItemDelegate):
         if rect.width() <= 0 or rect.height() <= 0:
             return
 
+        # 这一段连着处理中间变量计算和样式外观，前后顺序接起来看更清楚
         font = index.data(Qt.ItemDataRole.FontRole) or self._default_font()
         painter.setFont(font)
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         fm = self._metrics(font)
         key = (text, rect.width(), font.pointSizeF(), font.bold())
         elided = self._elide_cache.get(key)
@@ -327,6 +345,7 @@ class LeanTableDelegate(TableItemDelegate):
         else:
             color = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
 
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         align = index.data(_R_ALIGN)
         flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
         # 必须带 TextWordWrap，否则 '\n' 不换行
@@ -348,12 +367,15 @@ class LeanTableDelegate(TableItemDelegate):
     @staticmethod
     def _render_text_pixmap(rect, font, color, flags, elided, dpr) -> QPixmap:
         """把一段 elided 文本渲染成透明底位图。"""
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         pm = QPixmap(max(1, ceil(rect.width() * dpr)),
                      max(1, ceil(rect.height() * dpr)))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             p.setFont(font)
             p.setPen(color)
             p.drawText(QRect(0, 0, rect.width(), rect.height()), flags, elided)

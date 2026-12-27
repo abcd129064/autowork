@@ -20,19 +20,24 @@ def _build_where(keyword: str, issue_type: str, resolved: str,
     # 软删除隔离：Web 回收站中的记录桌面端一律不可见。该列由 schema.py 声明、_ensure_initialized 自动补列，历史库首次迁移后即存在；本函数是列表/统计的共同 WHERE 入口
     conds.append("deleted = 0")
     if issue_type:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append("issue_type = ?")
         params.append(str(issue_type).strip())
     if resolved:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         conds.append("resolved = ?")
         params.append(str(resolved).strip())
     if is_initiative:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         conds.append("is_initiative = ?")
         params.append(str(is_initiative).strip())
     if is_our_problem:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         conds.append("is_our_problem = ?")
         params.append(str(is_our_problem).strip())
     kw = str(keyword or "").strip()
     if kw:
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         like = f"%{kw}%"
         kw_cond = " OR ".join([f"{f} LIKE ?" for f in _SEARCH_FIELDS])
         conds.append(f"({kw_cond})")
@@ -68,6 +73,7 @@ def _build_order(sort_key: str, sort_order: str) -> str:
     cols = _LIST_SORT.get(str(sort_key or "").strip())
     if not cols:
         return "id DESC"
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     direction = "ASC" if str(sort_order or "").lower() == "asc" else "DESC"
     parts = [f"{col} {direction}" for col in cols]
     parts.append("id DESC")

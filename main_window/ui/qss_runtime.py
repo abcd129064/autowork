@@ -18,6 +18,7 @@ def load_qss(theme_name):
     """从 styles/ 目录加载 QSS；找不到返回空串，并把青色锚点替换为强调色。"""
     qss_path = os.path.join(get_resource_dir(), 'styles', f'{theme_name}.qss')
     try:
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(qss_path, 'r', encoding='utf-8') as f:
             text = f.read()
     except Exception:
@@ -28,10 +29,12 @@ def load_qss(theme_name):
 
 def apply_business_qss(window):
     """把业务 QSS 挂到 window.stackedWidget 上，并保证后续主题刷新也不丢样式。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     accent = current_accent_hex()
     already = bool(getattr(window, "_business_qss_applied", False))
     last_accent = getattr(window, "_business_qss_accent", accent)
     if already and last_accent == accent:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         sw = window.stackedWidget
         prop = getattr(sw, "property", None)
         if not callable(prop):
@@ -43,6 +46,7 @@ def apply_business_qss(window):
             return False
         if has_custom:
             return False
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     setCustomStyleSheet(window.stackedWidget,
                         load_qss('light'), load_qss('dark'))
     window._business_qss_applied = True
@@ -70,6 +74,7 @@ def _flatten_sources(source, out, seen):
 
 def _build_clean_compose(widget, source):
     """重建扁平的 Compose([原生源..., CustomStyleSheet])，CustomStyleSheet 恒在最后。"""
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     leaves = []
     _flatten_sources(source, leaves, set())
     clean_sources = [s for s in leaves if not isinstance(s, CustomStyleSheet)]
@@ -87,6 +92,7 @@ def _leaf_content(leaf, theme):
 
 def apply_stylesheet_once(theme=None):
     """单次干净下发全部已注册控件的 Fluent + 自定义 QSS，返回 (写入数, 总数)。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     manager = styleSheetManager
     t = qconfig.theme if theme is None or theme == Theme.AUTO else theme
     content_cache = {}
@@ -95,7 +101,9 @@ def apply_stylesheet_once(theme=None):
     applied = 0
     items = list(manager.widgets)
     for widget in items:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             source = manager.source(widget)
             clean = _build_clean_compose(widget, source)
             parts = []
@@ -116,14 +124,17 @@ def apply_stylesheet_once(theme=None):
                         content_cache[key] = content
                 rendered = render_cache.get(content)
                 if rendered is None:
+                    # 这几行连续准备后续要用的数据，中间变量都在这里算好
                     rendered = renderQss(content)
                     render_cache[content] = rendered
                 parts.append(rendered)
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             qss_text = '\n'.join(parts)
             manager.widgets[widget] = clean
             if widget.property('dirty-qss'):
                 widget.setProperty('dirty-qss', False)
             if widget.styleSheet() != qss_text:
+                # 连续完成样式外观以及数值累计，每一步都在为下一句做铺垫
                 widget.setStyleSheet(qss_text)
                 applied += 1
         except RuntimeError:
@@ -166,7 +177,9 @@ def enforce_toolbar_button_height(ui):
         w = getattr(ui, name, None)
         if w is None:
             continue
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             min_fn = getattr(w, "minimumHeight", None)
             max_fn = getattr(w, "maximumHeight", None)
             if (callable(min_fn) and callable(max_fn)

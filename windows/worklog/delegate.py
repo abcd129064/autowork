@@ -86,10 +86,12 @@ class _WorklogCustomMixin:
             return
         payload = self._custom_payload(index)
         if payload is not None:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._paint_base_layer(painter, option, index)
             self._paint_custom(painter, full, payload, self._theme_dark())
             self._paint_row_line(painter, full)
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().paint(painter, option, index)
         self._paint_row_line(painter, full)
 
@@ -104,6 +106,7 @@ class _WorklogCustomMixin:
 
     def _paint_row_line(self, painter, full):
         """行底 1px 分隔线。#f0f1f3 不是令牌色，取最接近的 ``GRAY_*["bg"]``：令牌优先于稿的字面 hex，否则深色主题下这条线要么消失要么刺眼。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         tokens = GRAY_DARK if self._theme_dark() else GRAY_LIGHT
         painter.save()
         painter.setPen(QPen(QColor(tokens["bg"]), 1.0))
@@ -114,17 +117,20 @@ class _WorklogCustomMixin:
 
     def _paint_group_band(self, painter, full, index):
         """整行分组带：--accent-soft 底 + --accent-press 文字。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.save()
         painter.setClipRect(full)
         painter.fillRect(full, accent_soft_q())
 
         text = str(self._group_text(index) or "")
         if text:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             view = self.parent()
             band_left = view.columnViewportPosition(0)
             if band_left < 0:      # 第 0 列被隐藏：按列宽累加推算行首
                 band_left = full.left() - sum(
                     view.columnWidth(c) for c in range(index.column()))
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             cols = index.model().columnCount()
             total = sum(view.columnWidth(c) for c in range(cols))
             band = QRect(band_left, full.top(), max(total, full.width()),
@@ -149,6 +155,7 @@ class _WorklogCustomMixin:
 
     def _paint_avatar(self, painter, rect, payload, dark):
         """成员列：20px 圆形头像+ 12.5px 名字。"""
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         initial, hexv, name = payload
         x = rect.left() + _INSET_L
         d = _AVATAR_SIZE
@@ -163,9 +170,11 @@ class _WorklogCustomMixin:
         painter.drawText(QRect(x, top, d, d), Qt.AlignmentFlag.AlignCenter,
                          str(initial or "")[:1])
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         name_x = x + d + _AVATAR_GAP
         name_w = rect.right() - _INSET_R - name_x
         if name_w > 0:
+            # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
             font = px_font(_MEMBER_FONT_PX)
             fm = QFontMetrics(font)
             painter.setFont(font)
@@ -180,6 +189,7 @@ class _WorklogCustomMixin:
 
     def _paint_tag(self, painter, rect, payload):
         """语义标签胶囊：软底 + 6px 前导圆点 + 12px/600 文字。内边距自适应：状态列只有 76px，稿的 padding 9px 放不下「已完成」，所以从 9 逐像素收到 3，仍不够才截断。分类列 84px 能保持稿的原值。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         text, fg, bg = payload
         font = px_font(_TAG_FONT_PX, FONT_WEIGHTS["semibold"])
         fm = QFontMetrics(font)
@@ -188,11 +198,13 @@ class _WorklogCustomMixin:
         pad = _TAG_PAD_X_MAX
         while pad * 2 + content > avail and pad > _TAG_PAD_X_MIN:
             pad -= 1
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         width = min(pad * 2 + content, max(0, avail))
         height = fm.height() + _TAG_PAD_Y * 2
         x = rect.left() + _CELL_PAD_X
         y = rect.center().y() - height // 2
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -203,9 +215,11 @@ class _WorklogCustomMixin:
         painter.setBrush(QColor(fg))
         painter.drawEllipse(QRect(x + pad, dot_y, _TAG_DOT, _TAG_DOT))
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         text_x = x + pad + _TAG_DOT + _TAG_DOT_GAP
         text_w = x + width - pad - text_x
         if text_w > 0:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             painter.setPen(QColor(fg))
             painter.setFont(font)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -218,6 +232,7 @@ class _WorklogCustomMixin:
 
     def _paint_bar(self, painter, rect, pct, dark):
         """进度列：迷你条 + 右侧百分比数字。条宽按可用空间收缩：稿写死 90px，可 130px 的列减去左右内边距、8px 间距与「100%」四个字符后只剩 ~68px，照抄会把数字挤出格子。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         pct = max(0, min(100, int(pct or 0)))
         font = tabular(px_font(TYPE_SCALE_PX["base"]))
         fm = QFontMetrics(font)
@@ -228,6 +243,7 @@ class _WorklogCustomMixin:
         bar_w = max(_BAR_W_MIN, bar_w)
         top = rect.center().y() - _BAR_H // 2
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -236,9 +252,11 @@ class _WorklogCustomMixin:
                                 _BAR_H / 2.0, _BAR_H / 2.0)
         fill_w = int(round(bar_w * pct / 100.0))
         if fill_w > 0:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             painter.setBrush(QColor(color_hex("accent")))
             painter.drawRoundedRect(QRect(x, top, fill_w, _BAR_H),
                                     _BAR_H / 2.0, _BAR_H / 2.0)
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.setPen(text_color_tier(1)[1 if dark else 0])
         painter.setFont(font)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
@@ -278,6 +296,7 @@ class _WorklogCustomMixin:
             return False
         if not index.isValid() or index.data(ROLE_BAR) is None:
             return False
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cur = max(0, min(100, int(index.data(ROLE_BAR) or 0)))
         new = max(0, min(100, cur + (PROGRESS_STEP if up else -PROGRESS_STEP)))
         # 已在边界也要吃掉滚轮，否则表格会跟着翻页，用户以为没生效又多滚几下
@@ -319,6 +338,7 @@ class WorklogPlainDelegate(_WorklogCustomMixin, OpsPlainDelegate):
 
 def install_worklog_delegate(table, handler, step_handler=None):
     """换上工作留痕自绘委托，并把两种形态登记到表上。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     table._OPS_DELEGATE_CLASSES = (WorklogLeanDelegate, WorklogPlainDelegate)
     delegate = install_ops_links(table, handler)
     if hasattr(delegate, "set_step_handler"):

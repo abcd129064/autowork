@@ -24,20 +24,24 @@ class FilterCountCache:
 
     def __init__(self, ttl_seconds: float = DEFAULT_TTL_SECONDS,
                  max_entries: int = 512):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self.ttl = float(ttl_seconds)
         self.max_entries = int(max_entries)
         self._lock = threading.Lock()
         self._data = {}  # (scope, backend_key, filter_hash) -> (expires_at, value)
 
     def get_or_compute(self, scope: str, filter_hash: str, compute, backend_key=None):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         bk = current_backend_key() if backend_key is None else backend_key
         key = (str(scope), bk, str(filter_hash))
         now = time.monotonic()
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             hit = self._data.get(key)
             if hit and hit[0] > now:
                 return hit[1]
         value = compute()
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             if len(self._data) >= self.max_entries:
                 expired = [k for k, v in self._data.items() if v[0] <= now]
@@ -51,6 +55,7 @@ class FilterCountCache:
 
     def invalidate(self, scope: str | None = None) -> None:
         """scope 为 None 清全部；指定 scope 只清该表在所有数据源上的缓存。"""
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
             if scope is None:
                 self._data.clear()

@@ -21,6 +21,7 @@ class UpdateMixin:
 
     def _update_env(self) -> dict:
         """{base_url, app_dir, main_exe, frozen, local_version}。每次现取不缓存：更新源可在设置里改，安装完成后 app_dir/frozen 也会变，缓存会让下一次检查继续拿旧版本号。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         info = updater.get_install_info()
         info["base_url"] = updater.get_update_base_url()
         return info
@@ -31,6 +32,7 @@ class UpdateMixin:
         """检查更新入口。silent=True 时：无新版本不提示，失败也不弹错误条。worker 挂 self._update_check_worker 防被 GC。"""
         if getattr(self, "_update_check_worker", None) is not None:
             return   # 已有检查在跑，忽略重复点击
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         env = self._update_env()
         about = getattr(self, "about_page", None)
         # 关于页可能尚未构建，且 set_checking 是展示细节，它的失败不能挡住真正的检查流程
@@ -41,6 +43,7 @@ class UpdateMixin:
                 pass
         if not silent:
             self._show_info_bar("正在检查更新…", "info", duration=1500)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from workers.update_worker import UpdateCheckWorker
             w = UpdateCheckWorker(env["base_url"], env["local_version"],
@@ -62,6 +65,7 @@ class UpdateMixin:
 
     def _on_check_worker_done(self):
         """收尾：清 worker 引用并撤掉「检查中」态。worker 的 finished 无论成功、报错还是被中断都会发出，因此把清理放在这里，比在每个 found/error 分支里各清一遍更不容易漏。"""
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._update_check_worker = None
         about = getattr(self, "about_page", None)
         if about is not None:
@@ -90,6 +94,7 @@ class UpdateMixin:
 
     def _on_update_found(self, entry: dict, silent: bool, env: dict):
         """发现新版本：挂导航图标，并弹更新对话框。两个键并存不是冗余：列表索引里写的是 _remote_version，远端清单里是 version，取第一个非空值可同时兼容两条来源。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         remote = entry.get("_remote_version") or entry.get("version") or ""
         about = getattr(self, "about_page", None)
         if about is not None:
@@ -109,9 +114,11 @@ class UpdateMixin:
 
     def init_update_nav(self):
         """导航栏「设置」上方插入更新状态按钮。必须在导航构建完成后调用，否则 addWidget 找不到挂载点；依赖全部局部 import，既避免模块级硬依赖 qfluentwidgets，也让按钮成为可降级能力。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from qfluentwidgets import NavigationItemPosition
             from main_window.update_nav import UpdateNavButton
+            # 先把界面控件准备好，再接着处理布局和间距，几步连着做完
             btn = UpdateNavButton(self.navigationInterface)
             self.navigationInterface.addWidget(
                 "updateNavButton", btn, onClick=self._on_update_nav_clicked,
@@ -140,6 +147,7 @@ class UpdateMixin:
             return
         state = btn.state
         if state in ("found", "error"):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             entry = getattr(self, "_update_pending_entry", None)
             env = getattr(self, "_update_pending_env", None)
             if entry is None:
@@ -156,13 +164,16 @@ class UpdateMixin:
 
     def _open_install_confirm(self):
         """下载完成后点图标：弹「安装并重启」确认框。确认框只是最后一道确认，弹不出来时仍要允许安装：包已经在本地，用户没有别的入口可以完成升级。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         entry = getattr(self, "_update_pending_entry", None) or {}
         staging = getattr(self, "_update_staging_dir", "")
         mode = getattr(self, "_update_ready_mode", "full")
         version = str(entry.get("_remote_version")
                       or entry.get("version") or "")
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from qfluentwidgets import MessageBox
+            # 连续更新几处标签文字，界面显示跟当前数据保持一致
             box = MessageBox("更新已就绪",
                              f"新版本 {version} 已下载完成。\n"
                              "点击「安装并重启」后程序将关闭并自动完成更新。",
@@ -173,6 +184,7 @@ class UpdateMixin:
                 self._install_update(staging, mode, version)
             # 点「稍后」直接返回：保持 ready 态，图标随时可以再点
         except Exception as e:
+            # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
             logger.warning("安装确认框失败: %s", e)
             self._install_update(staging, mode, version)
 
@@ -186,6 +198,7 @@ class UpdateMixin:
             return
         remote = str(entry.get("_remote_version")
                      or entry.get("version") or "")
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from workers.update_worker import UpdateDownloadWorker
             w = UpdateDownloadWorker(env["base_url"], entry, env["app_dir"],
@@ -195,6 +208,7 @@ class UpdateMixin:
         except Exception as e:
             self._show_info_bar(f"无法启动下载：{e}", "error", duration=5000)
             return
+        # 先把信号回调准备好，再接着处理实例字段赋值，几步连着做完
         self._update_dl_worker = w
         self._update_pending_entry = entry
         self._update_pending_env = env
@@ -210,6 +224,7 @@ class UpdateMixin:
 
     def _on_bg_stage(self, text: str):
         """下载阶段文案：只刷新提示，不动状态机。阶段切换不代表重新开始下载，改状态会让图标从 downloading 退回 found。"""
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._update_progress_text = str(text)
         btn = getattr(self, "_update_nav_btn", None)
         if btn is not None and btn.state == "downloading":
@@ -217,9 +232,11 @@ class UpdateMixin:
 
     def _on_bg_progress(self, done: int, total: int):
         """下载进度：tooltip 显示百分比，总量未知时退化成已下载量。复用对话框模块的 _human_size，保证同一份数据在弹窗与 tooltip 里写法一致。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from windows.update_dialog import _human_size
             if total and total > 0:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 pct = int(done * 100 / total)
                 text = (f"正在下载更新 {pct}%"
                         f"（{_human_size(done)}/{_human_size(total)}）")
@@ -228,6 +245,7 @@ class UpdateMixin:
         except Exception:
             # 格式化导入失败只影响文案，不能因此断掉后续 tooltip 更新
             text = "正在下载更新…"
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._update_progress_text = text
         btn = getattr(self, "_update_nav_btn", None)
         if btn is not None and btn.state == "downloading":
@@ -235,6 +253,7 @@ class UpdateMixin:
 
     def _on_bg_ready(self, info: dict):
         """下载完成：记下暂存目录与安装模式，把图标切到 ready。暂存目录必须存到实例上：真正安装发生在用户点图标之后，那时 worker 已经结束，只能从这里取数据。"""
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         entry = getattr(self, "_update_pending_entry", None) or {}
         remote = str(entry.get("_remote_version")
                      or entry.get("version") or "")
@@ -247,6 +266,7 @@ class UpdateMixin:
 
     def _on_bg_error(self, msg: str):
         """下载失败：置 error 态让图标可点击重试，而不是回到 found。"""
+        # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
         entry = getattr(self, "_update_pending_entry", None) or {}
         remote = str(entry.get("_remote_version")
                      or entry.get("version") or "")
@@ -258,6 +278,7 @@ class UpdateMixin:
 
     def _on_bg_cancelled(self):
         """用户取消下载：退回 found，保留 entry 以便随时重下。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         entry = getattr(self, "_update_pending_entry", None) or {}
         remote = str(entry.get("_remote_version")
                      or entry.get("version") or "")
@@ -274,6 +295,7 @@ class UpdateMixin:
         try:
             from windows.update_dialog import UpdateDialog
         except Exception as e:
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             logger.warning("导入更新对话框失败: %s", e)
             self._show_info_bar(f"更新界面加载失败：{e}", "error")
             return
@@ -304,6 +326,7 @@ class UpdateMixin:
         if not staging_dir or not os.path.isdir(staging_dir):
             self._show_info_bar("更新文件已失效，请重新下载", "error")
             return False
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         main_exe = env["main_exe"] or os.path.basename(sys.executable)
         remote = str(version or "")
         # pending_info 会落盘成 .update-pending，重启后靠它和回执比对；from_version 缺失时无法判断升级是否真的发生，只能当成失败
@@ -315,6 +338,7 @@ class UpdateMixin:
             updater.launch_updater(env["app_dir"], staging_dir, main_exe,
                                    mode=mode, pending_info=pending_info)
         except Exception as e:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             logger.warning("拉起 updater 失败: %s", e, exc_info=True)
             self._show_info_bar(f"启动更新程序失败：{e}", "error", duration=5000)
             return False
@@ -331,6 +355,7 @@ class UpdateMixin:
             self.close()
         except Exception:
             pass
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from PySide6.QtWidgets import QApplication
             app = QApplication.instance()
@@ -366,6 +391,7 @@ class UpdateMixin:
             if "preserve failed" in err:
                 err = ("旧配置/数据库回迁校验未通过，已取消更新并完整保留原配置"
                        "（请检查安装目录写权限，或是否被杀毒/同步软件占用）")
+            # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
             self._show_info_bar(
                 f"上次更新未完成：{err}（当前仍为 {self._update_env()['local_version']}）",
                 "warning", duration=8000)
@@ -374,6 +400,7 @@ class UpdateMixin:
 
     def auto_check_update_on_startup(self):
         """按配置 update_auto_check 决定启动是否静默自检。读配置失败按开启处理：宁可多查一次，也不要因为一次异常永久错过更新。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             enabled = app_settings.get("update_auto_check", True)

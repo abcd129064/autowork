@@ -52,6 +52,7 @@ def _run_capture(cmd):
 
 def scan_boxes(path):
     """顺序走顶层盒，返回结构体检结果；走 mmap，不把整个文件读进内存。录像动辄几百 MB，read() 全量载入会直接吃掉同量级内存并把 UI 进程顶到换页。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     size = os.path.getsize(path)
     boxes = []
     mdat = None
@@ -60,11 +61,14 @@ def scan_boxes(path):
         return {"ok": False, "reason": "文件过小，不是有效 mp4", "file_size": size,
                 "boxes": [], "has_moov": False, "mdat": None, "mdat_last": False,
                 "payload_off": 0, "payload_size": 0}
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "rb") as f:
         mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             pos = 0
             while pos + 8 <= size:
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 bsize = int.from_bytes(mm[pos:pos + 4], "big")
                 btype = bytes(mm[pos + 4:pos + 8])
                 head = 8
@@ -73,6 +77,7 @@ def scan_boxes(path):
                     if pos + 16 > size:
                         reason = "盒头声明 largesize 但文件已截断"
                         break
+                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     bsize = int.from_bytes(mm[pos + 8:pos + 16], "big")
                     head = 16
                 elif bsize == 0:
@@ -116,11 +121,14 @@ def scan_boxes(path):
 
 def scan_frames(path, off, size, head_scan=1 << 20):
     """在 mdat 负载上扫起始码，返回相对负载起点的帧/GOP 偏移与末帧残量。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     vops, gops = [], []
     is_h264 = False
     end = off + size
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "rb") as f:
         mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             for code, out in ((VOP_CODE, vops), (GOP_CODE, gops)):
                 i = mm.find(code, off, end)
@@ -132,6 +140,7 @@ def scan_frames(path, off, size, head_scan=1 << 20):
         finally:
             mm.close()
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     gaps = [b - a for a, b in zip(vops, vops[1:])]
     gaps.sort()
     median = gaps[len(gaps) // 2] if gaps else 0
@@ -158,6 +167,7 @@ def parse_esds(buf):
         for _ in range(4):
             if j >= len(buf):
                 return None, j
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             b = buf[j]
             n = (n << 7) | (b & 0x7F)
             j += 1
@@ -190,8 +200,10 @@ def read_vol(path):
     if size == 0:
         # mmap 不接受空文件，这里先挡掉，否则抛的是 ValueError 而不是 None
         return None
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "rb") as f:
         mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             at = mm.find(b"esds")
             if at < 0:
@@ -219,6 +231,7 @@ def probe_reference(path, ffprobe=None):
         info = json.loads(out or "{}")
     except ValueError:
         raise RepairError(f"参考文件参数解析失败: {out.strip()[:200]}")
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     streams = info.get("streams") or [{}]
     st = streams[0]
     rate = str(st.get("r_frame_rate") or "0/1")
@@ -227,6 +240,7 @@ def probe_reference(path, ffprobe=None):
         fps = float(num) / float(den) if float(den) else 0.0
     except ValueError:
         fps = 0.0
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     rc2, out2 = _run_capture([ffprobe, "-v", "error", "-select_streams", "a",
                               "-show_entries", "stream=codec_name", "-of", "csv=p=0",
                               path])
@@ -247,6 +261,7 @@ def probe_reference(path, ffprobe=None):
 
 def discover_reference(broken_path, ffprobe=None, limit=_DISCOVER_LIMIT):
     """在损坏文件同目录里自动找一个可当参考的正常 mp4，找不到返回 None。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     folder = os.path.dirname(os.path.abspath(broken_path))
     broken_abs = os.path.abspath(broken_path)
     try:
@@ -264,6 +279,7 @@ def discover_reference(broken_path, ffprobe=None, limit=_DISCOVER_LIMIT):
             continue
     cands.sort(reverse=True)
     for _mtime, p in cands[:limit]:
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             if not scan_boxes(p)["has_moov"]:
                 continue
@@ -281,6 +297,7 @@ def probe_broken(path, ffprobe=None):
     """对损坏文件做完整体检，返回 {ok, reason, ...统计}。ok 为真才允许修复；为假时 reason 就是给用户看的那句话，必须说清是哪一条前提不满足，不能只回一个「失败」。"""
     if not os.path.isfile(path):
         return {"ok": False, "reason": "文件不存在", "path": path}
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     boxes = scan_boxes(path)
     result = {
         "ok": False, "reason": "", "path": path, "boxes": boxes,
@@ -296,6 +313,7 @@ def probe_broken(path, ffprobe=None):
     if not boxes["mdat_last"]:
         result["reason"] = boxes["reason"] or "mdat 不是最后一个盒，媒体切点不可信"
         return result
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     frames = scan_frames(path, boxes["payload_off"], boxes["payload_size"])
     result["frames"] = frames
     if frames["is_h264"]:
@@ -330,14 +348,17 @@ def pick_cut(vops, gops, mode="auto"):
 
 def sha_range(path, off, size):
     """分块计算文件 [off, off+size) 区间的 SHA-256。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     h = hashlib.sha256()
     left = size
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "rb") as f:
         f.seek(off)
         while left > 0:
             buf = f.read(min(_CHUNK, left))
             if not buf:
                 break
+            # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
             h.update(buf)
             left -= len(buf)
     return h.hexdigest()
@@ -352,6 +373,7 @@ def probe_output(path, ffprobe):
         "-of", "json", path])
     if rc != 0:
         raise RepairError(f"输出校验失败: {out.strip()[:200] or 'ffprobe 退出码 ' + str(rc)}")
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     info = json.loads(out or "{}")
     st = (info.get("streams") or [{}])[0]
     rate = str(st.get("r_frame_rate") or "0/1")
@@ -381,6 +403,7 @@ def probe_output(path, ffprobe):
 
 def count_decode_errors(path, ffmpeg):
     """完整解码一遍数错误行数，返回 (错误数, 前几条错误)。帧数对得上不代表能播：参考文件分辨率不匹配时 ffmpeg 照样封装成功，只有真的解一遍才看得出满屏花屏。这一步是本工具「敢说无损」的底气。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cmd = [ffmpeg, "-v", "error", "-i", path, "-f", "null", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          encoding="utf-8", errors="replace", bufsize=1,
@@ -401,6 +424,7 @@ def count_decode_errors(path, ffmpeg):
 
 def _run_ffmpeg(cmd, on_line=None, should_stop=None):
     """跑 ffmpeg 并逐行转发输出，支持中途取消。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          encoding="utf-8", errors="replace", bufsize=1,
                          creationflags=_no_window_flags())
@@ -452,6 +476,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
         return bool(should_stop and should_stop())
 
     if ffmpeg is None or ffprobe is None:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         found_ff, found_fp = find_ffmpeg()
         ffmpeg = ffmpeg or found_ff
         ffprobe = ffprobe or found_fp
@@ -464,6 +489,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
     if os.path.abspath(broken) == os.path.abspath(out):
         raise RepairError("输出路径不能与损坏文件相同，本工具不改写原件")
 
+    # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
     say("[1/4] 体检损坏文件…")
     boxes = scan_boxes(broken)
     if boxes["has_moov"]:
@@ -473,6 +499,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
     frames = scan_frames(broken, boxes["payload_off"], boxes["payload_size"])
     if not frames["frame_count"] or not frames["gop_count"]:
         raise RepairError("mdat 里找不到 MPEG-4 起始码，不是本工具能修的码流")
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     cut = pick_cut(frames["vops"], frames["gops"], cut_mode)
     payload_size = boxes["payload_size"]
     say(f"      盒结构 ftyp + mdat 尾扩展，负载 {payload_size:,} B，起点 0x{boxes['payload_off']:X}")
@@ -482,6 +509,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
         f"{'明显偏短' if frames['last_frame_incomplete'] else '长度正常'}，随 GOP 丢弃")
     say(f"      裁剪点 0x{cut:X} · {cut_mode} 档，丢弃 {payload_size - cut:,} B")
 
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     say("[2/4] 提取参考文件 VOL 配置头…")
     ref = probe_reference(reference, ffprobe)
     if ref["codec"] != "mpeg4":
@@ -500,11 +528,14 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
     if stopped():
         raise RepairCancelled()
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     tmp_dir = tempfile.mkdtemp(prefix="autowork_repair_")
     mpg = os.path.join(tmp_dir, "payload.mpg")
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # VOL + 裁剪后的裸流拼成 .mpg：ffmpeg 需要从流里读到配置头才知道帧尺寸
         with open(broken, "rb") as src, open(mpg, "wb") as dst:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             dst.write(vol)
             src.seek(boxes["payload_off"])
             left = cut
@@ -512,6 +543,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
                 buf = src.read(min(_CHUNK, left))
                 if not buf:
                     break
+                # 把业务方法调用和数值累计放在一起做，处理完的结果直接给后面用
                 dst.write(buf)
                 left -= len(buf)
         say(f"      裸流已拼接 → {mpg} · {os.path.getsize(mpg):,} B")
@@ -528,9 +560,11 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
                     if errors else "")
             raise RepairError(f"ffmpeg 重封装失败，退出码 {rc}: "
                               f"{'; '.join(errors)[:300]}{hint}")
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         size = os.path.getsize(out)
         say(f"      已写出 {out} · {size:,} B")
 
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         say("[4/4] 校验…")
         info = probe_output(out, ffprobe)
         say(f"      编码 {info['codec']} · {info['profile']} · {info['width']}×{info['height']} · "
@@ -547,9 +581,11 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
         decode_errors, decode_lines = (0, [])
         # 重封装已成功，此时取消不该扔掉成品：Worker 的取消路径会删 out，所以这里只跳过校验、照常返回报告
         if stopped():
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             say("      已请求取消，跳过校验，输出文件保留")
             verify_decode = False
         if verify_decode:
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             decode_errors, decode_lines = count_decode_errors(out, ffmpeg)
             say(f"      完整解码 {decode_errors} 处错误"
                 + (f"：{'; '.join(decode_lines)[:200]}" if decode_errors else ""))

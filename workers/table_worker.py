@@ -77,6 +77,7 @@ def _ssl_error_msg(exc: Exception, host: str) -> str:
 
 class TableFetchWorker(QThread):
     """异步拉取全量球桌数据：首页请求后读取接口返回的 total，若超过单页 pageSize 则自动翻页继续拉取，避免数据超过 1000 条时后续记录被静默遗漏。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     result_ready = Signal(list)
     error = Signal(str)
 
@@ -118,6 +119,7 @@ class TableFetchWorker(QThread):
 
     def run(self):
         """首页拿 total 后循环翻页拉全。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 首页：拿到 total 与首批数据
             inner = self._fetch_page(1)
@@ -135,6 +137,7 @@ class TableFetchWorker(QThread):
             while page * self._PAGE_SIZE < total and page < self._MAX_PAGES:
                 if self.isInterruptionRequested():
                     break  # 面板关闭/刷新时停止继续拉取
+                # 这一段连着处理数值累计和数据库读写，前后顺序接起来看更清楚
                 page += 1
                 inner = self._fetch_page(page)
                 batch = inner.get("lists") or []
@@ -165,6 +168,7 @@ API1_MIGRATE_URL = f"{API1_BASE}/api/snooker_om/migrate_image/"
 
 class SnookerOmFetchWorker(QThread):
     """异步拉取接口 1 数据：Signals:result_ready(list): 拉取到的全量记录列表 error(str): 错误信息。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     result_ready = Signal(list)
     error = Signal(str)
 
@@ -174,6 +178,7 @@ class SnookerOmFetchWorker(QThread):
 
     def __init__(self, file_path="", page=1, pagesize=1000,
                  username=None, password=None, parent=None):
+        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(parent)
         self.file_path = file_path
         # 页码按 1 基约定传入；run 里还会 max(1, ...) 兜底，防止调用方传 0
@@ -188,6 +193,7 @@ class SnookerOmFetchWorker(QThread):
     def _login(self):
         """登录获取 session，返回 requests.Session 或 None。"""
         session = requests.Session()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             resp = session.post(API1_LOGIN_URL, json={
                 "username": self.username,
@@ -202,6 +208,7 @@ class SnookerOmFetchWorker(QThread):
 
     def run(self):
         """登录 → 拉数据，401/403 自动重登重试一次；按接口 total 循环翻页拉全。首页拿 total 后自动翻页，避免设备数超过单页 pagesize 时后续记录被静默遗漏。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not self.username or not self.password:
                 self.error.emit("接口1账号密码未配置，请在 settings.json 的 api_credentials.api1 中填写")
@@ -224,6 +231,7 @@ class SnookerOmFetchWorker(QThread):
             while page - self.page < self._MAX_PAGES:
                 if self.isInterruptionRequested():
                     break  # 面板关闭/刷新时停止继续拉取
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 params = dict(base_params, page=page)
                 resp = session.get(API1_DATA_URL, params=params, timeout=30)
 
@@ -279,6 +287,7 @@ DIR_CATEGORIES = {v: k for k, v in CATEGORY_DIRS.items()}
 
 class DevicesFetchWorker(QThread):
     """异步拉取接口 2 设备状态：keyword 非空时由服务端过滤，本地不做二次筛选：服务端的 total 已经是匹配数，翻页逻辑因此对「全量」和「搜索结果」共用同一套代码。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     result_ready = Signal(list)
     error = Signal(str)
 
@@ -288,6 +297,7 @@ class DevicesFetchWorker(QThread):
 
     def __init__(self, file_path="", page=1, pagesize=1200, keyword="",
                  username=None, password=None, parent=None):
+        # 构造时把文件路径和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self.file_path = file_path
         self.page = page
@@ -303,12 +313,14 @@ class DevicesFetchWorker(QThread):
 
     def _login(self):
         """登录获取 JWT access token，成功返回 token 字符串，失败返回 None。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             resp = requests.post(API2_LOGIN_URL, json={
                 "username": self.username,
                 "password": self.password,
             }, timeout=15)
             if resp.status_code == 200:
+                # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
                 data = resp.json()
                 self._token = data.get("access")
                 return self._token
@@ -318,6 +330,7 @@ class DevicesFetchWorker(QThread):
 
     def run(self):
         """登录拿 token → 拉设备状态，401 自动重登重试一次；按 total 循环翻页拉全。首页拿 total 后自动翻页，避免设备数超过单页 pagesize 时后续记录被静默遗漏。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not self.username or not self.password:
                 self.error.emit("接口2账号密码未配置，请在 settings.json 的 api_credentials.api2 中填写")
@@ -338,12 +351,14 @@ class DevicesFetchWorker(QThread):
             if self.keyword:
                 base_params["keyword"] = self.keyword
 
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             rows = []
             page = max(1, self.page)
             # 以「已请求页数 × 每页条数」是否覆盖 total 为准，翻页直至拉全
             while page - self.page < self._MAX_PAGES:
                 if self.isInterruptionRequested():
                     break  # 面板关闭/刷新时停止继续拉取
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 params = dict(base_params, page=page)
                 headers = {"Authorization": f"Bearer {token}"}
                 resp = requests.get(API2_DATA_URL, params=params,
@@ -355,10 +370,12 @@ class DevicesFetchWorker(QThread):
                     if not token:
                         self.error.emit("接口2 Token 过期且重新登录失败")
                         return
+                    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                     headers = {"Authorization": f"Bearer {token}"}
                     resp = requests.get(API2_DATA_URL, params=params,
                                         headers=headers, timeout=30)
 
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 resp.raise_for_status()
                 data = resp.json()
                 batch = data.get("lists") or []
@@ -386,6 +403,7 @@ def build_image_path(file_path: str, device_code: str, category: str) -> str:
 
 class MigrateImageWorker(QThread):
     """异步执行图像分类迁移，将图片从一个分类目录移动到另一个分类目录。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     success = Signal(int)
     error = Signal(str)
     progress = Signal(int, int)
@@ -394,6 +412,7 @@ class MigrateImageWorker(QThread):
                  file_names: list, src_category: str, dest_category: str,
                  username=None, password=None, parent=None, source="kd"):
         """file_path 形如 ""；分类传中文；source: "kd" / "xqzg"；账号密码缺省时按 source 从 settings.json 对应 api1/api2 读取。"""
+        # 先把文件路径和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self.file_path = file_path
         self.device_code = device_code
@@ -412,8 +431,10 @@ class MigrateImageWorker(QThread):
 
     def _login(self):
         """按数据源登录：kd 返回 JWT token；xqzg 返回 Session；失败返回 None。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if self.source == "xqzg":
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 session = requests.Session()
                 resp = session.post(API1_LOGIN_URL, json={
                     "username": self.username,
@@ -444,6 +465,7 @@ class MigrateImageWorker(QThread):
             "dest_path": (None, dest_path),
             "file_name": (None, file_name),
         }
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if self.source == "xqzg":
                 # Django CSRF：HTTPS 下校验 Referer；POST 需带 X-CSRFToken
@@ -472,6 +494,7 @@ class MigrateImageWorker(QThread):
             return False, "网络异常"
         if resp.status_code != 200:
             return False, f"HTTP {resp.status_code}: {resp.text[:120]}"
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             data = resp.json()
             if isinstance(data, dict) and data.get("status") == "error":
@@ -490,6 +513,7 @@ class MigrateImageWorker(QThread):
 
     def run(self):
         """线程主入口：登录 → 构造路径 → 逐张迁移 → 汇总结果。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 前置校验：账号密码必须已配置
             src_name = "接口1(xqzg)" if self.source == "xqzg" else "接口2(kd)"
@@ -533,6 +557,7 @@ class MigrateImageWorker(QThread):
         except requests.exceptions.Timeout:
             self.error.emit("迁移请求超时，请检查网络")
         except requests.exceptions.SSLError as e:
+            # 把中间变量计算和结果通知放在一起做，处理完的结果直接给后面用
             host = "xqzg.newbv.cn" if self.source == "xqzg" else "kd.newbv.cn"
             self.error.emit(_ssl_error_msg(e, host))
         except requests.exceptions.ConnectionError:
@@ -548,6 +573,7 @@ API1_UPDATE_HEALTH_URL = f"{API1_BASE}/api/snooker_om/update_health/"
 
 class HealthUpdateWorker(QThread):
     """异步重置设备健康度：POST xqzg /api/snooker_om/update_health/。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     result_ready = Signal(list, list)
     error = Signal(str)
 
@@ -565,6 +591,7 @@ class HealthUpdateWorker(QThread):
     def _login(self):
         """登录获取 session，失败返回 None。"""
         session = requests.Session()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             resp = session.post(API1_LOGIN_URL, json={
                 "username": self.username,
@@ -583,6 +610,7 @@ class HealthUpdateWorker(QThread):
             "Referer": f"{API1_BASE}/",
             "X-CSRFToken": session.cookies.get("csrftoken") or "",
         }
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             resp = session.post(API1_UPDATE_HEALTH_URL,
                                 # 4000 是服务端「健康」初始值，写回即等于把告警计数清零
@@ -605,6 +633,7 @@ class HealthUpdateWorker(QThread):
 
     def run(self):
         """登录 → 逐台重置 → 汇总 (成功名单, 失败列表)；无设备码直接计失败。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not self.username or not self.password:
                 self.error.emit("接口1账号密码未配置，请在 settings.json 的 api_credentials.api1 中填写")
@@ -625,6 +654,7 @@ class HealthUpdateWorker(QThread):
                     if new_session is None:
                         fails.append((name, "会话过期且重新登录失败"))
                         continue
+                    # 这几行连续准备后续要用的数据，中间变量都在这里算好
                     session = new_session
                     ok, err = self._post_update(session, code)
                 if ok:
@@ -663,6 +693,7 @@ def parse_value_response(data) -> tuple:
 
 def pick_todesk_status(rows, table_id, device_code=""):
     """从 status/ 返回行中挑出目标设备的 todesk_status 原始值。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     tid = str(table_id or "").strip()
     code = str(device_code or "").strip().lower()
     for row in rows or []:
@@ -677,12 +708,14 @@ def pick_todesk_status(rows, table_id, device_code=""):
 
 class TodeskToggleWorker(QThread):
     """ToDesk 指令 Worker：下发 value/ 指令 → 后台轮询设备上报确认。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     sent_ok = Signal()
     confirmed = Signal(str)
     unconfirmed = Signal(str)
     error = Signal(str)
 
     def __init__(self, device_code, table_id, turn_on, parent=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self.device_code = str(device_code or "").strip()
         self.table_id = str(table_id or "").strip()
@@ -717,6 +750,7 @@ class TodeskToggleWorker(QThread):
     def _login(self):
         """登录获取 session，失败返回 None。"""
         session = requests.Session()
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             resp = session.post(API1_LOGIN_URL, json={
                 "username": self.username,
@@ -745,6 +779,7 @@ class TodeskToggleWorker(QThread):
             "Referer": f"{API1_BASE}/",
             "X-CSRFToken": session.cookies.get("csrftoken") or "",
         }
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             resp = session.post(
                 API1_VALUE_URL,
@@ -782,6 +817,7 @@ class TodeskToggleWorker(QThread):
 
     def run(self):
         """下发 → 轮询确认主流程。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if not self.device_code:
                 self.error.emit("该球桌无设备编码，无法下发指令")
@@ -801,6 +837,7 @@ class TodeskToggleWorker(QThread):
                 if session is None:
                     self.error.emit("会话过期且重新登录失败")
                     return
+                # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                 self._ensure_csrf(session)
                 ok, err = self._post_value(session)
             if not ok:
@@ -808,6 +845,7 @@ class TodeskToggleWorker(QThread):
                 return
             self.sent_ok.emit()
 
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             expect = "1" if self.turn_on else "0"
             last = ""
             for _ in range(self.max_polls):
@@ -833,11 +871,13 @@ class TodeskToggleWorker(QThread):
 
 class LoginTestWorker(QThread):
     """测试 API 登录是否成功。Signals:success(str): 成功提示 error(str): 失败原因。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     success = Signal(str)
     error = Signal(str)
 
     def __init__(self, api_name, username=None, password=None, parent=None):
         """api_name: "api1"或 "api2"。"""
+        # 把传入的账号凭据保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self.api_name = api_name
         creds = _load_api_credentials()
@@ -850,8 +890,10 @@ class LoginTestWorker(QThread):
         if not self.username or not self.password:
             self.error.emit("账号或密码为空，请先填写")
             return
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if self.api_name == "api1":
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 session = requests.Session()
                 resp = session.post(API1_LOGIN_URL, json={
                     "username": self.username, "password": self.password}, timeout=15)
@@ -868,6 +910,7 @@ class LoginTestWorker(QThread):
         except requests.exceptions.Timeout:
             self.error.emit("连接超时（15秒），请检查网络")
         except requests.exceptions.SSLError as e:
+            # 连续完成中间变量计算以及结果通知，每一步都在为下一句做铺垫
             host = "xqzg.newbv.cn" if self.api_name == "api1" else "kd.newbv.cn"
             self.error.emit(_ssl_error_msg(e, host))
         except requests.exceptions.ConnectionError:

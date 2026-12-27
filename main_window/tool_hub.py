@@ -45,6 +45,7 @@ from windows.hub_widgets import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
 
 def _pair(grid, row_idx, label0, w0, label1, w1, parent):
     """两列参数网格行。固定「标签/控件/标签/控件」四列，两个入口的字段顺序才能一致，用户从弹窗换到工作区时不用重新找控件位置。"""
+    # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
     grid.addWidget(BodyLabel(label0, parent), row_idx, 0)
     grid.addWidget(w0, row_idx, 1)
     grid.addWidget(BodyLabel(label1, parent), row_idx, 2)
@@ -64,6 +65,7 @@ def _pick_dir(win, line_edit, start_dir=""):
         if paths:
             line_edit.setText(paths[0])
 
+    # 把信号回调和业务方法调用放在一起做，处理完的结果直接给后面用
     dlg.filesSelected.connect(_sel)
     dlg.open()
     return dlg
@@ -73,6 +75,7 @@ def _pick_dir(win, line_edit, start_dir=""):
 
 def _edit_btn_cell(edit, btn, parent):
     """把输入框与按钮并排装进无边距小容器，输入框拉伸因子 1、按钮 0。"""
+    # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
     w = QWidget(parent)
     h = QHBoxLayout(w)
     h.setContentsMargins(0, 0, 0, 0)
@@ -84,6 +87,7 @@ def _edit_btn_cell(edit, btn, parent):
 
 def _terminal_output_layout(card):
     """在输出卡片里建「运行输出」标题与撑满高度的终端，返回 (布局, 终端)。"""
+    # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
     ol = QVBoxLayout(card)
     ol.setContentsMargins(16, 14, 16, 14)
     ol.setSpacing(8)
@@ -93,8 +97,32 @@ def _terminal_output_layout(card):
     return ol, term
 
 
+def _tool_body_and_card(host):
+    """建工具页 body、主卡片与卡片内竖布局，一次返回四个对象。"""
+    # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
+    body, lay = _tool_body_layout(host)
+    card = CardWidget(body)
+    cl = QVBoxLayout(card)
+    cl.setContentsMargins(16, 14, 16, 14)
+    cl.setSpacing(8)
+    return body, lay, card, cl
+
+
+def _card_head_layout(parent):
+    """建带统一边距的卡片和顶部横排栏，返回 (card, v, head)。"""
+    # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
+    card = CardWidget(parent)
+    v = QVBoxLayout(card)
+    v.setContentsMargins(16, 14, 16, 14)
+    v.setSpacing(8)
+    head = QHBoxLayout()
+    head.setSpacing(8)
+    return card, v, head
+
+
 def _tool_body_layout(host):
     """建工具页通用透明底 body 与统一边距的竖向布局，返回 (body, lay)。"""
+    # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
     body = QWidget(host)
     body.setAutoFillBackground(False)
     set_transparent_bg(body)
@@ -106,6 +134,7 @@ def _tool_body_layout(host):
 
 def _detach_win_worker(win, attr):
     """先摘掉 win 上的 worker 共享引用，再交给主窗口安全回收。"""
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     w = getattr(win, attr, None)
     setattr(win, attr, None)
     if w is not None:
@@ -289,6 +318,7 @@ class SingleVideoWork(QWidget):
         out_card.setMinimumHeight(140)
         ol, self.log_view = _terminal_output_layout(out_card)
 
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.splitter = _make_vsplitter(body, card, out_card)
         lay.addWidget(self.splitter, 1)
         # 外层不留边距，卡片间距全部交给 body 的 contentsMargins 控制
@@ -305,12 +335,14 @@ class SingleVideoWork(QWidget):
 
     def _build_log_preview(self, parent):
         """右列「日志预览」：与左列表单等高的只读日志视图。最小宽 300 是为了日志行不至于折得太碎；再窄时等宽字体一行只剩三十来个字符，帧号和得分会被拆成两行，反而更难核对。"""
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         box = QWidget(parent)
         box.setMinimumWidth(300)
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(4)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(CaptionLabel("日志预览:", box))
@@ -324,6 +356,7 @@ class SingleVideoWork(QWidget):
         head.addWidget(self.btn_log_refresh)
         v.addLayout(head)
 
+        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self.log_preview = _make_terminal(box, None)
         self.log_preview.setPlaceholderText("选择 .log 日志文件后，在此预览内容")
         v.addWidget(self.log_preview, 1)
@@ -333,17 +366,21 @@ class SingleVideoWork(QWidget):
         """把所选日志读进预览区。解码用 errors="replace"：日志里常混 GBK 片段，一个坏字节不该让整份预览报错。读失败时清空并置灰刷新按钮，免得用户对着旧内容以为读成功了。"""
         path = self.log_path_edit.text().strip()
         if not path or not os.path.isfile(path):
+            # 这一段连着处理显示文案和控件状态，前后顺序接起来看更清楚
             self.log_preview_meta.setText("未选择日志文件")
             self.log_preview_meta.setToolTip("")
             self.log_preview.clear()
             self.btn_log_refresh.setEnabled(False)
             return
         self.btn_log_refresh.setEnabled(True)
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             size = os.path.getsize(path)
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with open(path, "rb") as f:
                 raw = f.read(self._LOG_PREVIEW_MAX_BYTES)
         except OSError as e:
+            # 先把显示文案准备好，再接着处理控件状态，几步连着做完
             self.log_preview_meta.setText(f"读取失败: {e}")
             self.log_preview.clear()
             return
@@ -421,6 +458,7 @@ class SingleVideoWork(QWidget):
         m = re.match(r"^(\d{8})", base)
         # 约定日志名以 8 位日期开头，认不出来就保留表单原值
         if m:
+            # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
             date = m.group(1)
             self.edit_date.setText(date)
             # 随机生成 session_code 开关
@@ -441,6 +479,7 @@ class SingleVideoWork(QWidget):
 
     def _on_picker_finished(self, _result):
         """选择器收起后无条件回到 idle；取消选择也走这条路。必须先清引用再改状态：finished 之后对话框已经关闭，留着引用只会拖住一个死对象。"""
+        # 先把文件路径和状态标记收进实例字段，后面的方法直接读这些成员
         self._file_dlg = None
         self._phase = "idle"
         self.btn_start.setEnabled(True)
@@ -457,12 +496,14 @@ class SingleVideoWork(QWidget):
 
     def _on_start(self):
         """开始生成：busy 守卫、依赖守卫、参数校验，任何一道不过都直接返回。依赖守卫放在点击时而不是模块顶层：缺 opencv 时整个工具页仍要能用，真正要渲染了才提示装包，也不会让一次 import 失败拖垮整页。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         win = self._win
         worker = getattr(win, "_single_video_worker", None)
         # getattr 带默认值：属性首次由本方法创建，主窗口上还不存在
         if worker is not None and worker.isRunning():
             win._show_info_bar("单杆视频正在生成中，请等待完成", "warning")
             return
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             import cv2  # noqa: F401  依赖守卫（与弹窗入口一致）
             import numpy  # noqa: F401
@@ -492,6 +533,7 @@ class SingleVideoWork(QWidget):
 
     def _on_finished(self, video_path):
         """生成成功：先摘共享引用、再回收线程、最后刷新界面。顺序不能反。界面重绘期间用户可能再点一次开始，此时若还挂着正在析构的 worker，新任务会被 busy 守卫判成「正在运行」而白白卡住。"""
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         win = self._win
         _detach_win_worker(win, "_single_video_worker")
         self.append_line("")
@@ -509,7 +551,9 @@ class SingleVideoWork(QWidget):
                            "success", duration=4000)
         # 生成后自动打开所在目录 isdir 再判一次：Worker 报告成功并不保证目录还在，用户可能中途清理过
         if self._auto_open_enabled() and self._out_dir and os.path.isdir(self._out_dir):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 os.startfile(self._out_dir)
                 self.append_line("▶ 已自动打开视频所在目录")
             except Exception:
@@ -517,6 +561,7 @@ class SingleVideoWork(QWidget):
 
     def _on_failed(self, msg):
         """生成失败：与成功回调同一套收尾顺序，状态落到 idle 而不是 done。idle 而非 done，用户才能改完参数直接重试；done 会让按钮停在完成态。"""
+        # 这一段连着处理业务方法调用和控件状态，前后顺序接起来看更清楚
         win = self._win
         _detach_win_worker(win, "_single_video_worker")
         self.append_line("")
@@ -530,6 +575,7 @@ class SingleVideoWork(QWidget):
 
     def _enter_running(self):
         """统一切到运行态；三处调用点各写一遍很容易漏掉某个按钮的禁用。"""
+        # 把控件状态和实例字段赋值放在一起做，处理完的结果直接给后面用
         self._phase = "running"
         self.btn_start.setEnabled(False)
         self.btn_start.setText("生成中...")
@@ -561,6 +607,7 @@ class PortFakeWork(QWidget):
 
     def __init__(self, win, parent=None):
         """端口占用工作区的骨架：参数行 + 结果表 + 统计行。表格行与 _sockets 靠三元组对应，页面隐藏或关闭时由 hideEvent/closeEvent 兜底释放，不能指望用户记得点「全部释放」。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
         self.setObjectName("portFakeWork")
         _transparent(self)
@@ -568,12 +615,7 @@ class PortFakeWork(QWidget):
         # key 必须带上绑定地址：0.0.0.0:8080 与 127.0.0.1:8080 是两个可以共存的监听
         self._sockets = {}   # key=(port, proto, addr) -> socket
 
-        body, lay = _tool_body_layout(self)
-
-        card = CardWidget(body)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(16, 14, 16, 14)
-        cl.setSpacing(12)
+        body, lay, card, cl = _tool_body_and_card(self)
 
         cl.addWidget(BodyLabel(
             "占用后真实监听端口，支持多个同时占用，离开本页自动释放", card))
@@ -644,6 +686,7 @@ class PortFakeWork(QWidget):
         # 统计行同时承担空态提示，省掉一个单独的占位控件
         cl.addWidget(self.lbl_stat)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         lay.addWidget(card, 1)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -657,7 +700,9 @@ class PortFakeWork(QWidget):
             # 试 20 次足够了：区间内有两万个端口，连撞 20 次说明系统端口分配很紧张
             port = random.randint(self._RANDOM_MIN, self._RANDOM_MAX)
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
             try:
+                # 把业务方法调用和生命周期状态放在一起做，处理完的结果直接给后面用
                 s.bind(("0.0.0.0", port))
                 s.close()
                 return port
@@ -669,6 +714,7 @@ class PortFakeWork(QWidget):
 
     def _occupy(self):
         """真正 bind 并占用端口：建 socket → 复用 → bind → TCP 补 listen → 落表。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         port = self.spin_port.value()
         proto = self.combo_proto.currentText().strip() or "TCP"
         addr = self.combo_addr.currentText().strip() or "0.0.0.0"
@@ -683,6 +729,7 @@ class PortFakeWork(QWidget):
         # 协议到 socket 类型的映射只有这两支，Combo 已经保证不会出现第三种取值
         s = socket.socket(socket.AF_INET, sock_type)
         status = ""
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             # 允许立刻重绑处于 TIME_WAIT 的端口，否则刚释放的端口要等一阵才能再占用
@@ -693,9 +740,11 @@ class PortFakeWork(QWidget):
                 s.setblocking(False)
                 status = "LISTENING"
             else:
+                # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                 s.setblocking(False)
                 status = "BOUND"
         except OSError as e:
+            # 先把生命周期状态准备好，再接着处理日志和用户提示，几步连着做完
             s.close()
             self._win._show_info_bar(f"端口 {port} ({proto}) 占用失败：{e.strerror or e}",
                                      "error", title="失败", duration=3000)
@@ -711,6 +760,7 @@ class PortFakeWork(QWidget):
 
     def _add_row(self, key, status):
         """按 (port, proto, addr) 追加一行，操作列放「释放」按钮。行号不保证与字典顺序一致，释放时靠三元组文本回查，因此这里不需要把行号记进字典。"""
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         port, proto, addr = key
         r = self.table.rowCount()
         self.table.insertRow(r)
@@ -738,6 +788,7 @@ class PortFakeWork(QWidget):
                 s.close()
             except OSError:
                 pass
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._remove_row(key)
         self._update_stat()
         if not self._sockets:
@@ -764,6 +815,7 @@ class PortFakeWork(QWidget):
                     s.close()
                 except OSError:
                     pass
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.table.setRowCount(0)
         self.btn_release.setEnabled(False)
         self._update_stat()
@@ -784,11 +836,13 @@ class PortFakeWork(QWidget):
 
     def hideEvent(self, e):
         """切走页面即释放全部端口。旧版是弹窗，关窗即释放；升级成常驻页面后必须显式补上这条路径，否则端口会被一直占着，直到整个程序退出。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().hideEvent(e)
         self._release_all(notify=False)
 
     def closeEvent(self, e):
         """程序退出时补一次释放；窗口直接销毁时不会走 hideEvent，这里兜底。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._release_all(notify=False)
         super().closeEvent(e)
 
@@ -800,6 +854,7 @@ class UploadListWork(QWidget):
 
     def __init__(self, win, parent=None):
         """搭出清单表格与底部操作条，并立刻扫一次 upload 目录。构造时就 refresh：本页可能不是首屏，但用户切回来必须看到当前磁盘状态，而不是上次离开时的快照。"""
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         super().__init__(parent)
         self.setObjectName("uploadListWork")
         _transparent(self)
@@ -807,12 +862,7 @@ class UploadListWork(QWidget):
         self._worker = None
         self._rows = []          # [(abs_path, size)] 与表格行同序
 
-        body, lay = _tool_body_layout(self)
-
-        card = CardWidget(body)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(16, 14, 16, 14)
-        cl.setSpacing(8)
+        body, lay, card, cl = _tool_body_and_card(self)
 
         # 路径只回显不缓存：videos_dir 可在设置里改，切页重扫比监听配置信号省事
         self.lbl_root = BodyLabel("收集目录: —", card)
@@ -878,6 +928,7 @@ class UploadListWork(QWidget):
         bottom.addWidget(self.btn_package)
         cl.addLayout(bottom)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         lay.addWidget(card, 1)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -912,6 +963,7 @@ class UploadListWork(QWidget):
         root = self._upload_root()
         # videos_dir 为空时不能退回当前目录，否则会把仓库根扫进清单
         if not root:
+            # 连续更新几处标签文字，界面显示跟当前数据保持一致
             self.lbl_root.setText("收集目录: —（请先在设置 → 应用配置 中配置视频/日志目录）")
             self.lbl_total.setText("")
             return
@@ -932,11 +984,13 @@ class UploadListWork(QWidget):
                         size = os.path.getsize(full)
                     except OSError:
                         size = 0
+                    # 先把数值累计准备好，再接着处理中间变量计算，几步连着做完
                     total_size += size
                     rel = os.path.relpath(full, root)
                     self._add_row(full, rel, self._type_of(name), size)
         finally:
             self.table.blockSignals(False)
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.lbl_total.setText(
             f"共 {len(self._rows)} 个文件，总大小 {_fmt_size(total_size)}")
         self._sync_check_all()
@@ -944,6 +998,7 @@ class UploadListWork(QWidget):
 
     def _add_row(self, full, rel, typ, size):
         """插入一行：勾选 item / 相对路径 / 类型 / 大小，列序与表头一致。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         r = self.table.rowCount()
         self.table.insertRow(r)
         self._rows.append((full, size))
@@ -991,6 +1046,7 @@ class UploadListWork(QWidget):
         rows = self.table.rowCount()
         if rows == 0:
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         target = not all(self._row_checked(r) for r in range(rows))
         state = Qt.CheckState.Checked if target else Qt.CheckState.Unchecked
         self._syncing = True
@@ -1003,6 +1059,7 @@ class UploadListWork(QWidget):
 
     def _sync_check_all(self):
         """按各行勾选态回显表头全选框。rows 为 0 与 n 为 0 合并成未选态：空表上半选没有意义，表头也不该显示一条横线让人以为有隐藏的勾选。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         rows = self.table.rowCount()
         n = sum(1 for r in range(rows) if self._row_checked(r))
         # 回显本身会触发 toggled，屏蔽信号避免再绕回 _on_header_clicked 形成回环
@@ -1013,11 +1070,13 @@ class UploadListWork(QWidget):
             self.chk_all.setCheckState(Qt.CheckState.Checked)
         else:
             self.chk_all.setCheckState(Qt.CheckState.PartiallyChecked)
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.chk_all.blockSignals(False)
         self._update_sel_count()
 
     def _update_sel_count(self):
         """刷新「已选 N 个　大小」文案，未勾选时退回文件总数。求和上界取 min(total, len(_rows))：重建瞬间表格行数会短暂多于行数据，直接按下标取 size 会 IndexError。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         total = self.table.rowCount()
         n = sum(1 for r in range(total) if self._row_checked(r))
         sel_size = sum(self._rows[r][1] for r in range(min(total, len(self._rows)))
@@ -1029,18 +1088,22 @@ class UploadListWork(QWidget):
 
     def resizeEvent(self, e):
         """窗口尺寸变化后重摆表头复选框；它浮在 header 上，表头一移位就会飘到别列。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().resizeEvent(e)
         self._position_header_checkbox()
 
     def showEvent(self, e):
         """每次切回本页重扫一次：文件可能是别的页面刚写进 upload 目录的。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(e)
         self.refresh()
         self._position_header_checkbox()
 
     def _position_header_checkbox(self):
         """把全选复选框摆到表头第 0 列正中。raise_() 是必须的：复选框作为表格子控件会被表头重绘盖住，抬到最上层才看得见。try/except 兜住表头尚未创建时的调用。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             hdr = self.table.horizontalHeader()
             x0 = hdr.sectionPosition(0)
             w = hdr.sectionSize(0)
@@ -1081,6 +1144,7 @@ class UploadListWork(QWidget):
         root = self._upload_root()
         if not root:
             return None
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         root = os.path.normcase(os.path.normpath(os.path.abspath(root)))
         path = os.path.normcase(os.path.normpath(os.path.abspath(full_path)))
         # 根目录本身不是文件，命中说明传参有问题，直接拒绝而不是放行
@@ -1108,6 +1172,7 @@ class UploadListWork(QWidget):
         names = "、".join(os.path.basename(f) for f in files[:5])
         if len(files) > 5:
             names += f" 等 {len(files)} 个"
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         box = MessageBox("删除确认",
                          f"确定删除勾选的 {len(files)} 个文件吗？\n{names}\n\n"
                          "该操作不可撤销，仅删除 upload 目录内的文件。", self)
@@ -1126,6 +1191,7 @@ class UploadListWork(QWidget):
                 continue
             try:
                 if os.path.isfile(safe):
+                    # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
                     os.remove(safe)
                     ok += 1
                 else:
@@ -1166,6 +1232,7 @@ class UploadListWork(QWidget):
                 "未配置上传密码，请先在设置 → 应用配置 → 收集与上传中填写后重试",
                 "warning", duration=4000)
             return
+        # 统一更新这组控件的显示文案，用户看到的内容都在这里改
         box = MessageBox(
             "打包上传",
             f"将把勾选的 {len(files)} 个文件打包为 zip，上传到\n{host}:{remote_dir}\n\n"
@@ -1192,12 +1259,14 @@ class UploadListWork(QWidget):
 
     def _on_cancel_upload(self):
         """二次确认后发中断请求；worker 在下一个分块边界退出并回 cancelled。确认框是模态的，等待期间 worker 可能自己跑完并复位按钮，所以拿到 yes 之后还要再查一次 isRunning。"""
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         box = MessageBox("取消上传", "上传进行中，确定取消？", self)
         box.yesButton.setText("确定取消")
         box.cancelButton.setText("继续上传")
         if not box.exec():
             return
         if self._worker is not None and self._worker.isRunning():
+            # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
             self.btn_package.setEnabled(False)
             self.lbl_progress.setText("正在取消...")
             self._worker.requestInterruption()
@@ -1206,11 +1275,13 @@ class UploadListWork(QWidget):
         """进度回调；进度条常驻隐藏，只有真开始传了才亮出来，空闲时不占版面。"""
         if self.progress_bar.isHidden():
             self.progress_bar.show()
+        # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
         self.progress_bar.setValue(p)
         self.lbl_progress.setText(f"上传中 {p}%")
 
     def _restore_ui(self):
         """把按钮、进度条恢复成空闲态，并回收 worker 线程。中断请求发出后线程可能还在跑，直接 deleteLater 会触发 QThread 运行中被销毁。"""
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         w = self._worker
         self._worker = None
         try:
@@ -1221,6 +1292,7 @@ class UploadListWork(QWidget):
                     w.deleteLater()
         except RuntimeError:
             pass
+        # 集中同步这批控件的可用性和显示状态，省得界面各走各的
         self.btn_package.setText("打包上传")
         self.btn_package.setEnabled(True)
         self.lbl_progress.setText("")
@@ -1229,6 +1301,7 @@ class UploadListWork(QWidget):
 
     def _on_done(self, info):
         """上传成功：恢复 UI 后重扫清单，worker 已把上传过的文件从本地删掉。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._restore_ui()
         self.refresh()   # 已上传文件被 worker 删除 → 刷新清单
         self._win._show_info_bar(f"{info}　已上传文件已从本地删除", "success",
@@ -1236,6 +1309,7 @@ class UploadListWork(QWidget):
 
     def _on_fail(self, msg):
         """上传失败：info bar 只放首行，完整报错留给运行输出与日志。"""
+        # 这一段连着处理业务方法调用和日志和用户提示，前后顺序接起来看更清楚
         self._restore_ui()
         self._win._show_info_bar(msg.split(chr(10))[0], "error",
                                  title="上传失败", duration=5000)
@@ -1248,6 +1322,7 @@ class NewLogWork(QWidget):
 
     def __init__(self, win, parent=None):
         """两段式工作区：整理参数 + 运行输出 + 进度条，状态机初值 idle。整理与上传共用一个主按钮，_phase 决定按钮此刻的语义；两个 worker 各自挂在主窗口属性上，跨页切换时任务不会因为页面被隐藏而中断。"""
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self.setObjectName("newlogWork")
         _transparent(self)
@@ -1257,16 +1332,12 @@ class NewLogWork(QWidget):
         # 预填上次署名：同一批视频常分几次整理，切页回来不用重敲
         default_name = str(win._load_settings().get("newlog_target_name", "") or "")
 
-        body, lay = _tool_body_layout(self)
-
-        card = CardWidget(body)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(16, 14, 16, 14)
-        cl.setSpacing(8)
+        body, lay, card, cl = _tool_body_and_card(self)
 
         cl.addWidget(BodyLabel(
             "按署名筛选记录，批量归类视频与日志，完成后可打包上传", card))
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         row = QHBoxLayout()
         row.addWidget(BodyLabel("筛选署名:", card))
         self.target_edit = LineEdit(card)
@@ -1277,6 +1348,7 @@ class NewLogWork(QWidget):
         row.addStretch(1)
         cl.addLayout(row)
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         btns = QHBoxLayout()
         self.btn_go = PrimaryPushButton(FluentIcon.SEND, "开始整理", card)
         self.btn_go.clicked.connect(self._on_go)
@@ -1289,9 +1361,11 @@ class NewLogWork(QWidget):
         btns.addStretch(1)
         cl.addLayout(btns)
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         out_card = CardWidget(body)
         ol, self.log_view = _terminal_output_layout(out_card)
 
+        # 这一段连着处理控件状态和布局和间距，前后顺序接起来看更清楚
         self.progress_bar = ProgressBar(out_card)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
@@ -1303,6 +1377,7 @@ class NewLogWork(QWidget):
         self.splitter = _make_vsplitter(body, card, out_card)
         lay.addWidget(self.splitter, 1)
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(body)
@@ -1358,6 +1433,7 @@ class NewLogWork(QWidget):
 
     def _on_organized(self, out_path):
         """整理完成：记下输出目录，主按钮从「整理中」翻成「打包上传」。输出目录先落到 _out_path 再显示按钮：按钮的点击处理只认这个字段，提前显示会让用户点开一个还没赋值的路径。"""
+        # 先把业务方法调用准备好，再接着处理控件状态，几步连着做完
         win = self._win
         _detach_win_worker(win, "_newlog_worker")
         self.append_line("")
@@ -1374,6 +1450,7 @@ class NewLogWork(QWidget):
 
     def _on_organize_failed(self, msg):
         """整理失败：退回 idle 态，保留署名输入，用户改完可以直接重试。"""
+        # 把业务方法调用和控件状态放在一起做，处理完的结果直接给后面用
         win = self._win
         _detach_win_worker(win, "_newlog_worker")
         self.append_line("")
@@ -1387,6 +1464,7 @@ class NewLogWork(QWidget):
 
     def _start_upload(self):
         """打包上传整理产物：输出目录必须非空，临时 zip 落 upload 目录但不进清单。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         win = self._win
         running = getattr(win, "_newlog_upload_worker", None)
         if running is not None and running.isRunning():
@@ -1406,6 +1484,7 @@ class NewLogWork(QWidget):
         host, port, remote_dir, username, password = UploadListWork._upload_target(
             win._load_settings())
         if not password:
+            # 把业务方法调用和日志和用户提示放在一起做，处理完的结果直接给后面用
             self.append_line("✘ 未配置上传密码（upload_pass），请在设置中配置")
             win._show_info_bar(
                 "未配置上传密码，请先在设置 → 应用配置 → 收集与上传中填写后重试",
@@ -1438,10 +1517,12 @@ class NewLogWork(QWidget):
 
     def _cancel_upload(self):
         """二次确认后中断上传；分块上传只在块边界响应中断，先禁用按钮防重入。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         win = self._win
         worker = getattr(win, "_newlog_upload_worker", None)
         if worker is None or not worker.isRunning():
             return
+        # 统一更新这组控件的显示文案，用户看到的内容都在这里改
         box = MessageBox("取消上传", "上传进行中，确定取消？", self)
         box.yesButton.setText("确定取消")
         box.cancelButton.setText("继续上传")
@@ -1456,6 +1537,7 @@ class NewLogWork(QWidget):
 
     def _release_upload_worker(self):
         """摘掉 win 上的上传 worker 引用并回收线程，否则下一次上传会被旧引用挡住。_release_worker_safe 只看线程状态，引用不清会让下一次上传或下一次整理被这个已经结束的对象挡住。"""
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         win = self._win
         _detach_win_worker(win, "_newlog_upload_worker")
 
@@ -1467,6 +1549,7 @@ class NewLogWork(QWidget):
 
     def _after_upload(self, line_msg):
         """成功/失败/取消三种结局共用的收尾：回收 worker → 复位按钮与进度条。统一回到 organized 态，用户可以改署名重新整理，也可以直接再传一次。"""
+        # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
         self._release_upload_worker()
         self.append_line(line_msg)
         self.progress_bar.hide()
@@ -1479,18 +1562,21 @@ class NewLogWork(QWidget):
 
     def _on_upload_done(self, info):
         """上传成功：临时 zip 已按 remove_zip_after_done 删除，提示里写明免得用户去找。"""
+        # 连续把过程信息落到日志或界面提示里，用户和排障都能看到
         self._after_upload(f"✔ 上传成功: {info}（本地临时 zip 已清理）")
         self._win._append_log(f"[整理] 打包上传成功: {info}")
         self._win._show_info_bar(f"打包上传成功: {info}", "success", duration=5000)
 
     def _on_upload_fail(self, msg):
         """上传失败：与成功/取消共用收尾，只把结局文案换成失败与原因。"""
+        # 把当前结果反馈给用户并记进日志，出了问题好回溯
         self._after_upload(f"✘ 上传失败: {msg}")
         self._win._append_log(f"[整理] 打包上传失败: {msg}")
         self._win._show_info_bar(msg.split(chr(10))[0], "error", duration=4000)
 
     def _on_upload_cancelled(self):
         """用户取消上传：worker 在分块边界退出后回到这里，临时 zip 已按配置清理。"""
+        # 把当前结果反馈给用户并记进日志，出了问题好回溯
         self._after_upload("✘ 上传已取消（临时 zip 已清理）")
         self._win._append_log("[整理] 打包上传已取消（临时 zip 已清理）")
         self._win._show_info_bar("上传已取消，临时 zip 已清理", "info", duration=4000)
@@ -1560,6 +1646,7 @@ class VideoRepairWork(QWidget):
         self._action_bar = self._build_action_bar(topwrap, settings)
         twl.addWidget(self._action_bar)
 
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         out_card = CardWidget(body)
         ol, self.log_view = _terminal_output_layout(out_card)
         self.progress_bar = ProgressBar(out_card)
@@ -1569,6 +1656,7 @@ class VideoRepairWork(QWidget):
         self.progress_bar.hide()
         ol.addWidget(self.progress_bar)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         self.splitter = _make_vsplitter(body, topwrap, out_card)
         lay.addWidget(self.splitter, 1)
         root = QVBoxLayout(self)
@@ -1577,6 +1665,7 @@ class VideoRepairWork(QWidget):
 
         if not self._ffmpeg:
             self.append_line("✘ 未找到 ffmpeg / ffprobe，请安装后加入 PATH")
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         self._sync_buttons()
         self._split_sized = False
 
@@ -1591,6 +1680,7 @@ class VideoRepairWork(QWidget):
 
     def _size_split_once(self):
         """上半区给足卡片自然高度，剩下的全归运行输出。不能问 topwrap 的 sizeHint：QScrollArea 报的是被 Qt 压过的兜底值，比卡片实际自然高度矮一截，照它分等于默认就把卡片压进滚动区。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         spacing = self.splitter.widget(0).layout().spacing()
         need = (self._scroll.widget().sizeHint().height()
                 + self._action_bar.sizeHint().height() + spacing)
@@ -1600,13 +1690,8 @@ class VideoRepairWork(QWidget):
 
     def _build_broken_card(self, parent):
         """卡片 1：损坏文件选择 + 体检结论，盒结构与码流统计分行展示。"""
-        card = CardWidget(parent)
-        v = QVBoxLayout(card)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
+        card, v, head = _card_head_layout(parent)
         head.addWidget(CaptionLabel("待修复文件:", card))
         self.lbl_verdict = CaptionLabel("未选择文件", card)
         head.addWidget(self.lbl_verdict)
@@ -1614,11 +1699,13 @@ class VideoRepairWork(QWidget):
         v.addLayout(head)
         self._paint(self.lbl_verdict, "未选择文件", _C_MUTED)
 
+        # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
         desc = BodyLabel(
             "修复断电导致的 mp4 无法打开，媒体数据保持不变", card)
         desc.setWordWrap(True)
         v.addWidget(desc)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         row = QHBoxLayout()
         row.addWidget(BodyLabel("损坏文件:", card))
         self.broken_edit = LineEdit(card)
@@ -1638,6 +1725,7 @@ class VideoRepairWork(QWidget):
         row.addStretch(1)
         v.addLayout(row)
 
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         self.lbl_boxes = CaptionLabel("盒结构：—", card)
         self.lbl_boxes.setWordWrap(True)
         v.addWidget(self.lbl_boxes)
@@ -1648,13 +1736,8 @@ class VideoRepairWork(QWidget):
 
     def _build_ref_card(self, parent):
         """卡片 2：参考文件，VOL 配置头与帧率的来源。"""
-        card = CardWidget(parent)
-        v = QVBoxLayout(card)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
+        # 连续完成布局和间距以及中间变量计算，每一步都在为下一句做铺垫
+        card, v, head = _card_head_layout(parent)
         head.addWidget(CaptionLabel("参考文件:", card))
         self.lbl_ref_state = CaptionLabel("未选择", card)
         head.addWidget(self.lbl_ref_state)
@@ -1662,12 +1745,14 @@ class VideoRepairWork(QWidget):
         v.addLayout(head)
         self._paint(self.lbl_ref_state, "未选择", _C_MUTED)
 
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         desc = BodyLabel(
             "损坏文件缺配置头，分辨率与帧率要借同机录制的正常视频补上。"
             "分辨率不一致会花屏。", card)
         desc.setWordWrap(True)
         v.addWidget(desc)
 
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         row = QHBoxLayout()
         row.addWidget(BodyLabel("正常视频:", card))
         self.ref_edit = LineEdit(card)
@@ -1685,6 +1770,7 @@ class VideoRepairWork(QWidget):
         row.addStretch(1)
         v.addLayout(row)
 
+        # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         self.lbl_ref = CaptionLabel("参数：—", card)
         self.lbl_ref.setWordWrap(True)
         v.addWidget(self.lbl_ref)
@@ -1692,13 +1778,8 @@ class VideoRepairWork(QWidget):
 
     def _build_opt_card(self, parent, settings):
         """卡片 3：修复参数，默认值即已验证的正确口径。"""
-        card = CardWidget(parent)
-        v = QVBoxLayout(card)
-        v.setContentsMargins(16, 14, 16, 14)
-        v.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
+        card, v, head = _card_head_layout(parent)
         head.addWidget(CaptionLabel("修复参数:", card))
         head.addStretch(1)
         self.lbl_env = CaptionLabel("", card)
@@ -1709,6 +1790,7 @@ class VideoRepairWork(QWidget):
         else:
             self._paint(self.lbl_env, "未找到 ffmpeg / ffprobe", _C_DANGER)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
@@ -1716,21 +1798,25 @@ class VideoRepairWork(QWidget):
         self.combo_cut = ComboBox(card)
         for _mode, text in self._CUT_MODES:
             self.combo_cut.addItem(text)
+        # 先把中间变量计算准备好，再接着处理布局和间距，几步连着做完
         self.combo_cut.setFixedWidth(300)
         mode = str(settings.get("repair_cut_mode") or "auto")
         modes = [m for m, _t in self._CUT_MODES]
         self.combo_cut.setCurrentIndex(modes.index(mode) if mode in modes else 0)
 
+        # 这一段连着处理界面控件和控件状态，前后顺序接起来看更清楚
         self.spin_fps = CompactSpinBox(card)
         self.spin_fps.setRange(1, 240)
         try:
             self.spin_fps.setValue(int(settings.get("repair_fps") or 25))
         except (TypeError, ValueError):
             self.spin_fps.setValue(25)
+        # 把布局和间距和显示文案放在一起做，处理完的结果直接给后面用
         self.spin_fps.setFixedWidth(110)
         self.spin_fps.setToolTip("参考文件无帧率时的兜底值")
         _pair(grid, 0, "尾部裁剪:", self.combo_cut, "封装帧率:", self.spin_fps, card)
 
+        # 连续完成界面控件以及显示文案，每一步都在为下一句做铺垫
         self.out_edit = LineEdit(card)
         self.out_edit.setPlaceholderText("默认同目录同名加 _repaired 后缀")
         self.out_edit.setFixedWidth(460)
@@ -1751,6 +1837,7 @@ class VideoRepairWork(QWidget):
 
     def _build_action_bar(self, parent, settings):
         """固定动作条：挂在滚动区外，窗口再矮也不用滚动就点得到开始修复。"""
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         bar = QWidget(parent)
         bar.setAutoFillBackground(False)
         set_transparent_bg(bar)
@@ -1758,11 +1845,13 @@ class VideoRepairWork(QWidget):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
 
+        # 把界面控件和显示文案放在一起做，处理完的结果直接给后面用
         self.chk_verify = CheckBox("完整解码校验", bar)
         self.chk_verify.setToolTip("逐帧解码确认不花屏，多花十几秒")
         self.chk_verify.setChecked(bool(settings.get("repair_verify_decode", True)))
         h.addWidget(self.chk_verify)
 
+        # 连续完成界面控件以及信号回调，每一步都在为下一句做铺垫
         self.btn_start = PrimaryPushButton(FluentIcon.PLAY, "开始修复", bar)
         self.btn_start.clicked.connect(self._on_start)
         h.addWidget(self.btn_start)
@@ -1803,6 +1892,7 @@ class VideoRepairWork(QWidget):
         """弹出非模态文件选择器，结果按目标输入框分派到 _on_picked。"""
         if self._file_dlg is not None:
             return      # 非模态对话框允许重复点按钮，这里挡掉第二次打开
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         current = edit.text().strip()
         start = os.path.dirname(current) if current else self._start_dir
         if not start or not os.path.isdir(start):
@@ -1813,8 +1903,10 @@ class VideoRepairWork(QWidget):
             dlg.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
             dlg.setDefaultSuffix("mp4")
         else:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             dlg.setFileMode(QFileDialog.FileMode.ExistingFile)
             dlg.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
         dlg.fileSelected.connect(lambda p, e=edit: self._on_picked(e, p))
         dlg.finished.connect(self._on_picker_finished)
         # 关闭即销毁：否则每次浏览都漏一个挂在本页下的隐藏 QFileDialog
@@ -1825,6 +1917,7 @@ class VideoRepairWork(QWidget):
 
     def _on_picker_finished(self, _result=0):
         """选择器关闭即释放引用并恢复按钮，取消也会走到这里。"""
+        # 构造时把文件路径存到 self 上，整个对象生命周期都能用
         self._file_dlg = None
         self._sync_buttons()
 
@@ -1833,20 +1926,24 @@ class VideoRepairWork(QWidget):
         if not path:
             return
         if edit is self.broken_edit:
+            # 把显示文案和实例字段赋值放在一起做，处理完的结果直接给后面用
             self.broken_edit.setText(path)
             self._out_path = ""
             self.btn_open_out.hide()
             # 用户手挑过输出路径就不再覆盖，否则每次换文件都把选择冲掉
             if self._out_auto:
                 self.out_edit.setText(self._derive_out(path))
+            # 构造时把文件路径存到 self 上，整个对象生命周期都能用
             self._start_dir = os.path.dirname(path)
             self._start_probe()
         elif edit is self.ref_edit:
+            # 先把显示文案准备好，再接着处理实例字段赋值，几步连着做完
             self.ref_edit.setText(path)
             self._start_dir = os.path.dirname(path)
             if self.broken_edit.text().strip():
                 self._start_probe()     # 换了参考文件要重新校验它能不能用
         else:
+            # 这一段连着处理显示文案和实例字段赋值，前后顺序接起来看更清楚
             self.out_edit.setText(path)
             self._out_auto = False
 
@@ -1855,6 +1952,7 @@ class VideoRepairWork(QWidget):
         if not self.broken_edit.text().strip():
             self._win._show_info_bar("请先选择损坏的视频文件", "warning")
             return
+        # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
         self.ref_edit.setText("")
         self._start_probe()
 
@@ -1862,6 +1960,7 @@ class VideoRepairWork(QWidget):
 
     def _start_probe(self):
         """起体检线程：盒结构、码流起始码、参考文件可用性一次做完。必须离开 UI 线程：mmap 扫起始码在几百 MB 录像上是秒级操作，放主线程会把整个 FluentWindow 冻住。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         win = self._win
         path = self.broken_edit.text().strip()
         if not path:
@@ -1872,6 +1971,7 @@ class VideoRepairWork(QWidget):
             return
         if self._worker_running("_video_probe_worker"):
             return      # 已在体检：重复点刷新不该再起一个线程扫同一个文件
+        # 这一段连着处理业务方法调用和信号回调，前后顺序接起来看更清楚
         self._probe = None
         self._paint(self.lbl_verdict, "体检中…", _C_MUTED)
         self._sync_buttons()
@@ -1889,10 +1989,12 @@ class VideoRepairWork(QWidget):
 
     def _on_probed(self, result):
         """体检结果落界面：结论上色，盒结构与码流统计分行展示。"""
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         win = self._win
         _detach_win_worker(win, "_video_probe_worker")
         self._probe = result or {}
 
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         boxes = self._probe.get("box_list") or []
         moov = "moov 存在" if self._probe.get("has_moov") else "moov 缺失"
         self.lbl_boxes.setText(
@@ -1918,6 +2020,7 @@ class VideoRepairWork(QWidget):
             self.ref_edit.setText(ref)
         info = self._probe.get("ref_info") or {}
         if info:
+            # 这一段连着处理中间变量计算和显示文案，前后顺序接起来看更清楚
             audio = "含音轨" if info.get("has_audio") else "无音轨"
             self.lbl_ref.setText(
                 f"参数：{info.get('codec')} · {info.get('profile')} · "
@@ -1928,6 +2031,7 @@ class VideoRepairWork(QWidget):
         else:
             self.lbl_ref.setText("参数：—")
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._render_verdict(bool(info), bool(self._ffmpeg))
         self._sync_buttons()
         # 记住目录与参考文件：同一台录制机的录像固定在一处，下次不必重选
@@ -1939,6 +2043,7 @@ class VideoRepairWork(QWidget):
         """把体检结论翻成一句人话并上色，原因挂到悬停提示。"""
         reason = self._probe.get("reason") or ""
         if self._probe.get("ok") and has_ref and has_ffmpeg:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._paint(self.lbl_verdict, "✔ 可修复", _C_SUCCESS)
             self._paint(self.lbl_ref_state, "✔ 参考文件可用", _C_SUCCESS)
             self.lbl_verdict.setToolTip("结构符合掉电截断，参考文件可提供配置头")
@@ -1946,15 +2051,18 @@ class VideoRepairWork(QWidget):
         if not self._probe.get("ok"):
             self._paint(self.lbl_ref_state, "参考文件待确认", _C_MUTED)
         elif not has_ref:
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             reason = reason or "未找到可用参考文件，请手动指定同机录制的正常视频"
             self._paint(self.lbl_ref_state, "✘ 参考文件不可用", _C_DANGER)
         elif not has_ffmpeg:
             reason = reason or "未找到 ffmpeg / ffprobe，请安装后加入 PATH"
+        # 先把业务方法调用准备好，再接着处理显示文案，几步连着做完
         self._paint(self.lbl_verdict, f"✘ {reason or '不可修复'}", _C_DANGER)
         self.lbl_verdict.setToolTip(reason)
 
     def _on_probe_failed(self, msg):
         """体检异常：清引用、退回未就绪态，用户改完选择可以直接重试。"""
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         win = self._win
         _detach_win_worker(win, "_video_probe_worker")
         self._probe = None
@@ -1971,6 +2079,7 @@ class VideoRepairWork(QWidget):
         if self._worker_running("_video_repair_worker"):
             win._show_info_bar("修复进行中，请等待完成或先取消", "warning")
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         broken = self.broken_edit.text().strip()
         ref = self.ref_edit.text().strip()
         out = self.out_edit.text().strip() or self._derive_out(broken)
@@ -1985,6 +2094,7 @@ class VideoRepairWork(QWidget):
             win._show_info_bar("输出路径不能与损坏文件相同，本工具不改写原件",
                                "error", duration=5000)
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         idx = self.combo_cut.currentIndex()
         mode = self._CUT_MODES[idx][0] if 0 <= idx < len(self._CUT_MODES) else "auto"
         params = {"broken": broken, "reference": ref, "out": out,
@@ -2016,6 +2126,7 @@ class VideoRepairWork(QWidget):
         """切运行态：锁输入、主按钮转文案、取消亮起、进度条走不定态。"""
         for w in self._input_widgets():
             w.setEnabled(False)
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self.btn_start.setEnabled(False)
         self.btn_start.setText("修复中…")
         self.btn_cancel.setEnabled(True)
@@ -2028,6 +2139,7 @@ class VideoRepairWork(QWidget):
         """运行态收尾：恢复输入与按钮，进度条收起。"""
         for w in self._input_widgets():
             w.setEnabled(True)
+        # 把显示文案和控件状态放在一起做，处理完的结果直接给后面用
         self.btn_start.setText("开始修复")
         self.progress_bar.hide()
         self._sync_buttons()
@@ -2045,6 +2157,7 @@ class VideoRepairWork(QWidget):
 
     def _sync_buttons(self):
         """按体检结果与线程状态刷新开始/取消/重新体检三个按钮。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         probing = self._worker_running("_video_probe_worker")
         repairing = self._worker_running("_video_repair_worker")
         ready = bool(self._probe and self._probe.get("ok")
@@ -2058,11 +2171,13 @@ class VideoRepairWork(QWidget):
 
     def _release_repair_worker(self):
         """摘掉宿主上的修复 worker 引用并回收线程，否则下一次会被旧引用挡住。"""
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         win = self._win
         _detach_win_worker(win, "_video_repair_worker")
 
     def _on_repaired(self, report):
         """修复完成：回收线程 → 打校验报告 → 按需打开输出目录。"""
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         win = self._win
         self._release_repair_worker()
         self._leave_running()
@@ -2104,6 +2219,7 @@ class VideoRepairWork(QWidget):
 
     def _on_repair_failed(self, msg):
         """修复失败：保留已填参数，用户换参考文件后可直接重试。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._release_repair_worker()
         self._leave_running()
         self.append_line("")
@@ -2113,6 +2229,7 @@ class VideoRepairWork(QWidget):
 
     def _on_cancelled(self):
         """用户取消：worker 已删掉半成品输出，这里只收尾界面。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._release_repair_worker()
         self._leave_running()
         self.append_line("✘ 已取消，半成品输出已删除")
@@ -2124,6 +2241,7 @@ class VideoRepairWork(QWidget):
         w = getattr(self._win, "_video_repair_worker", None)
         if w is None or not w.isRunning():
             return
+        # 把这几处界面文字刷新一遍，内容跟当前状态对上
         box = MessageBox("取消修复", "修复进行中，确定取消？", self)
         box.yesButton.setText("确定取消")
         box.cancelButton.setText("继续修复")
@@ -2181,16 +2299,12 @@ class FrameExtractWork(QWidget):
         self._out_root = ""
         last_out = str(win._load_settings().get("frame_extract_out_dir", "") or "")
 
-        body, lay = _tool_body_layout(self)
-
-        card = CardWidget(body)
-        cl = QVBoxLayout(card)
-        cl.setContentsMargins(16, 14, 16, 14)
-        cl.setSpacing(8)
+        body, lay, card, cl = _tool_body_and_card(self)
 
         cl.addWidget(BodyLabel(
             "从多个视频抽帧生成训练集，每个视频保留 50 张", card))
 
+        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         row = QHBoxLayout()
         self.btn_pick = PushButton(FluentIcon.VIDEO, "选择视频（可多选）", card)
         self.btn_pick.clicked.connect(self._on_pick_videos)
@@ -2204,6 +2318,7 @@ class FrameExtractWork(QWidget):
         row.addWidget(self.btn_clear)
         cl.addLayout(row)
 
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         row2 = QHBoxLayout()
         row2.addWidget(BodyLabel("输出目录:", card))
         self.out_edit = LineEdit(card)
@@ -2215,6 +2330,7 @@ class FrameExtractWork(QWidget):
         row2.addWidget(self.btn_browse)
         cl.addLayout(row2)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         btns = QHBoxLayout()
         self.btn_go = PrimaryPushButton(FluentIcon.SEND, "开始切帧", card)
         self.btn_go.clicked.connect(self._on_go)
@@ -2227,12 +2343,15 @@ class FrameExtractWork(QWidget):
         btns.addStretch(1)
         cl.addLayout(btns)
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         out_card = CardWidget(body)
         ol, self.log_view = _terminal_output_layout(out_card)
 
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self.splitter = _make_vsplitter(body, card, out_card)
         lay.addWidget(self.splitter, 1)
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(body)
@@ -2251,6 +2370,7 @@ class FrameExtractWork(QWidget):
         self._refresh_video_label()
 
     def _on_clear_videos(self):
+        # 连续完成控件状态以及业务方法调用，每一步都在为下一句做铺垫
         self._videos.clear()
         self._refresh_video_label()
 
@@ -2278,6 +2398,7 @@ class FrameExtractWork(QWidget):
 
     def _on_go(self):
         """启动批量切帧：busy 守卫 → 参数校验 → 存配置 → 置运行态 → 拉起线程。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         win = self._win
         worker = getattr(win, "_frame_extract_worker", None)
         if worker is not None and worker.isRunning():
@@ -2310,11 +2431,13 @@ class FrameExtractWork(QWidget):
 
     def _release_extract_worker(self):
         """摘掉宿主上的切帧 worker 引用并回收线程，否则下一次会被旧引用挡住。"""
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         win = self._win
         _detach_win_worker(win, "_frame_extract_worker")
 
     def _leave_running(self):
         """运行态收尾：恢复选择与主按钮，输入目录留着方便直接重试。"""
+        # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
         self.btn_go.setEnabled(True)
         self.btn_go.setText("开始切帧")
         self.btn_pick.setEnabled(True)
@@ -2325,6 +2448,7 @@ class FrameExtractWork(QWidget):
 
     def _on_finished(self, out_root):
         """全部完成：恢复按钮，显示「打开输出目录」。"""
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         win = self._win
         self._release_extract_worker()
         self._out_root = out_root
@@ -2334,6 +2458,7 @@ class FrameExtractWork(QWidget):
 
     def _on_failed(self, msg):
         """致命失败：保留已选清单便于换目录后直接重试。"""
+        # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
         win = self._win
         self._release_extract_worker()
         self._leave_running()
@@ -2373,6 +2498,7 @@ class ToolHub(PivotPage):
 
     def __init__(self, parent=None):
         """建七个工作区并按导航顺序注册到 Pivot，默认停在单杆视频页。工作区常驻不销毁，切页只做显隐，所以占用端口的页面能靠 hideEvent 收尾。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(parent)
         self.setObjectName("toolHub")
         self._win = parent

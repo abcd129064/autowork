@@ -44,7 +44,9 @@ class TablePickerMenu(CompleterMenu):
     def exec(self, pos, ani=True, aniType=MenuAnimationType.DROP_DOWN):
         if not self.isVisible():
             return super().exec(pos, ani, aniType)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             manager = MenuAnimationManager.make(self, aniType)
             old = getattr(self, "aniManager", None)
             for a in (getattr(old, "aniGroup", None), getattr(old, "ani", None)):
@@ -65,6 +67,7 @@ class TablePickerComboBox(EditableComboBox):
     """球桌库选择下拉：EditableComboBox + 补全弹层承载大候选集。"""
 
     def __init__(self, parent=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self.popupMinWidth = 0     # 弹层最小宽度，0 = 跟随输入框宽度
         self.aboutToPopup = None   # callable：弹层展示前的候选刷新钩子
@@ -113,6 +116,7 @@ class TablePickerComboBox(EditableComboBox):
         menu = self._completerMenu
         if menu is None:
             return False
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             if not menu.isVisible():
                 return False
@@ -136,9 +140,11 @@ class TablePickerComboBox(EditableComboBox):
         menu = self._completerMenu
         if menu is None:
             return None
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             if not menu.isVisible():
                 return None
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             row = menu.view.currentRow()
             item = menu.view.item(row) if row >= 0 else None
         except (RuntimeError, OSError):
@@ -164,6 +170,7 @@ class RemoteMixin:
 
     # 类型声明：由其他 Mixin / 主类提供，仅供 IDE 静态分析
     if TYPE_CHECKING:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         ui: Ui_MainWindow
         _p2p_visitors: list
         _p2p_current_index: int
@@ -189,6 +196,7 @@ class RemoteMixin:
 
     def _init_p2p_panel(self):
         """初始化远程面板状态，从统一会话中心恢复手工 visitor 列表。权威数据在会话中心，本地 _p2p_visitors 只是可编辑副本；启动时先恢复副本、再接线信号，此后两侧改动互相同步。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         settings = self._load_settings()
         ssh_user = settings.get("ssh_user", "")
         ssh_pass = settings.get("ssh_pass", "")
@@ -231,12 +239,14 @@ class RemoteMixin:
 
     def _frp_autostart(self):
         """开机静默预连：自动拉起 frpc 并预热打洞。口径「静默」：不弹 InfoBar、不阻塞、失败只进日志区——现场无网或 frps 不可达属常态，惊扰开机流程不如留给人工连接路径重试。隧道配置页「开启时静默预连」开关可关。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             if app_settings.get("frp_autostart", True) is False:
                 return
         except Exception:
             pass  # 配置门面异常按默认处理
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         mgr = self._session_mgr
         result = mgr.autostart()
         if result in ("started", "restarted", "reloaded"):
@@ -251,6 +261,7 @@ class RemoteMixin:
         for i in range(main_lay.count()):
             sub = main_lay.itemAt(i).layout()
             if sub is not None and sub.indexOf(self.ui.p2p_add_btn) >= 0:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 main_lay.removeItem(sub)
                 self.ui.p2p_xtcp_form.addRow("", sub)
                 break
@@ -260,6 +271,7 @@ class RemoteMixin:
 
     def _init_p2p_search_shortcuts(self):
         """服务器搜索框默认隐藏：Ctrl+F 显示并聚焦，Esc/清空后隐藏。快捷键以 WidgetWithChildrenShortcut 上下文挂在远程面板上，仅焦点在面板区域内生效，不与主窗口全局 Ctrl+F/Esc 冲突。"""
+        # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
         self.ui.p2p_search.setVisible(False)
         self._p2p_search_fresh = False  # 刚被快捷键唤起时不因空文本隐藏
         self.ui.p2p_search.textChanged.connect(self._on_p2p_search_edited)
@@ -278,6 +290,7 @@ class RemoteMixin:
         if self.ui.p2p_search.isVisible():
             self._hide_p2p_search()
         else:
+            # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
             self._p2p_search_fresh = True
             self.ui.p2p_search.show()
             self.ui.p2p_search.setFocus()
@@ -286,6 +299,7 @@ class RemoteMixin:
 
     def _hide_p2p_search(self):
         """隐藏服务器搜索框：清空内容并恢复完整列表。clear() 会发 textChanged，先屏蔽信号再清，否则会再绕回本函数重入一次。"""
+        # 连续完成业务方法调用以及控件状态，每一步都在为下一句做铺垫
         self._p2p_search_fresh = False
         self.ui.p2p_search.blockSignals(True)
         self.ui.p2p_search.clear()
@@ -299,12 +313,14 @@ class RemoteMixin:
         if text:
             self._p2p_search_fresh = False
         elif not self._p2p_search_fresh and self.ui.p2p_search.isVisible():
+            # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
             self.ui.p2p_search.hide()
             self._p2p_search_esc.setEnabled(False)
             self._on_p2p_search_changed("")
 
     def _load_visitors_from_manager(self):
         """从统一会话中心恢复 visitor 列表。用 extend 而不是赋值：调用点只在初始化跑一次，重复调用会把列表翻倍。"""
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         restored = self._session_mgr.manual_visitors()
         self._p2p_visitors.extend(restored)
         if restored:
@@ -342,6 +358,7 @@ class RemoteMixin:
             # 窗口销毁后必须清掉引用，否则下次点击会拿到失效的 C++ 对象
             win.destroyed.connect(lambda: setattr(self, "_tunnel_panel_window", None))
             self._tunnel_panel_window = win
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         win.show()
         win.raise_()
         win.activateWindow()
@@ -375,6 +392,7 @@ class RemoteMixin:
             (i for i, v in enumerate(self._p2p_visitors)
              if v.get("serverName", "").strip() == server_name), -1)
         if dup_idx >= 0 and dup_idx != self._p2p_current_index:
+            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._p2p_current_index = dup_idx
             self.ui.p2p_visitor_list.setCurrentRow(dup_idx)
             self._show_info_bar(f"{server_name} 已在列表中", "info")
@@ -384,6 +402,7 @@ class RemoteMixin:
                 and self.ui.p2p_form_port.value() == \
                 self._p2p_visitors[self._p2p_current_index].get("bindPort"):
             self.ui.p2p_form_port.setValue(self._get_new_random_port())
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         port = self.ui.p2p_form_port.value()
         taken = set(self._session_mgr.used_ports())
         taken |= {v["bindPort"] for v in self._p2p_visitors}
@@ -414,6 +433,7 @@ class RemoteMixin:
             try:
                 result = self._session_mgr.apply()
             except (OSError, RuntimeError, ValueError) as e:
+                # 把当前结果反馈给用户并记进日志，出了问题好回溯
                 self._append_log(f"[远程] 新隧道应用失败: {e}")
                 self._show_info_bar(
                     f"隧道「{server_name}」已添加但暂未生效，请断开后重新连接",
@@ -451,6 +471,7 @@ class RemoteMixin:
             return
         self._save_current_form()
         if 0 <= row < len(self._p2p_visitors):
+            # 这一段连着处理显示文案和实例字段赋值，前后顺序接起来看更清楚
             self._p2p_current_index = row
             v = self._p2p_visitors[row]
             self.ui.p2p_form_server.setText(v.get("serverName", ""))
@@ -462,6 +483,7 @@ class RemoteMixin:
     def _save_current_form(self):
         """将当前表单内容保存回 visitor 数据。"""
         if 0 <= self._p2p_current_index < len(self._p2p_visitors):
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             v = self._p2p_visitors[self._p2p_current_index]
             v["serverName"] = self.ui.p2p_form_server.text()
             v["bindPort"] = self.ui.p2p_form_port.value()
@@ -490,6 +512,7 @@ class RemoteMixin:
         self._p2p_table_matches = []      # 当前过滤命中的球桌行
         self._p2p_table_loaded_at = 0.0   # 候选载入时间戳
 
+        # 把业务方法调用和显示文案放在一起做，处理完的结果直接给后面用
         combo = TablePickerComboBox(self.ui.p2p_panel)
         self._p2p_table_search = combo
         combo.setObjectName(u"p2p_table_search")
@@ -528,23 +551,29 @@ class RemoteMixin:
 
     def _load_table_candidates(self):
         """载入全部可用球桌候选。"""
+        # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
         rows = self._fetch_snk_table_rows()
         entries, table_map = [], {}
         for r in rows:
             label = self._format_table_label(r)
             if label in table_map:      # 同名同球房同 snk 的重复行只留一条
                 continue
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             table_map[label] = r
             entries.append((label, r))
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._p2p_table_entries = entries
         self._p2p_table_map = table_map
         self._p2p_table_loaded_at = time.time()
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         combo = self._p2p_table_search
         typed = combo.text()
         # items 承载全量候选，EditableComboBox 的 findText/currentIndex 语义与「问题类型」下拉一致；重建期间屏蔽信号：addItem 首项会写入文本、setCurrentIndex(-1) 又清一次，不屏蔽会白跑两轮过滤
         combo.blockSignals(True)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 集中同步这批控件的可用性和显示状态，省得界面各走各的
             combo.clear()                # ComboBoxBase.clear：清 items 与文本
             combo.addItems([lb for lb, _ in entries])
             combo.setCurrentIndex(-1)    # 复位 addItem 首项写入的文本
@@ -552,6 +581,7 @@ class RemoteMixin:
                 combo.setText(typed)
         finally:
             combo.blockSignals(False)
+        # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
         self._apply_table_filter(typed)
         self._append_log(f"[球桌库] 已加载 {len(entries)} 台可选球桌候选")
 
@@ -581,10 +611,12 @@ class RemoteMixin:
             snk = str(r.get("snk_code") or "").strip()
             if not snk:
                 continue
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             r["snk_code"] = snk
             picked.append(r)
         # 截断而非拒绝：候选太长时弹层卡顿，提示用户用关键字收窄即可
         if len(picked) > self._TABLE_PICKER_MAX_ITEMS:
+            # 把日志和用户提示和中间变量计算放在一起做，处理完的结果直接给后面用
             self._append_log(
                 f"[球桌库] 候选 {len(picked)} 台超出上限，仅保留最近 "
                 f"{self._TABLE_PICKER_MAX_ITEMS} 台（可输入关键字缩小范围）")
@@ -597,6 +629,7 @@ class RemoteMixin:
     @staticmethod
     def _format_table_label(row: dict) -> str:
         """候选显示文本：球桌名 / 球房名，便于区分同名球桌。球房为空时省略斜杠段；名称缺失给占位，否则会出现只剩 " (snk)" 的空白候选行，用户根本不知道该点哪一行。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         name = str(row.get("name") or "").strip() or "未命名"
         room = str(row.get("roomName") or "").strip()
         snk = str(row.get("snk_code") or "").strip()
@@ -610,10 +643,12 @@ class RemoteMixin:
 
     def _apply_table_filter(self, keyword: str):
         """按关键字过滤候选并刷新弹层内容：候选文本与 _p2p_table_matches 必须同时重建：弹层按行号回查球桌，两边错位会让用户选中隔壁那台。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         kw = (keyword or "").strip().lower()
         entries = self._p2p_table_entries
         # 空关键字不过滤：刚展开弹层时应看到全量候选
         if kw:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             words = kw.split()
             hits = [(lb, r) for lb, r in entries
                     if all(w in lb.lower() for w in words)]
@@ -659,6 +694,7 @@ class RemoteMixin:
         if not kw:
             combo.showPopup()   # 空输入回车：直接展开全部候选供浏览
             return
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         self._ensure_table_candidates()
         self._apply_table_filter(kw)
         matches = self._p2p_table_matches
@@ -670,6 +706,7 @@ class RemoteMixin:
         elif not matches:
             self._append_log(f"[球桌库] 关键词 {kw!r} 未匹配到球桌")
         else:
+            # 这一段连着处理日志和用户提示和业务方法调用，前后顺序接起来看更清楚
             self._append_log(
                 f"[球桌库] 关键词 {kw!r} 命中 {len(matches)} 台球桌，"
                 "请从候选列表选择（↑↓ 或点击），不做自动匹配")
@@ -679,9 +716,11 @@ class RemoteMixin:
         """候选选中：按显示文本反查球桌行。弹层与候选表短暂不同步时，兜底从显示文本尾部解析 snk 在已载入的候选里回查，保证连续选择不静默失败。"""
         if self._p2p_picking:
             return  # 同一次选择的其它触发路径不重复添加
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         label = str(text or "")
         row = self._p2p_table_map.get(label)
         if row is None:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             snk = label.rpartition("(")[2].rstrip(")").strip()
             row = next((r for _lb, r in self._p2p_table_entries
                         if r["snk_code"] == snk), None) if snk else None
@@ -695,7 +734,9 @@ class RemoteMixin:
     def _on_table_picked(self, row: dict):
         """选中球桌：回填表单后自动走「添加」流程，注册为 visitor 加入列表。"""
         self._p2p_picking = True
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             snk = row["snk_code"]
             name = str(row.get("name") or "").strip() or "未命名"
             room = str(row.get("roomName") or "").strip()
@@ -717,6 +758,7 @@ class RemoteMixin:
     def _finish_table_pick(self):
         """选中收尾：清空输入框并恢复全量候选。由 _on_table_picked 用 singleShot 延后调用：库内 activated 处理没结束就清输入，随后还会被写回一次。"""
         combo = self._p2p_table_search
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # setCurrentIndex(-1) 清文本并恢复 placeholder；回车路径下库内未写回候选文本、currentIndex 本就是 -1，此时显式 setText 兜底
             combo.setCurrentIndex(-1)
@@ -734,6 +776,7 @@ class RemoteMixin:
             (i for i, v in enumerate(self._p2p_visitors)
              if v.get("serverName", "").strip() == snk), -1)
         if existing >= 0:
+            # 连续完成日志和用户提示以及实例字段赋值，每一步都在为下一句做铺垫
             self._show_info_bar(f"{snk} 已在列表中", "info")
             self._p2p_current_index = existing
             self.ui.p2p_visitor_list.setCurrentRow(existing)
@@ -765,7 +808,9 @@ class RemoteMixin:
         name = str(visitor.get("serverName") or "").strip()
         if not name:
             return
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._session_mgr.register_visitor(
                 name,
                 bind_port=visitor.get("bindPort"),
@@ -779,6 +824,7 @@ class RemoteMixin:
     # TCP 保存的服务器
     def _load_tcp_servers(self):
         """从 settings.json 读取保存的服务器列表。settings.json 可能被手改成非列表，也可能混进非字符串；逐项过滤而不是整体信任，列表里才不会出现点不中的空行。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         settings = self._load_settings()
         servers = settings.get("tcp_servers", [])
         if not isinstance(servers, list):
@@ -800,6 +846,7 @@ class RemoteMixin:
 
     def _reload_p2p_list_for_mode(self):
         """按当前模式重载列表内容。重建期间屏蔽信号：列表会发 currentRowChanged，不屏蔽会把一行的选中回填到另一模式的数据里。XTCP 分支记下原行号恢复，切回来仍在原处。"""
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         mode = self.ui.p2p_mode_combo.currentText()
         self.ui.p2p_visitor_list.blockSignals(True)
         if mode == "TCP":
@@ -820,12 +867,14 @@ class RemoteMixin:
         if not host:
             self._append_log("[远程] 请先填写主机地址 host")
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         entry = f"{host}:{self.ui.p2p_ssh_port.value()}"
         servers = self._load_tcp_servers()
         # 按字符串去重：同一 host:port 存两份会让列表出现两行一样的条目
         if entry in servers:
             self._append_log(f"[远程] 服务器 {entry} 已在列表中")
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         servers.append(entry)
         self._save_tcp_servers(servers)
         self._refresh_tcp_server_list()
@@ -834,9 +883,11 @@ class RemoteMixin:
 
     def _on_tcp_server_delete(self):
         """TCP 模式：删除选中的服务器。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         row = self.ui.p2p_visitor_list.currentRow()
         servers = self._load_tcp_servers()
         if 0 <= row < len(servers):
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             removed = servers.pop(row)
             self._save_tcp_servers(servers)
             self._refresh_tcp_server_list()
@@ -857,11 +908,13 @@ class RemoteMixin:
                 port = int(port_str)
             except ValueError:
                 host, port = entry, 22
+        # 把显示文案和控件状态放在一起做，处理完的结果直接给后面用
         self.ui.p2p_ssh_host.setText(host)
         self.ui.p2p_ssh_port.setValue(port)
 
     def _on_p2p_connect(self):
         """连接按钮 - 根据当前模式分发连接。模式只读一次：分发途中用户改下拉也不会出现连到一半换协议的情况。"""
+        # 这一段连着处理中间变量计算和日志和用户提示，前后顺序接起来看更清楚
         mode = self.ui.p2p_mode_combo.currentText()
         self._append_log(f"[远程] 连接按钮点击，模式: {mode}")
         if mode == "XTCP":
@@ -879,11 +932,13 @@ class RemoteMixin:
 
     def _on_p2p_mode_changed(self, _index):
         """连接方式切换时更新 UI 显隐。先保存再切：表单内容属于即将隐藏的那个模式，不保存就随显隐一起丢。"""
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._save_current_form()
         self._update_p2p_visibility()
 
     def _update_p2p_visibility(self):
         """根据当前模式显示/隐藏对应表单。标签要单独隐藏：QFormLayout 的字段名项不在 p2p_xtcp_widgets 里，只按控件列表切会留下一排孤零零的字段名。列表内容与按钮态在末尾统一刷新，避免中间态被用户看到。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         mode = self.ui.p2p_mode_combo.currentText()
         is_xtcp = (mode == "XTCP")
         is_tcp = not is_xtcp
@@ -918,6 +973,7 @@ class RemoteMixin:
             self._append_log("[远程] 请先添加 visitor 配置")
             return
         mgr = self._session_mgr
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             # 差量同步：全清会让 frpc 把「端口未变」的既有隧道也当成删除重建，热重载下旧 SSH 窗口立即持死端口。现按表单逐项注册，最后仅移除表单里已删除的项。先取现有端口快照：注册要优先沿用它，端口一变旧会话立刻连不上
             existing_ports = {r["serverName"]: r["bindPort"] for r in mgr.records()}
@@ -1023,6 +1079,7 @@ class RemoteMixin:
         if self._tcp_worker is not None and self._tcp_worker.isRunning():
             self._append_log("[TCP] 已有连接正在运行")
             return
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         self._release_tcp_worker()
         host = self.ui.p2p_ssh_host.text().strip()
         if not host:
@@ -1053,6 +1110,7 @@ class RemoteMixin:
         if self._tcp_worker is None:
             self._append_log("[TCP] 未连接")
             return
+        # 先把业务方法调用准备好，再接着处理控件状态，几步连着做完
         self._release_tcp_worker()
         self.ui.p2p_sftp_btn.setEnabled(False)
         self.ui.p2p_ssh_terminal_btn.setEnabled(False)
@@ -1063,6 +1121,7 @@ class RemoteMixin:
 
     def _on_tcp_finished(self, result):
         """TCP 连接成功回调：启用三个远程入口并回收已结束的 worker。"""
+        # 先把控件状态准备好，再接着处理日志和用户提示，几步连着做完
         self._append_log(f"[TCP] 连接成功: {result}")
         self._show_info_bar(f"TCP 连接成功: {result}", "success")
         self.ui.p2p_sftp_btn.setEnabled(True)
@@ -1072,6 +1131,7 @@ class RemoteMixin:
 
     def _on_tcp_error(self, error):
         """TCP 连接失败回调：回收 worker 并禁用依赖直连的三个入口。"""
+        # 把控件状态和日志和用户提示放在一起做，处理完的结果直接给后面用
         self._append_log(f"[TCP] 连接失败: {error}")
         self._show_info_bar(f"网络连接失败: {error}", "error", duration=4000)
         self._release_tcp_worker()
@@ -1084,6 +1144,7 @@ class RemoteMixin:
         """更新连接/断开按钮状态，以及 SFTP/SSH 终端/远程桌面按钮状态。TCP 分支恒为可用，因为直连不依赖 frpc；模式无法识别时全禁，宁可点不动也不要按错误模式连出去。"""
         mode = self.ui.p2p_mode_combo.currentText()
         if mode == "XTCP":
+            # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
             running = self._session_mgr.is_running()
             self.ui.p2p_sftp_btn.setEnabled(running)
             self.ui.p2p_ssh_terminal_btn.setEnabled(running)
@@ -1096,12 +1157,14 @@ class RemoteMixin:
             self.ui.p2p_ssh_terminal_btn.setEnabled(True)
             self.ui.p2p_rdp_btn.setEnabled(True)
         else:
+            # 集中同步这批控件的可用性和显示状态，省得界面各走各的
             self.ui.p2p_sftp_btn.setEnabled(False)
             self.ui.p2p_ssh_terminal_btn.setEnabled(False)
             self.ui.p2p_rdp_btn.setEnabled(False)
 
     def _close_p2p_windows(self):
         """关闭远程会话标签容器窗口。先置空引用再 close：close 会触发面板析构与 destroyed 回调，重入时不该再看到旧窗口，也不该对它重复 close。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         mgr = getattr(self, '_session_mgr', None)
         win = (mgr._live_session_window() if mgr is not None and hasattr(mgr, '_live_session_window')
                else None)
@@ -1136,10 +1199,12 @@ class RemoteMixin:
 
     def _save_ssh_credentials(self):
         """将当前 SSH 账号/密码保存到 settings.json。阶段 1：取消「记住密码」时不写密码键，密码只进本次运行的内存会话表——临时试用的密码不再静默覆盖已保存的密码，且本次运行内后续连接/恢复会话仍可用。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         username = self.ui.p2p_ssh_user.text().strip()
         password = self.ui.p2p_ssh_pass.text()
         remember = self._remember_device_credentials()
         if password and not remember:
+            # 这一段连着处理业务方法调用和日志和用户提示，前后顺序接起来看更清楚
             cred.get_session_store().set(cred.KIND_DEVICE, username, password)
             self._append_log("[远程] 设备 SSH 凭据仅用于本次会话"
                              "（未勾选记住密码，未写入 ssh_pass）")
@@ -1153,6 +1218,7 @@ class RemoteMixin:
 
     def _resolve_remote_target(self, tag: str, feature_name: str):
         """解析当前远程连接模式的目标参数。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         mode = self.ui.p2p_mode_combo.currentText()
         server_name = ''
         if mode == "XTCP":
@@ -1169,6 +1235,7 @@ class RemoteMixin:
             port = self._p2p_visitors[idx]["bindPort"]
             server_name = self._p2p_visitors[idx].get("serverName", "")
         elif mode == "TCP":
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             host = self.ui.p2p_ssh_host.text().strip()
             port = self.ui.p2p_ssh_port.value()
         else:
@@ -1189,6 +1256,7 @@ class RemoteMixin:
 
     def _ensure_session_window(self) -> RemoteSessionWindow:
         """获取全局唯一的远程会话标签容器窗口。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         mgr = getattr(self, '_session_mgr', None) or get_session_manager()
         win = mgr.ensure_session_window()
         self._remote_session_window = win
@@ -1213,6 +1281,7 @@ class RemoteMixin:
     @staticmethod
     def _session_icon(kind):
         """会话标签图标。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if kind == "ssh":
                 return FluentIcon.COMMAND_PROMPT.qicon()
@@ -1226,6 +1295,7 @@ class RemoteMixin:
 
     def _sftp_default_paths(self, server_name, start_dir=''):
         """计算 SFTP 默认远端/本地初始目录。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         settings = self._load_settings()
         remote = (start_dir or settings.get("sftp_default_remote_path", "")) or None
         local = resolve_sftp_local_dir(server_name, settings.get("videos_dir"))
@@ -1239,6 +1309,7 @@ class RemoteMixin:
         target = self._resolve_remote_target("SFTP", "SFTP")
         if target is None:
             return
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         host, port, server_name, username, password = target
         self._save_ssh_credentials()
         default_path, local_dir = self._sftp_default_paths(server_name)
@@ -1254,6 +1325,7 @@ class RemoteMixin:
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SSH] paramiko 未安装")
             return
+        # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
         host, port, username, password, server_name = target
         self._append_log(
             f"[SSH] 打开终端: {server_name or host}:{port}"
@@ -1267,6 +1339,7 @@ class RemoteMixin:
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SFTP] paramiko 未安装")
             return
+        # 连续完成中间变量计算以及日志和用户提示，每一步都在为下一句做铺垫
         host, port, username, password, server_name = target
         self._append_log(
             f"[SFTP] 打开文件管理: {server_name or host}:{port}"
@@ -1285,6 +1358,7 @@ class RemoteMixin:
         target = self._resolve_remote_target("SSH", "SSH 终端")
         if target is None:
             return
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         host, port, server_name, username, password = target
         self._save_ssh_credentials()
         self._append_log(f"[SSH] 打开终端: {server_name or host}:{port}")
@@ -1301,6 +1375,7 @@ class RemoteMixin:
         target = self._resolve_remote_target("RDP", "远程桌面")
         if target is None:
             return
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         host, port, server_name, username, password = target
         self._save_ssh_credentials()
         self._append_log(f"[RDP] 打开远程桌面: {server_name or host}:{port}")
@@ -1399,11 +1474,14 @@ class RemoteMixin:
 
     def _do_restore_sessions(self, sessions, password):
         """实际执行会话恢复。每条会话单独 try：一条坏档不该中断其余会话的恢复。恢复完延迟 5s 才体检，因为面板要先等连接建立或认证失败落地才有结论。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         restored = 0
         restored_panels = []
         mgr = self._session_mgr_or_default()
         for s in sessions:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 stype = s.get('type', '')
                 host = s.get('host', '')
                 port = s.get('port', 0)
@@ -1432,6 +1510,7 @@ class RemoteMixin:
                         'rdp', host, port, username, password,
                         server_name=server_name, notifier=self)
                 if panel is not None:
+                    # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚
                     restored += 1
                     restored_panels.append(panel)
             except Exception as e:
@@ -1456,6 +1535,7 @@ class RemoteMixin:
                 # AttributeError：面板类型无 is_connected 探针
                 continue
         if failed:
+            # 把当前结果反馈给用户并记进日志，出了问题好回溯
             self._show_info_bar(
                 f"{len(failed)} 个会话恢复失败（密码可能已变更，请检查各标签页）",
                 "warning", title="会话恢复", duration=5000)

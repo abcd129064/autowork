@@ -10,6 +10,7 @@ import traceback
 import os as _os
 import importlib.util as _qt_iu
 _qt_handles = []
+# 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
 try:
     _qt_spec = _qt_iu.find_spec('PySide6')
     if _qt_spec is not None:
@@ -23,6 +24,7 @@ try:
                         _qt_handles.append(_os.add_dll_directory(_d))
                     except OSError:
                         pass
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             _os.environ['QT_PLUGIN_PATH'] = _os.path.join(_qt_pkg, 'plugins')
             _os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH',
                                    _os.path.join(_qt_pkg, 'plugins', 'platforms'))
@@ -44,7 +46,9 @@ from core.design_tokens import pt_to_px
 
 def _make_splash(app, is_dark):
     """启动闪屏：遮住主窗口首帧布局/样式预热过程，避免用户看到半成品界面。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         pm = QPixmap(420, 150)
         pm.fill(QColor("#202124") if is_dark else QColor("#ffffff"))
         p = QPainter(pm)
@@ -52,6 +56,7 @@ def _make_splash(app, is_dark):
         icon = app.windowIcon()
         if not icon.isNull():
             icon.paint(p, QRect(24, 24, 44, 44))
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         p.setPen(QColor("#e8ebef") if is_dark else QColor("#202124"))
         f = QFont(app.font())
         f.setPixelSize(20)
@@ -95,12 +100,14 @@ def run_app():
         except Exception:
             pass
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     sys.excepthook = _global_exception_hook
     threading.excepthook = _thread_exception_hook
 
     # DPI 缩放系数必须先落到环境变量、再实例化 QApplication，晚一步就不生效；启动时自动迁移：旧整文件 settings.json 按域拆分到 config/ + 明文敏感字段 DPAPI 加密，用户无感
     try:
         from core import app_settings
+        # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         app_settings.migrate_legacy()
         _settings = app_settings.get_merged()
     except Exception:
@@ -130,6 +137,7 @@ def run_app():
     # 闪屏尽早 show：遮住后续重导入 + 主窗口构建 + 首帧预热。此前重导入在闪屏之前跑，用户双击后约 1s 无任何反馈
     splash = _make_splash(app, _is_dark)
     if splash is not None:
+        # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
         splash.show()
         app.processEvents()
 
@@ -144,6 +152,7 @@ def run_app():
 
     # 【关键】在创建窗口/控件之前应用用户自定义字体
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         _fam = _settings.get("font_family")
         _sz = _settings.get("font_size")
         if _fam or _sz:
@@ -157,8 +166,10 @@ def run_app():
             if _sz:
                 _px = pt_to_px(_sz)
             else:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 _cur_px = app.font().pixelSize()
                 _px = _cur_px if _cur_px > 0 else 14
+            # 把业务方法调用和样式外观放在一起做，处理完的结果直接给后面用
             _app_font.setPixelSize(_px)
             app.setFont(_app_font)
     except Exception:
@@ -172,6 +183,7 @@ def run_app():
                            patch_mica_policy,
                            patch_switch_animation,
                            patch_acrylic_downsample)
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     patch_menu_animation()
     patch_mica_policy()
     patch_dialog_animation()
@@ -202,18 +214,22 @@ def run_app():
     # offscreen 预热：强制完成首帧布局，用户不会看到半成品第一帧
     # ⚠️ WA_DontShowOnScreen 下 show() 已把 isVisible 置 True，撤属性后再 show() 是空操作——必须先 hide() 复位可见态；try/finally 保证预热异常也一定走到真 show，闪屏不会把程序"带走"
     try:
+        # 先把业务方法调用准备好，再接着处理控件状态，几步连着做完
         main_window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
         main_window.show()
         for _ in range(10):
             app.processEvents()
     finally:
+        # 连续完成业务方法调用以及控件状态，每一步都在为下一句做铺垫
         main_window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, False)
         main_window.hide()  # 复位可见态，确保下面的 show() 真正创建原生窗口
     if splash is not None:
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         splash.showMessage("正在准备工作台…", Qt.AlignmentFlag.AlignLeft
                            | Qt.AlignmentFlag.AlignBottom,
                            QColor("#9aa0a6"))
         app.processEvents()
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     main_window.show()
     main_window.raise_()
     main_window.activateWindow()
@@ -223,11 +239,13 @@ def run_app():
     # 自动更新：先消费上次安装的回执，再按配置静默自检新版本。两者都延后到事件循环起来之后，不抢启动资源
     try:
         from PySide6.QtCore import QTimer as _QTimer
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         _QTimer.singleShot(0, main_window.consume_update_receipt_on_startup)
         _QTimer.singleShot(0, main_window.auto_check_update_on_startup)
     except Exception:
         pass
 
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     rc = app.exec()
     sys.exit(rc)
 

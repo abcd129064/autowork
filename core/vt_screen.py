@@ -8,6 +8,7 @@ from itertools import repeat
 from operator import itemgetter
 from urllib.parse import unquote as _url_unquote
 
+# 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
 _GET_CHAR = itemgetter(0)
 _GET_ATTRS = itemgetter(1)
 
@@ -76,6 +77,7 @@ class VTScreen:
 
     def _init_screen_state(self):
         """把屏幕、光标与各模式复位到初始态。构造、RIS、clear 三处若各写一份复位逻辑，新增模式时极易漏改其中一处，表现为「reset 之后某个模式还活着」。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._screen = [self._blank_row() for _ in range(self._rows)]
         self._scrollback = deque()
         self._primary = None          # 备用屏幕期间保存的主屏状态
@@ -135,6 +137,7 @@ class VTScreen:
 
     def set_palette(self, colors=None) -> None:
         """更换实例的 16 基色调色板并标脏全屏。SGR 在解析时就把基色落成 hex 存进格子；切配色时同步把旧 16 色 hex 映射到新 16 色，当前屏幕与回滚才能立即换肤，不必等远端重绘。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         new_colors = (list(colors) if colors and len(colors) >= 16
                       else list(COLORS))
         remap = {self._colors[i]: new_colors[i] for i in range(16)
@@ -142,6 +145,7 @@ class VTScreen:
         self._colors = new_colors
         if remap:
             def _ra(attrs):
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 fg = remap.get(attrs[0])
                 bg = remap.get(attrs[1])
                 if fg is None and bg is None:
@@ -159,6 +163,7 @@ class VTScreen:
                     na = _ra(attrs)
                     if na is not attrs:
                         row[i] = (ch, na)
+        # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
         self._mark_all_rows()
         self._revision += 1
 
@@ -168,6 +173,7 @@ class VTScreen:
 
     def clear(self):
         """清屏并清空回滚。与 RIS 的区别：这里保留尺寸和用户已开启的输入模式。用户点「清屏」只是想去掉内容，不该顺带把括号粘贴、鼠标上报一起关掉。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._screen = [self._blank_row() for _ in range(self._rows)]
         self._scrollback.clear()
         self._scroll_top, self._scroll_bottom = 0, self._rows - 1
@@ -284,6 +290,7 @@ class VTScreen:
 
     def clear_dirty_rows(self):
         """渲染侧画完后清脏行与回滚增删记账，供下一帧增量同步。通常在整帧绘制结束后调用一次，而不是每画一行调一次。"""
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self._dirty_rows.clear()
         self._sb_appended = 0
         self._sb_trimmed = 0
@@ -301,6 +308,7 @@ class VTScreen:
 
     def row_text(self, index, strip=True):
         """按渲染行号取纯文本；续格哨兵不产生字符。strip 默认去掉行尾补白：屏幕行按列宽补满空格，不裁剪会让所有断言都被行尾空格干扰。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         cells = self.row_cells(index)
         text = "".join(ch for ch, _ in cells if ch != _WIDE_SENTINEL)
         return text.rstrip() if strip else text
@@ -322,10 +330,12 @@ class VTScreen:
     @staticmethod
     def _freeze(row):
         """把一行的单元格压成 (文本, 非默认属性区间)。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         text = "".join(map(_GET_CHAR, row))
         attrs_list = list(map(_GET_ATTRS, row))
         if attrs_list == [DEFAULT_ATTRS] * len(attrs_list):
             return text, ()
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         runs = []
         start = None
         cur = DEFAULT_ATTRS
@@ -333,6 +343,7 @@ class VTScreen:
             if attrs != cur:
                 if cur != DEFAULT_ATTRS:
                     runs.append((start, i, cur))
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 start = i if attrs != DEFAULT_ATTRS else None
                 cur = attrs
         if cur != DEFAULT_ATTRS:
@@ -355,6 +366,7 @@ class VTScreen:
 
     def resize(self, cols, rows):
         """改网格尺寸：补/裁单元格与行，夹住光标、滚动区、制表位。原地改而不是新建实例：渲染侧持有同一个对象，换实例会让脏行、revision 全部对不上，等于每次拖窗口都整屏重画。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cols = max(1, int(cols))
         rows = max(1, int(rows))
         if cols == self._cols and rows == self._rows:
@@ -373,6 +385,7 @@ class VTScreen:
         for row in self._screen:
             if row and self._char_width(row[-1][0]) == 2:
                 row[-1] = (" ", DEFAULT_ATTRS)
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._scroll_top = 0
         self._scroll_bottom = rows - 1
         self._tab_stops = self._default_tab_stops()
@@ -388,26 +401,32 @@ class VTScreen:
         """解析并应用一段终端输出。状态跨调用保存在实例上，分包边界落在 CSI/OSC 中间也能续上。连续可打印文本与 OSC/CSI 参数段用正则切片成批处理，避免大段日志或回显在 GUI 线程里逐字符调用方法而耗时数十毫秒。"""
         if not text:
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         pos = 0
         n = len(text)
         while pos < n:
             state = self._state
             if state == "normal":
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 m = _RE_CTRL.search(text, pos)
                 end = m.start() if m is not None else n
                 if end > pos:
+                    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                     self._feed_printable(text[pos:end])
                     pos = end
                 else:
+                    # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
                     self._handle_normal(text[pos])
                     pos += 1
             elif state == "csi":
                 code = ord(text[pos])
                 if 0x30 <= code <= 0x3F:
+                    # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     m = _RE_CSI_PARAM.match(text, pos)
                     seg = m.group(0)
                     room = max(1, (_MAX_CSI + 1) - len(self._params))
                     if len(seg) < room:
+                        # 连续几处累加计数，把这一轮统计出来的量汇总进去
                         self._params += seg
                         pos += len(seg)
                     else:
@@ -417,20 +436,25 @@ class VTScreen:
                         self._state = "normal"
                         pos += len(part)
                 elif 0x20 <= code <= 0x2F:
+                    # 这一段连着处理中间变量计算和数值累计，前后顺序接起来看更清楚
                     m = _RE_CSI_INTER.match(text, pos)
                     seg = m.group(0)
                     self._inter += seg
                     pos += len(seg)
                 else:
+                    # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
                     self._handle_csi_char(text[pos])
                     pos += 1
             elif state == "osc":
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 m = _RE_OSC_STOP.search(text, pos)
                 end = m.start() if m is not None else n
                 if end > pos:
+                    # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     seg = text[pos:end]
                     room = max(1, (_MAX_OSC + 1) - self._osc_len)
                     if len(seg) < room:
+                        # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
                         self._osc.append(seg)
                         self._osc_len += len(seg)
                         pos = end
@@ -443,6 +467,7 @@ class VTScreen:
                         self._finish_osc()
                         pos += len(part)
                 else:
+                    # 把业务方法调用和数值累计放在一起做，处理完的结果直接给后面用
                     self._handle_osc_char(text[pos])
                     pos += 1
             else:
@@ -455,11 +480,13 @@ class VTScreen:
         if seg.isascii() and not self._acs and not self._insert_mode:
             self._write_ascii_fast(seg)
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         pos = 0
         n = len(seg)
         for m in _RE_NON_ASCII_RUN.finditer(seg):
             if m.start() > pos:
                 self._write_ascii_or_chars(seg[pos:m.start()])
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             self._feed_non_ascii(seg[m.start():m.end()])
             pos = m.end()
         if pos < n:
@@ -480,6 +507,7 @@ class VTScreen:
 
     def _write_ascii_fast(self, seg):
         """整段写入纯 ASCII：按行容量切片赋值 + 边界宽字符补平。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         n_total = len(seg)
         pos = 0
         cols = self._cols
@@ -487,9 +515,11 @@ class VTScreen:
         blank = (" ", DEFAULT_ATTRS)
         while pos < n_total:
             if self._wrap_pending and self._auto_wrap:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 self._set_cursor(self._cursor_row, 0, mark=False)
                 self._index()
                 self._wrap_pending = False
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             col = self._cursor_col
             row_idx = self._cursor_row
             row = self._screen[row_idx]
@@ -499,15 +529,19 @@ class VTScreen:
                 row[col - 1] = blank
             if end < cols and row[end][0] == _WIDE_SENTINEL:
                 row[end] = blank
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             part = seg[pos:pos + take]
             row[col:end] = list(zip(part, repeat(attrs)))
             self._last_char = part[-1]
             if end >= cols:
+                # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
                 self._cursor_col = cols - 1
                 self._wrap_pending = self._auto_wrap
             else:
+                # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
                 self._cursor_col = end
                 self._wrap_pending = False
+            # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
             self._touch_row(row_idx)
             pos += take
 
@@ -535,6 +569,7 @@ class VTScreen:
         if ch == "\x1b":
             self._state = "esc"
         elif ch == "\n" or ch == "\x0b" or ch == "\x0c":
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._index()
             self._set_cursor(self._cursor_row, self._cursor_col)  # 换行不清列
         elif ch == "\r":
@@ -545,9 +580,11 @@ class VTScreen:
         elif ch == "\t":
             self._tab_forward(1)
         elif ch == "\x0e":                   # SO：切到 G1 字符集
+            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._gl = 1
             self._sync_charset()
         elif ch == "\x0f":                   # SI：切回 G0
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._gl = 0
             self._sync_charset()
         elif ch == "\x07":
@@ -571,6 +608,7 @@ class VTScreen:
             self._osc = []
             self._osc_len = 0
         elif ch in "()*+-./":
+            # 先把状态标记和运行字段收进实例字段，后面的方法直接读这些成员
             self._state = "charset"
             self._charset_kind = ch
         elif ch == "7":                      # DECSC 保存光标
@@ -580,6 +618,7 @@ class VTScreen:
         elif ch == "D":                      # IND 下移一行
             self._index()
         elif ch == "E":                      # NEL 下移一行并回到行首
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._index()
             self._set_cursor(self._cursor_row, 0)
         elif ch == "M":                      # RI 上移一行
@@ -677,9 +716,11 @@ class VTScreen:
         elif final == "D":                            # CUB
             self._set_cursor(self._cursor_row, self._cursor_col - p(0))
         elif final == "E":                            # CNL 下移 n 行到行首
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._cursor_down(p(0))
             self._set_cursor(self._cursor_row, 0)
         elif final == "F":                            # CPL 上移 n 行到行首
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._cursor_up(p(0))
             self._set_cursor(self._cursor_row, 0)
         elif final in ("G", "`"):                     # CHA / HPA 绝对列
@@ -744,10 +785,12 @@ class VTScreen:
 
     def _set_cursor(self, row, col, mark=True):
         """定位光标：先夹进屏幕范围，再吸附到字形起点，最后标脏两行。mark=False 用于写入路径内部的重定位：那里随后会自己标脏，提前标一次只会让同一行入脏集合两次。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         row = max(0, min(self._rows - 1, int(row)))
         col = max(0, min(self._cols - 1, int(col)))
         col = self._snap_col(row, col)     # 不许停在宽字符的右半格上
         if mark and (row != self._cursor_row or col != self._cursor_col):
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._touch_row(self._cursor_row)
             self._touch_row(row)
         self._cursor_row, self._cursor_col = row, col
@@ -766,18 +809,21 @@ class VTScreen:
 
     def _cursor_up(self, n):
         """CUU：区内移动不越过滚动区上边，区外只受屏幕边界约束。用 max(1, n) 是因为 ANSI 里参数缺省等价于 1。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         row = self._cursor_row - max(1, n)
         floor = self._scroll_top if self._in_region() else 0
         self._set_cursor(max(floor, row), self._cursor_col)
 
     def _cursor_down(self, n):
         """CUD：同 CUU，区内不越过滚动区下边。参数缺省同样按 1 处理。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         row = self._cursor_row + max(1, n)
         ceil = self._scroll_bottom if self._in_region() else self._rows - 1
         self._set_cursor(min(ceil, row), self._cursor_col)
 
     def _move_rows(self, delta):
         """纵向相对移动，两端的行都要重画。不经过 _set_cursor：纵向移动不改列，无需再做宽字符吸附。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         old = self._cursor_row
         self._cursor_row = max(0, min(self._rows - 1, old + delta))
         self._wrap_pending = False
@@ -802,6 +848,7 @@ class VTScreen:
         """CHT/TAB：向右找第 n 个制表位，越界停在最后一列。没有后续制表位时停在 cols-1 而不是绕回行首：ncurses 依赖这一点把长行末尾的内容对齐，绕回会让表格右边界重叠到左侧。"""
         col = self._cursor_col
         for _ in range(max(1, n)):
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             nxt = [s for s in sorted(self._tab_stops) if s > col]
             col = nxt[0] if nxt else self._cols - 1
         self._set_cursor(self._cursor_row, col)
@@ -810,6 +857,7 @@ class VTScreen:
         """CBT：向左找第 n 个制表位，没有更前面的就停在行首。制表位可能被 TBC 清空，此时一路退到第 0 列。"""
         col = self._cursor_col
         for _ in range(max(1, n)):
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             prev = [s for s in sorted(self._tab_stops) if s < col]
             col = prev[-1] if prev else 0
         self._set_cursor(self._cursor_row, col)
@@ -835,6 +883,7 @@ class VTScreen:
             for r in range(self._rows):
                 self._screen[r] = self._blank_row()
             if mode == 3:
+                # 连续完成控件状态以及业务方法调用，每一步都在为下一句做铺垫
                 self._scrollback.clear()
                 self._touch_structure()
             self._mark_all_rows()
@@ -847,11 +896,13 @@ class VTScreen:
         elif mode == 1:                                 # 屏首到光标
             for r in range(0, self._cursor_row):
                 self._screen[r] = self._blank_row()
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._erase_line(1)
             self._mark_all_rows()
 
     def _erase_chars(self, n):
         """ECH：从光标起擦 n 格，光标不动。n 超过行尾时夹到列宽，不会越界改到下一行。"""
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         row = self._screen[self._cursor_row]
         end = min(self._cols, self._cursor_col + n)
         for i in range(self._cursor_col, end):
@@ -877,6 +928,7 @@ class VTScreen:
         """IL 插入行：只在滚动区内生效，区内末尾的 n 行被挤掉。光标在区外时直接忽略：此时没有明确的插入范围，猜一个范围会让 top/less 刷新时凭空多出空行。"""
         if not self._in_region():
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         top, bottom = self._cursor_row, self._scroll_bottom
         height = bottom - top + 1
         n = max(1, min(n, height))
@@ -890,6 +942,7 @@ class VTScreen:
         """DL 删除行：区内下方内容整体上移，底部补空白行。n 超过区域高度时按区域高度处理，避免切片下标越界。"""
         if not self._in_region():
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         top, bottom = self._cursor_row, self._scroll_bottom
         height = bottom - top + 1
         n = max(1, min(n, height))
@@ -906,6 +959,7 @@ class VTScreen:
         if 0 < self._cursor_col < self._cols and row[self._cursor_col][0] == _WIDE_SENTINEL:
             row[self._cursor_col - 1] = (" ", DEFAULT_ATTRS)
             row[self._cursor_col] = (" ", DEFAULT_ATTRS)
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         n = max(1, min(n, self._cols - self._cursor_col))
         row[self._cursor_col:self._cursor_col] = [(" ", DEFAULT_ATTRS)] * n
         del row[self._cols:]
@@ -913,6 +967,7 @@ class VTScreen:
 
     def _delete_chars(self, n):
         """DCH 删除字符：整行左移并在行尾补空格，光标保持不动。补空格而不是缩短列表，才能保持「格下标 == 列号」。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         row = self._screen[self._cursor_row]
         n = max(1, min(n, self._cols - self._cursor_col))
         start, end = self._cursor_col, self._cursor_col + n
@@ -922,11 +977,13 @@ class VTScreen:
         if end < self._cols and row[end][0] == _WIDE_SENTINEL:
             end += 1
         del row[start:end]
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         row.extend((" ", DEFAULT_ATTRS) for _ in range(self._cols - len(row)))
         self._touch_row(self._cursor_row)
 
     def _scroll_up(self, n):
         """区域内上滚 n 行；主屏整屏上滚时滚出的行进 scrollback。只有「主屏 + 全屏区域 + 允许回滚」三条同时成立才入回滚：局部滚动区是 vim 之类的自绘区域，把它滚出的内容存进回滚会污染命令行历史。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         top, bottom = self._scroll_top, self._scroll_bottom
         height = bottom - top + 1
         n = max(1, min(n, height))
@@ -939,6 +996,7 @@ class VTScreen:
                 self._scrollback.append(self._freeze(row))
             trimmed = 0
             while len(self._scrollback) > self._max_scrollback:
+                # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
                 self._scrollback.popleft()
                 trimmed += 1
             # 滚入回滚的行在「回滚段+屏幕段」坐标系里的行号不变，所以只需记下回滚头部淘汰数、回滚尾部新增数并标脏底部 n 行，渲染层据此做 O(n) 块搬移即可，不必把几千行历史回滚整表重建
@@ -952,6 +1010,7 @@ class VTScreen:
 
     def _scroll_down(self, n):
         """SD 区域内下滚：顶部补空白行，底部内容被挤掉。与 SU 相反：这里滚出的内容直接丢弃，不产生回滚。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         top, bottom = self._scroll_top, self._scroll_bottom
         height = bottom - top + 1
         n = max(1, min(n, height))
@@ -962,6 +1021,7 @@ class VTScreen:
             self._touch_row(r)
 
     def _set_scroll_region(self, nums):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         top = (nums[0] if len(nums) > 0 and nums[0] else 1) - 1
         bottom = (nums[1] if len(nums) > 1 and nums[1] else self._rows) - 1
         top = max(0, min(self._rows - 1, top))
@@ -981,17 +1041,21 @@ class VTScreen:
             if m == 7:
                 self._auto_wrap = enable
             elif m == 25:
+                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._cursor_visible = enable
                 self._revision += 1
             elif m == 6:
+                # 先把状态标记收进实例字段，后面的方法直接读这些成员
                 self._origin_mode = enable
                 self._set_cursor(self._scroll_top if enable else 0, 0)
             elif m == 4:
                 self._insert_mode = enable
             elif m == 1:
+                # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
                 self._app_cursor_keys = enable
                 self._revision += 1
             elif m == 2004:
+                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._bracketed_paste = enable
                 self._revision += 1
             elif m in (1000, 1002, 1003):
@@ -1001,9 +1065,11 @@ class VTScreen:
                     self._mouse_modes.discard(m)
                 self._revision += 1
             elif m == 1006:
+                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._mouse_sgr = enable
                 self._revision += 1
             elif m == 1004:
+                # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
                 self._focus_events = enable
                 self._revision += 1
             elif m == 1048:
@@ -1028,6 +1094,7 @@ class VTScreen:
         """DECRC：没有保存过就静默返回。恢复时仍要过一遍夹紧与吸附，保存的坐标可能已经超出当前尺寸。"""
         if not self._saved_cursor:
             return
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         (row, col, attrs, acs, origin, gl, g0, g1) = self._saved_cursor
         self._attrs = attrs
         self._acs = acs
@@ -1041,6 +1108,7 @@ class VTScreen:
             return
         if save_cursor:
             self._save_cursor()
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._primary = (self._screen, self._scrollback, self._cursor_row,
                          self._cursor_col, self._scroll_top, self._scroll_bottom)
         self._screen = [self._blank_row() for _ in range(self._rows)]
@@ -1055,6 +1123,7 @@ class VTScreen:
         """退出备用屏幕：整体换回主屏。滚动区一并恢复，否则退出全屏应用后滚屏范围还停在旧值。"""
         if not self._alt_active or self._primary is None:
             return
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         (self._screen, self._scrollback, self._cursor_row, self._cursor_col,
          self._scroll_top, self._scroll_bottom) = self._primary
         self._primary = None
@@ -1075,6 +1144,7 @@ class VTScreen:
                 self._screen.append(self._blank_row())
             if len(self._screen) > rows:
                 del self._screen[rows:]
+            # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
             self._scroll_top, self._scroll_bottom = 0, rows - 1
             self._tab_stops = self._default_tab_stops()
             self._cursor_row = max(0, min(rows - 1, self._cursor_row))
@@ -1097,17 +1167,20 @@ class VTScreen:
                 self._attach_combining(ch)
             return
         if self._wrap_pending and self._auto_wrap:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._set_cursor(self._cursor_row, 0, mark=False)
             self._index()
             self._wrap_pending = False
         if width == 2 and self._cursor_col >= self._cols - 1:
             # 宽字符放不下最后一列：xterm 语义是先换行；关自动换行时退回单格
             if self._auto_wrap:
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 self._set_cursor(self._cursor_row, 0, mark=False)
                 self._index()
                 self._wrap_pending = False
             else:
                 width = 1
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         row = self._screen[self._cursor_row]
         col = self._cursor_col
         if self._insert_mode:
@@ -1116,10 +1189,12 @@ class VTScreen:
                 row.insert(col + 1, (_WIDE_SENTINEL, self._attrs))
             del row[self._cols:]
         else:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             self._clear_wide_at(row, col)
             row[col] = (ch, self._attrs)
             if width == 2 and col + 1 < self._cols:
                 row[col + 1] = (_WIDE_SENTINEL, self._attrs)
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._last_char = ch
         col += width
         if col >= self._cols:
@@ -1140,10 +1215,12 @@ class VTScreen:
 
     def _attach_combining(self, ch):
         """把组合符并进前一格；光标在行首或前一格是宽字符续格时丢弃。丢弃而不是新开一格：组合符单独占格会显示成一个独立的怪符号。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         row = self._screen[self._cursor_row]
         i = self._cursor_col - 1
         if i < 0 or row[i][0] == _WIDE_SENTINEL:
             return
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         row[i] = (row[i][0] + ch, row[i][1])
         self._touch_row(self._cursor_row)
 
@@ -1151,6 +1228,7 @@ class VTScreen:
 
     def _soft_reset(self):
         """DECSTR(\\E[!p)：复位属性与大部分模式。与 RIS 的区别：不清屏、不丢回滚，只复位模式与属性。"""
+        # 把传入的运行字段和状态标记保存到成员属性里，后续方法不用再问外面要
         self._attrs = DEFAULT_ATTRS
         self._insert_mode = False
         self._origin_mode = False
@@ -1166,6 +1244,7 @@ class VTScreen:
 
     def _handle_sgr(self, params):
         """SGR：逐参数累加到局部变量，最后一次性写回 self._attrs。38/48 带 5;n 或 2;r;g;b 子参数，必须把游标跳过子参数，否则"38;5;196" 里的 5 与 196 会被当成两个独立属性误解析。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         fg, bg, bold, underline, reverse = self._attrs
         i = 0
         while i < len(params):
@@ -1188,9 +1267,11 @@ class VTScreen:
                 fg = self._colors[p - 30]
             elif p == 38:
                 if i + 1 < len(params) and params[i + 1] == 5 and i + 2 < len(params):
+                    # 这一段连着处理中间变量计算和数值累计，前后顺序接起来看更清楚
                     fg = self._color_256(params[i + 2])
                     i += 2
                 elif i + 1 < len(params) and params[i + 1] == 2 and i + 4 < len(params):
+                    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                     r, g, b = params[i + 2], params[i + 3], params[i + 4]
                     fg = f"#{r:02x}{g:02x}{b:02x}"
                     i += 4
@@ -1200,9 +1281,11 @@ class VTScreen:
                 bg = self._colors[p - 40]
             elif p == 48:
                 if i + 1 < len(params) and params[i + 1] == 5 and i + 2 < len(params):
+                    # 这一段连着处理中间变量计算和数值累计，前后顺序接起来看更清楚
                     bg = self._color_256(params[i + 2])
                     i += 2
                 elif i + 1 < len(params) and params[i + 1] == 2 and i + 4 < len(params):
+                    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                     r, g, b = params[i + 2], params[i + 3], params[i + 4]
                     bg = f"#{r:02x}{g:02x}{b:02x}"
                     i += 4
@@ -1221,6 +1304,7 @@ class VTScreen:
         if n < 16:
             return self._colors[n]
         if n < 232:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             n -= 16
             b = (n % 6) * 51
             g = ((n // 6) % 6) * 51
@@ -1237,10 +1321,12 @@ class VTScreen:
             self._finish_osc()
             return
         if ch == "\x1b":
+            # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
             self._osc.append("\x1b")
             self._osc_len += 1
             self._state = "osc_esc"
             return
+        # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
         self._osc.append(ch)
         self._osc_len += 1
         if self._osc_len > _MAX_OSC:
@@ -1253,12 +1339,14 @@ class VTScreen:
         if ch == "\\":
             self._finish_osc()
             return
+        # 先把业务方法调用准备好，再接着处理数值累计，几步连着做完
         self._osc.append(ch)
         self._osc_len += 1
         self._state = "osc"
 
     def _finish_osc(self):
         """收尾一条 OSC：溢出过就整条丢弃，半截路径比没有路径更糟。只有 OSC 7 有副作用，标题/超链接一类直接消费掉。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         payload = "".join(self._osc).rstrip("\x1b")
         overflow = self._osc_overflow
         self._osc = []
@@ -1278,6 +1366,7 @@ class VTScreen:
         uri = uri.strip()
         if not uri.startswith("file://"):
             return                                  # 非标准写法忽略
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         rest = uri[len("file://"):]
         host, sep, path = rest.partition("/")
         if not sep or not path:
@@ -1288,6 +1377,7 @@ class VTScreen:
             return
         if path == self._cwd and host == self._cwd_host:
             return
+        # 先把运行字段和连接地址收进实例字段，后面的方法直接读这些成员
         self._cwd = path
         self._cwd_host = host
         # cwd 不影响屏幕内容，但要让渲染层有机会把变化传给状态条
@@ -1303,11 +1393,13 @@ class VTScreen:
 
     def _mark_all_rows(self):
         """整屏标脏。清屏后所有行都变了，逐行标脏不如整体标一次。"""
+        # 把业务方法调用和数值累计放在一起做，处理完的结果直接给后面用
         self._dirty_rows.update(range(self._rows))
         self._revision += 1
 
     def _touch_structure(self):
         """硬结构变化：旧渲染行号全部失效，必须整表重建并作废未消费增量记账。只有改尺寸、清屏、切备用屏、ED3 等整体结构变化走这里；普通滚入回滚走 _sb_appended/_sb_trimmed 增量记账。"""
+        # 连续完成数值累计以及实例字段赋值，每一步都在为下一句做铺垫
         self._structure_revision += 1
         self._revision += 1
         self._dirty_rows.clear()

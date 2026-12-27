@@ -19,6 +19,7 @@ def _load_options() -> dict:
 class WorklogController(QObject):
     """工作留痕面板的后台任务编排器。每个页签各持一个实例，这样 detach_workers 能按页面粒度收尾，不会把别的页签正在跑的查询打断。"""
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     rows_ready = Signal(object, object)
     groups_ready = Signal(object, object)
     totals_ready = Signal(object, object)
@@ -91,6 +92,7 @@ class WorklogController(QObject):
         cur = getattr(self, attr, None)
         if self._running(cur):
             cur.requestInterruption()
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         worker = spawn(func,
                        lambda result, _s=seq: signal.emit(result, _s),
                        lambda msg, _s=seq: self.load_failed.emit(msg, _s),
@@ -133,6 +135,7 @@ class WorklogController(QObject):
         """拉下拉候选；已有在跑则跳过。"""
         if self._running(self._options_worker):
             return False
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         worker = spawn(_load_options,
                        lambda data: self.options_ready.emit(data),
                        lambda msg: self.options_failed.emit(msg))
@@ -143,6 +146,7 @@ class WorklogController(QObject):
 
     def mutate(self, tag: str, func, *args) -> bool:
         """单条写操作。tag 告诉页面这是哪一种写，据此决定怎么收尾。不做「已有在跑就跳过」的拦截：连续录入会连着提交多条，拦下来就等于吞掉用户的输入。"""
+        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
         worker = spawn(func,
                        lambda payload, _t=tag:
                        self.mutation_done.emit(_t, payload),
@@ -157,6 +161,7 @@ class WorklogController(QObject):
         """导出整表；已有导出在跑则忽略本次触发。走 query_records(limit=0) 的整表口径：分页查询被钳在 1~500 行，拿它导出会在数据量大时静默少行。"""
         if self._running(self._export_worker):
             return False
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         worker = spawn(worklog_db.export_xlsx,
                        lambda count: self.export_done.emit(count),
                        lambda msg: self.export_failed.emit(msg),
@@ -169,6 +174,7 @@ class WorklogController(QObject):
         """后台拼报告纯文本；剪贴板与 InfoBar 由页面在槽里做。QClipboard 只能在 GUI 线程碰，所以 worker 只负责拼串。"""
         if self._running(self._report_worker):
             return False
+        # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
         worker = spawn(worklog_db.build_report_text,
                        lambda text: self.report_ready.emit(text),
                        lambda msg: self.report_failed.emit(msg),

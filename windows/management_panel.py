@@ -6,6 +6,7 @@
 import os as _os
 import importlib.util as _qt_iu
 _qt_handles = []
+# 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
 try:
     _qt_spec = _qt_iu.find_spec('PySide6')
     if _qt_spec is not None:
@@ -19,6 +20,7 @@ try:
                         _qt_handles.append(_os.add_dll_directory(_d))
                     except OSError:
                         pass
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             _os.environ['QT_PLUGIN_PATH'] = _os.path.join(_qt_pkg, 'plugins')
             _os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH',
                                    _os.path.join(_qt_pkg, 'plugins', 'platforms'))
@@ -41,12 +43,14 @@ if __name__ == "__main__":
 
     def _debug_theme_color():
         """调试入口读取配置门面主题强调色。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             return app_settings.get("theme_color", "#00BCD4")
         except Exception:
             return "#00BCD4"
 
+    # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     setTheme(Theme.DARK)

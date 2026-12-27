@@ -12,6 +12,7 @@ class RemoteSessionWindow(FramelessWindow):
     """远程会话标签容器窗口：每个标签页对应一个 visitor 的会话面板。"""
 
     def __init__(self, parent=None):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         self.setWindowTitle("远程会话")
         self.resize(1300, 850)
@@ -23,6 +24,7 @@ class RemoteSessionWindow(FramelessWindow):
         # setTitleBar 之前已设置过标题，信号早于连接发射，此处补一次初始同步
         self.titleBar.setTitle(self.windowTitle())
 
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._tab_widget = TabWidget(self)
         self._tab_widget.setTabsClosable(True)
         self._tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
@@ -45,11 +47,13 @@ class RemoteSessionWindow(FramelessWindow):
 
     def showEvent(self, event):
         """每次显示都复位标题栏按钮状态。窗口 hide 后复用时按钮可能停在 PRESSED，复位成本远低于让用户拖不动窗口，所以宁可每次显示都跑一遍。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(event)
         self._reset_titlebar_button_state()
 
     def _reset_titlebar_button_state(self):
         """重置标题栏按钮状态，修复关闭按钮卡在 PRESSED 导致窗口无法拖动。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from qframelesswindow.titlebar.title_bar_buttons import (
                 TitleBarButton, TitleBarButtonState)
@@ -82,6 +86,7 @@ class RemoteSessionWindow(FramelessWindow):
                 self._shutdown_panel(panel)
                 panel.deleteLater()
                 return
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         self._panels.append(panel)
         idx = self._tab_widget.addTab(panel, title, icon)
         self._tab_widget.setCurrentIndex(idx)
@@ -91,6 +96,7 @@ class RemoteSessionWindow(FramelessWindow):
     @staticmethod
     def _sync_dir_on_reuse(existing, panel):
         """复用已有标签时把目标目录同步给旧面板。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             ch_dir = getattr(existing, "change_directory", None)
             if callable(ch_dir):
@@ -101,6 +107,7 @@ class RemoteSessionWindow(FramelessWindow):
                 return
             ch_remote = getattr(existing, "change_remote_directory", None)
             if callable(ch_remote):
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 target = str(getattr(panel, "_remote_path", "") or "").strip()
                 cur = str(getattr(existing, "_remote_path", "") or "").rstrip("/")
                 if target and target.rstrip("/") != cur:
@@ -126,6 +133,7 @@ class RemoteSessionWindow(FramelessWindow):
         key = self._session_key(panel)
         for p in self._panels:
             if self._session_key(p) == key:
+                # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
                 try:
                     p.isVisible()  # 探测 C++ 对象是否已销毁
                     return p
@@ -140,6 +148,7 @@ class RemoteSessionWindow(FramelessWindow):
 
     def _bring_to_front(self):
         """置顶并激活窗口。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.show()
         self.raise_()
         self.activateWindow()
@@ -153,6 +162,7 @@ class RemoteSessionWindow(FramelessWindow):
         for i in range(self._tab_widget.stackedWidget.count()):
             widget = self._tab_widget.stackedWidget.widget(i)
             if widget is panel:
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 self._remove_tab_at(i)
                 self._shutdown_panel(panel)
                 return
@@ -174,12 +184,14 @@ class RemoteSessionWindow(FramelessWindow):
             return
         self._terminal_immersive = enabled
         if enabled:
+            # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
             self._immersive_prev_maximized = self.isMaximized()
             self.titleBar.hide()
             self._tab_widget.tabBar.hide()
             self.layout().setContentsMargins(0, 0, 0, 0)
             self.showFullScreen()
         else:
+            # 把这几个控件的状态一起调整好，保证交互跟当前逻辑同步
             self.titleBar.show()
             self._tab_widget.tabBar.show()
             self.layout().setContentsMargins(0, 32, 0, 0)
@@ -194,6 +206,7 @@ class RemoteSessionWindow(FramelessWindow):
                 and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)):
             n = self._tab_widget.stackedWidget.count()
             if n > 1:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 step = -1 if (event.key() == Qt.Key.Key_Backtab
                               or event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1
                 cur = self._tab_widget.stackedWidget.currentIndex()
@@ -218,6 +231,7 @@ class RemoteSessionWindow(FramelessWindow):
         """读取面板 busy_state() 契约。"""
         fn = getattr(panel, 'busy_state', None)
         if callable(fn):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 result = fn()
                 if isinstance(result, tuple) and len(result) == 2:
@@ -228,6 +242,7 @@ class RemoteSessionWindow(FramelessWindow):
 
     def _confirm_close_busy(self, panel, desc: str) -> bool:
         """关闭 busy 会话前的二次确认。"""
+        # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
         title = getattr(panel, 'tab_title', '会话')
         dlg = MessageBox(
             '会话任务进行中',
@@ -239,6 +254,7 @@ class RemoteSessionWindow(FramelessWindow):
 
     def _remove_tab_at(self, index: int):
         """移除指定索引的标签页并关闭对应面板。"""
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         widget = self._tab_widget.stackedWidget.widget(index)
         self._tab_widget.removeTab(index)
         if widget is not None:
@@ -268,9 +284,11 @@ class RemoteSessionWindow(FramelessWindow):
         """窗口关闭时释放所有会话。"""
         self._closing = True
         if self._terminal_immersive:
+            # 连续完成控件状态以及布局和间距，每一步都在为下一句做铺垫
             self.titleBar.show()
             self._tab_widget.tabBar.show()
             self.layout().setContentsMargins(0, 32, 0, 0)
             self._terminal_immersive = False
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.shutdown_all()
         super().closeEvent(event)

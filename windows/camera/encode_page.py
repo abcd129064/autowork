@@ -125,6 +125,7 @@ def _opts(*texts):
 
 def _badge(parent, text: str, kind: str = "p1") -> CaptionLabel:
     """设计稿 .badge 胶囊徽标：kind=p1 蓝 / p2 橙 / p3 灰。"""
+    # 先把中间变量计算准备好，再接着处理界面控件，几步连着做完
     color = {"p1": _C_ACCENT, "p2": _C_WARN, "p3": _C_SUB}[kind]
     border = _C_LINE if kind == "p3" else color
     lb = CaptionLabel(text, parent)
@@ -137,18 +138,21 @@ def _badge(parent, text: str, kind: str = "p1") -> CaptionLabel:
 
 def _sep(text: str, parent) -> QWidget:
     """设计稿 .sep：两侧细线夹一行小字，分隔「固定区」与「滚动区」。"""
+    # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
     box = QWidget(parent)
     h = QHBoxLayout(box)
     h.setContentsMargins(0, 2, 0, 2)
     h.setSpacing(8)
 
     def _line():
+        # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
         w = QWidget(box)
         w.setAttribute(Qt.WA_StyledBackground, True)  # 纯 QWidget 不设则背景不绘
         w.setStyleSheet(f"background:{_C_LINE};")
         w.setFixedHeight(1)
         return w
 
+    # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
     lb = CaptionLabel(text, box)
     lb.setStyleSheet(f"color:{_C_SUB};font-size:11px;")
     h.addWidget(_line(), 1)
@@ -159,6 +163,7 @@ def _sep(text: str, parent) -> QWidget:
 
 def _subhead(text: str, parent) -> CaptionLabel:
     """设计稿 .subhead：卡片内子分组标题。"""
+    # 连续完成界面控件以及样式外观，每一步都在为下一句做铺垫
     lb = CaptionLabel(text, parent)
     lb.setStyleSheet(f"color:{_C_SUB};font-size:11.5px;"
                      f"border-top:1px dashed {_C_LINE};padding-top:6px;")
@@ -167,6 +172,7 @@ def _subhead(text: str, parent) -> CaptionLabel:
 
 def _lab(text: str, parent) -> CaptionLabel:
     """设计稿 .lab：右对齐灰色字段名。"""
+    # 先把界面控件准备好，再接着处理样式外观，几步连着做完
     lb = CaptionLabel(text, parent)
     lb.setStyleSheet(f"color:{_C_SUB};")
     lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -178,6 +184,7 @@ def _combo(parent, options, min_w: int = 92) -> ComboBox:
     cmb = ComboBox(parent)
     for text, data in options:
         cmb.addItem(text, userData=data)
+    # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
     cmb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     cmb.setMinimumWidth(min_w)
     return cmb
@@ -185,6 +192,7 @@ def _combo(parent, options, min_w: int = 92) -> ComboBox:
 
 def _check(parent, text: str, min_w: int = 88) -> CheckBox:
     """可压缩勾选框：同 _combo，避免长文本把卡片最小宽撑爆。"""
+    # 连续完成界面控件以及业务方法调用，每一步都在为下一句做铺垫
     cb = CheckBox(text, parent)
     cb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     cb.setMinimumWidth(min_w)
@@ -193,6 +201,7 @@ def _check(parent, text: str, min_w: int = 88) -> CheckBox:
 
 def _slider_cell(parent, lo, hi, val, fmt=None):
     """设计稿 .slider。返回 (行容器, 滑块, 数值标签)。"""
+    # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
     row = QWidget(parent)
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
@@ -212,6 +221,7 @@ def _slider_cell(parent, lo, hi, val, fmt=None):
 
 def _ph(parent, w, tip: str = _TIP_NA):
     """禁用占位：设计稿里出现但后端未开放的字段，置灰 + tooltip 说明缺口。"""
+    # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
     w.setEnabled(False)
     w.setToolTip(tip)
     return w
@@ -228,6 +238,7 @@ def _ph_check(parent, text: str, tip: str = _TIP_NA,
 
 def _ph_checks(parent, texts, tip: str = _TIP_NA) -> QWidget:
     """同一格里并排多个禁用勾选框。外层容器用 Ignored 不顶宽卡片、自身锁最小宽保证整行放得下。"""
+    # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
     row = QWidget(parent)
     row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     row.setMinimumWidth(124 if len(texts) == 2 else 64)
@@ -235,6 +246,7 @@ def _ph_checks(parent, texts, tip: str = _TIP_NA) -> QWidget:
     hl.setContentsMargins(0, 0, 0, 0)
     hl.setSpacing(8)
     for t in texts:
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         cb = _ph_check(parent, t, tip, min_w=0)
         cb.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         hl.addWidget(cb)
@@ -252,6 +264,7 @@ def _ph_slider(parent, lo, hi, val, tip: str = _TIP_NA) -> QWidget:
 def _fill_grid(grid: QGridLayout, parent, cells):
     """按设计稿 .grid2 两两一行铺「字段名 + 控件」。"""
     for i, (label, ctrl) in enumerate(cells):
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         r, c = divmod(i, 2)
         grid.addWidget(_lab(label, parent), r, c * 2)
         grid.addWidget(ctrl, r, c * 2 + 1)
@@ -261,6 +274,7 @@ def _fill_grid(grid: QGridLayout, parent, cells):
 
 def _make_scroll(parent) -> QScrollArea:
     """透明视口滚动区。视口默认不透明会把卡片衬成实心黑并挡掉窗口 Mica，setWidget() 之后必须补视口样式。"""
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     sc = QScrollArea(parent)
     sc.setWidgetResizable(True)
     sc.setFrameShape(QFrame.NoFrame)
@@ -274,6 +288,7 @@ def _make_scroll(parent) -> QScrollArea:
 class SpinBox4(QWidget):
     """宽 / 高小输入组。"""
     def __init__(self, parent, lo, hi, width: int = 64):
+        # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完
         super().__init__(parent)
         v = QHBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -293,6 +308,7 @@ class SpinBox4(QWidget):
 class EncodePage(QWidget):
     """编码设置：预览 + 主 / 辅码流 + 图像属性 + P2 / P3 卡片。"""
     def __init__(self, win=None, cam_page=None, parent=None):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._win = win
         self._cam = cam_page    # DahuaCameraWork：共享登录会话与串行执行器
@@ -311,6 +327,7 @@ class EncodePage(QWidget):
         # 卡片最小宽别设大，不然窗口缩小时列宽卡住会裁掉左列
         self.setMinimumWidth(0)
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 6, 8, 8)
         root.setSpacing(4)
@@ -371,6 +388,7 @@ class EncodePage(QWidget):
         self._cards[1] = self._build_stream_card(sv, "主码流", 1)
         self._cards[4] = self._build_stream_card(sv, "辅码流1", 4)
         for f in (1, 4):
+            # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
             card = self._cards[f]
             self._sections[f"stream{f}"] = {
                 "apply": card["apply"],
@@ -378,6 +396,7 @@ class EncodePage(QWidget):
                             card["cmb_res"], card["sld_q"], card["cmb_bitrate"],
                             card["cmb_iframe"]]}
             self._refresh_gate(f"stream{f}")
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         sv.addStretch(1)
         self._stream_scroll.setWidget(host)
         left.addWidget(self._stream_scroll, 1)
@@ -505,6 +524,7 @@ class EncodePage(QWidget):
     # 预览卡
     def _build_preview_card(self) -> QWidget:
         """标题 + 徽标，下面整块都是画面；码流/帧率/编码/状态横排放在画布正下方一行。"""
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         card = CardWidget(self)
         v = QVBoxLayout(card)
         v.setContentsMargins(12, 10, 12, 10)
@@ -517,6 +537,7 @@ class EncodePage(QWidget):
         head.addStretch(1)
         v.addLayout(head)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         self._preview = _PreviewCanvas(card)
         self._preview.setMinimumSize(200, 210)
         v.addWidget(self._preview, 1)
@@ -545,6 +566,7 @@ class EncodePage(QWidget):
     # 码流卡
     def _build_stream_card(self, parent_layout, title: str, fmt: int) -> dict:
         """主码流 / 辅码流 1(emFormatType=4)。"""
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         main = fmt == 1
         card = CardWidget(self)
         v = QVBoxLayout(card)
@@ -559,6 +581,7 @@ class EncodePage(QWidget):
         head.addStretch(1)
         v.addLayout(head)
 
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         cmb_brc = _combo(card, _BITRATE_CONTROLS)
         cmb_comp = _combo(card, _COMPRESSIONS_MAIN if main
                           else _COMPRESSIONS_EXTRA)
@@ -580,6 +603,7 @@ class EncodePage(QWidget):
         # 本机当前/最近一次读到的分辨率。自定义输入框拿它做初值：SpinBox 的默认值是量程下限 176×144
         res_ref = {"w": 0, "h": 0}
         if main:
+            # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
             cmb_res.addItem("自定义…", userData=_CUSTOM_RES)
             cust = QWidget(card)
             ch = QHBoxLayout(cust)
@@ -594,12 +618,15 @@ class EncodePage(QWidget):
             cust.hide()
 
             def _res_mode_changed(_i, c=cust, cb=cmb_res, sw=sp_w, sh=sp_h):
+                # 连续完成中间变量计算以及控件状态，每一步都在为下一句做铺垫
                 custom = cb.currentData() == _CUSTOM_RES
                 c.setVisible(custom)
                 if custom and res_ref["w"]:
+                    # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
                     sw.setValue(res_ref["w"])
                     sh.setValue(res_ref["h"])
 
+            # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
             cmb_res.currentIndexChanged.connect(_res_mode_changed)
             res_cell = QWidget(card)
             rw = QVBoxLayout(res_cell)
@@ -638,12 +665,14 @@ class EncodePage(QWidget):
                      ("帧率", fps_cell), ("I 帧间隔", cmb_iframe),
                      ("分辨率", res_cell), ("码率上限", cmb_bitrate),
                      ("图像质量", q_cell)]
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         g = QGridLayout()
         g.setHorizontalSpacing(8)
         g.setVerticalSpacing(4)
         _fill_grid(g, card, cells)
         v.addLayout(g)
 
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         btns = QHBoxLayout()
         btns.addStretch(1)
         btn_read = PushButton("读取", card)
@@ -664,6 +693,7 @@ class EncodePage(QWidget):
     # 图像属性卡
     def _build_image_card(self) -> QWidget:
         """图像属性分镜像旋转、色彩、清晰度降噪三组，没接口的项只读占位。"""
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         card = CardWidget(self)
         card.setMinimumWidth(0)
         v = QVBoxLayout(card)
@@ -699,9 +729,11 @@ class EncodePage(QWidget):
         self._clr: dict[str, dict] = {}
         cells = []
         for key, label in _COLOR_FIELDS:
+            # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
             cell, sld, lb = _slider_cell(card, 0, 100, 50)
             self._clr[key] = {"slider": sld, "label": lb, "row": cell}
             cells.append((label, cell))
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         g2 = QGridLayout()
         g2.setHorizontalSpacing(8)
         g2.setVerticalSpacing(4)
@@ -730,6 +762,7 @@ class EncodePage(QWidget):
             ("2D 等级", self._denoise_ph["2D 等级"])])
         v.addLayout(g3)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         btns = QHBoxLayout()
         btns.addStretch(1)
         btn_read = PushButton("读取图像属性", card)
@@ -749,6 +782,7 @@ class EncodePage(QWidget):
     def _build_group_card(self, title: str, badge_text: str, specs: list,
                           wired: bool = True) -> dict:
         """specs 项格式：combo 给选项表，slider 给上下限，checks 给一组勾选。"""
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         card = CardWidget(self)
         card.setMinimumWidth(0)
         v = QVBoxLayout(card)
@@ -770,35 +804,42 @@ class EncodePage(QWidget):
         for spec in specs:
             kind, label = spec[0], spec[1]
             if kind == "checks":    # 一格内并排多个勾选框，后端未开放 → 恒占位
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 row = _ph_checks(card, spec[2], spec[3])
                 placeholders[label] = row   # 只读展示要按设备回报的类型勾选
                 cells.append((label, row))
                 continue
             store = None            # 入布局的是控件本体，入 widgets 的可能是包装
             if kind == "combo":
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 key, options = spec[2], spec[3]
                 tip = spec[4] if len(spec) > 4 else _TIP_NA
                 w = _combo(card, options)
                 if key is not None:
                     names[key] = {d: t for t, d in options}
             elif kind == "slider":
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 key, lo, hi = spec[2], spec[3], spec[4]
                 tip = spec[5] if len(spec) > 5 else _TIP_NA
                 w, sld, lb = _slider_cell(card, lo, hi, lo)
                 # row 也存着：置灰一栏要灰掉整行，只灰滑块会让标签看起来还是活的
                 store = {"slider": sld, "label": lb, "row": w}
             else:                                   # "check"
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 key, text = spec[2], spec[3]
                 tip = spec[4] if len(spec) > 4 else _TIP_NA
                 w = _check(card, text)
             if key is None:
+                # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
                 _ph(card, w, tip)
                 placeholders[label] = w
             else:
+                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 widgets[key] = w if store is None else store
                 labels[key] = label
             cells.append((label, w))
 
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(4)
@@ -807,6 +848,7 @@ class EncodePage(QWidget):
 
         btn_read = btn_apply = None
         if wired:
+            # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
             btns = QHBoxLayout()
             btns.addStretch(1)
             btn_read = PushButton("读取", card)
@@ -849,6 +891,7 @@ class EncodePage(QWidget):
                     # 增益上下限由设备给，写死 0-100 会截断真机档位
                     w["slider"].setRange(int(info.get("gain_min") or 0),
                                          int(info["gain_max"]))
+                # 先把中间变量计算准备好，再接着处理控件状态，几步连着做完
                 val = int(info[key])
                 w["slider"].setValue(val)
                 w["label"].setText(str(val))
@@ -907,12 +950,14 @@ class EncodePage(QWidget):
             _toast(self, f"{key}为只读：{_TIP_STATIC_RO}", True, 3500)
             self._read_group(grp, grp["getter"], quiet=True)
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         ch = self._channel()
         vals = self._group_values(grp)
         labels = grp.get("labels", {})
         base = grp.get("baseline") or {}
 
         def done(info):
+            # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
             self._fill_group(grp, info)
             bad = [k for k in vals
                    if k in info and not _same_value(info[k], vals[k])]
@@ -932,6 +977,7 @@ class EncodePage(QWidget):
 
         def fail(msg):
             """写入被拒也要回读纠偏：本地固件直接拒收，只弹错误会让控件停在用户刚选的设备根本不认的档位上。"""
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._read_group(grp, grp["getter"], quiet=True)
             _toast(self, msg, True, 3500)
 
@@ -980,6 +1026,7 @@ class EncodePage(QWidget):
         if value is None:
             w.setToolTip(tip_fail)
             return
+        # 这一段连着处理显示文案和中间变量计算，前后顺序接起来看更清楚
         w.setToolTip(tip_ok)
         text = str(value)
         if isinstance(w, ComboBox):
@@ -987,12 +1034,15 @@ class EncodePage(QWidget):
                 if w.itemText(i) == text or w.itemData(i) == value:
                     w.setCurrentIndex(i)
                     return
+            # 这一段连着处理业务方法调用和控件状态，前后顺序接起来看更清楚
             w.addItem(text, userData=value)
             w.setCurrentIndex(w.count() - 1)
         elif isinstance(w, CheckBox):
             w.setChecked(bool(value))
         elif hasattr(w, "_ro_slider"):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
                 w._ro_slider.setValue(int(value))
                 w._ro_label.setText(str(int(value)))
             except (TypeError, ValueError):
@@ -1100,6 +1150,7 @@ class EncodePage(QWidget):
 
     # 聚焦信息
     def _build_focus_card(self) -> QWidget:
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         card = CardWidget(self)
         card.setMinimumWidth(0)
         v = QVBoxLayout(card)
@@ -1132,6 +1183,7 @@ class EncodePage(QWidget):
         c = self._require_client()
         if not c:
             return
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         ch = self._channel()
         self._submit(lambda: c.video_options(ch),
                      self._fill_focus, self._toast_err)
@@ -1198,14 +1250,17 @@ class EncodePage(QWidget):
         """换通道=换一整套参数：已读态作废，各区块要重新读取才放行「应用」。"""
         if getattr(self, "_rebuilding_ch", False):
             return                      # 重建选项表，不是用户真的换了通道
+        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._color_loaded = False
         self._read_ok.clear()
         for key in list(self._sections):
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self._clear_no_land(key)     # 换通道的判定依据要重来，先把控件放开
             self._refresh_gate(key)
 
     def _set_land_state(self, key: str, landed: bool, reason: str = ""):
         """按这组参数能不能落库来置灰控件和应用按钮，并在悬停提示里说明原因。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         sec = self._sections.get(key) or {}
         btn = sec.get("apply")
         targets = list(sec.get("widgets") or []) + ([btn] if btn else [])
@@ -1216,6 +1271,7 @@ class EncodePage(QWidget):
             target.setToolTip("" if landed else reason)
 
     def _mark_no_land(self, key: str, reason: str):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._no_land.add(key)
         self._set_land_state(key, False, reason)
 
@@ -1223,6 +1279,7 @@ class EncodePage(QWidget):
         if key in _STATIC_RO_GROUPS:
             return                  # 机型事实不因「重新读取」而放行
         if key in self._no_land:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._set_land_state(key, True)
             self._no_land.discard(key)
 
@@ -1236,6 +1293,7 @@ class EncodePage(QWidget):
             return
         if key in self._no_land:
             return                      # 已判定不落库的区块由 _mark_no_land 管着
+        # 先把中间变量计算准备好，再接着处理控件状态，几步连着做完
         ok = key in self._read_ok
         btn.setEnabled(ok)
         btn.setToolTip("" if ok else
@@ -1254,6 +1312,7 @@ class EncodePage(QWidget):
 
     # 预览自动起停
     def showEvent(self, event):  # noqa: N802
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(event)
         self._sync_pv_state()
         # 相机工具页 hideEvent 已停流；本页显示时接手同一登录会话起辅码流
@@ -1263,11 +1322,13 @@ class EncodePage(QWidget):
     def hideEvent(self, event):  # noqa: N802
         super().hideEvent(event)
         if self._preview.playing:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._preview.set_playing(False)  # 先铺暗底，防切回闪旧帧
             self._stop_preview()
 
     def _set_pv_state(self, text: str, color: str = _C_SUB):
         """刷新信息行的状态字段。"""
+        # 构造时把状态标记存到 self 上，整个对象生命周期都能用
         self._pv_fields["state"] = text
         self._pv_state_color = color
         self._render_pv_info()
@@ -1321,6 +1382,7 @@ class EncodePage(QWidget):
             ch = self._channel()
 
             def done_one(info):
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 self._fill_card(self._cards[fmt], info)
                 _toast(self, f"{_STREAM_NAMES[fmt]}已读取", duration=1500)
 
@@ -1342,15 +1404,18 @@ class EncodePage(QWidget):
             if pending["n"] > 0:
                 return
             if pending["bad"]:
+                # 这一段连着处理显示文案和样式外观，前后顺序接起来看更清楚
                 self._lb_state.setText(f"部分读取失败（{pending['bad']} 项）")
                 self._lb_state.setStyleSheet(f"color:{_C_WARN};")
             else:
+                # 把显示文案和样式外观放在一起做，处理完的结果直接给后面用
                 self._lb_state.setText("已读取（改完点各卡片「应用」）")
                 self._lb_state.setStyleSheet(f"color:{_C_OK};")
             _toast(self, "已读取全部" if not pending["bad"]
                    else f"读取完成，{pending['bad']} 项失败",
                    error=bool(pending["bad"]), duration=2500)
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._submit(lambda: (c.encode_video(1, ch), c.encode_video(4, ch)),
                      lambda pair: (self._fill_all(pair), tally(True)),
                      lambda m: (self._toast_err(m), tally(False)))
@@ -1374,17 +1439,20 @@ class EncodePage(QWidget):
         if self._cmb_ch.count() != chan:
             # 重建选项期间屏蔽换通道信号：clear/addItem 都会触发索引变化，不挡住的话刚攒下的已读态会被自己清掉
             self._rebuilding_ch = True
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 self._cmb_ch.clear()
                 for i in range(1, chan + 1):
                     self._cmb_ch.addItem(str(i), userData=i - 1)
             finally:
                 self._rebuilding_ch = False
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._fill_card(self._cards[1], pair[0])
         self._fill_card(self._cards[4], pair[1])
 
     def _fill_card(self, card: dict, info: dict):
         """按设备回值回填一路码流卡；缺键一律跳过，不拿默认值冒充现值。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         key = f"stream{card['fmt']}"
         self._read_ok.add(key)
         self._clear_no_land(key)
@@ -1399,12 +1467,14 @@ class EncodePage(QWidget):
             self._fill_resolution(card, int(info["width"]), int(info["height"]))
         if info.get("image_quality") is not None:
             card["sld_q"].setValue(int(info["image_quality"]))
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         _select_or_insert(card["cmb_bitrate"], info.get("bitrate"), " KB/s")
         _select_or_insert(card["cmb_iframe"], info.get("iframe_interval"))
         if card["fmt"] == 4 and info.get("width") is not None:
             self._update_pv_info(info)
 
     def _fill_resolution(self, card: dict, w: int, h: int):
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         card["res_ref"]["w"], card["res_ref"]["h"] = w, h
         cmb = card["cmb_res"]
         for i in range(cmb.count()):
@@ -1426,6 +1496,7 @@ class EncodePage(QWidget):
 
     def _update_pv_info(self, info: dict):
         """预览信息行实时信息：预览走辅码流 1，所以码流值只写分辨率。"""
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._pv_fields["stream"] = f"{int(info['width'])}×{int(info['height'])}"
         self._pv_fields["fps"] = f"{int(round(info['framerate']))} fps"
         comp = _COMPRESSION_NAMES.get(int(info["compression"]),
@@ -1445,6 +1516,7 @@ class EncodePage(QWidget):
             if f"stream{f}" not in self._read_ok:
                 _toast(self, "请先「读取」拿到设备现值再应用", duration=3000)
                 return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         ch = self._channel()
         params = {f: _card_params(self._cards[f]) for f in fmts}
 
@@ -1479,6 +1551,7 @@ class EncodePage(QWidget):
             if bad:
                 _toast(self, "；".join(bad), True, 4000)
             if not errs and not bad:
+                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 name = "码流参数" if fmt is None else _STREAM_NAMES[fmt]
                 _toast(self, f"{name}已应用", duration=1800)
 
@@ -1499,6 +1572,7 @@ class EncodePage(QWidget):
                 try:
                     res[name] = fn()
                 except Exception as e:  # noqa: BLE001 两条配置各自成败分开报
+                    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
                     res[name] = None
                     res.setdefault("errs", []).append(str(e))
             return res
@@ -1514,6 +1588,7 @@ class EncodePage(QWidget):
             if res.get("color") is not None:
                 self._fill_color(res["color"], quiet=True)
             if ok:
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 self._read_ok.add("image")
                 self._refresh_gate("image")
             if not quiet:
@@ -1528,6 +1603,7 @@ class EncodePage(QWidget):
         self._read_image()
 
     def _fill_image(self, info: dict, quiet: bool = False):
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self._chk_mirror.setChecked(bool(info.get("mirror")))
         self._chk_flip.setChecked(bool(info.get("flip")))
         _select(self._cmb_rotate, int(info.get("rotate", 0)))
@@ -1540,6 +1616,7 @@ class EncodePage(QWidget):
             kinds = [name for name, bit in (("电子", 1), ("光学", 2), ("控件", 4))
                      if stable & bit]
             for w in self._stable_widgets:
+                # 连续完成控件状态以及显示文案，每一步都在为下一句做铺垫
                 w.setEnabled(True)
                 w.setToolTip(f"设备回报 nStable={stable}（{'/'.join(kinds)}），"
                              f"写入通道待 core 开放后才能接线")
@@ -1552,6 +1629,7 @@ class EncodePage(QWidget):
         for key, w in self._clr.items():
             if info.get(key.capitalize()) is None:
                 continue
+            # 这一段连着处理中间变量计算和控件状态，前后顺序接起来看更清楚
             val = int(info[key.capitalize()])
             w["slider"].setValue(val)
             w["label"].setText(str(val))
@@ -1569,6 +1647,7 @@ class EncodePage(QWidget):
         if "image" not in self._read_ok:
             _toast(self, "请先「读取图像属性」拿到设备现值再应用", duration=3000)
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         ch = self._channel()
         req = {"mirror": self._chk_mirror.isChecked(),
                "flip": self._chk_flip.isChecked(),
@@ -1602,11 +1681,13 @@ class EncodePage(QWidget):
             bad = []
             ctrl_ok = color_ok = None          # None=这段没参与本轮判定
             if res.get("ctrl_err"):
+                # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                 bad.append("图像属性写入被设备拒绝")
                 ctrl_ok = False
                 if res.get("ctrl") is not None:
                     self._fill_image(res["ctrl"], quiet=True)
             elif res.get("ctrl") is not None:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 got = res["ctrl"]
                 self._fill_image(got, quiet=True)
                 miss = [n for n, k in (("镜像", "mirror"), ("翻转", "flip"),
@@ -1615,11 +1696,13 @@ class EncodePage(QWidget):
                 bad.extend(miss)
                 ctrl_ok = not miss
             if res.get("color_err"):
+                # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
                 bad.append("色彩写入被设备拒绝")
                 color_ok = False
                 if res.get("color") is not None:
                     self._fill_color(res["color"], quiet=True)
             elif color is not None and res.get("color") is not None:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 got = res["color"]
                 self._fill_color(got, quiet=True)
                 miss = [label for k, label in _COLOR_FIELDS
@@ -1672,6 +1755,7 @@ def _diff_stream(request: dict, info: dict) -> list:
             continue
         label = _STREAM_LABELS.get(key, key)
         if label not in seen:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             seen.add(label)
             bad.append(label)
     return bad
@@ -1690,6 +1774,7 @@ def _card_params(card: dict) -> dict:
 
 
 def _resolved_resolution(card: dict):
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cmb = card["cmb_res"]
     data = cmb.currentData()
     if data == _CUSTOM_RES:
@@ -1711,6 +1796,7 @@ def _select_or_insert(combo: ComboBox, value, suffix: str = "", names=None):
         if combo.itemData(i) == value:
             combo.setCurrentIndex(i)
             return
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     text = (names or {}).get(value)
     combo.addItem(f"{text}" if text else f"{value}{suffix}", userData=value)
     combo.setCurrentIndex(combo.count() - 1)

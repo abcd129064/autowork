@@ -22,8 +22,10 @@ _LAST_BACKUP_KEY = "mysql_last_backup"
 
 def get_last_backup_time() -> str:
     """上次周备份时间，从未备份返回空串。读不到时按「从未备份」处理：本函数在启动路径上被调用，本地库可能尚未建表或被别的进程占着，抛异常会直接拖垮启动。"""
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
         sl = sqlite3.connect(DB_PATH)
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
             r = sl.execute(
                 "SELECT value FROM sync_meta WHERE key=?", (_LAST_BACKUP_KEY,)
@@ -39,7 +41,9 @@ def get_last_backup_time() -> str:
 def set_last_backup_time(t: str):
     """记录周备份时间到 sync_meta。自行建表而不是等 table_db 初始化：备份可能先于任何业务读写发生，没有这张表就无处记账，每次启动都会判定「到期」而重复全量拉取。"""
     sl = sqlite3.connect(DB_PATH)
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
+        # 这一段处理数据库读写，把需要的行查出来存好
         sl.execute("CREATE TABLE IF NOT EXISTS sync_meta("
                    "key VARCHAR(128) PRIMARY KEY, value TEXT)")
         sl.execute("INSERT OR REPLACE INTO sync_meta(key,value) VALUES(?,?)",
@@ -67,7 +71,9 @@ def _begin_mysql_snapshot(mysql_conn):
     raw = getattr(mysql_conn, "_conn", None)
     if raw is not None:
         cur = raw.cursor()
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
+            # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
             cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             cur.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         finally:
@@ -102,6 +108,7 @@ def _ensure_local_backup_tables(sl):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
             (tbl,)).fetchone()
         if not exists:
+            # 把中间变量计算和数据库读写放在一起做，处理完的结果直接给后面用
             ddl = schema.to_sqlite_ddl(tbl, include_indexes=False).strip().rstrip(";")
             sl.execute(ddl)
     sl.commit()
@@ -118,8 +125,11 @@ def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
         return False, f"MySQL 连接失败，跳过周备份：{e}", 0
 
     snapshot_started = False
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
+        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             _begin_mysql_snapshot(mysql_conn)
             snapshot_started = True
         except Exception:
@@ -128,6 +138,7 @@ def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
         collected = []
         try:
             for tbl in _BACKUP_TABLES:
+                # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
                 cur = mysql_conn.execute(f"SELECT * FROM `{tbl}`")
                 rows = cur.fetchall()
                 mysql_cols = ([d[0] for d in cur.description] if rows else [])
@@ -138,14 +149,18 @@ def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
 
         # 第二阶段：本地单事务整批替换 + 同事务写备份时间
         sl = sqlite3.connect(DB_PATH)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             _ensure_local_backup_tables(sl)
             local_cols = {}
             for tbl in _BACKUP_TABLES:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 cols = [r[1] for r in sl.execute(
                     f'PRAGMA table_info("{tbl}")').fetchall()]
                 local_cols[tbl] = cols
 
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             sl.execute("BEGIN IMMEDIATE")
             total = 0
             messages = []
@@ -162,6 +177,7 @@ def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
                 common = [c for c in mysql_cols if c in sl_cols]
                 if not common:
                     continue
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 col_list = ",".join(f'"{c}"' for c in common)
                 ph = ",".join(["?"] * len(common))
                 idx = {c: i for i, c in enumerate(mysql_cols)}
@@ -170,9 +186,11 @@ def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
                     sl.executemany(
                         f'INSERT OR REPLACE INTO "{tbl}" ({col_list}) VALUES ({ph})',
                         data[i:i + 1000])
+                # 把数值累计和业务方法调用放在一起做，处理完的结果直接给后面用
                 total += len(data)
                 messages.append(f"{tbl}: {len(data)} 条")
 
+            # 集中执行这几条数据库操作，查询结果在下面接着整理
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             sl.execute(
                 "INSERT OR REPLACE INTO sync_meta(key,value) VALUES(?,?)",

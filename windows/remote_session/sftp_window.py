@@ -43,14 +43,17 @@ GLOBAL_SIGNALS = _GlobalSignals()
 
 def _videos_top_dir(local_path):
     """返回下载落点在 videos 目录下的第一级子目录名；不在 videos 下返回空字符串。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.app_paths import get_app_dir
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         videos_dir = os.path.join(get_app_dir(), 'videos')
         norm = os.path.normpath(local_path)
         vbase = os.path.normpath(videos_dir)
         # 用 commonpath 判定包含关系而不是 startswith，因为 "videos2" 这类同级目录前缀也能通过 startswith 造成误判
         if os.path.commonpath([norm, vbase]) != vbase:
             return ''
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         rel = os.path.relpath(norm, vbase)
         parts = [p for p in rel.split(os.sep) if p]
         return parts[0] if len(parts) > 1 else ''
@@ -100,9 +103,11 @@ class _SortableTreeItem(QTreeWidgetItem):
     """- 目录恒排在文件前：大小列按 UserRole 中的数值比较，避免 "9.5 MB" 与 "10 MB" 文本序错乱。"""
     def __lt__(self, other):
         """比较两个条目：目录恒排在文件前，同类再按当前排序列取原始值比较。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         tree = self.treeWidget()
         col = tree.sortColumn() if tree is not None else 0
         if tree is not None:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             _hdr = tree.header()
             ascending = (_hdr is None or
                          _hdr.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder)
@@ -115,6 +120,7 @@ class _SortableTreeItem(QTreeWidgetItem):
             # 目录恒排在文件前，与排序方向无关：Qt 降序是反转参数调用 __lt__，此处按当前方向显式修正，避免降序时目录掉到列表末尾
             return sd['is_dir'] if ascending else not sd['is_dir']
         if col == 1 and sd and od:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             a = sd.get('size', 0)
             b = od.get('size', 0)
             if a != b:
@@ -126,6 +132,7 @@ class _SortableTreeItem(QTreeWidgetItem):
                 return a < b
         # 名字列忽略大小写；其余列直接按文本比即可，这些列本身是定长格式或字典序，转换反而多一次分配
         if col == 0:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             a = self.text(0).lower()
             b = other.text(0).lower()
             if a != b:
@@ -196,6 +203,7 @@ def _file_icon(name: str, is_dir: bool):
     if is_dir:
         fi = FluentIcon.FOLDER
     else:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         ext = os.path.splitext(name)[1].lower()
         fi = _EXT_ICON_MAP.get(ext, FluentIcon.DOCUMENT)
     # 缓存 QIcon 实例避免重复创建
@@ -209,11 +217,13 @@ class _HealthCheckWorker(QThread):
     result = Signal(int)  # latency_ms, -1 表示异常
 
     def __init__(self, transport):
+        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         super().__init__()
         self.transport = transport
 
     def run(self):
         session = None
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             start = time.monotonic()
             try:
@@ -243,6 +253,7 @@ class _TransferTable(TableWidget):
 
     def __init__(self, parent=None):
         """_panel 先置空、由 SFTPPanel 注入；_drag_row 为 -1 表示当前没有拖拽。"""
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._panel = None  # 由 SFTPPanel 设置反向引用
         self._drag_row = -1
@@ -253,6 +264,7 @@ class _TransferTable(TableWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             row = self.rowAt(event.position().toPoint().y())
             if row >= 0:
+                # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
                 self._drag_row = row
                 self._press_pos = event.position().toPoint()
         super().mousePressEvent(event)
@@ -270,6 +282,7 @@ class _TransferTable(TableWidget):
         """松手即落位：目标行取自松手坐标，拖到空白处按末行处理。"""
         # 拖到行外时 rowAt 返回 -1，按「拖到末尾」理解更符合直觉，否则用户很难精确对齐最后一行
         if event.button() == Qt.MouseButton.LeftButton and self._drag_row >= 0:
+            # 先把样式外观准备好，再接着处理中间变量计算，几步连着做完
             self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
             target_row = self.rowAt(event.position().toPoint().y())
             if target_row < 0:
@@ -295,6 +308,7 @@ class _TextInputDialog(MessageBoxBase):
         self.edit.setText(default)
         if default:
             self.edit.selectAll()
+        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         self.edit.setMinimumWidth(280)
         self.viewLayout.addWidget(self.titleLabel)
         self.viewLayout.addWidget(self.fieldLabel)
@@ -310,6 +324,7 @@ class SFTPPanel(QWidget):
 
     def __init__(self, host, port, username, password, server_name='', log_callback=None, default_remote_path=None, default_local_path=None, parent=None):
         """建面板但不立即连接：真正的连接延到 QTimer.singleShot(100) 之后。"""
+        # 把传入的连接地址和账号凭据保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._host = host
         self._port = port
@@ -325,12 +340,14 @@ class SFTPPanel(QWidget):
         self._local_path = _desktop if os.path.isdir(_desktop) else os.path.expanduser('~')
         # 指定本地初始目录：不存在则尝试创建，失败回退桌面
         if default_local_path:
+            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
             try:
                 os.makedirs(default_local_path, exist_ok=True)
                 if os.path.isdir(default_local_path):
                     self._local_path = default_local_path
             except OSError:
                 pass
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._local_entries = []
         self._log = log_callback or (lambda msg: None)
         self._connect_worker = None
@@ -401,6 +418,7 @@ class SFTPPanel(QWidget):
         for info in self._transfer_workers.values():
             if not isinstance(info, dict):
                 continue
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             state = info.get('state')
             worker = info.get('worker')
             if state in ('running', 'paused', 'queued') or (
@@ -413,6 +431,7 @@ class SFTPPanel(QWidget):
     @staticmethod
     def _load_max_concurrent_transfers() -> int:
         """读设置 sftp_max_concurrent_transfers。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             val = int(app_settings.get("sftp_max_concurrent_transfers", 3))
@@ -459,6 +478,7 @@ class SFTPPanel(QWidget):
         """任务结束/删除后排空队列。"""
         while (self._queued_transfers
                and self._active_transfer_count() < self._max_concurrent_transfers):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             tid = self._queued_transfers.pop(0)
             info = self._transfer_workers.get(tid)
             if info is None or info.get('state') != 'queued':
@@ -480,6 +500,7 @@ class SFTPPanel(QWidget):
             # 老版本写下的记录可能带已废弃的 op，恢复时无从重建 worker，这里先滤掉，免得恢复阶段再逐条判断
             if op not in _tq.VALID_OPS or not local_path or not remote_path:
                 continue
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             name_item = self._transfer_table.item(info.get('row', -1), 0)
             name = name_item.text() if name_item else ''
             # 只有上传能从本地盘现取字节数；下载时远端大小未知，留 0 让进度条按"总量未知"渲染，而不是显示一个假的 0%
@@ -505,6 +526,7 @@ class SFTPPanel(QWidget):
     @staticmethod
     def _load_pending_store() -> dict:
         """读设置里的未完成队列整表。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             store = app_settings.get(_tq.QUEUE_KEY, {})
@@ -515,6 +537,7 @@ class SFTPPanel(QWidget):
     @staticmethod
     def _write_pending_store(store: dict) -> bool:
         """把整表写回设置文件；失败只返回 False，不抛异常打断传输。设置文件是普通 JSON，磁盘满或权限被改都会失败；丢一份恢复快照不影响当前会话，没必要为它中断用户正在进行的传输。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             app_settings.set(_tq.QUEUE_KEY, store)
@@ -534,6 +557,7 @@ class SFTPPanel(QWidget):
 
     def _clear_pending_queue(self):
         """清除本目标的未完成快照。"""
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         store = _tq.clear_target(self._load_pending_store(), self._host, self._port)
         self._write_pending_store(store)
 
@@ -541,6 +565,7 @@ class SFTPPanel(QWidget):
         """把落盘记录重新入队。"""
         started = 0
         for rec in records:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             op = rec.get('op')
             local_path = rec.get('local_path') or ''
             remote_path = rec.get('remote_path') or ''
@@ -550,6 +575,7 @@ class SFTPPanel(QWidget):
             if op in ('upload', 'upload_dir') and not os.path.exists(local_path):
                 self._log(f'[SFTP] 跳过已不存在的本地路径: {local_path}')
                 continue
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             is_dir_op = op in ('upload_dir', 'download_dir')
             label = '上传' if op in ('upload', 'upload_dir') else '下载'
             # 目录总量要遍历完才知道，先按 0 建行让进度按 worker 汇报推进
@@ -575,6 +601,7 @@ class SFTPPanel(QWidget):
         # 快照已被消费，即使窗口正在关闭也不再回写：半关闭状态下弹模态框会挂在没有父窗口的事件循环里，进程退不干净
         if self._closing:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         summary = _tq.describe_pending(records)
         msg = (f'{summary}。\n\n'
                '"恢复"按原路径重新加入传输队列（已传部分从头重传）；\n'
@@ -589,15 +616,18 @@ class SFTPPanel(QWidget):
         if not accepted:
             self._log(f'[SFTP] 已忽略上次未完成的传输（{summary}）')
             return
+        # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
         started = self._restore_pending_queue(records)
         self._log(f'[SFTP] 已恢复 {started} 个未完成的传输任务（从头传输）')
 
     # UI 构建
     def _init_ui(self):
         """搭建双栏文件面板 + 传输队列 + 按钮栏，预构建右键菜单。"""
+        # 连续完成布局和间距以及实例字段赋值，每一步都在为下一句做铺垫
         root = QVBoxLayout(self)
         self._splitter = QSplitter(Qt.Orientation.Horizontal)
 
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._build_local_panel()
         self._build_remote_panel()
 
@@ -643,6 +673,7 @@ class SFTPPanel(QWidget):
     
     def _build_local_panel(self):
         """构建本地面板。控件一律挂到 self 上而不是留局部变量：刷新、搜索、右键菜单都要回头访问它们，按属性名取也比层层 findChild 稳定。"""
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         self._left_panel = QWidget()
         left_lay = QVBoxLayout(self._left_panel)
         left_lay.setContentsMargins(0, 0, 0, 0)
@@ -698,6 +729,7 @@ class SFTPPanel(QWidget):
     
     def _build_remote_panel(self):
         """构建远程面板。结构与本地面板刻意保持同构，两边按钮位置一致，用户不必重新找；差异只有权限列与拖放上传，都是远端才需要的操作。"""
+        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         self._right_panel = QWidget()
         right_lay = QVBoxLayout(self._right_panel)
         right_lay.setContentsMargins(0, 0, 0, 0)
@@ -718,6 +750,7 @@ class SFTPPanel(QWidget):
         right_bar.addWidget(self._btn_refresh)
         right_lay.addLayout(right_bar)
     
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._tree = TreeWidget()
         self._tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         # 比本地面板多一列"权限"：远程排障第一眼就是看 644/755；本地权限在资源管理器里更直观，放进列表只会挤占文件名宽度
@@ -877,6 +910,7 @@ class SFTPPanel(QWidget):
         """发起 SFTP 连接：先刷本地填左栏，再后台握手连远端。single_attempt=True 用于手动点重连：单次尝试立即出结果，不默默退避重试 5 次；初次开标签的自动连接仍走默认重试策略吸收隧道刚启动的短暂抖动。"""
         if self._closing:
             return
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         self._ever_connect_started = True
         self._cleanup_connect_worker()
         self._lbl_status.setText('正在重新连接...' if single_attempt else '正在连接...')
@@ -895,6 +929,7 @@ class SFTPPanel(QWidget):
         if self._closing or (sender is not None and sender is not self._connect_worker):
             safe_close_transport(transport, join_timeout=0)
             return
+        # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
         self._transport = transport
         self._btn_reconnect.setEnabled(True)
         self._log(f'[SFTP] 已连接到 {self._host}:{self._port}')
@@ -913,6 +948,7 @@ class SFTPPanel(QWidget):
         self._cleanup_connect_worker()
         if self._closing:
             return
+        # 这一段连着处理日志和用户提示和显示文案，前后顺序接起来看更清楚
         self._log(f'[SFTP] 连接失败: {error}')
         self._lbl_status.setText(f'连接失败: {error}')
         self._show_reconnect_bar(f'连接失败: {error}')
@@ -939,6 +975,7 @@ class SFTPPanel(QWidget):
         """手动立即重连：打断当前正在进行的重试，清理旧 transport 并单次尝试连接。"""
         if self._closing:
             return
+        # 连续完成显示文案以及业务方法调用，每一步都在为下一句做铺垫
         self._reconnect_btn.setEnabled(False)
         self._reconnect_btn.setText('重连中...')
         self._lbl_status.setText('正在重新连接...')
@@ -962,6 +999,7 @@ class SFTPPanel(QWidget):
             status_item = self._transfer_table.item(row, 3)
             # 按状态列文本前缀判定而非 info['state']：失败原因可能来自 worker 内部异常，未必走到 state 更新，文本是唯一必定落地的痕迹
             if status_item and status_item.text().startswith('失败'):
+                # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
                 self._transfer_retry_row(row)
                 retried += 1
         if retried:
@@ -969,6 +1007,7 @@ class SFTPPanel(QWidget):
 
     def _open_terminal_here(self):
         """：请求在同一目标的终端标签中打开当前远程目录。"""
+        # 这一段连着处理中间变量计算和结果通知，前后顺序接起来看更清楚
         path = self._remote_path or '/'
         self.open_terminal_here.emit(path)
         self._log(f'[SFTP] 请求在终端中打开目录: {path}')
@@ -978,6 +1017,7 @@ class SFTPPanel(QWidget):
         target = str(path or '').strip()
         if not target or self._closing:
             return
+        # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
         self._edit_remote_path.setText(target)
         self._on_remote_path_entered()
 
@@ -1003,6 +1043,7 @@ class SFTPPanel(QWidget):
         """切到当前标签时恢复健康轮询并立即测一次。"""
         super().showEvent(event)
         if not self._closing and hasattr(self, '_health_timer'):
+            # 连续完成生命周期状态以及业务方法调用，每一步都在为下一句做铺垫
             self._health_timer.start()
             self._check_connection_health()
 
@@ -1023,9 +1064,11 @@ class SFTPPanel(QWidget):
             if self._transport is None and not self._ever_connect_started:
                 self._set_health_indicator('gray', '正在连接')
                 return
+            # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
             self._lbl_status.setText('连接已断开')
             self._set_health_indicator('red', '连接已断开')
             if self._transport is not None:
+                # 先把日志和用户提示准备好，再接着处理业务方法调用，几步连着做完
                 self._log('[SFTP] Transport 已失效，已显示手动重连入口')
                 self._cleanup_dead_transport()
             self._show_reconnect_bar('连接已断开')
@@ -1038,6 +1081,7 @@ class SFTPPanel(QWidget):
             # 上一个还没完成就跳过本轮：健康检测是采样，不是排队任务
             return
 
+        # 先把中间变量计算准备好，再接着处理信号回调，几步连着做完
         worker = _HealthCheckWorker(self._transport)
         worker.result.connect(self._on_health_check_result)
         # 在注册保活回调之前接上引用清理：线程一结束立即放开 self._health_worker
@@ -1057,6 +1101,7 @@ class SFTPPanel(QWidget):
         if self._closing:
             return
         if latency_ms < 0:
+            # 这一段连着处理业务方法调用和显示文案，前后顺序接起来看更清楚
             self._set_health_indicator('red', '连接异常')
             self._lbl_status.setText('连接异常')
             # 半死链路也给可见的手动重连条，只展示入口、不自动关 transport 也不弹 InfoBar
@@ -1071,8 +1116,10 @@ class SFTPPanel(QWidget):
     def _set_health_indicator(self, color, tooltip):
         """设置健康指示器颜色和提示。"""
         color_map = {'green': '#4CAF50', 'orange': '#FF9800', 'red': '#F44336', 'gray': 'gray'}
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if color != self._last_health_color:
+                # 连续完成样式外观以及实例字段赋值，每一步都在为下一句做铺垫
                 self._lbl_health.setStyleSheet(
                     f'color: {color_map.get(color, "gray")}; font-size: 14px;')
                 self._last_health_color = color
@@ -1086,6 +1133,7 @@ class SFTPPanel(QWidget):
     def _cleanup_list_worker(self):
         """释放列目录 worker：先摘信号再按运行状态强引用/销毁，防旧响应回写。"""
         if self._list_worker is not None:
+            # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
             w = self._list_worker
             self._list_worker = None
             try:
@@ -1103,6 +1151,7 @@ class SFTPPanel(QWidget):
                 pass
             # 还在跑就交给全局强引用集合等它收尾，同时立刻解锁 _listing：旧 worker 已放弃，不解锁后续列目录会一直被压成待办
             if qthread_running(w):
+                # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
                 _safe_release_worker(w)
                 self._listing = False
             elif qobject_alive(w):
@@ -1126,15 +1175,18 @@ class SFTPPanel(QWidget):
             return
         if self._transport is None or not self._transport.is_active():
             if self._transport is not None:
+                # 连续完成业务方法调用以及显示文案，每一步都在为下一句做铺垫
                 self._lbl_status.setText('连接已断开')
                 self._log('[SFTP] Transport 已失效')
                 self._cleanup_dead_transport()
                 self._show_reconnect_bar('连接已断开')
             return
         if self._listing:
+            # 先把文件路径收进实例字段，后面的方法直接读这些成员
             self._pending_remote_path = path
             self._lbl_status.setText(f'等待加载: {path}')
             return
+        # 把信号回调和中间变量计算放在一起做，处理完的结果直接给后面用
         self._cleanup_list_worker()
         self._list_generation += 1
         gen = self._list_generation
@@ -1179,9 +1231,11 @@ class SFTPPanel(QWidget):
         # 目录切换后清空远程搜索框
         # 清空搜索框必须屏蔽 textChanged：否则 clear() 会回调 _on_remote_search，拿旧条目再填一次表，把刚刷好的新目录覆盖掉
         if self._remote_search_edit.text():
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._remote_search_edit.blockSignals(True)
             self._remote_search_edit.clear()
             self._remote_search_edit.blockSignals(False)
+        # 把中间变量计算和显示文案放在一起做，处理完的结果直接给后面用
         dirs = [e for e in entries if e['is_dir']]
         files = [e for e in entries if not e['is_dir']]
         self._lbl_status.setText(f'{len(dirs)} 个目录, {len(files)} 个文件')
@@ -1200,6 +1254,7 @@ class SFTPPanel(QWidget):
         # 底层 transport 已死导致浏览失败时，顺手亮出顶部手动重连条
         if (not qthread_running(self._connect_worker)
                 and (self._transport is None or not self._transport.is_active())):
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             self._set_health_indicator('red', '连接已断开')
             self._show_reconnect_bar('连接已断开')
         # 保底机制：路径不存在时自动回到根目录
@@ -1207,6 +1262,7 @@ class SFTPPanel(QWidget):
         # 三种文案都要匹配：paramiko 直译的英文、服务端返回的中文、以及 OSError 的 strerror，命中哪一种取决于服务器实现与版本，只认一种就会漏
         if not getattr(self, '_list_fallback_done', False) and (
                 '文件或路径不存在' in err_text or 'No such file' in err_text or '[Errno 2]' in err_text):
+            # 先把运行字段和文件路径收进实例字段，后面的方法直接读这些成员
             self._list_fallback_done = True
             self._pending_remote_path = None
             self._log('[SFTP] 路径不存在，自动回到根目录 /')
@@ -1219,6 +1275,7 @@ class SFTPPanel(QWidget):
         """上次列目录进行中时被压住的目录请求，此处补跳。"""
         pending = self._pending_remote_path
         if pending is not None:
+            # 把传入的文件路径保存到成员属性里，后续方法不用再问外面要
             self._pending_remote_path = None
             self._list_remote(pending)
 
@@ -1226,12 +1283,14 @@ class SFTPPanel(QWidget):
         """远程条目 → 树控件：批量插入禁重绘禁排序，完成后恢复并按表头重排。"""
         self._tree.setUpdatesEnabled(False)  # 批量插入时禁止重绘，避免大列表卡顿
         try:
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             self._tree.setSortingEnabled(False)  # 插入期间禁排序，避免逐条重排
             self._tree.clear()
             dirs = sorted([e for e in entries if e['is_dir']], key=lambda x: x['name'])
             files = sorted([e for e in entries if not e['is_dir']], key=lambda x: x['name'])
             # 目录在前靠插入顺序，此时排序是关的、__lt__ 不参与；恢复排序后才由 _SortableTreeItem.__lt__ 继续保证目录优先，两处都不能省
             for entry in dirs + files:
+                # 把这几处界面文字刷新一遍，内容跟当前状态对上
                 item = _SortableTreeItem()
                 item.setIcon(0, _file_icon(entry['name'], entry['is_dir']))
                 item.setText(0, entry['name'])
@@ -1257,9 +1316,11 @@ class SFTPPanel(QWidget):
         focus_right = self._right_panel and self._right_panel.isAncestorOf(self.focusWidget())
         focus_left = self._left_panel and self._left_panel.isAncestorOf(self.focusWidget())
         if focus_right or (not focus_left and self._right_panel is not None):
+            # 先把控件状态准备好，再接着处理业务方法调用，几步连着做完
             self._remote_search_frame.show()
             self._remote_search_edit.setFocus()
         else:
+            # 连续完成控件状态以及业务方法调用，每一步都在为下一句做铺垫
             self._local_search_frame.show()
             self._local_search_edit.setFocus()
 
@@ -1307,12 +1368,14 @@ class SFTPPanel(QWidget):
         """本地条目 → 树控件。"""
         self._local_tree.setUpdatesEnabled(False)  # 批量插入时禁止重绘
         try:
+            # 这一段连着处理业务方法调用和控件状态，前后顺序接起来看更清楚
             self._local_tree.setSortingEnabled(False)  # 插入期间禁排序，避免逐条重排
             self._local_tree.clear()
             # 本地排序统一转小写，贴合 Windows 资源管理器的大小写不敏感习惯；远程侧保留原样按字节序，因为 Linux 文件名区分大小写
             dirs = sorted([e for e in entries if e['is_dir']], key=lambda x: x['name'].lower())
             files = sorted([e for e in entries if not e['is_dir']], key=lambda x: x['name'].lower())
             for entry in dirs + files:
+                # 这一段连着处理中间变量计算和样式外观，前后顺序接起来看更清楚
                 item = _SortableTreeItem()
                 item.setIcon(0, _file_icon(entry['name'], entry['is_dir']))
                 item.setText(0, entry['name'])
@@ -1353,6 +1416,7 @@ class SFTPPanel(QWidget):
         if not os.path.isdir(path):
             self._lbl_status.setText(f'本地路径无效: {path}')
             return
+        # 构造时把文件路径存到 self 上，整个对象生命周期都能用
         self._local_path = path
         self._edit_local_path.setText(path)
         # 先清树再扫盘：扫描失败时列表不能还留着上一个目录的条目，否则用户会对着已不属于当前路径的文件做删除/重命名
@@ -1376,6 +1440,7 @@ class SFTPPanel(QWidget):
                 st = entry.stat()
             except Exception:
                 continue
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             is_dir = entry.is_dir()
             mtime = datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M') if st.st_mtime else ''
             edata = {
@@ -1387,6 +1452,7 @@ class SFTPPanel(QWidget):
         self._populate_local(self._local_entries)
         # 目录切换后清空本地搜索框
         if self._local_search_edit.text():
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             self._local_search_edit.blockSignals(True)
             self._local_search_edit.clear()
             self._local_search_edit.blockSignals(False)
@@ -1434,6 +1500,7 @@ class SFTPPanel(QWidget):
         if not entry:
             return
         if entry['is_dir']:
+            # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
             new_path = self._remote_path.rstrip('/') + '/' + entry['name']
             self._list_remote(new_path)
         else:
@@ -1455,6 +1522,7 @@ class SFTPPanel(QWidget):
                     event.acceptProposedAction()
                     return True
             elif etype == QEvent.Type.Drop:
+                # 下面几步连续调用方法把这段流程走完，顺序有先后
                 event.acceptProposedAction()
                 self._handle_drop_files(event)
                 return True
@@ -1472,6 +1540,7 @@ class SFTPPanel(QWidget):
         col_count = table.columnCount()
         items_data = []
         for c in range(col_count):
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             item = table.item(from_row, c)
             items_data.append(item.text() if item else '')
         # tid 存于 UserRole，随行重建搬运
@@ -1494,6 +1563,7 @@ class SFTPPanel(QWidget):
         name_item = QTableWidgetItem(items_data[0])
         if row_tid is not None:
             name_item.setData(Qt.ItemDataRole.UserRole, row_tid)  # P2-7
+        # 连续完成业务方法调用以及控件状态，每一步都在为下一句做铺垫
         table.setItem(to_row, 0, name_item)
         pb = ProgressBar()
         pb.setRange(0, 100)
@@ -1519,6 +1589,7 @@ class SFTPPanel(QWidget):
     def _handle_drop_files(self, event):
         """解析拖入的 QUrl 列表，逐个触发上传到当前远程目录。"""
         if self._transport is None or not self._transport.is_active():
+            # 把显示文案和日志和用户提示放在一起做，处理完的结果直接给后面用
             self._lbl_status.setText('未连接，无法上传')
             self._log('[SFTP] 拖拽上传失败：未连接')
             return
@@ -1546,10 +1617,12 @@ class SFTPPanel(QWidget):
     def _make_transfer_worker(self, op, local_path, remote_path, file_size=0,
                               dir_name='', conn_params=None):
         """统一构造传输 worker：目录/单文件分派与 transport 复用只写这一份。"""
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         cp = conn_params if conn_params is not None else self._conn_params
         tr = self._transport_ref
         if op in ('upload_dir', 'download_dir'):
             if not dir_name:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 src = local_path if op == 'upload_dir' else remote_path
                 dir_name = os.path.basename(src.rstrip('/\\')) if op == 'upload_dir' else os.path.basename(src.rstrip('/'))
             return SFTPDirTransferWorker(
@@ -1560,6 +1633,7 @@ class SFTPPanel(QWidget):
 
     def _wire_transfer_worker(self, worker, tid):
         """把 worker 的 progress/success/error 按 tid 绑定到面板回调。"""
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         worker.progress.connect(lambda t, tot, _tid=tid: self._on_transfer_progress(_tid, t, tot))
         worker.success.connect(lambda msg, _tid=tid: self._on_transfer_success(_tid, msg))
         worker.error.connect(lambda err, _tid=tid: self._on_transfer_error(_tid, err))
@@ -1705,11 +1779,13 @@ class SFTPPanel(QWidget):
         info = self._transfer_workers.get(tid)
         if not info:
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         row = info['row']
         pct = int(transferred * 100 / total) if total > 0 else 0
         pb = self._transfer_table.cellWidget(row, 1)
         if pb is not None and pb.value() != pct:
             pb.setValue(pct)
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         now = time.time()
         dt = now - info['last_time']
         if dt >= 0.5:
@@ -1730,6 +1806,7 @@ class SFTPPanel(QWidget):
             return
         info = self._transfer_workers.get(tid)
         if info:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             info['state'] = 'done'  # ：释放并发槽位
             self._schedule_pending_save()  # ：任务完成即从落盘队列移除
             row = info['row']
@@ -1811,6 +1888,7 @@ class SFTPPanel(QWidget):
         info = self._transfer_workers.get(tid)
         # 失败同样要置 failed 并回落队列：否则一个失败任务会永久占住一个并发槽
         if info:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             info['state'] = 'failed'  # ：释放并发槽位
             self._schedule_pending_save()  # 失败任务不留在待恢复队列里
             row = info['row']
@@ -1943,6 +2021,7 @@ class SFTPPanel(QWidget):
         """复制本地绝对路径；空白处右键也可能点到，没有快照就静默返回。"""
         data = self._ctx_local_data
         if data:
+            # 连续完成显示文案以及日志和用户提示，每一步都在为下一句做铺垫
             QApplication.clipboard().setText(data['path'])
             self._log(f'[SFTP] 已复制路径: {data["path"]}')
 
@@ -2006,10 +2085,12 @@ class SFTPPanel(QWidget):
         worker = info['worker']
         if hasattr(worker, 'pause'):
             worker.pause()
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         info['state'] = 'paused'
         status_item = self._transfer_table.item(row, 3)
         if status_item:
             status_item.setText('已暂停')
+        # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
         name_item = self._transfer_table.item(row, 0)
         name = name_item.text() if name_item else f'任务{tid}'
         self._log(f'[SFTP] 已暂停传输: {name}')
@@ -2038,6 +2119,7 @@ class SFTPPanel(QWidget):
         # 只认状态机不认按钮文案：这个入口还被「全部继续」复用，靠菜单 enabled 把关的话，连点两次恢复会把速度采样基准再刷一遍
         if info.get('state') != 'paused':
             return
+        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
         self._mark_worker_resumed(info, row)
         name_item = self._transfer_table.item(row, 0)
         name = name_item.text() if name_item else f'任务{tid}'
@@ -2051,6 +2133,7 @@ class SFTPPanel(QWidget):
         for tid, info in list(self._transfer_workers.items()):
             if info.get('state') != 'running':
                 continue
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             row = info['row']
             status_item = self._transfer_table.item(row, 3)
             worker = info['worker']
@@ -2062,6 +2145,7 @@ class SFTPPanel(QWidget):
                 status_item.setText('已暂停')
             count += 1
         if count:
+            # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
             self._log(f'[SFTP] 已暂停全部传输 ({count} 个任务)')
             self._schedule_pending_save()
 
@@ -2072,11 +2156,13 @@ class SFTPPanel(QWidget):
         for tid, info in list(self._transfer_workers.items()):
             if info.get('state') != 'paused':
                 continue
+            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             row = info['row']
             self._mark_worker_resumed(info, row)
             count += 1
         # 一个都没恢复时不写盘也不记日志：右键菜单的「全部继续」在无暂停任务时仍可点，每次点击都留一条日志会把有用的记录冲掉
         if count:
+            # 连续完成日志和用户提示以及业务方法调用，每一步都在为下一句做铺垫
             self._log(f'[SFTP] 已继续全部传输 ({count} 个任务)')
             self._schedule_pending_save()
 
@@ -2106,6 +2192,7 @@ class SFTPPanel(QWidget):
         for t, inf in self._transfer_workers.items():
             if inf['row'] > row:
                 inf['row'] -= 1
+        # 把日志和用户提示和业务方法调用放在一起做，处理完的结果直接给后面用
         self._log(f'[SFTP] 已删除传输: {name}')
         self._schedule_pending_save()
 
@@ -2130,6 +2217,7 @@ class SFTPPanel(QWidget):
         tid = self._find_tid_by_row(row)
         if tid is None:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         info = self._transfer_workers.get(tid)
         params = info.get('params') if info else None
         # 缺 op 就重建不出 worker，只能让用户重做一次
@@ -2173,6 +2261,7 @@ class SFTPPanel(QWidget):
         tid = self._find_tid_by_row(row)
         if tid is None:
             return
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         info = self._transfer_workers.get(tid)
         params = info.get('params') if info else None
         if not params:
@@ -2208,6 +2297,7 @@ class SFTPPanel(QWidget):
                 if inf['row'] > row:
                     inf['row'] -= 1
         if done_rows:
+            # 这一段连着处理日志和用户提示和业务方法调用，前后顺序接起来看更清楚
             self._log(f'[SFTP] 已清除 {len(done_rows)} 个完成的传输记录')
             self._schedule_pending_save()
 
@@ -2281,12 +2371,14 @@ class SFTPPanel(QWidget):
         # 取消返回 None，直接回车得到空串，两者都算放弃
         if not name:
             return
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         remote_path = self._remote_path.rstrip('/') + '/' + name
         self._run_quick_op('mkdir', remote_path, f'[SFTP] 创建目录: {remote_path}')
 
     def _open_in_xftp(self):
         """用系统 Xftp 打开当前连接。"""
         if not shutil.which('xftp'):
+            # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
             msg = "[提示] 未找到 Xftp，请确认已安装并加入系统 PATH"
             self._log(msg)
             dlg = MessageBox('未找到 Xftp', msg, self)
@@ -2303,6 +2395,7 @@ class SFTPPanel(QWidget):
                 creationflags=subprocess.CREATE_NEW_CONSOLE
             )
         except Exception as e:
+            # 把日志和用户提示和中间变量计算放在一起做，处理完的结果直接给后面用
             self._log(f"[提示] 启动 Xftp 失败: {e}")
             dlg = MessageBox('打开失败', f'无法启动 Xftp：{e}', self)
             dlg.cancelButton.setText('关闭')
@@ -2314,6 +2407,7 @@ class SFTPPanel(QWidget):
     # 工具
     def _ask_name(self, title, label, default=''):
         """弹出 Fluent 文本输入对话框，返回输入文本。"""
+        # 统一更新这组控件的显示文案，用户看到的内容都在这里改
         dlg = _TextInputDialog(title, label, default, self)
         dlg.yesButton.setText('确定')
         dlg.cancelButton.setText('取消')
@@ -2394,19 +2488,23 @@ class SFTPPanel(QWidget):
         focus_widget = self.focusWidget()
         if (focus_widget is not None and self._right_panel is not None
                 and self._right_panel.isAncestorOf(focus_widget)):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             entries = self._selected_remote_entries()
             paths = [self._remote_path.rstrip('/') + '/' + e['name']
                      for e in entries]
             if paths:
+                # 先把显示文案准备好，再接着处理日志和用户提示，几步连着做完
                 QApplication.clipboard().setText('\n'.join(paths))
                 self._log(f'[SFTP] 已复制 {len(paths)} 个远程路径')
             return
         if (focus_widget is not None and self._left_panel is not None
                 and self._left_panel.isAncestorOf(focus_widget)):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             items = self._local_tree.selectedItems()
             datas = [it.data(0, Qt.ItemDataRole.UserRole) for it in items]
             paths = [d['path'] for d in datas if d]
             if paths:
+                # 这一段连着处理显示文案和日志和用户提示，前后顺序接起来看更清楚
                 QApplication.clipboard().setText('\n'.join(paths))
                 self._log(f'[SFTP] 已复制 {len(paths)} 个本地路径')
         # 两侧都没命中说明焦点在面板容器或分栏分隔条上，此时静默不复制：
@@ -2434,6 +2532,7 @@ class SFTPPanel(QWidget):
         """打开下载用的 _sftp_temp 临时目录。"""
         # 延迟导入：本模块被纯逻辑测试导入时，不必连带触发应用目录的路径探测
         from core.app_paths import get_app_dir
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         base = get_app_dir()
         temp_dir = os.path.join(base, '_sftp_temp')
         # exist_ok=True 兜住目录被用户手动删掉或被清理线程清空的情况；固定目录名也让「再打开同一个远程文件」直接复用上次的本地副本
@@ -2443,6 +2542,7 @@ class SFTPPanel(QWidget):
     def _ctx_local_open(self, data):
         """本地文件右键打开。"""
         path = data['path']
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
             # os.startfile 是 Windows 专有 API；本仓库只发 Windows 版，不必分支
             os.startfile(path)
@@ -2467,6 +2567,7 @@ class SFTPPanel(QWidget):
             self._start_transfer_op(worker, f'[打开] {entry["name"]}', '下载', 0,
                                     op='download_dir', local_path=local_dir, remote_path=remote_path)
         else:
+            # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
             local_path = os.path.join(temp_dir, entry['name'])
             file_size = entry.get('size', 0)
             self._log(f'[SFTP] 下载并打开: {remote_path} -> {local_path}')
@@ -2477,7 +2578,9 @@ class SFTPPanel(QWidget):
 
     def _open_after_download(self, path):
         """临时目录下载完成后的打开回调；用户只是想看一眼，无需先选保存位置。"""
+        # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
         try:
+            # 先把业务方法调用准备好，再接着处理日志和用户提示，几步连着做完
             os.startfile(path)
             self._log(f'[SFTP] 已打开: {path}')
         except OSError as e:
@@ -2489,10 +2592,12 @@ class SFTPPanel(QWidget):
         # 取消、空名、同名都直接返回：同名 rename 在 Windows 上会直接抛 FileExistsError
         if not new_name or new_name == data['name']:
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         old_path = data['path']
         new_path = os.path.join(os.path.dirname(old_path), new_name)
         # 不预先校验 Windows 非法字符（\ / : * ? " < > |）：os.rename 会以 OSError 拒绝，与其复制一份不完整的黑名单，不如让系统给出准确的失败原因
         try:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             os.rename(old_path, new_path)
             self._log(f'[SFTP] 已重命名: {data["name"]} -> {new_name}')
             self._list_local(self._local_path)
@@ -2507,6 +2612,7 @@ class SFTPPanel(QWidget):
         new_name = self._ask_name('重命名', '新名称:', entry['name'])
         if not new_name or new_name == entry['name']:
             return
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         old_path = self._remote_path.rstrip('/') + '/' + entry['name']
         new_path = self._remote_path.rstrip('/') + '/' + new_name
         # 源路径放在 local_path 位：_run_quick_op 的 params 是(conn, op, local_path, remote_path)，rename 需要旧路径当源
@@ -2521,18 +2627,21 @@ class SFTPPanel(QWidget):
             msg = f'确定要删除本地目录 "{data["name"]}" 及其所有内容吗？'
         else:
             msg = f'确定要删除本地文件 "{data["name"]}" 吗？'
+        # 把这几处界面文字刷新一遍，内容跟当前状态对上
         dlg = MessageBox('确认删除', msg, self)
         dlg.yesButton.setText('删除')
         dlg.cancelButton.setText('取消')
         if not dlg.exec():
             return
         path = data['path']
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 目录必须 rmtree：os.remove 对非空目录直接抛 IsADirectoryError，而右键删除目录时用户的预期就是把里面的东西一起清掉
             if data['is_dir']:
                 shutil.rmtree(path)
             else:
                 os.remove(path)
+            # 把日志和用户提示和业务方法调用放在一起做，处理完的结果直接给后面用
             self._log(f'[SFTP] 已删除本地: {path}')
             self._list_local(self._local_path)
         except PermissionError as e:
@@ -2544,6 +2653,7 @@ class SFTPPanel(QWidget):
         """远程文件删除：与工具栏删除共用确认口径。"""
         if not self._confirm_delete_remote([entry]):
             return
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         remote_path = self._remote_path.rstrip('/') + '/' + entry['name']
         op = 'rmdir' if entry['is_dir'] else 'delete'
         self._run_quick_op(op, remote_path, f'[SFTP] 删除: {remote_path}')
@@ -2554,6 +2664,7 @@ class SFTPPanel(QWidget):
         if not name:
             return
         path = os.path.join(self._local_path, name)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # 'w' 会截断同名文件；新建流程依赖用户不输入已存在的名字，未额外校验
             open(path, 'w').close()
@@ -2570,6 +2681,7 @@ class SFTPPanel(QWidget):
         if not name:
             return
         path = os.path.join(self._local_path, name)
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             # exist_ok=True：重复点「新建」不报错，与资源管理器行为一致
             os.makedirs(path, exist_ok=True)
@@ -2594,6 +2706,7 @@ class SFTPPanel(QWidget):
         name = self._ask_name('新建文件夹', '文件夹名:')
         if not name:
             return
+        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         remote_path = self._remote_path.rstrip('/') + '/' + name
         self._run_quick_op('mkdir', remote_path, f'[SFTP] 创建远程目录: {remote_path}')
 
@@ -2621,6 +2734,7 @@ class SFTPPanel(QWidget):
         health_worker = self._health_worker
         self._health_worker = None
         if health_worker is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 health_worker.result.disconnect()
                 if qthread_running(health_worker):
@@ -2630,6 +2744,7 @@ class SFTPPanel(QWidget):
                     health_worker.deleteLater()
             except (TypeError, RuntimeError):
                 pass
+        # 先把中间变量计算准备好，再接着处理实例字段赋值，几步连着做完
         transport = self._transport
         self._transport = None
         # 先置空引用掐断后续回调能看到的 transport，防止下面清理 worker 期间又被拿去操作
@@ -2651,6 +2766,7 @@ class SFTPWindow(QDialog):
 
     def __init__(self, host, port, username, password, server_name='', log_callback=None, parent=None):
         """建好 panel 并铺满窗口；1200x800 只是默认尺寸，用户可自由缩放。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         apply_window_qss(self)
         title = f"SFTP 文件管理 - {server_name} ({host}:{port})" if server_name else f"SFTP 文件管理 - {host}:{port}"
@@ -2671,6 +2787,7 @@ class SFTPWindow(QDialog):
     def _open_terminal_for_panel(self, path: str):
         """独立窗口壳接到「终端」请求时，经全局会话管理器打开同目标 SSH 终端。"""
         from core.frp_remote import get_session_manager
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         p = self._panel
         get_session_manager().open_panel_session(
             "ssh", p._host, p._port, p._username, p._password,

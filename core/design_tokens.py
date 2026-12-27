@@ -231,6 +231,7 @@ def ui_qss(kind: str) -> str:
 
 def ui_self_check() -> list:
     """V2 契约自检：返回违规项列表，空列表表示令牌自洽。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     errs = []
     base = UI_V2["base"]
     for key, val in UI_V2["space"].items():

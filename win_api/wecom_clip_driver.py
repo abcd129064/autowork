@@ -123,6 +123,7 @@ user32.SendInput.restype = wintypes.UINT
 
 def _send(*inputs: INPUT) -> None:
     """一次性提交若干输入事件；部分成功也算失败。SendInput 会把数组里的所有事件当作一个原子批次，返回值小于 n 说明整批被拒绝，此时继续采集只会得到重复的旧剪贴板内容，所以直接抛错，把问题暴露在第一轮而不是攒成一堆空批次。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     n = len(inputs)
     arr = (INPUT * n)(*inputs)
     sent = user32.SendInput(n, ctypes.byref(arr), ctypes.sizeof(INPUT))
@@ -174,6 +175,7 @@ def wheel(notches: int = 1, up: bool = True, per: float = 0.03) -> None:
     """滚轮。一格 = WHEEL_DELTA(120)，正数 = 向远离用户的方向。一格一发而不是一次发多格：企微的滚动带惯性/动画，整批灌进去会被合并成一次，实际滚动距离远小于预期，翻页就会漏消息。"""
     step = WHEEL_DELTA if up else -WHEEL_DELTA
     for _ in range(abs(notches)):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         data = step & 0xFFFFFFFF
         _send(INPUT(type=INPUT_MOUSE, u=_INPUTunion(mi=MOUSEINPUT(
             dx=0, dy=0, mouseData=data, dwFlags=MOUSEEVENTF_WHEEL,
@@ -183,6 +185,7 @@ def wheel(notches: int = 1, up: bool = True, per: float = 0.03) -> None:
 
 def advance_up(x: int, y: int, notches: int) -> None:
     """把鼠标放到 (x, y)然后向上滚 —— 让列表露出更早的消息。先移动再滚：滚轮事件发给鼠标下方的窗口，光标停在上一次的拖拽终点时，滚动可能落到侧边栏或输入框上，表现为"滚了但消息区没动"。"""
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     mouse_move(x, y)
     time.sleep(0.15)
     wheel(notches, up=True)
@@ -214,6 +217,7 @@ def esc_pressed() -> bool:
 
 def cursor_pos() -> Tuple[int, int]:
     """当前鼠标像素坐标；采集结束后靠它把光标放回原处。"""
+    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
     pt = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(pt))
     return pt.x, pt.y
@@ -244,7 +248,9 @@ def _proc_name(pid: int) -> str:
     h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h:
         return ""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         buf = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(1024)
         if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
@@ -256,6 +262,7 @@ def _proc_name(pid: int) -> str:
 
 def find_windows(proc: str) -> List[dict]:
     """枚举属于 proc 的可见顶层窗口，按面积从大到小返回。只要可见且有标题的窗口：企微会创建一堆 0x0 的隐藏辅助窗口，不过滤就会在结果里排出一串没法拖拽的 hwnd。按面积排序则让主窗口排在第一位，弹窗自然落到后面。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     found: List[dict] = []
     target = proc.lower()
 
@@ -267,11 +274,13 @@ def find_windows(proc: str) -> List[dict]:
         length = user32.GetWindowTextLengthW(hwnd)
         if length == 0:
             return True
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         name = _proc_name(pid.value)
         if name.lower() != target:
             return True
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         rect = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
         buf = ctypes.create_unicode_buffer(length + 1)
@@ -289,6 +298,7 @@ def find_windows(proc: str) -> List[dict]:
         })
         return True
 
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     user32.EnumWindows(cb, 0)
     found.sort(key=lambda w: w["width"] * w["height"], reverse=True)
     return found
@@ -296,17 +306,20 @@ def find_windows(proc: str) -> List[dict]:
 
 def activate(hwnd: int, maximize: bool = True) -> None:
     """把窗口拉到前台并最大化。Windows 只允许前台线程改前台窗口，所以先把自己 attach 到当前前台线程，否则 SetForegroundWindow 会被静默忽略。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     fg = user32.GetForegroundWindow()
     fg_thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
     my_thread = kernel32.GetCurrentThreadId()
     attached = False
     if fg_thread and fg_thread != my_thread:
         attached = bool(user32.AttachThreadInput(fg_thread, my_thread, True))
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, SW_RESTORE)
         if maximize:
             user32.ShowWindow(hwnd, SW_MAXIMIZE)
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
         user32.SetActiveWindow(hwnd)
@@ -320,6 +333,7 @@ def activate(hwnd: int, maximize: bool = True) -> None:
 
 def window_rect(hwnd: int) -> Tuple[int, int, int, int]:
     """窗口在屏幕坐标系里的 (left, top, right, bottom)。"""
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     r = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(r))
     return r.left, r.top, r.right, r.bottom
@@ -327,10 +341,12 @@ def window_rect(hwnd: int) -> Tuple[int, int, int, int]:
 
 def focus_info() -> str:
     """当前前台线程的焦点窗口 —— 用来判断键盘事件到底会落到谁身上。第一次真机采集里 PageUp 完全没有效果，最可能就是事件没落到消息列表上，所以把焦点窗口的类名打出来当证据。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     gti = GUITHREADINFO()
     gti.cbSize = ctypes.sizeof(GUITHREADINFO)
     if not user32.GetGUIThreadInfo(0, ctypes.byref(gti)):
         return "(GetGUIThreadInfo 失败 err={})".format(ctypes.get_last_error())
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     cls = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(gti.hwndFocus, cls, 256)
     return "hwndFocus={} class={!r} hwndActive={}".format(
@@ -339,6 +355,7 @@ def focus_info() -> str:
 
 def save_placement(hwnd: int) -> WINDOWPLACEMENT:
     """记录窗口当前的最大化/还原状态与还原后的矩形，采集结束原样恢复。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     buf = WINDOWPLACEMENT()
     buf.length = ctypes.sizeof(WINDOWPLACEMENT)
     user32.GetWindowPlacement(hwnd, ctypes.byref(buf))
@@ -359,6 +376,7 @@ def read_clipboard(retries: int = 12) -> str:
     # 逐步重试而不是等待某个事件：OpenClipboard 失败说明别的进程正在占用，这类占用通常只有几十毫秒，累计重试约 1.4 秒足够覆盖
     for _ in range(retries):
         if user32.OpenClipboard(None):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 handle = user32.GetClipboardData(CF_UNICODETEXT)
                 if not handle:
@@ -379,6 +397,7 @@ def read_clipboard(retries: int = 12) -> str:
 
 def beep(times: int = 1, freq: int = 880, dur: int = 180) -> None:
     """提示音：无音频设备时退回控制台响铃。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import winsound
         for i in range(times):
@@ -400,6 +419,7 @@ def drag_select(x: int, y_from: int, y_to: int, steps: int = 24,
     mouse_down()
     time.sleep(0.30)
     for i in range(1, steps + 1):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         y = int(round(y_from + (y_to - y_from) * i / steps))
         mouse_move(x, y)
         time.sleep(0.012)
@@ -418,6 +438,7 @@ class CollectRun:
                  mode: str):
         # 连 dpi/screen/start 这些"参数而已"的元数据一起留着：同一份产物目录换台机器就复现不出来，报告里必须能看出当时的显示器与拖拽起点
 
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self.hwnd = hwnd
         self.rect = rect
         self.dpi = dpi
@@ -450,6 +471,7 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
                    pre_delay: float = 0.0, maximize: bool = True,
                    log: Optional[Callable[[str], None]] = None) -> CollectRun:
     """把 hwnd 指向的会话窗口里的消息逐屏复制出来。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     emit = log or (lambda _msg: None)
     dpi = set_dpi_aware()
     screen = screen_size()
@@ -485,14 +507,17 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
             pass
         return run
 
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # 倒计时+蜂鸣是给人留出切换窗口的时间：一旦开始注入输入事件，桌面就被本进程接管，用户再想点什么都点不动了
         if pre_delay > 0:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             emit(">>> 从现在起 {} 秒后接管桌面。请立刻切到目标群并滚到最新一条消息。"
                  .format(int(pre_delay)))
             beep(1, 520, 250)
             time.sleep(pre_delay)
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         activate(hwnd, maximize=maximize)
         left, top, right, bottom = window_rect(hwnd)
         run.rect = (left, top, right, bottom)
@@ -503,12 +528,14 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
                 right - left, bottom - top, left, top, run.drag_px))
 
         if start is None:
+            # 先把结果通知准备好，再接着处理业务方法调用，几步连着做完
             emit("蜂鸣后 {} 秒内把鼠标移到目标群消息列表的底部中央…".format(hover_delay))
             beep(3)
             time.sleep(hover_delay)
             sx, sy = cursor_pos()
             emit("拖拽起点 = ({}, {})".format(sx, sy))
         else:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             sx, sy = start
             mouse_move(sx, sy)
             time.sleep(0.4)
@@ -530,6 +557,7 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
             emit("  ⚠ 剪贴板内容和采集前完全一样（可能是刚才手工复制过同一段，未必是失败）。")
         emit("焦点窗口：" + focus_info())
 
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         band_top = sy - run.drag_px
         band_mid = (sy + band_top) // 2
         n_stable = 0
@@ -539,6 +567,7 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
                 reason = "用户按了 Esc（第 {} 轮）".format(rnd)
                 break
             if mode == "pageup":
+                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 key_tap(VK_PRIOR)
                 time.sleep(page_wait)
                 if hold:
@@ -552,6 +581,7 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
                 time.sleep(page_wait)
                 drag_select(sx, band_top, sy)
                 time.sleep(0.2)
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             ctrl_c()
             time.sleep(copy_wait)
             text = read_clipboard()
@@ -560,6 +590,7 @@ def collect_stream(hwnd: int, *, drag_px: int = 0, pages: int = 40,
                 n_stable += 1
             else:
                 n_stable = 0
+            # 先把业务方法调用准备好，再接着处理结果通知，几步连着做完
             run.batches.append((rnd, text))
             emit("第 {} 轮：{} 字符（{:+d}）连续不变 {}".format(
                 rnd, len(text), len(text) - len(previous), n_stable))

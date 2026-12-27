@@ -60,6 +60,7 @@ def probe_duration(ffprobe, video):
 
 def uniform_extract(ffmpeg, ffprobe, video, outdir, n, prefix="img_"):
     """全程均匀抽 n 帧；fps=n/时长保证首尾都覆盖且间隔恒定。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     os.makedirs(outdir, exist_ok=True)
     dur = probe_duration(ffprobe, video)
     r = subprocess.run(
@@ -75,6 +76,7 @@ def uniform_extract(ffmpeg, ffprobe, video, outdir, n, prefix="img_"):
 def decode_rgb(ffmpeg, path):
     """解码原始分辨率 RGB24 rawvideo，返回 (H, W, 3) uint8 数组。"""
     import json
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     r = subprocess.run(
         [ffmpeg, "-v", "error", "-i", path,
          "-vf", "scale=iw:ih", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
@@ -91,6 +93,7 @@ def decode_rgb(ffmpeg, path):
 def _jpeg_size(path):
     """从 JPEG SOF 段读宽高。"""
     import struct
+    # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
     with open(path, "rb") as f:
         data = f.read(64 * 1024)
     i = 2
@@ -105,6 +108,7 @@ def _jpeg_size(path):
         if marker == 0xD8 or 0xD0 <= marker <= 0xD9 or marker == 0x01:
             i += 2
             continue
+        # 先把中间变量计算准备好，再接着处理数值累计，几步连着做完
         seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
         i += 2 + seg_len
     raise ValueError(f"无法解析 JPEG 尺寸: {path}")
@@ -112,6 +116,7 @@ def _jpeg_size(path):
 
 def analyze_frame(arr):
     """全分辨率遮挡分析。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     h, w = arr.shape[:2]
     px = arr.astype(np.int16)
     r = px[..., 0]
@@ -124,6 +129,7 @@ def analyze_frame(arr):
     if coverage < _MIN_GREEN_COVERAGE:
         return True, vec
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     row_idx = np.where(green.mean(axis=1) > _TABLE_PROFILE_FRAC)[0]
     col_idx = np.where(green.mean(axis=0) > _TABLE_PROFILE_FRAC)[0]
     if len(row_idx) == 0 or len(col_idx) == 0:
@@ -132,8 +138,10 @@ def analyze_frame(arr):
     # 台呢参考色：绿像元中位数；采样 2 万点足够
     gy, gx = np.nonzero(green)
     if len(gy) > 20000:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         sel = np.linspace(0, len(gy) - 1, 20000).astype(int)
         gy, gx = gy[sel], gx[sel]
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cloth = np.median(px[gy, gx], axis=0)
     dist = np.sqrt(((px - cloth) ** 2).sum(axis=2))
 
@@ -142,6 +150,7 @@ def analyze_frame(arr):
     # 红球掩膜膨胀 2 圈，暗红过渡带随饱和红一并豁免
     dil = red.copy()
     for _ in range(2):
+        # 把这几项的统计值一起累加起来，后面统一取总数
         d = dil.copy()
         d[1:, :] |= dil[:-1, :]
         d[:-1, :] |= dil[1:, :]
@@ -176,21 +185,25 @@ def analyze_frame(arr):
 
 def _foreign_block_exists(foreign, box):
     """稀疏连通域判定：实心块或细长条即遮挡。外来像元通常 <1 万，纯 BFS 足够。box 为台面外接框；四个袋口角是暗色中性块，但它们必然紧贴框角且尺寸有限——贴角小分量按袋口豁免。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     minx, maxx, miny, maxy = box
     ys, xs = np.nonzero(foreign)
     if len(ys) == 0:
         return False
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     pts = set(zip(ys.tolist(), xs.tolist()))
     seen = set()
     for start in pts:
         if start in seen:
             continue
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         area = 0
         min_y = max_y = start[0]
         min_x = max_x = start[1]
         queue = deque((start,))
         seen.add(start)
         while queue:
+            # 这一段连着处理中间变量计算和数值累计，前后顺序接起来看更清楚
             y, x = queue.popleft()
             area += 1
             if y < min_y:
@@ -204,8 +217,10 @@ def _foreign_block_exists(foreign, box):
             for ny in (y - 1, y, y + 1):
                 for nx in (x - 1, x, x + 1):
                     if (nx != x or ny != y) and (ny, nx) in pts and (ny, nx) not in seen:
+                        # 这一段按顺序调用相关方法，把数据一步步处理到位
                         seen.add((ny, nx))
                         queue.append((ny, nx))
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         bw = max_x - min_x + 1
         bh = max_y - min_y + 1
         max_dim = max(bw, bh)
@@ -228,6 +243,7 @@ def _foreign_block_exists(foreign, box):
 
 def _sample_vec(arr):
     """全分辨率点采样成 32x32 灰度指纹。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     h, w = arr.shape[:2]
     step_y = max(1, h // (_VEC_GRID * _VEC_STEP_SCALE))
     step_x = max(1, w // (_VEC_GRID * _VEC_STEP_SCALE))
@@ -249,17 +265,22 @@ def fps_select(vecs, k):
     for i in range(n):
         vi = vecs[i]
         for j in range(i + 1, n):
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             vj = vecs[j]
             s = 0
             for a, b in zip(vi, vj):
+                # 连续完成中间变量计算以及数值累计，每一步都在为下一句做铺垫
                 d = a - b
                 s += d * d
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             s = s ** 0.5
             dist[i][j] = dist[j][i] = s
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     seed = max(range(n), key=lambda i: sum(dist[i]))
     selected = [seed]
     min_d = dist[seed][:]
     while len(selected) < k:
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         nxt = max(range(n), key=lambda i: min_d[i])
         selected.append(nxt)
         for i in range(n):
@@ -277,12 +298,14 @@ def safe_stem(video_path):
 class FrameExtractWorker(QThread):
     """逐个视频跑「粗抽 2K -> 遮挡过滤 -> 去重 K」流水线，按视频名分文件夹。"""
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     line = Signal(str)
     video_done = Signal(str, str, int)
     finished_ok = Signal(str)
     error = Signal(str)
 
     def __init__(self, videos, out_root, keep=50, parent=None):
+        # 构造时把运行字段和文件路径存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._videos = list(videos)
         self._out_root = out_root
@@ -295,24 +318,30 @@ class FrameExtractWorker(QThread):
         self._cancelled = True
 
     def run(self):
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             ffmpeg = _find_tool("ffmpeg")
             ffprobe = _find_tool("ffprobe")
         except RuntimeError as e:
             self.error.emit(str(e))
             return
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         os.makedirs(self._out_root, exist_ok=True)
         ok = fail = 0
         for idx, video in enumerate(self._videos, 1):
             if self._cancelled:
                 self.line.emit("■ 已取消：剩余视频不再处理")
                 break
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             stem = safe_stem(video)
             final_dir = os.path.join(self._out_root, stem)
             # 粗抽目录放临时子目录，筛选完成后整体删除，最终目录只留成品
             tmp_dir = os.path.join(final_dir, "_raw")
             self.line.emit(f"[{idx}/{len(self._videos)}] {os.path.basename(video)} 切帧中 ...")
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 names = uniform_extract(ffmpeg, ffprobe, video, tmp_dir,
                                         self._keep * _COARSE_RATIO)
                 clean = []  # (name, vec)
@@ -327,6 +356,7 @@ class FrameExtractWorker(QThread):
                                f"（剔除 {blocked} 张人/球杆入画）")
                 if not clean:
                     raise ValueError("没有一帧画面干净（无台呢或全程遮挡）")
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 vecs = [v for _, v in clean]
                 keep_idx = fps_select(vecs, self._keep)
                 os.makedirs(final_dir, exist_ok=True)
@@ -340,6 +370,7 @@ class FrameExtractWorker(QThread):
                 kept = len(keep_idx)
                 if kept < self._keep:
                     self.line.emit(f"  ⚠ 干净帧不足 {self._keep} 张，实际保留 {kept} 张")
+                # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
                 self.video_done.emit(os.path.basename(video), final_dir, kept)
                 self.line.emit(f"  ✔ {stem}: 保留 {kept} 张")
                 ok += 1
@@ -349,6 +380,7 @@ class FrameExtractWorker(QThread):
                 self.line.emit(f"  ✘ {stem}: {e}")
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
+        # 先把中间变量计算准备好，再接着处理结果通知，几步连着做完
         summary = f"完成: 成功 {ok} 个视频, 失败 {fail} 个 -> {self._out_root}"
         self.line.emit(f"✔ {summary}")
         if ok == 0:

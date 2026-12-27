@@ -76,14 +76,17 @@ class SettingsMixin:
     def _save_settings(self, data):
         """将配置写入配置门面并刷新内存缓存；返回是否全部写入磁盘成功。写盘失败必须当场告知用户并返回 False，绝不能只更新内存让当前会话看似生效、重启后才丢失。不抛异常，避免开关 lambda 回调在 Qt 事件循环里冒出未捕获异常。"""
         failed_keys = []
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core import app_settings
             for k, v in data.items():
                 if app_settings.set(k, v) is False:
                     failed_keys.append(k)
+            # 先把运行字段收进实例字段，后面的方法直接读这些成员
             self._settings_cache = dict(self.DEFAULT_PATHS)
             self._settings_cache.update(app_settings.get_merged())
         except Exception as e:
+            # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
             failed_keys = list(data.keys())
             self._append_log(f"[警告] 保存配置异常: {e}")
         if failed_keys:
@@ -103,6 +106,7 @@ class SettingsMixin:
 
     def _load_paths(self):
         """从配置加载路径，并设置实例属性。"""
+        # 先把文件路径和连接地址收进实例字段，后面的方法直接读这些成员
         settings = self._load_settings()
         self.exe_dir = settings.get("exe_dir", self.DEFAULT_PATHS["exe_dir"])
         self.videos_dir = settings.get("videos_dir", self.DEFAULT_PATHS["videos_dir"])
@@ -120,11 +124,13 @@ class SettingsMixin:
 
     def _restore_exe_selection(self):
         """从配置文件恢复上次选择的程序。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         settings = self._load_settings()
         saved_exe = settings.get("last_exe", "")
         if saved_exe:
             for i in range(self.ui.choose_exe.count()):
                 if self.ui.choose_exe.itemText(i) == saved_exe:
+                    # 先把控件状态准备好，再接着处理日志和用户提示，几步连着做完
                     self.ui.choose_exe.setCurrentIndex(i)
                     self._append_log(f"[配置] 已恢复上次程序: {saved_exe}")
                     return
@@ -216,6 +222,7 @@ class SettingsMixin:
         w = self.focusWidget()
         if w is not self.ui.input_frame:
             self._frame_prev_focus = w
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.ui.input_frame_custom.setChecked(True)
         self.ui.input_frame.setFocus()
         self.ui.input_frame.selectAll()

@@ -60,6 +60,7 @@ class SingleShotVideoServer:
 
     def __init__(self, source_dir, single_video_path, processed_dir, abnormal_dir):
         """四个目录由调用方创建并保证可写；本类只拼接路径，不做 mkdir 校验。目录缺失时会在写视频阶段才报错，因此启动前必须由 GUI 侧确认路径有效。"""
+        # 把传入的文件路径保存到成员属性里，后续方法不用再问外面要
         self.source_dir = source_dir  # 监控目录
         self.processed_dir = processed_dir  # 已处理目录
         self.abnormal_dir = abnormal_dir  # 异常目录
@@ -75,6 +76,7 @@ class SingleShotVideoServer:
                 new_dst_path = os.path.join(self.processed_dir, base_name)
                 # 自增后缀而不是 uuid：processed 目录要能被人直接翻看，文件名可追溯比避免碰撞更重要；同名文件数量有限，循环开销可忽略
                 while os.path.exists(new_dst_path):
+                    # 这一段连着处理日志和用户提示和中间变量计算，前后顺序接起来看更清楚
                     logger.info("{}文件夹已存在".format(new_dst_path))
                     new_dst_path = os.path.join(
                         self.processed_dir, "{}_{}".format(base_name, counter))
@@ -92,8 +94,11 @@ class SingleShotVideoServer:
             json_path = os.path.join(folder_path, filename)
             if not (filename.endswith('.json') and os.path.isfile(json_path)):
                 continue
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
                 with open(json_path, 'r', encoding='utf-8') as fp:
+                    # 这一段连着处理日志和用户提示和中间变量计算，前后顺序接起来看更清楚
                     logger.info("{}.{} open success".format(
                         filename.split(".")[0], "json"))
                     cfg = json.load(fp)
@@ -134,6 +139,7 @@ class SingleShotVideoServer:
             response = requests.get(image_url)
 
             if response.status_code == 200:
+                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
                 img_array = np.frombuffer(response.content, np.uint8)
                 img = cv2.imdecode(img_array, cv2.IMREAD_UNCHANGED)
                 return img
@@ -166,7 +172,9 @@ class SingleShotVideoServer:
     def single_shot_video(self, task):
         """按单个 json 任务渲染视频：每段 scores 区间叠比分条，返回是否成功。返回 False 时任务 json 会保留，调用方据此提示重跑；函数内部所有异常都收敛成 False，不让 worker 线程因单条任务崩掉。"""
         import os
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             frame_count = 0
             videos = task['videos']
             file_name = task['file_name']
@@ -176,6 +184,7 @@ class SingleShotVideoServer:
             for video in videos:
                 scores = video["scores"]
                 if scores:
+                    # 先把中间变量计算准备好，再接着处理数值累计，几步连着做完
                     last_score = scores[-1]
                     new_score = last_score.copy()
                     new_score["frame_id"] += 25
@@ -190,6 +199,7 @@ class SingleShotVideoServer:
                 return False
 
             for item in videos:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 text = item['text']
                 user_0 = task['user_name_0'] if len(task['user_name_0']) < 5 else task['user_name_0'][:5] + "..."
                 user_1 = task['user_name_1'] if len(task['user_name_1']) < 5 else task['user_name_1'][:5] + "..."
@@ -243,6 +253,7 @@ class SingleShotVideoServer:
                     self.single_video_path, task["session_code"][:10], task["session_code"][:-2])
                 if not os.path.exists(output_dir):
                     os.makedirs(output_dir)
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 output_video_path = os.path.join(output_dir, item['video_name'])
                 item['video_name'] = output_video_path
                 out = cv2.VideoWriter(
@@ -260,6 +271,7 @@ class SingleShotVideoServer:
                     image = build_bar_image(item['player'])
                     draw_ = ImageDraw.Draw(image)
 
+                    # 这几行连续准备后续要用的数据，中间变量都在这里算好
                     font_0 = ImageFont.truetype(
                         resource_path("SourceHanSansCN-Regular.ttf"), 16)
                     font_1 = ImageFont.truetype(
@@ -274,18 +286,22 @@ class SingleShotVideoServer:
                     score_length = len(total_score)
                     # 总比分按位数微调 x 坐标，保证居中于底图记分槽
                     if score_length == 1:
+                        # 这组调用配合完成一段连贯处理，结果留给后面接着用
                         draw_.text((388 + 190, -1), str(current_score['score_1']), font=font_1, fill=(46, 107, 229))  # 乙得分
                         draw_.text((174 + 190, -1), str(current_score['score_0']), font=font_1, fill=(46, 107, 229))  # 甲得分
                     elif score_length == 2:
+                        # 下面几步连续调用方法把这段流程走完，顺序有先后
                         draw_.text((378 + 190, -1), str(current_score['score_1']), font=font_1, fill=(46, 107, 229))  # 乙得分
                         draw_.text((168 + 190, -1), str(current_score['score_0']), font=font_1, fill=(46, 107, 229))  # 甲得分
                     else:
+                        # 下面几步连续调用方法把这段流程走完，顺序有先后
                         draw_.text((372 + 190, -1), str(current_score['score_1']), font=font_1, fill=(46, 107, 229))  # 乙得分
                         draw_.text((164 + 190, -1), str(current_score['score_0']), font=font_1, fill=(46, 107, 229))  # 甲得分
 
                     # 「单杆 N 分」拆成中文/数字/单位三段分别上色，数字位数决定偏移拆成中文/数字/单位三段是为了分别上色；正则依赖文案固定为「单杆 N 分」的顺序，改文案模板必须同步改这里的三段取值
                     result = re.findall(r'[\u4e00-\u9fa5]+|\d+|\w+', text)
                     if item['player'] == 0:
+                        # 这组调用配合完成一段连贯处理，结果留给后面接着用
                         draw_.text((5, -1), result[0], font=font_1, fill="#1f4ca3")  # 蓝色--'单杆'
                         draw_.text((63, -1), result[1], font=font_1, fill="#f50d19")   # 红色
                         if len(result[1]) == 1:    # '分'
@@ -296,6 +312,7 @@ class SingleShotVideoServer:
                             draw_.text((128, -1), result[2], font=font_1, fill="#1f4ca3")
 
                     else:
+                        # 这一段按顺序调用相关方法，把数据一步步处理到位
                         draw_.text((820, -1), result[0], font=font_1, fill="#1f4ca3")  # 蓝色--'单杆'
                         draw_.text((875, -1), result[1], font=font_1, fill="#f50d19")  # 红色
                         if len(result[1]) == 1:  # '分'
@@ -324,6 +341,7 @@ class SingleShotVideoServer:
                     if main_img is None:
                         logger.error("无法打开主图片文件")
                         return False
+                    # 这几行连续准备后续要用的数据，中间变量都在这里算好
                     main_h, main_w, main_channels = main_img.shape
                     main_x_offset = (frame_width - main_w) // 2  # 比分条横向居中、顶部对齐
                     main_y_offset = 0
@@ -333,6 +351,7 @@ class SingleShotVideoServer:
                         ret, frame = cap.read()
                         if not ret:
                             break
+                        # 连续完成数值累计以及中间变量计算，每一步都在为下一句做铺垫
                         frame_count += 1
                         frame_with_text = frame.copy()
 
@@ -372,6 +391,7 @@ class SingleShotVideoServer:
                             y1, y2 = left_y_offset, left_y_offset + avatar_h
                             x1, x2 = left_x_offset, left_x_offset + avatar_w
                             if avatar_channels == 4:
+                                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                                 alpha_left = left_avatar[:, :, 3] / 255.0
                                 alpha_frame = 1.0 - alpha_left
                                 for c in range(0, 3):
@@ -386,6 +406,7 @@ class SingleShotVideoServer:
                             y1, y2 = right_y_offset, right_y_offset + avatar_h
                             x1, x2 = right_x_offset, right_x_offset + avatar_w
                             if avatar_channels == 4:
+                                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                                 alpha_right = right_avatar[:, :, 3] / 255.0
                                 alpha_frame = 1.0 - alpha_right
                                 for c in range(0, 3):

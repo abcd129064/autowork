@@ -80,11 +80,13 @@ def record_change(conn, table: str, payload: dict, op_type: str = "upsert") -> s
     op_type = "update" if op_type == "upsert" else op_type
     if op_type not in ("insert", "update", "delete"):
         raise ValueError(f"非法 outbox 操作类型: {op_type}")
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     key_col = spec["key"]
     row_key = str(payload.get(key_col) or "")
     if not row_key:
         raise ValueError(f"outbox {table} 缺少行身份 {key_col}")
     if op_type == "delete":
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         names = (key_col, "deleted", "deleted_at", "updated_at") \
             if spec["soft_delete"] else (key_col,)
         body = {c: payload.get(c) for c in names}
@@ -107,6 +109,7 @@ def record_row_by_key(conn, table: str, key_value, op_type: str = "update") -> s
     """从刚写过的本地行生成队列快照；行不存在时不登记。"""
     if not is_offline_connection(conn):
         return None
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     spec = _OUTBOX_SPECS[table]
     key_col = spec["key"]
     cols = ", ".join(spec["columns"])
@@ -122,6 +125,7 @@ def record_row_by_id(conn, table: str, row_id, op_type: str = "update") -> str |
     """从刚写过的本地自增 id 行读回数据，队列键自动取其业务身份列。"""
     if not is_offline_connection(conn):
         return None
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     spec = _OUTBOX_SPECS[table]
     cols = ", ".join(spec["columns"])
     row = conn.execute(
@@ -132,6 +136,7 @@ def record_row_by_id(conn, table: str, row_id, op_type: str = "update") -> str |
 
 
 def _mark_applied(local_conn, seq: int) -> None:
+    # 集中执行这几条数据库操作，查询结果在下面接着整理
     local_conn.execute(
         "UPDATE sync_outbox SET status='applied', applied_at=?, last_error='' "
         "WHERE seq = ? AND status='pending'", (_now_str(), seq))
@@ -139,6 +144,7 @@ def _mark_applied(local_conn, seq: int) -> None:
 
 
 def _mark_failed(local_conn, seq: int, exc: Exception) -> None:
+    # 这一段处理数据库读写，把需要的行查出来存好
     local_conn.execute(
         "UPDATE sync_outbox SET retry_count=retry_count+1, last_error=? "
         "WHERE seq = ?", (f"{type(exc).__name__}: {exc}"[:500], seq))
@@ -164,10 +170,12 @@ def _clean_value(col: str, value):
 
 def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
     """远端事务内执行单条操作；返回 applied / skipped。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     spec = _OUTBOX_SPECS[table]
     key_col = spec["key"]
     key_value = body[key_col]
     mysql_conn.begin()
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
         if op_type == "delete":
             if spec["soft_delete"]:
@@ -175,6 +183,7 @@ def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
                 if row is None or _parse_dt(row[0]) > _parse_dt(body.get("updated_at")):
                     decision = "skipped"
                 else:
+                    # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
                     mysql_conn.execute(
                         f"UPDATE `{table}` SET deleted=1, deleted_at=?, updated_at=? "
                         f"WHERE `{key_col}` = ?",
@@ -182,17 +191,20 @@ def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
                          _clean_value("updated_at", body.get("updated_at")), key_value))
                     decision = "applied"
             else:
+                # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
                 mysql_conn.execute(
                     f"DELETE FROM `{table}` WHERE `{key_col}` = ?", (key_value,))
                 decision = "applied"
             mysql_conn.commit()
             return decision
 
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         append_only = bool(spec.get("append_only"))
         probe_col = "1" if append_only else "updated_at"
         row = _select_locked(mysql_conn, table, key_col, key_value, probe_col)
         if append_only and op_type == "insert":
             if row is None:
+                # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 names = list(spec["columns"])
                 values = [_clean_value(c, body.get(c)) for c in names]
                 ph = ", ".join("?" * len(names))
@@ -205,14 +217,17 @@ def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
                 _parse_dt(row[0]) > _parse_dt(body.get("updated_at"))):
             decision = "skipped"
         else:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             names = list(spec["columns"])
             values = [_clean_value(c, body.get(c)) for c in names]
             if row is None:
+                # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
                 ph = ", ".join("?" * len(names))
                 mysql_conn.execute(
                     f"INSERT INTO `{table}` ({', '.join('`' + c + '`' for c in names)}) "
                     f"VALUES ({ph})", values)
             else:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 update_names = [c for c in names if c != key_col]
                 set_sql = ", ".join(f"`{c}` = ?" for c in update_names)
                 update_vals = [_clean_value(c, body.get(c)) for c in update_names]
@@ -233,6 +248,7 @@ def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
 def replay_pending(local_conn: sqlite3.Connection, mysql_conn,
                    batch_size: int = 100, max_batches: int = 100) -> dict:
     """按 seq 顺序重放 pending；遇运行错误停在当前操作，下次从未完成处续传。"""
+    # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
     ensure_outbox_schema(local_conn)
     result = {"ok": True, "applied": 0, "skipped": 0, "remaining": 0, "error": ""}
     for _ in range(max_batches):
@@ -242,13 +258,16 @@ def replay_pending(local_conn: sqlite3.Connection, mysql_conn,
         if not rows:
             return result
         for seq, table, op_type, raw_json in rows:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 body = json.loads(raw_json)
                 decision = _apply_one(mysql_conn, table, op_type, body)
                 # 远端事务已提交；即使此处进程崩溃，下轮重放也会因相同版本/UUID 而跳过
                 _mark_applied(local_conn, seq)
                 result["applied" if decision == "applied" else "skipped"] += 1
             except Exception as exc:
+                # 这几行连续准备后续要用的数据，中间变量都在这里算好
                 _mark_failed(local_conn, seq, exc)
                 result["ok"] = False
                 result["error"] = f"{type(exc).__name__}: {exc}"

@@ -65,6 +65,7 @@ class ManagementPanelWindow(FluentWindow):
     """运维管理面板：FluentWindow + 左侧导航 + 七个功能页面。"""
 
     def __init__(self, parent=None):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         self.setWindowTitle("运维管理面板")
         self.resize(1150, 680)
@@ -139,11 +140,13 @@ class ManagementPanelWindow(FluentWindow):
                         pass
 
     def showEvent(self, event):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(event)
         self._reset_titlebar_button_state()
 
     def _reset_titlebar_button_state(self):
         """重置标题栏按钮状态，修复关闭按钮卡在 PRESSED 导致窗口无法拖动。"""
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from qframelesswindow.titlebar.title_bar_buttons import (
                 TitleBarButton, TitleBarButtonState)

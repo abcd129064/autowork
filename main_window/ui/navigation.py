@@ -9,6 +9,7 @@ def panel_entry_popout_enabled(host):
 
 def _switch_hub(host, hub, page_attr):
     """切到主窗口内指定 Hub，并可选地落到它的某个子页。子页可能尚未构建，取不到就只切 Hub，不抛异常。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     host.switchTo(hub)
     page = getattr(hub, page_attr, None) if page_attr else None
     switch = getattr(hub, "switchTo", None)
@@ -36,9 +37,11 @@ def open_conn_diag(host):
     """打开连接诊断面板。"""
     from windows.remote_session.conn_diag_panel import ConnDiagPanel
     if not hasattr(host, "_conn_diag") or host._conn_diag is None:
+        # 先把中间变量计算准备好，再接着处理信号回调，几步连着做完
         host._conn_diag = ConnDiagPanel()
         host._conn_diag.destroyed.connect(
             lambda: setattr(host, "_conn_diag", None))
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     host._conn_diag.show()
     host._conn_diag.raise_()
     host._conn_diag.activateWindow()

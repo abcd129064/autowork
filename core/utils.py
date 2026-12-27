@@ -70,6 +70,7 @@ _RETIRED_MAX = 32
 
 def _transport_thread_alive(transport) -> bool:
     """Transport 后台线程是否还在跑。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         if isinstance(transport, threading.Thread):
             return transport.is_alive()
@@ -80,6 +81,7 @@ def _transport_thread_alive(transport) -> bool:
 
 def _reap_retired_transports():
     """惰性回收已退出的 Transport；关窗时也可显式调用做一次清理。"""
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _retired_lock:
         for t in list(_retired_transports):
             if not _transport_thread_alive(t):
@@ -100,9 +102,11 @@ def safe_close_transport(transport, join_timeout=3):
             transport.join(join_timeout)
         except Exception:
             pass
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         if not _transport_thread_alive(transport):
             return
+        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with _retired_lock:
             # 集合无序，达到上限仅作异常洪泛下的兜底淘汰；常规路径下一轮即被回收
             while len(_retired_transports) >= _RETIRED_MAX:
@@ -139,10 +143,12 @@ def release_qthread(worker, pending_set) -> None:
     def _release():
         if state['done']:
             return
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         state['done'] = True
         pending_set.discard(worker)
         worker.deleteLater()
 
+    # 这一段连着处理业务方法调用和信号回调，前后顺序接起来看更清楚
     pending_set.add(worker)
     worker.finished.connect(_release)
     if worker.isFinished():
@@ -177,12 +183,14 @@ class _ParamikoQuietBannerHandler(logging.Handler):
     """接管 paramiko.transport 的 stderr 输出，只压住 banner 断连的多行 traceback。"""
 
     def __init__(self):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(level=logging.WARNING)
         self._tail_budget = 0
         self.setFormatter(logging.Formatter('%(message)s'))
 
     def emit(self, record):
         import sys
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             msg = self.format(record)
             # Handler.handle 调用 emit 时持有 handler 锁，多线程下状态修改串行安全
@@ -195,6 +203,7 @@ class _ParamikoQuietBannerHandler(logging.Handler):
             if 'Error reading SSH protocol banner' in msg:
                 self._tail_budget = 20  # 覆盖后续 util.tb_strings() 拆行发出的堆栈
                 return
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             sys.stderr.write(msg + '\n')
             sys.stderr.flush()
         except Exception:
@@ -207,6 +216,7 @@ def install_paramiko_console_filter() -> bool:
     for h in logger.handlers:
         if isinstance(h, _ParamikoQuietBannerHandler):
             return False
+    # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
     logger.addHandler(_ParamikoQuietBannerHandler())
     logger.propagate = False  # 阻止 lastResort 再补打一遍堆栈
     return True
@@ -217,7 +227,9 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
     if not dir_path or not os.path.isdir(dir_path):
         return 0
     removed = 0
+    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
     try:
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         suffix = (suffix or '').lower()
         entries = []
         for name in os.listdir(dir_path):
@@ -232,11 +244,14 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
                 continue
         # 1) 超龄清理
         if max_age_days and max_age_days > 0:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             cutoff = time.time() - max_age_days * 86400
             kept = []
             for mtime, path in entries:
                 if mtime < cutoff:
+                    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
                     try:
+                        # 这一段连着处理业务方法调用和数值累计，前后顺序接起来看更清楚
                         os.remove(path)
                         removed += 1
                         continue
@@ -248,7 +263,9 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
         if max_files and max_files > 0 and len(entries) > max_files:
             entries.sort(reverse=True)
             for _, path in entries[max_files:]:
+                # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
                 try:
+                    # 连续完成业务方法调用以及数值累计，每一步都在为下一句做铺垫
                     os.remove(path)
                     removed += 1
                 except OSError:
@@ -260,12 +277,14 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
 
 def parse_upload_conn_settings(settings: dict) -> tuple:
     """从设置字典解析上传目标 (host, port, remote_dir, username, password)；端口非法回退 22。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     settings = settings or {}
     host = str(settings.get("upload_host") or "49.235.34.253").strip()
     try:
         port = int(settings.get("upload_port") or 22)
     except (TypeError, ValueError):
         port = 22
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     remote_dir = str(settings.get("upload_remote_dir") or "/lhcos-data/videos").strip()
     username = str(settings.get("upload_user") or "root").strip()
     password = str(settings.get("upload_pass") or "")
@@ -274,6 +293,7 @@ def parse_upload_conn_settings(settings: dict) -> tuple:
 
 def clip_base_name(fname: str) -> str:
     """截取文件名 'kd' 之前的部分作为基础名，找不到 kd 时去掉扩展名。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     fname = str(fname or "").strip()
     idx = fname.find("kd")
     if idx > 0:
@@ -286,6 +306,7 @@ def validate_form_required(form, parent=None, show_fn=None) -> bool:
     missing = form.validate()
     if not missing:
         return True
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     fn = show_fn if show_fn is not None else show_info_bar
     fn(f"请先填写必填项: {'、'.join(missing)}", "warning",
        title="无法保存", parent=parent, duration=3000)
@@ -315,6 +336,7 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
     if key is not None:
         bar = _keyed_bars.get(key)
         if bar is not None:
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 # _adjustText 会拿 self.title/self.content 重设标签，只改 QLabel 会被它覆盖回去，所以属性与标签要一起更新
                 bar.title = title
@@ -339,11 +361,13 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
     if bottom_offset:
         bar.setProperty("bottomOffset", int(bottom_offset))
     if key is not None:
+        # 连续完成中间变量计算以及信号回调，每一步都在为下一句做铺垫
         _keyed_bars[key] = bar
         bar.closedSignal.connect(lambda: _keyed_bars.pop(key, None))
     if action:
         # 撤销/定位这类后续动作挂在提示条上：用户看到提示的几秒内可直接点，不必再去别处找入口；点击后关闭提示条避免残留可重复触发的按钮
         from qfluentwidgets import PushButton
+        # 把中间变量计算和界面控件放在一起做，处理完的结果直接给后面用
         act_text, callback = action
         btn = PushButton(str(act_text), bar)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -357,6 +381,7 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
                 except RuntimeError:
                     pass
 
+        # 把信号回调和布局和间距放在一起做，处理完的结果直接给后面用
         btn.clicked.connect(_run_action)
         bar.addWidget(btn)
         bar.actionButton = btn
@@ -374,12 +399,14 @@ def _patch_bottom_right_offset():
     orig_pos = BRM._pos
 
     def _pos(self, infoBar, parentSize=None):
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         pt = orig_pos(self, infoBar, parentSize)
         offset = infoBar.property('bottomOffset') or 0
         if offset:
             pt.setY(pt.y() - int(offset))
         return pt
 
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     _pos._bottom_offset_aware = True
     BRM._pos = _pos
 
@@ -395,6 +422,7 @@ def launch_sibling_app(exe_name: str, args: list = None) -> bool:
     import sys
     if not getattr(sys, "frozen", False):
         return False
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     app_dir = os.path.dirname(os.path.abspath(sys.executable))
     parent = os.path.dirname(app_dir)
     cands = [os.path.join(app_dir, exe_name)]
@@ -404,6 +432,7 @@ def launch_sibling_app(exe_name: str, args: list = None) -> bool:
     cands.append(os.path.join(parent, exe_name))
     for cand in cands:
         if os.path.isfile(cand):
+            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 subprocess.Popen([cand] + list(args or []))
                 return True

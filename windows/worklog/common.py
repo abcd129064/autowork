@@ -84,6 +84,7 @@ def accent_soft(alpha: float = ACCENT_SOFT_ALPHA) -> str:
 
 def soft_q(hex_color: str, alpha: float = TAG_SOFT_ALPHA) -> QColor:
     """半透明软底的 QColor。``with_alpha`` 产出的 rgba() 串只给 QSS：QColor 不认这种写法，拿它构造得到的是无效色，自绘必须走 setAlphaF。"""
+    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
     c = QColor(hex_color)
     c.setAlphaF(alpha)
     return c
@@ -213,6 +214,7 @@ def fmt_hours(value) -> str:
 
 def week_scope_zh(d: QDate) -> str:
     """锚点日的周归属小字。只给本周/上周两档固定文案，再早的周写周一日期：翻到上个月还显示「本周」就是撒谎，而完整 ISO 周号对中文用户没有可读性。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     monday = d.addDays(-(d.dayOfWeek() - 1))
     now = QDate.currentDate()
     offset = now.addDays(-(now.dayOfWeek() - 1)).daysTo(monday)
@@ -232,11 +234,13 @@ class WorklogPage(QWidget):
     """页签通用外壳：稿 84 ``.pv-body`` 的 padding+ 独立滚动。"""
 
     def __init__(self, parent=None):
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         super().__init__(parent)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
@@ -246,12 +250,14 @@ class WorklogPage(QWidget):
         self.scroll.setStyleSheet("QScrollArea { background: transparent; }")
         outer.addWidget(self.scroll)
 
+        # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
         self.body = QWidget(self.scroll)
         self.scroll.setWidget(self.body)
         # setWidget() 会重建 viewport，透明设置必须在其后补一次否则深色主题下视口是一块黑底，同 PivotPage.CardPage 的坑延迟导入：本模块顶层保持不依赖 qfluentwidgets，便于无 qfw 单测
         from core.theme_qss import set_transparent_bg
         set_transparent_bg(self.scroll.viewport())
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         self.lay = QVBoxLayout(self.body)
         self.lay.setContentsMargins(28, 16, 28, 24)
         self.lay.setSpacing(DEFAULT_GAP)
@@ -261,6 +267,7 @@ class Hairline(QWidget):
     """1px 分隔线，颜色跟随主题的 --border 令牌。"""
 
     def __init__(self, parent=None):
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         self.setFixedHeight(1)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -269,6 +276,7 @@ class Hairline(QWidget):
 
     def paintEvent(self, _event):
         from qfluentwidgets import isDarkTheme
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         tokens = GRAY_DARK if isDarkTheme() else GRAY_LIGHT
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(tokens["border"]))
@@ -288,6 +296,7 @@ class CardBox(QWidget):
 
     def __init__(self, padding=CARD_PADDING, gap=DEFAULT_GAP, parent=None,
                  vertical=True):
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         super().__init__(parent)
         lay_cls = QVBoxLayout if vertical else QHBoxLayout
         self.lay = lay_cls(self)
@@ -296,6 +305,7 @@ class CardBox(QWidget):
         elif len(padding) == 2:
             # CSS 两值写法 padding:10px 14px = 上下/左右
             padding = (padding[1], padding[0], padding[1], padding[0])
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         self.lay.setContentsMargins(*padding)
         self.lay.setSpacing(gap)
         from qfluentwidgets import qconfig
@@ -303,6 +313,7 @@ class CardBox(QWidget):
 
     def paintEvent(self, _event):
         from qfluentwidgets import isDarkTheme
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         tokens = GRAY_DARK if isDarkTheme() else GRAY_LIGHT
         path = QPainterPath()
         path.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5),
@@ -318,6 +329,7 @@ class IconBlock(QLabel):
     """汇总卡左侧图标块：38×38 圆角 10 软底 + 17px 上色图标。fg/bg 允许传可调用对象：跟随主题色的那两张卡要在 themeColorChanged 时重新取色，传字符串就锁死在构造那一刻。"""
 
     def __init__(self, icon, fg, bg=None, size=38, icon_size=17, parent=None):
+        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._icon = icon
         self._fg = fg
@@ -327,15 +339,18 @@ class IconBlock(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         from qfluentwidgets import qconfig
+        # 集中连接这批信号，后面不用在每个按钮点下去时手动分派
         qconfig.themeChanged.connect(self.refresh)
         qconfig.themeColorChanged.connect(self.refresh)
         self.refresh()
 
     def refresh(self):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         fg = self._fg() if callable(self._fg) else self._fg
         bg = self._bg() if callable(self._bg) else self._bg
         if bg is None:
             bg = with_alpha(fg, TAG_SOFT_ALPHA)
+        # 先把业务方法调用准备好，再接着处理样式外观，几步连着做完
         self.setPixmap(icon_pixmap(self._icon, fg, self._icon_size))
         self.setStyleSheet("QLabel { background: %s; border-radius: %dpx; }"
                            % (bg, ICON_BLOCK_RADIUS))
@@ -345,10 +360,12 @@ class RateRing(QWidget):
     """完成率环：44×44 ProgressRing 定制色 + 环心 11px/700 百分比。"""
 
     def __init__(self, size=44, color_key="success", parent=None):
+        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self._key = color_key
         self.setFixedSize(size, size)
         from qfluentwidgets import CaptionLabel, ProgressRing, qconfig
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         self.ring = ProgressRing(self)
         self.ring.setFixedSize(size, size)
         self.ring.move(0, 0)
@@ -367,12 +384,14 @@ class RateRing(QWidget):
         return c, c
 
     def _recolor(self):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         track = QColor(track_hex())
         self.ring.setCustomBackgroundColor(track, track)
         self.ring.setCustomBarColor(*self._colors())
         self.label.setTextColor(*self._colors())
 
     def setValue(self, pct):
+        # 把中间变量计算和控件状态放在一起做，处理完的结果直接给后面用
         pct = max(0, min(100, int(round(float(pct or 0)))))
         self.ring.setValue(pct)
         self.label.setText("%d%%" % pct)
@@ -382,6 +401,7 @@ class SummaryCard(CardBox):
     """量化汇总卡：图标块 + 12px 灰标题 + 22px/700 数值。页签 1 与页签 4 四张卡规格完全相同，只在图标与取值上分叉，做成一个类比两处复制布局更不容易漂。``lead`` 传 RateRing 即可替掉图标块。"""
 
     def __init__(self, title, lead=None, parent=None):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__(padding=(SPACE[4], 14, SPACE[4], 14), gap=SPACE[4],
                          parent=parent, vertical=False)
         self.lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
@@ -389,6 +409,7 @@ class SummaryCard(CardBox):
             self.lay.addWidget(lead, 0, Qt.AlignmentFlag.AlignVCenter)
 
         from qfluentwidgets import CaptionLabel, StrongBodyLabel
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         col = QWidget(self)
         col_lay = QVBoxLayout(col)
         col_lay.setContentsMargins(0, 0, 0, 0)
@@ -398,6 +419,7 @@ class SummaryCard(CardBox):
         self.k_label.setTextColor(*text_color_tier(2))
         self.k_label.setWordWrap(False)
 
+        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
@@ -416,9 +438,11 @@ class SummaryCard(CardBox):
         self.lay.addWidget(col, 1)
 
     def setValue(self, value, unit="", value_color=None):
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         self.v_label.setText("" if value is None else str(value))
         self.u_label.setText(unit)
         if value_color is not None:
+            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             c = QColor(value_color)
             self.v_label.setTextColor(c, c)
 
@@ -431,23 +455,27 @@ class TagPill(QWidget):
     GAP = 5            # 稿 .tag 的 gap:5px
 
     def __init__(self, text="", parent=None):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(parent)
         self._text = str(text or "")
         self._fg = QColor(color_hex("neutral"))
         self._bg = soft_q(color_hex("neutral"))
         self._font = px_font(TYPE_SCALE_PX["sm"], FONT_WEIGHTS["semibold"])
         from qfluentwidgets import qconfig
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         qconfig.themeChanged.connect(self.update)
         qconfig.themeColorChanged.connect(self.update)
         self._fit()
 
     def set_tag(self, text, fg: QColor, bg: QColor):
+        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         self._text = str(text or "")
         self._fg = QColor(fg)
         self._bg = QColor(bg)
         self._fit()
 
     def _fit(self):
+        # 这一段连着处理中间变量计算和布局和间距，前后顺序接起来看更清楚
         fm = QFontMetrics(self._font)
         w = (self.PAD_X * 2 + self.DOT + self.GAP
              + fm.horizontalAdvance(self._text))
@@ -455,6 +483,7 @@ class TagPill(QWidget):
         self.update()
 
     def paintEvent(self, _event):
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -478,16 +507,19 @@ class ColorLabel(QLabel):
 
     def __init__(self, text, color_provider, px=TYPE_SCALE_PX["sm"],
                  weight=None, parent=None):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         super().__init__(text, parent)
         self._px = px
         self._weight = weight
         self._provider = color_provider
         from qfluentwidgets import qconfig
+        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         qconfig.themeChanged.connect(self._refresh)
         qconfig.themeColorChanged.connect(self._refresh)
         self._refresh()
 
     def _refresh(self):
+        # 统一调整这组控件的样式外观，颜色、字体和边框在这里配好
         self.setFont(px_font(self._px, self._weight))
         self.setStyleSheet("color: %s;" % self._provider())
 
@@ -498,6 +530,7 @@ class AvatarDot(QLabel):
     SIZE = 20
 
     def __init__(self, parent=None):
+        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         self._char = ""
         self._member_id = 0
@@ -505,16 +538,19 @@ class AvatarDot(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setFont(px_font(10.5, FONT_WEIGHTS["semibold"]))
         from qfluentwidgets import qconfig
+        # 统一接好这组信号槽，后面用户点按钮或状态变化会自动触发处理
         qconfig.themeChanged.connect(self._refresh)
         qconfig.themeColorChanged.connect(self._refresh)
         self._refresh()
 
     def set_member(self, char, member_id):
+        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self._char = str(char or "")[:1]
         self._member_id = int(member_id or 0)
         self._refresh()
 
     def _refresh(self):
+        # 连续完成显示文案以及样式外观，每一步都在为下一句做铺垫
         self.setText(self._char)
         self.setStyleSheet(
             "background: %s; color: #ffffff; border-radius: %dpx;"
@@ -531,10 +567,12 @@ class DateBox(QWidget):
 
     def __init__(self, parent=None, steps: bool = True, picker_cls=None,
                  caption=None):
+        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         super().__init__(parent)
         self._caption = caption or weekday_zh
         from qfluentwidgets import (CalendarPicker, CaptionLabel, FluentIcon,
                                     ToolButton)
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
@@ -549,6 +587,7 @@ class DateBox(QWidget):
         self.picker.installEventFilter(self)
         row.addWidget(self.picker)
 
+        # 这一段连着处理业务方法调用和界面控件，前后顺序接起来看更清楚
         self.weekday = CaptionLabel("", self.picker)
         self.weekday.setFont(px_font(TYPE_SCALE_PX["sm"]))
         self.weekday.setTextColor(*text_color_tier(3))
@@ -562,8 +601,10 @@ class DateBox(QWidget):
             self.btn_prev = ToolButton(FluentIcon.CARE_UP_SOLID, self)
             self.btn_next = ToolButton(FluentIcon.CARE_DOWN_SOLID, self)
             for btn in (self.btn_prev, self.btn_next):
+                # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
                 btn.setFixedSize(24, 33)
                 row.addWidget(btn)
+            # 连续完成显示文案以及信号回调，每一步都在为下一句做铺垫
             self.btn_prev.setToolTip("前一天")
             self.btn_next.setToolTip("后一天")
             self.btn_prev.clicked.connect(lambda _=False: self.step(-1))
@@ -571,11 +612,13 @@ class DateBox(QWidget):
         self._on_date(self.picker.getDate())
 
     def _on_date(self, d):
+        # 连续完成显示文案以及业务方法调用，每一步都在为下一句做铺垫
         self.weekday.setText(self._caption(d))
         self._place_weekday()
         self.dateChanged.emit(d)
 
     def _place_weekday(self):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         fm = self.weekday.fontMetrics()
         w = fm.horizontalAdvance(self.weekday.text()) + 2
         h = fm.height()
@@ -603,6 +646,7 @@ class FlowSpacer(QWidget):
     MIN_SLACK = SPACE[2]      # 小于 8px 的空隙不值得占位，让按钮贴上去即可
 
     def __init__(self, layout, parent=None):
+        # 先把运行字段和状态标记收进实例字段，后面的方法直接读这些成员
         super().__init__(parent)
         self._layout = layout
         self._busy = False
@@ -631,6 +675,7 @@ class FlowSpacer(QWidget):
             self._busy = False
 
     def _measure(self, lay, host):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         m = lay.contentsMargins()
         space = lay.horizontalSpacing()
         # FlowLayout 的换行判据是「item 右缘 > rect.right() - margin.right()」，这里再让 1px，免得整数取整把最后一个控件挤到下一行
@@ -672,6 +717,7 @@ class FlowToolbar(QWidget):
         from core.flow_widgets import FlowToolbarScrollArea
         from qfluentwidgets import FlowLayout
 
+        # 连续完成布局和间距以及业务方法调用，每一步都在为下一句做铺垫
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -682,6 +728,7 @@ class FlowToolbar(QWidget):
         self.scroll.setMaximumHeight(height_cap)
         outer.addWidget(self.scroll)
 
+        # 把业务方法调用和界面控件放在一起做，处理完的结果直接给后面用
         self.body = QWidget(self.scroll)
         self.scroll.setWidget(self.body)
         self.flow = FlowLayout(self.body, needAni=False)
@@ -689,6 +736,7 @@ class FlowToolbar(QWidget):
         self.flow.setVerticalSpacing(4)
         if spacing:
             self.flow.setHorizontalSpacing(spacing)
+        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self.spacer = FlowSpacer(self.flow, self.body)
         self.body.installEventFilter(self)
         # 收敛复核用：父对象是本控件，销毁时跟着走，不会回调到已删对象
@@ -705,12 +753,14 @@ class FlowToolbar(QWidget):
 
     def _settle(self):
         """把「占位宽度 ↔ 折行数 ↔ 滚动条」这条回路排到收敛。内容宽度由视口决定、视口宽度由滚动条决定、滚动条又由折行数决定：一次 resize 里走不完这条链，当场算完还得在事件循环空下来后复核一次，否则会停在谁都不认账的错态上。"""
+        # 连续完成业务方法调用以及生命周期状态，每一步都在为下一句做铺垫
         self._relayout()
         self._settle_timer.start()
 
     def _relayout(self):
         if self.body.width() <= 0:
             return
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         self.spacer.reflow()
         h = self.flow.heightForWidth(self.body.width())
         if h > 0 and self.body.height() != h:

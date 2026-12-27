@@ -29,6 +29,7 @@ def theme_mode(settings):
 
 def system_is_dark():
     """检测 Windows 系统当前是否为深色主题；darkdetect 缺失/异常时返回 False。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         import darkdetect
         return bool(darkdetect.isDark())

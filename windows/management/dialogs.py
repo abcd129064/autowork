@@ -63,10 +63,12 @@ class AddRecordDialog(QDialog):
         # 去掉标题栏的问号按钮：Qt 默认带它，但本弹窗没有上下文帮助
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
+        # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 16)
         layout.setSpacing(8)
 
+        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         form = QFormLayout()
         form.setSpacing(8)
         self._edit_name = LineEdit(self)
@@ -172,10 +174,12 @@ class DeviceDirHealDialog(MessageBoxBase):
             it.setToolTip(os.path.join(videos_dir, name))
         self.viewLayout.addWidget(self.listWidget)
 
+        # 把界面控件和信号回调放在一起做，处理完的结果直接给后面用
         self.browseBtn = PushButton(FluentIcon.FOLDER, "手动浏览...", self)
         self.browseBtn.clicked.connect(self._on_browse)
         self.viewLayout.addWidget(self.browseBtn)
 
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         self.yesButton.setText("确认选择")
         self.cancelButton.setText("取消")
         # 与候选列表最小宽度配套：再窄「相似度 xx%」会被省略号截断
@@ -220,6 +224,7 @@ class DeviceFilesDialog(QDialog):
     """只读查看某台采集设备命中了哪些文件的弹窗。清单按 FILE_FIELD_CATEGORIES 分类展示，并以纯文本呈现便于整段复制到沟通记录；这里不做任何磁盘操作，避免误改采集产物。"""
 
     def __init__(self, row: dict, parent=None):
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         super().__init__(parent)
         code = row.get("device_code", "")
         self.setWindowTitle(f"文件详情 - {code}")
@@ -227,10 +232,12 @@ class DeviceFilesDialog(QDialog):
         self.resize(620, 500)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(8)
 
+        # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
         header = QHBoxLayout()
         header.addWidget(BodyLabel(f"设备: {code}    球房: {row.get('club_name', '')}", self))
         header.addStretch(1)
@@ -256,6 +263,7 @@ class DeviceFilesDialog(QDialog):
         """把一行设备记录摊平成按分类分段的纯文本。"""
         parts = []
         for field, cn in FILE_FIELD_CATEGORIES:
+            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             files = row.get(field) or []
             parts.append(f"【{cn}】({len(files)} 个)")
             for f in files:
@@ -277,12 +285,14 @@ class UploadListDialog(QDialog):
         self.resize(560, 460)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
+        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
         layout.setSpacing(8)
         # 采集根目录置顶显示：打包前用户要先确认打的是哪个目录
         layout.addWidget(BodyLabel(f"收集目录: {upload_root}", self))
 
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._tree = TreeWidget(self)
         self._tree.setColumnCount(3)
         self._tree.setHeaderLabels(["文件", "大小", "操作"])
@@ -305,6 +315,7 @@ class UploadListDialog(QDialog):
         self._progress_bar.hide()
         layout.addWidget(self._progress_bar)
 
+        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         bottom = QHBoxLayout()
         self._lbl_total = CaptionLabel("", self)
         bottom.addWidget(self._lbl_total)
@@ -368,6 +379,7 @@ class UploadListDialog(QDialog):
 
     def _make_delete_btn(self, full_path: str, name: str) -> ToolButton:
         """为行最右侧创建删除按钮。"""
+        # 先把界面控件准备好，再接着处理显示文案，几步连着做完
         btn = ToolButton(FluentIcon.DELETE, self)
         btn.setToolTip(f"删除 {name}")
         # 固定 30x24：树行高由控件尺寸决定，不锁死时按钮会把行撑高
@@ -408,11 +420,13 @@ class UploadListDialog(QDialog):
                         size = os.path.getsize(full)
                     except OSError:
                         size = 0
+                    # 连续几处累加计数，把这一轮统计出来的量汇总进去
                     total_files += 1
                     dev_size += size
                     child = QTreeWidgetItem([fname, _fmt_size(size), ""])
                 else:
                     continue
+                # 这组调用配合完成一段连贯处理，结果留给后面接着用
                 dev_item.addChild(child)
                 self._tree.setItemWidget(child, 2, self._make_delete_btn(full, fname))
             dev_item.setText(1, _fmt_size(dev_size))
@@ -427,6 +441,7 @@ class UploadListDialog(QDialog):
 
     def _safe_upload_path(self, full_path: str):
         """校验待删路径确实落在 upload 根目录内，返回规范化路径或 None。根目录本身必须挡住，否则一次误点就会删掉整个待上传目录。"""
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         root = os.path.normcase(os.path.normpath(os.path.abspath(self._upload_root)))
         path = os.path.normcase(os.path.normpath(os.path.abspath(full_path)))
         if path == root:
@@ -495,6 +510,7 @@ class UploadListDialog(QDialog):
             show_info_bar("upload 目录为空，无文件可上传", "info",
                           title="提示", parent=self, duration=3000)
             return
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         settings = _load_settings()
         host, port, remote_dir, username, password = parse_upload_conn_settings(settings)
         # 密码不内置默认值：仓库里的任何默认口令都等于公开凭据
@@ -535,6 +551,7 @@ class UploadListDialog(QDialog):
 
     def _on_cancel_upload(self):
         """取消上传：二次确认后请求中断。实际的临时 zip 清理与 SFTP 连接关闭由 ZipUploadWorker 完成，中断完成后 cancelled 信号恢复按钮状态。"""
+        # 连续更新几处标签文字，界面显示跟当前数据保持一致
         box = MessageBox("取消上传", "上传进行中，确定取消？", self)
         box.yesButton.setText("确定取消")
         box.cancelButton.setText("继续上传")
@@ -548,6 +565,7 @@ class UploadListDialog(QDialog):
 
     def _restore_upload_ui(self):
         """上传结束后恢复按钮与进度条状态。"""
+        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         w = self._upload_worker
         self._upload_worker = None
         try:
@@ -559,6 +577,7 @@ class UploadListDialog(QDialog):
                     w.deleteLater()
         except RuntimeError:
             pass
+        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self._btn_package.setText("打包上传")
         self._btn_package.setEnabled(True)
         self._btn_min.setEnabled(False)
@@ -570,6 +589,7 @@ class UploadListDialog(QDialog):
         """把被最小化的窗口重新弹出并置前。上传在后台结束时窗口可能已被隐藏，不主动 show 的话结果提示会落在一个看不见的窗口上，用户以为上传没反应。"""
         if not self.isVisible():
             self.show()
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.raise_()
         self.activateWindow()
 
@@ -577,11 +597,13 @@ class UploadListDialog(QDialog):
         """上传字节进度：进度条 + 百分比文字。"""
         if self._progress_bar.isHidden():
             self._progress_bar.show()
+        # 这一段连着处理控件状态和显示文案，前后顺序接起来看更清楚
         self._progress_bar.setValue(p)
         self._lbl_progress.setText(f"上传中 {p}%")
 
     def _on_upload_done(self, info):
         """上传成功：恢复 UI、重扫清单并回填上传台账。worker 已清空本地 upload 目录，这里必须重扫，否则清单还留着刚上传的文件。台账回填只影响统计，失败不阻断成功提示。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._restore_upload_ui()
         self._reactivate_if_hidden()
         self._tree.clear()
@@ -596,6 +618,7 @@ class UploadListDialog(QDialog):
 
     def _on_upload_fail(self, msg):
         """上传失败：恢复 UI，只展示错误首行。worker 抛出的异常文本常是多行 traceback，InfoBar 放不下，也会把真正的原因挤到看不见的位置。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._restore_upload_ui()
         self._reactivate_if_hidden()
         show_info_bar(msg.split(chr(10))[0], "error",
@@ -603,6 +626,7 @@ class UploadListDialog(QDialog):
 
     def _on_upload_cancelled(self):
         """取消完成：恢复按钮状态、清理 worker 引用。"""
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._restore_upload_ui()
         self._reactivate_if_hidden()
         show_info_bar("临时 zip 已清理，可重新发起打包上传", "info",

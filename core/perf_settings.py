@@ -17,6 +17,7 @@ def default_global_settings() -> dict:
 
 def resolve_global_settings(data) -> dict:
     """把 perf 域配置 dict 解析为全局开关。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     data = data if isinstance(data, dict) else {}
     acrylic, animation, table_smooth = True, True, False
     legacy_off = data.get("performance_mode") in (True, "true")
@@ -30,6 +31,7 @@ def resolve_global_settings(data) -> dict:
         animation = False
     if "perf_table_smooth" in data:
         table_smooth = bool(data["perf_table_smooth"])
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     lean = data.get("perf_lean_delegate", True)
     lean = lean if isinstance(lean, bool) else str(lean) != "false"
     return {"acrylic": acrylic, "animation": animation,

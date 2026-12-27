@@ -181,8 +181,10 @@ def _setup_fts(conn):
         return  # MySQL 无 FTS5，回退 LIKE
     if sqlite3.sqlite_version_info < (3, 34):  # trigram 分词器最低版本
         return
+    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
         for table, (fts, fields) in _FTS_MAP.items():
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             cols = ", ".join(fields)
             new_vals = ", ".join(f"new.{f}" for f in fields)
             old_vals = ", ".join(f"old.{f}" for f in fields)
@@ -296,6 +298,16 @@ _XQZG_FULL_FIELDS = ("file_path",) + STATUS_FIELDS + KD_EXTRA_FIELDS
 _initialized = False
 
 
+def _drop_fts_objects(conn, fts_table: str) -> None:
+    """删掉旧 FTS 表、三个同步触发器和 fts_built 标记，交给 _setup_fts 重建。"""
+    for suffix in ("ai", "ad", "au"):
+        conn.execute(f"DROP TRIGGER IF EXISTS {fts_table}_{suffix}")
+    # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
+    conn.execute(f"DROP TABLE IF EXISTS {fts_table}")
+    conn.execute("DELETE FROM sync_meta WHERE key='fts_built'")
+    conn.commit()
+
+
 def _migrate_sqlite_add_columns(conn, table: str) -> bool:
     """按 schema.MIGRATIONS 注册表补列，返回是否发生变更。"""
     cols = {r[1] for r in conn.execute(
@@ -305,6 +317,7 @@ def _migrate_sqlite_add_columns(conn, table: str) -> bool:
     changed = False
     for m in schema.MIGRATIONS.get(table, []):
         if m.col not in cols:
+            # 先把数据库读写准备好，再接着处理业务方法调用，几步连着做完
             conn.execute(schema.sqlite_alter_sql(m))
             cols.add(m.col)
             changed = True
@@ -315,6 +328,7 @@ def _migrate_sqlite_add_columns(conn, table: str) -> bool:
 
 def _backfill_kd_device_uids(conn):
     """为存量真实设备行补 device_uid；占位行保持 NULL 并存。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     placeholders = ",".join("?" * len(device_keys.NON_UNIQUE_DEVICE_CODES))
     non_unique = sorted(device_keys.NON_UNIQUE_DEVICE_CODES)
     rows = conn.execute(
@@ -377,6 +391,7 @@ def _ensure_initialized(conn):
     cols = {r[1] for r in conn.execute(
         "PRAGMA table_info(billiard_tables)").fetchall()}
     if cols and "name" not in cols:
+        # 连续完成数据库读写以及业务方法调用，每一步都在为下一句做铺垫
         conn.execute("DROP TABLE billiard_tables")
         conn.executescript(_CREATE_SQL)
         cols = set()
@@ -391,15 +406,12 @@ def _ensure_initialized(conn):
         conn.commit()
     # 迁移：旧表无 code 列时自动补列；FTS 表结构落后时删除后由 _setup_fts 统一重建，避免触发器列数不匹配降级
     if cols and "code" not in cols:
+        # 这一段连着处理数据库读写和业务方法调用，前后顺序接起来看更清楚
         conn.execute(schema.sqlite_alter_for("billiard_tables", "code"))
-        conn.execute("DROP TRIGGER IF EXISTS tables_fts_ai")
-        conn.execute("DROP TRIGGER IF EXISTS tables_fts_ad")
-        conn.execute("DROP TRIGGER IF EXISTS tables_fts_au")
-        conn.execute("DROP TABLE IF EXISTS tables_fts")
-        conn.execute("DELETE FROM sync_meta WHERE key='fts_built'")
-        conn.commit()
+        _drop_fts_objects(conn, "tables_fts')")
     # 迁移：旧表无 city 列时自动补列；city 不参与 FTS 搜索，无需重建索引
     if cols and "city" not in cols:
+        # 这一段处理数据库读写，把需要的行查出来存好
         conn.execute(schema.sqlite_alter_for("billiard_tables", "city"))
         conn.commit()
     # 迁移：billiard_tables 其余注册表列此前该表只走上面四个硬编码块，注册表条目形同虚设，导致之前建成的本地库一直缺这两列，SQLite 兜底查询会因缺列直接报错，版本号/退单筛选也全部失效
@@ -409,12 +421,7 @@ def _ensure_initialized(conn):
         fts_cols = [r[1] for r in conn.execute(
             "PRAGMA table_info(xqzg_fts)").fetchall()]
         if fts_cols and "device_code" not in fts_cols:
-            conn.execute("DROP TRIGGER IF EXISTS xqzg_fts_ai")
-            conn.execute("DROP TRIGGER IF EXISTS xqzg_fts_ad")
-            conn.execute("DROP TRIGGER IF EXISTS xqzg_fts_au")
-            conn.execute("DROP TABLE IF EXISTS xqzg_fts")
-            conn.execute("DELETE FROM sync_meta WHERE key='fts_built'")
-            conn.commit()
+            _drop_fts_objects(conn, "xqzg_fts')")
     except sqlite3.Error:
         pass  # FTS 表尚不存在，由 _setup_fts 正常创建
     # 迁移：tables_fts 结构落后时删除，由 _setup_fts 重建。FTS 用 IF NOT EXISTS 创建，老库不会自动补列，触发器仍按旧列集同步，会导致「版本号」搜索静默查不到，故必须显式重建
@@ -422,12 +429,7 @@ def _ensure_initialized(conn):
         fts_cols = [r[1] for r in conn.execute(
             "PRAGMA table_info(tables_fts)").fetchall()]
         if fts_cols and "deviceVersion" not in fts_cols:
-            conn.execute("DROP TRIGGER IF EXISTS tables_fts_ai")
-            conn.execute("DROP TRIGGER IF EXISTS tables_fts_ad")
-            conn.execute("DROP TRIGGER IF EXISTS tables_fts_au")
-            conn.execute("DROP TABLE IF EXISTS tables_fts")
-            conn.execute("DELETE FROM sync_meta WHERE key='fts_built'")
-            conn.commit()
+            _drop_fts_objects(conn, "tables_fts')")
     except sqlite3.Error:
         pass  # FTS 表尚不存在，由 _setup_fts 正常创建
     # 全部补列、身份回填与约束迁移完成后再建普通/唯一索引，避免老库缺列先建索引失败
@@ -444,6 +446,7 @@ def _ensure_initialized(conn):
     _initialized = True
 
 
+# 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
 _conn = None
 _lock = threading.Lock()
 _mysql_local = threading.local()  # MySQL 模式：每线程独立连接，避免并发协议序列号错乱
@@ -491,8 +494,10 @@ def _get_conn():
                 _log_degraded(e)
                 return _get_sqlite_conn()
             if not _mysql_tables_ready:
+                # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                 _ensure_mysql_tables(conn)
                 _mysql_tables_ready = True
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             _mysql_local.conn = conn
             _mysql_local.generation = generation
             return conn
@@ -511,8 +516,10 @@ def _get_conn():
             # 恢复成功
             _last_mysql_probe_ts = time.monotonic()
             if not _mysql_tables_ready:
+                # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
                 _ensure_mysql_tables(conn)
                 _mysql_tables_ready = True
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             _mysql_local.conn = conn
             _mysql_local.generation = generation
             # 迟滞恢复：连续 N 次试连成功才翻回 ONLINE。未达阈值时状态保持 DEGRADED：本次沿用刚建好的 MySQL 连接，其余线程在节流窗口内走 SQLite，避免连接风暴
@@ -536,6 +543,7 @@ def _get_sqlite_conn():
         _sqlite_local.conn = None
         conn = None
     if conn is None:
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         os.makedirs(_DB_DIR, exist_ok=True)
         conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         # WAL 读写分离：worker 批量写入时 UI 线程的分页查询不被阻塞
@@ -552,6 +560,7 @@ def _get_sqlite_conn():
 
 def _log_degraded(exc):
     """降级记日志。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.conn_logger import conn_logger
         conn_logger.error("backend_degraded",
@@ -562,18 +571,22 @@ def _log_degraded(exc):
 
 def _trigger_merge_back():
     """MySQL 恢复后触发兜底增量合并回写。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.conn_logger import conn_logger
         conn_logger.info("merge_back", "MySQL 已恢复，启动兜底增量合并")
     except Exception:
         pass
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from workers.merge_back_worker import MergeBackWorker
+        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         worker = MergeBackWorker()
         _merge_back_workers.add(worker)  # 防 GC
         worker.finished.connect(lambda *_: _merge_back_workers.discard(worker))
         worker.start()
     except Exception as e:
+        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core.conn_logger import conn_logger
             conn_logger.error("merge_back", f"启动合并 worker 失败：{e}")
@@ -611,6 +624,7 @@ def _ensure_mysql_uuid_default(conn, table: str, column: str = "record_uuid"):
     """回填完成后才启用 UUID 默认值，规避 MySQL 1674 复制安全限制。"""
     if column not in ("record_uuid", "log_uuid"):
         raise ValueError(f"非法 UUID 列: {column}")
+    # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
     row = conn.execute(
         "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? "
@@ -625,6 +639,7 @@ def _ensure_mysql_uuid_default(conn, table: str, column: str = "record_uuid"):
 
 def _ensure_kd_auto_increment_id(conn):
     """KD 行 id 只是存储行号：交数据库自增，杜绝离线/在线 MAX+1 撞号。"""
+    # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
     row = conn.execute(
         "SELECT EXTRA FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kd_status' "
@@ -656,23 +671,28 @@ def _ensure_mysql_tables(conn):
         for m in schema.MIGRATIONS.get(table, []):
             if m.col in exist:
                 continue
+            # 连续完成数据库读写以及业务方法调用，每一步都在为下一句做铺垫
             conn.execute(schema.mysql_alter_sql(m))
             exist.add(m.col)
             changed = True
         if changed:
             conn.commit()
+    # 这一段按顺序调用相关方法，把数据一步步处理到位
     _ensure_kd_auto_increment_id(conn)
     _backfill_kd_device_uids(conn)
     # 唯一身份必须先回填再建索引；其余缺失索引也按同一元数据幂等补齐
     for table in ("aftersale_records", "ledger_records"):
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         record_identity.backfill_record_uuids(conn, table)
         _ensure_mysql_uuid_default(conn, table)
+    # 下面几步连续调用方法把这段流程走完，顺序有先后
     record_identity.backfill_record_uuids(
         conn, "submission_log", "log_uuid")
     _ensure_mysql_uuid_default(conn, "submission_log", "log_uuid")
     constraints.ensure_mysql_constraints(conn)
     for table in schema.TABLE_INDEXES:
         _ensure_mysql_indexes(conn, table)
+    # 这组调用配合完成一段连贯处理，结果留给后面接着用
     constraints.drop_obsolete_mysql_indexes(conn)
     constraints.ensure_mysql_type_narrowing(conn)
     conn.commit()
@@ -694,6 +714,7 @@ def close():
     """关闭数据库连接。"""
     global _conn
     if _conn is not None:
+        # 这一段连着处理生命周期状态和中间变量计算，前后顺序接起来看更清楚
         _conn.close()
         _conn = None
     # 当前线程的 SQLite 兜底连接一并关闭
@@ -746,6 +767,7 @@ def save_all(rows: list) -> int:
         old_snk = {}
         for name, snk in conn.execute(
                 "SELECT name, snk_code FROM billiard_tables"):
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             key = str(name or "").strip()
             val = str(snk or "").strip()
             if key and val:
@@ -754,13 +776,16 @@ def save_all(rows: list) -> int:
         old_transfer = {}
         for name, tr in conn.execute(
                 "SELECT name, sales_transfer FROM billiard_tables"):
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             key = str(name or "").strip()
             val = str(tr or "").strip()
             if key and val:
                 old_transfer[key] = val
+        # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
         conn.execute("DELETE FROM billiard_tables")
         data = []
         for item in rows:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             remark = str(item.get("remark") or "")
             name = str(item.get("name") or "")
             snk = parse_snk_code(remark) or old_snk.get(name.strip(), "")
@@ -788,6 +813,7 @@ def save_all(rows: list) -> int:
                 str(item.get("tableType")
                     if item.get("tableType") is not None else "").strip(),
             ))
+        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         conn.executemany(
             "INSERT OR REPLACE INTO billiard_tables "
             "(id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, city, "
@@ -837,12 +863,14 @@ def _todesk_cache_key():
 def invalidate_todesk_cache():
     """xqzg_status 写入后调用，下一次查询重建映射。"""
     global _todesk_cache, _todesk_cache_identity, _todesk_cache_ts
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _todesk_cache_lock:
         _todesk_cache = None
         _todesk_cache_identity = None
         _todesk_cache_ts = 0.0
 
 
+# 这段连续算出几个关键变量备用，后面几步直接引用结果
 _todesk_table_ready_keys = set()
 _todesk_ddl_lock = threading.Lock()
 
@@ -854,9 +882,11 @@ def _todesk_conn_is_mysql(conn) -> bool:
 def ensure_todesk_current_table(conn) -> None:
     """确保 ToDesk 物化表存在：单元测试常绕过 _ensure_initialized 直接调用 save_xqzg，此处在事务外幂等建表，避免依赖全局 _initialized 标志，也避免 MySQL 事务内 DDL 隐式提交。"""
     key = _todesk_cache_key()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _todesk_ddl_lock:
         if key in _todesk_table_ready_keys:
             return
+        # 先把中间变量计算准备好，再接着处理数据库读写，几步连着做完
         ddl = (schema.to_mysql_ddl("device_todesk_current")
                if _todesk_conn_is_mysql(conn)
                else schema.to_sqlite_ddl("device_todesk_current", include_indexes=False))
@@ -902,6 +932,7 @@ def _upsert_todesk_current_rows(conn, rows, now_str: str) -> None:
         )
     rows = list(rows)
     for i in range(0, len(rows), 500):
+        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         chunk = [(r[0], r[1], r[2], r[3], r[4], now_str) for r in rows[i:i + 500]]
         conn.executemany(sql, chunk)
 
@@ -921,6 +952,7 @@ def _sync_todesk_current_from_entries(conn, entries, file_path: str, now_str: st
                 rec[field] = s
     if not agg:
         return
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     fp = str(file_path or "")
     rows = [(k, v["todesk_id"], v["todesk_status"], v["todesk_action"], fp)
             for k, v in agg.items()]
@@ -929,6 +961,7 @@ def _sync_todesk_current_from_entries(conn, entries, file_path: str, now_str: st
 
 def backfill_todesk_current(conn=None, rebuild: bool = True) -> int:
     """从 xqzg_status 历史快照全量重算物化表并事务内替换。升序遍历分区并对非空字段覆盖，等价于旧缓存「file_path DESC 各字段首个非空」，补拉旧日期分区不会覆盖新分区的非空值。仅用于首次构建/离线核对重建。"""
+    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
     conn = conn if conn is not None else _get_conn()
     ensure_todesk_current_table(conn)
     cur = conn.execute(
@@ -950,6 +983,7 @@ def backfill_todesk_current(conn=None, rebuild: bool = True) -> int:
         fp_s = str(fp_val or "")
         if fp_s > rec["source_file_path"]:
             rec["source_file_path"] = fp_s
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     rows = [(k, v["todesk_id"], v["todesk_status"], v["todesk_action"], v["source_file_path"])
             for k, v in acc.items()]
@@ -964,8 +998,10 @@ def backfill_todesk_current(conn=None, rebuild: bool = True) -> int:
 def _get_todesk_cache(conn):
     """全量 ToDesk 映射：优先读物化小表，表未建/空时回退历史分区扫描。"""
     global _todesk_cache, _todesk_cache_identity, _todesk_cache_ts
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     ident = _todesk_cache_key()
     now = time.monotonic()
+    # 加锁保护这段临界区，避免多个线程同时改这份共享数据
     with _todesk_cache_lock:
         if (_todesk_cache is not None and _todesk_cache_identity == ident
                 and now - _todesk_cache_ts < _TODESK_CACHE_TTL):
@@ -1007,6 +1043,7 @@ def _get_todesk_cache(conn):
                         rec["todesk_action"] = str(tact)
             except Exception:
                 data = {}
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         _todesk_cache = data
         _todesk_cache_identity = ident
         _todesk_cache_ts = now
@@ -1015,17 +1052,20 @@ def _get_todesk_cache(conn):
 
 def get_todesk_ids(codes) -> dict:
     """按设备编码取最新非空 ToDesk 号与开关状态。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     keys = [str(c or "").strip() for c in codes]
     keys = [k for k in keys if k]
     if not keys:
         # 空结果页不要为了富集去建一次全量映射；L3 需要时会自行触发
         return {}
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cache = _get_todesk_cache(_get_conn())
     result = {}
     seen = set()
     for key in keys:
         if key in seen:
             continue
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         seen.add(key)
         rec = cache.get(key)
         if rec:
@@ -1116,6 +1156,7 @@ def build_version_cond(text: str, mode: str = "contains", invert: bool = False):
 
 def _search_todesk_codes(conn, norm_kw: str, limit: int = 300) -> list:
     """按去空格 ToDesk 号反查设备编码。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     cache = _get_todesk_cache(conn)
     hits = []
     for code, rec in cache.items():
@@ -1138,6 +1179,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     """本地分页查询，支持全字段模糊搜索与跨页排序。"""
     if not unpaged:
         page_no, page_size = clamp_page(page_no, page_size)
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     conds = []
     params = []
@@ -1152,13 +1194,16 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
             # 非法输入按不筛选处理：UI 侧负责提示，查询层不能因此抛错清空列表
             ver = None
         if ver:
+            # 下面几步连续调用方法把这段流程走完，顺序有先后
             conds.append(ver[0])
             params.extend(ver[1])
     if not include_test:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         cond, cond_params = _test_room_exclude_cond()
         conds.append(cond)
         params.extend(cond_params)
     if not include_manual:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         cond, cond_params = _manual_exclude_cond()
         conds.append(cond)
         params.extend(cond_params)
@@ -1166,6 +1211,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         # 退单设备默认排除；IFNULL 兜底 NULL/空串
         conds.append("IFNULL(status, '') != ?")
         params.append(TUIDAN_STATUS)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     kw = keyword.strip()
     norm_kw = normalize_search_text(kw)
 
@@ -1190,6 +1236,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
 
     def _run(kw_cond, kw_params):
         """同一套筛选条件下替换关键词条件，重跑 COUNT 与分页 SELECT。"""
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         all_conds = conds + ([kw_cond] if kw_cond else [])
         all_params = params + list(kw_params)
         where = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
@@ -1220,6 +1267,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         if unpaged:
             cursor = conn.execute(select, all_params)
         else:
+            # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
             offset = (page_no - 1) * page_size
             cursor = conn.execute(
                 select + " LIMIT ? OFFSET ?", all_params + [page_size, offset])
@@ -1234,11 +1282,13 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         if fts:
             fast_cond, fast_params = fts[0], fts[1]
         else:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             like = f"%{escape_like_keyword(kw)}%"
             fast_cond = "(" + " OR ".join(
                 f"{f} LIKE ? ESCAPE '!'" for f in SEARCH_FIELDS) + ")"
             fast_params = [like] * len(SEARCH_FIELDS)
         if norm_kw:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             norm_like = f"%{escape_like_keyword(norm_kw)}%"
             norm_cond = "(" + " OR ".join(
                 f"{_norm_col_sql(f)} LIKE ? ESCAPE '!'" for f in SEARCH_FIELDS) + ")"
@@ -1252,6 +1302,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     if kw and total == 0 and len(norm_kw) >= 6 and norm_kw.isdigit():
         codes = _search_todesk_codes(conn, norm_kw)
         if codes:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             ph = ",".join("?" * len(codes))
             total, rows = _run(f"code IN ({ph})", codes)
     # ToDesk 号/开启状态富集：billiard_tables.code ↔ xqzg_status.device_code 关联，取最新分区非空值
@@ -1260,6 +1311,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     except Exception:
         todesk_map = {}
     for r in rows:
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         rec = todesk_map.get(str(r.get("code") or "").strip(), {})
         r["todesk_id"] = rec.get("todesk_id", "")
         # 显示口径与 xqzg 网页端一致：
@@ -1281,6 +1333,7 @@ def query_tables_by_room(room_kw: str, limit: int = 30) -> list:
     kw = str(room_kw or "").strip()
     if not kw:
         return []
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     like = f"%{escape_like_keyword(kw)}%"
     test_cond, test_params = _test_room_exclude_cond()
@@ -1300,6 +1353,7 @@ def query_tables_by_room(room_kw: str, limit: int = 30) -> list:
 
 def insert_one(record: dict) -> int:
     """手动插入单条记录，返回新记录 id。record 中显式传入的 snk_code 优先；未提供时回退从 remark 自动解析。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     remark = str(record.get("remark") or "")
     snk = str(record.get("snk_code") or "").strip() or parse_snk_code(remark)
@@ -1326,6 +1380,7 @@ def update_snk_by_name(name: str, snk_code: str) -> int:
     name = str(name or "").strip()
     if not name:
         return 0
+    # 这一段处理数据库读写，把需要的行查出来存好
     conn = _get_conn()
     cur = conn.execute(
         "UPDATE billiard_tables SET snk_code = ? WHERE TRIM(name) = ?",
@@ -1339,6 +1394,7 @@ def update_snk_by_id(table_id: int, snk_code: str) -> int:
     tid = int(table_id or 0)
     if tid <= 0:
         return 0
+    # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
     conn = _get_conn()
     cur = conn.execute(
         "UPDATE billiard_tables SET snk_code = ? WHERE id = ?",
@@ -1352,6 +1408,7 @@ def get_snk_by_name(name: str) -> str:
     name = str(name or "").strip()
     if not name:
         return ""
+    # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
     conn = _get_conn()
     row = conn.execute(
         "SELECT snk_code FROM billiard_tables WHERE TRIM(name) = ? LIMIT 1",
@@ -1364,6 +1421,7 @@ def get_table_name_by_snk(snk: str) -> str:
     snk = str(snk or "").strip()
     if not snk:
         return ""
+    # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
     conn = _get_conn()
     row = conn.execute(
         "SELECT name FROM billiard_tables "
@@ -1374,6 +1432,7 @@ def get_table_name_by_snk(snk: str) -> str:
 
 def get_table_info_by_snk_or_host(snk: str = "", host_hint: str = "") -> dict:
     """按 snk 或 host 反查球桌信息：匹配优先级：snk_code 精确→ remark LIKE %snk% →remark LIKE %host_hint%。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     conn = _get_conn()
     sql = ("SELECT name, roomName, onlineStatusName, snk_code, remark "
            "FROM billiard_tables WHERE ")
@@ -1439,6 +1498,7 @@ def _filter_alert_items(rows) -> list:
 
 def sync_health_alerts(rows: list) -> int:
     """按最新拉取的球桌数据同步健康度告警表，返回当前应展示条数。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     now_dt = datetime.now()
     now = now_dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -1446,6 +1506,7 @@ def sync_health_alerts(rows: list) -> int:
         "%Y-%m-%d %H:%M:%S")
     if backend.is_mysql_test_mode():
         return _sync_health_alerts_mysql(conn, rows, now, stale_cutoff)
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     items = _filter_alert_items(rows)
     seen = {t[0] for t in items}
     # 一次取回全部现有记录的已处理标记，Python 侧判断分支，替代旧实现的逐行 SELECT
@@ -1497,6 +1558,7 @@ def sync_health_alerts(rows: list) -> int:
 def _sync_health_alerts_mysql(conn, rows: list, now: str,
                               stale_cutoff: str) -> int:
     """MySQL 多用户同步：原子 upsert，保留他人已处理标记。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     upsert_sql = (
         "INSERT INTO health_alerts "
         "(name, roomName, onlineStatusName, health, device_code, "
@@ -1534,6 +1596,7 @@ def _sync_health_alerts_mysql(conn, rows: list, now: str,
 
 def query_health_alerts() -> list:
     """① 空闲且严重异常；② 健康度异常：已处理且宽限期内 health 未变：不展示。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     stale_cutoff = (datetime.now() - timedelta(
         hours=HEALTH_STALE_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
@@ -1559,6 +1622,7 @@ def mark_health_alerts_resolved(names: list) -> int:
     names = [str(n or "").strip() for n in (names or []) if str(n or "").strip()]
     if not names:
         return 0
+    # 先把中间变量计算准备好，再接着处理数据库读写，几步连着做完
     conn = _get_conn()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     cur = conn.execute(
@@ -1572,6 +1636,7 @@ def mark_health_alerts_resolved(names: list) -> int:
 
 def get_meta() -> tuple:
     """返回 (总条数, 最后同步时间字符串)，无数据时返回 (0, '')。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _get_conn()
     total = conn.execute(
         "SELECT COUNT(*) FROM billiard_tables").fetchone()[0]
@@ -1632,10 +1697,12 @@ def _norm_todesk_status(v) -> str:
 
 def update_todesk_status(device_code: str, todesk_status) -> int:
     """开关指令确认后回写到该设备最新分区行。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     status = _norm_todesk_status(todesk_status)
     code = str(device_code or "").strip()
     if not code or not status:
         return 0
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     action = "20" if status == "1" else "80"
     conn = _get_conn()
     ensure_todesk_current_table(conn)
@@ -1662,6 +1729,7 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
     if file_path and not re.fullmatch(r"\d{4}/\d{2}/\d{2}", file_path):
         raise ValueError(
             f"file_path 必须为 yyyy/MM/dd 格式（如 2026/08/02），收到: {file_path!r}")
+    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     conn = _get_conn()
     ensure_todesk_current_table(conn)
     with _batch_transaction(conn):
@@ -1678,6 +1746,7 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
         data = []
         todesk_entries = []
         for idx, item in enumerate(rows, max_id + 1):
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             tid_v = parse_todesk_id(item)
             tst_v = _norm_todesk_status(item.get("todesk_status"))
             tact_v = str(item.get("todesk_action") or "")
@@ -1693,6 +1762,7 @@ def save_xqzg(rows: list, file_path: str = "") -> int:
                 else:
                     row_vals.append(str(val if val is not None else ""))
             data.append(tuple(row_vals))
+        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         conn.executemany(
             f"INSERT OR REPLACE INTO xqzg_status ({col_names}) VALUES ({placeholders})", data)
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1711,9 +1781,11 @@ def _apply_sales_transfer(conn, rows: list) -> int:
     """按 xqzg status/ 行回填 billiard_tables.sales_transfer。"""
     raw_data, desired = [], {}
     for item in rows or []:
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         tid = str(item.get("table_id") or "").strip()
         val = str(item.get("sales_transfer") or "").strip()
         if tid and val:
+            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
             raw_data.append((val, tid))
             desired[tid] = val  # 同批多次提及同一桌号时按最后一次值收敛
     if not desired:
@@ -1741,6 +1813,7 @@ def _apply_sales_transfer(conn, rows: list) -> int:
 
 def update_sales_transfer_from_xqzg(rows: list) -> int:
     """独立回填入口：把 xqzg status/ 行的 sales_transfer 合并进 billiard_tables。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     n = _apply_sales_transfer(conn, rows)
     conn.commit()
@@ -1761,6 +1834,7 @@ def query_xqzg_page(page_no: int, page_size: int, keyword: str = "",
 
 def _kd_insert_values(item: dict, file_path: str) -> tuple:
     """生成不含本地行 id 的 KD 写入值。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     code = device_keys.normalize_device_code(item.get("device_code"))
     vals = [file_path, device_keys.device_uid_for(code)]
     for f in STATUS_FIELDS:
@@ -1778,18 +1852,21 @@ def _kd_insert_values(item: dict, file_path: str) -> tuple:
 
 def save_kd(rows: list, file_path: str = "") -> int:
     """按日期替换接口 2 数据。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     conn = _get_conn()
     all_fields = STATUS_FIELDS + KD_EXTRA_FIELDS
     placeholders = ", ".join(["?"] * (len(all_fields) + 2))
     col_names = "file_path, device_uid, " + ", ".join(all_fields)
     data = [_kd_insert_values(item, file_path) for item in rows]
     with _batch_transaction(conn):
+        # 连续完成业务方法调用以及数据库读写，每一步都在为下一句做铺垫
         _probe_status_ext_cols(conn, "kd_status")
         conn.execute("DELETE FROM kd_status WHERE file_path = ?", (file_path,))
         if data:
             conn.executemany(
                 f"INSERT OR REPLACE INTO kd_status ({col_names}) VALUES ({placeholders})",
                 data)
+        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         meta_key = f"last_sync_kd_{file_path.replace('/', '')}"
         _upsert_sync_meta(conn, meta_key, now)
@@ -1799,6 +1876,7 @@ def save_kd(rows: list, file_path: str = "") -> int:
 
 def upsert_kd(rows: list, file_path: str = "") -> int:
     """按 (file_path, device_uid) 原子增量 upsert；占位/空设备码不参与局部更新。局部接口拉取可能含 TUIDANSHEBEI / 退单，这类值在同一天对应多台设备，绝不能拿来 UPDATE。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     all_fields = STATUS_FIELDS + KD_EXTRA_FIELDS
     data, skipped = [], 0
@@ -1812,6 +1890,7 @@ def upsert_kd(rows: list, file_path: str = "") -> int:
         import logging
         logging.getLogger(__name__).warning(
             "upsert_kd 跳过 %d 条占位/空设备码局部记录，避免串改同分区其他设备", skipped)
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     placeholders = ", ".join(["?"] * (len(all_fields) + 2))
     col_names = "file_path, device_uid, " + ", ".join(all_fields)
     update_sql = ", ".join(f"{f}=excluded.{f}" for f in all_fields)
@@ -1820,6 +1899,7 @@ def upsert_kd(rows: list, file_path: str = "") -> int:
     with _batch_transaction(conn):
         if data:
             conn.executemany(sql, data)
+        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         meta_key = f"last_sync_kd_{file_path.replace('/', '')}"
         _upsert_sync_meta(conn, meta_key, now)
@@ -1828,6 +1908,7 @@ def upsert_kd(rows: list, file_path: str = "") -> int:
 
 def prune_kd_history(keep_days: int = 60) -> int:
     """清理 kd_status 中超过保留天数的旧日期分区数据，返回删除条数。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     cutoff = (datetime.now() - timedelta(days=keep_days - 1)).strftime("%Y/%m/%d")
     cur = conn.execute(
@@ -1844,6 +1925,7 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
     """接口 2 数据分页查询。"""
     if not unpaged:
         page_no, page_size = clamp_page(page_no, page_size)
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _get_conn()
     all_fields = (("file_path",) + STATUS_FIELDS + KD_EXTRA_FIELDS if include_files
                   else _KD_LIGHT_FIELDS)
@@ -1851,6 +1933,7 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
     params = []
     # 日期筛选
     if file_path:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append("file_path = ?")
         params.append(file_path)
     # 关键词搜索
@@ -1858,9 +1941,11 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
     if kw:
         fts = _fts_cond("kd_fts", kw)
         if fts:
+            # 这一段按顺序调用相关方法，把数据一步步处理到位
             conds.append(fts[0])
             params.extend(fts[1])
         else:
+            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             like = f"%{escape_like_keyword(kw)}%"
             search_fields = STATUS_FIELDS + ("device_code",)
             kw_cond = " OR ".join([f"{f} LIKE ? ESCAPE '!'" for f in search_fields])
@@ -1872,15 +1957,18 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
     total = conn.execute(
         f"SELECT COUNT(*) FROM kd_status{where}", params).fetchone()[0]
 
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     select_cols = "id, " + ", ".join(all_fields)
     order_sql = _build_order_clause(order_by, desc)
     select = f"SELECT {select_cols} FROM kd_status{where}{order_sql}"
     if unpaged:
         cursor = conn.execute(select, params)
     else:
+        # 先把中间变量计算准备好，再接着处理数据库读写，几步连着做完
         offset = (page_no - 1) * page_size
         cursor = conn.execute(
             select + " LIMIT ? OFFSET ?", params + [page_size, offset])
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cols = [d[0] for d in cursor.description]
     rows = []
     for r in cursor.fetchall():
@@ -1899,12 +1987,15 @@ def query_kd_page(page_no: int, page_size: int, keyword: str = "", file_path: st
 def _query_status_by_device(table: str, device_code: str,
                             file_path: str = "") -> dict:
     """按 device_code 精确查询单台设备完整信息。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _get_conn()
     conds = ["device_code = ?"]
     params = [str(device_code)]
     if file_path:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append("file_path = ?")
         params.append(str(file_path))
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     where = " WHERE " + " AND ".join(conds)
     all_fields = ("file_path",) + STATUS_FIELDS + KD_EXTRA_FIELDS
     select_cols = "id, " + ", ".join(all_fields)
@@ -1968,10 +2059,12 @@ def move_file_in_row(row: dict, src_field: str, dest_field: str,
     changes = {}
     # ① 文件清单
     if isinstance(row.get(src_field), list) or isinstance(row.get(dest_field), list):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         src_list = [str(f) for f in (row.get(src_field) or []) if str(f) != name]
         dest_list = [str(f) for f in (row.get(dest_field) or [])]
         if name not in dest_list:
             dest_list.append(name)
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         changes[src_field] = src_list
         changes[dest_field] = dest_list
     # ② 计数列增量
@@ -2000,12 +2093,15 @@ def apply_file_move(table: str, device_code: str, file_path: str,
     code = str(device_code or "").strip()
     if not code:
         return 0
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     cols = ("id", "file_path") + STATUS_FIELDS + KD_FILE_FIELDS
     conds, params = ["device_code = ?"], [code]
     if file_path:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append("file_path = ?")
         params.append(str(file_path))
+    # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
     cur = conn.execute(
         f"SELECT {', '.join(cols)} FROM {table} WHERE {' AND '.join(conds)} "
         "ORDER BY file_path DESC, id DESC LIMIT 1", params)
@@ -2023,9 +2119,11 @@ def apply_file_move(table: str, device_code: str, file_path: str,
         return 0
     sets, values = [], []
     for field, value in changes.items():
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         sets.append(f"{field} = ?")
         values.append(json.dumps(value, ensure_ascii=False)
                       if isinstance(value, list) else str(value))
+    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
     values.append(row["id"])
     affected = conn.execute(
         f"UPDATE {table} SET {', '.join(sets)} WHERE id = ?", values).rowcount
@@ -2041,6 +2139,7 @@ def _clip_base(fname: str) -> str:
 
 def find_kd_file_status(device_code: str, date: str, clip_base: str) -> dict:
     """按设备码 + 日期分区反查文件基础名在 kd_status 中的所属分类。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     code = str(device_code or "").strip()
     base = str(clip_base or "").strip()
     if not code or not base:
@@ -2054,6 +2153,7 @@ def find_kd_file_status(device_code: str, date: str, clip_base: str) -> dict:
         return {}
     file_path = "/".join(parts)
 
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _get_conn()
     like = f"%{base}%"
     like_conds = " OR ".join(f"{f} LIKE ?" for f in KD_FILE_FIELDS)
@@ -2083,6 +2183,7 @@ def find_kd_file_status(device_code: str, date: str, clip_base: str) -> dict:
 
 def page_dict_from_cursor(cur, ps: int) -> dict:
     """把已按 ps+1 取出的游标结果组装成 {rows, next_cursor, has_more, page_size}。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     cols = [d[0] for d in cur.description]
     all_rows = [dict(zip(cols, r)) for r in cur.fetchall()]
     has_more = len(all_rows) > ps
@@ -2094,6 +2195,7 @@ def page_dict_from_cursor(cur, ps: int) -> dict:
 
 def _status_row_full(table: str, row_id: int) -> dict:
     """按 id 从指定状态表取完整行并解析文件 JSON 字段。"""
+    # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
     conn = _get_conn()
     cols = ("id", "file_path") + STATUS_FIELDS + KD_EXTRA_FIELDS
     cur = conn.execute(
@@ -2121,6 +2223,7 @@ def get_xqzg_row_full(row_id: int) -> dict:
 
 
 def _status_dates(table: str) -> list:
+    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
     conn = _get_conn()
     cursor = conn.execute(
         f"SELECT DISTINCT file_path FROM {table} WHERE file_path != '' ORDER BY file_path DESC")
@@ -2139,6 +2242,7 @@ def get_kd_dates() -> list:
 
 def _synced_status_dates(dom: str) -> list:
     """从 sync_meta 提取指定来源（kd/xqzg）曾同步过的日期。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     prefix = f"last_sync_{dom}_"
     rows = conn.execute(
@@ -2165,6 +2269,7 @@ def get_latest_kd_status(table_id: str) -> dict:
     tid = str(table_id or "").strip()
     if not tid:
         return {}
+    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
     conn = _get_conn()
     row = conn.execute(
         "SELECT status, file_path FROM kd_status WHERE TRIM(table_id) = ? "
@@ -2177,6 +2282,7 @@ def get_latest_kd_status_by_code(device_code: str) -> dict:
     code = str(device_code or "").strip()
     if not code:
         return {}
+    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
     conn = _get_conn()
     row = conn.execute(
         "SELECT status, file_path FROM kd_status WHERE device_code LIKE ? "
@@ -2186,6 +2292,7 @@ def get_latest_kd_status_by_code(device_code: str) -> dict:
 
 def query_latest_kd_full(table_id: str = "", device_code: str = "") -> dict:
     """查指定球桌/设备码最新分区的完整 kd_status 行。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     all_fields = ("file_path",) + STATUS_FIELDS + KD_EXTRA_FIELDS
     cols = "id, " + ", ".join(all_fields)
@@ -2225,6 +2332,7 @@ def query_kd_trend(device_code: str, days: int = 30) -> list:
     code = str(device_code or "").strip()
     if not code:
         return []
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     cutoff = (datetime.now() - timedelta(days=max(1, days) - 1)).strftime("%Y/%m/%d")
     cur = conn.execute(
@@ -2239,14 +2347,17 @@ def query_kd_trend(device_code: str, days: int = 30) -> list:
 
 def query_kd_ranking(date: str = "", top: int = 10, by: str = "error_rate") -> dict:
     """指定日期设备指标 TOP N 排行。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     fp = str(date or "").strip()
     if not fp:
+        # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
         row = conn.execute(
             "SELECT MAX(file_path) FROM kd_status WHERE file_path != ''").fetchone()
         fp = row[0] if row and row[0] else ""
     if not fp:
         return {"date": "", "rows": []}
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     field = by if by in _KD_RANK_FIELDS else "error_rate"
     cur = conn.execute(
         "SELECT club_name, device_code, table_id, status, "
@@ -2263,6 +2374,7 @@ def query_kd_ranking(date: str = "", top: int = 10, by: str = "error_rate") -> d
 
 def query_kd_alerts(days: int = 7) -> list:
     """突增预警：最新分区 error_rate > 前 N 日均值×2 的设备。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     conn = _get_conn()
     days = max(1, int(days))
     # date() 不认 yyyy/MM/dd，先换连字符运算再换回；days 已 int 化可安全拼接
@@ -2308,9 +2420,11 @@ def log_submission(device_code: str = "", table_id: str = "", club_name: str = "
                    category: str = "", file_name: str = "", file_path_date: str = "",
                    collect_ok: bool = False) -> int:
     """写入一条精度/问题提交台账，返回新记录 id。Args:category: '精度' / '问题'collect_ok: 收集结果；迁移成功写入时通常未知，先 False 待收集完成后回填。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     log_uuid = record_identity.new_record_uuid()
     with _batch_transaction(conn):
+        # 先把数据库读写准备好，再接着处理业务方法调用，几步连着做完
         cur = conn.execute(
             "INSERT INTO submission_log "
             "(log_uuid, created_at, device_code, table_id, club_name, category, file_name, "
@@ -2339,6 +2453,7 @@ def update_submission_collect(log_id: int, ok: bool) -> int:
 
 def update_submission_upload(upload_zip: str, ok: bool, within_hours: int = 24) -> int:
     """回填上传结果：打包上传是整目录 zip，无法定位单条记录，故批量更新 within_hours 内「已收集但未上传」的全部记录。无匹配记录时补写一条仅含上传结果的台账，保证上传动作留痕。返回更新条数。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _get_conn()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     cutoff = (datetime.now() - timedelta(hours=within_hours)).strftime("%Y-%m-%d %H:%M:%S")
@@ -2354,6 +2469,7 @@ def update_submission_upload(upload_zip: str, ok: bool, within_hours: int = 24) 
             "WHERE collect_ok = 1 AND upload_ok IS NULL AND created_at >= ?",
             (str(upload_zip or ""), 1 if ok else 0, cutoff))
         if cur.rowcount == 0:
+            # 先把中间变量计算准备好，再接着处理数据库读写，几步连着做完
             upload_uuid = record_identity.new_record_uuid()
             insert_cur = conn.execute(
                 "INSERT INTO submission_log (log_uuid, created_at, upload_zip, upload_ok) "
@@ -2368,17 +2484,21 @@ def update_submission_upload(upload_zip: str, ok: bool, within_hours: int = 24) 
 
 def get_submission_stats(device_code: str = None, days: int = 30) -> dict:
     """近 N 天提交次数聚合。"""
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     sql = ("SELECT device_code, table_id, COUNT(*) FROM submission_log "
            "WHERE created_at >= ?")
     params = [cutoff]
     if device_code:
+        # 先把数值累计准备好，再接着处理业务方法调用，几步连着做完
         sql += " AND device_code = ?"
         params.append(str(device_code).strip())
+    # 连续完成数值累计以及中间变量计算，每一步都在为下一句做铺垫
     sql += " GROUP BY device_code, table_id"
     by_device, by_table = {}, {}
     for dev, tid, n in conn.execute(sql, params):
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         dev = str(dev or "").strip()
         tid = str(tid or "").strip()
         if dev:
@@ -2395,6 +2515,7 @@ def get_device_mapping(device_code: str) -> dict:
     code = str(device_code or "").strip()
     if not code:
         return {}
+    # 连续完成中间变量计算以及数据库读写，每一步都在为下一句做铺垫
     conn = _get_conn()
     row = conn.execute(
         "SELECT device_code, local_dir, source, created_at, updated_at "
@@ -2407,15 +2528,18 @@ def get_device_mapping(device_code: str) -> dict:
 
 def set_device_mapping(device_code: str, local_dir: str, source: str = "auto") -> bool:
     """写入/更新设备码 → 本地目录映射，返回是否写入成功。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     code = str(device_code or "").strip()
     local_dir = str(local_dir or "").strip()
     if not code or not local_dir:
         return False
     if source not in ("auto", "manual"):
         source = "auto"
+    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     conn = _get_conn()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _batch_transaction(conn):
+        # 连续完成数据库读写以及业务方法调用，每一步都在为下一句做铺垫
         conn.execute(
             "INSERT INTO device_mapping (device_code, local_dir, source, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?) "
@@ -2453,6 +2577,7 @@ def delete_device_mapping(device_code: str) -> int:
 
 def _save_status_table(table_name: str, rows: list, meta_key: str) -> int:
     """全量替换指定运维数据表。"""
+    # 这几行连续准备后续要用的数据，中间变量都在这里算好
     conn = _get_conn()
     conn.execute(f"DELETE FROM {table_name}")
     placeholders = ", ".join(["?"] * (len(STATUS_FIELDS) + 1))
@@ -2462,6 +2587,7 @@ def _save_status_table(table_name: str, rows: list, meta_key: str) -> int:
         data.append(tuple(
             [idx] + [str(item.get(f) if item.get(f) is not None else "") for f in STATUS_FIELDS]
         ))
+    # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
     conn.executemany(
         f"INSERT OR REPLACE INTO {table_name} ({col_names}) VALUES ({placeholders})", data)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2478,12 +2604,14 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
     """运维数据表通用分页查询。"""
     if not unpaged:
         page_no, page_size = clamp_page(page_no, page_size)
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     conn = _get_conn()
     all_fields = _XQZG_FULL_FIELDS if include_files else _XQZG_LIGHT_FIELDS
     conds = []
     params = []
     # 日期分区筛选
     if file_path:
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         conds.append("file_path = ?")
         params.append(file_path)
     kw = keyword.strip()
@@ -2492,9 +2620,11 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
         fts_table = _FTS_MAP.get(table_name, (None,))[0]
         fts = _fts_cond(fts_table, kw) if fts_table else None
         if fts:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             conds.append(fts[0])
             params.extend(fts[1])
         else:
+            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             like = f"%{escape_like_keyword(kw)}%"
             search_fields = STATUS_FIELDS + ("device_code",)
             kw_cond = " OR ".join([f"{f} LIKE ? ESCAPE '!'" for f in search_fields])
@@ -2515,9 +2645,11 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
     if unpaged or natural_sort:
         cursor = conn.execute(select, params)
     else:
+        # 把中间变量计算和数据库读写放在一起做，处理完的结果直接给后面用
         offset = (page_no - 1) * page_size
         cursor = conn.execute(
             select + " LIMIT ? OFFSET ?", params + [page_size, offset])
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cols = [d[0] for d in cursor.description]
     rows = []
     for r in cursor.fetchall():
@@ -2534,6 +2666,7 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
         rows.sort(key=lambda r: natural_sort_key(r.get("table_id")),
                   reverse=bool(desc))
         if not unpaged:
+            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             offset = (page_no - 1) * page_size
             rows = rows[offset:offset + page_size]
     return total, rows
@@ -2573,26 +2706,32 @@ def _build_install_where(keyword: str = "", ym: str = "", sales: str = "",
     """构造安装清单 WHERE 子句与参数。与 query_page 的过滤口径对齐，默认值差异：手动版本/退单设备默认包含——安装台账记录安装事实；内部测试球房默认排除。"""
     conds, params = [], []
     if not include_test:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         cond, cond_params = _test_room_exclude_cond()
         conds.append(cond)
         params.extend(cond_params)
     if not include_manual:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         cond, cond_params = _manual_exclude_cond()
         conds.append(cond)
         params.extend(cond_params)
     if not include_tuidan:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         conds.append("IFNULL(status, '') != ?")
         params.append(TUIDAN_STATUS)
     ym = str(ym or "").strip()
     if ym:
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         conds.append("substr(COALESCE(createTime, ''), 1, 7) = ?")
         params.append(ym)
     sales_kw = str(sales or "").strip()
     if sales_kw:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append("sales = ?")
         params.append(sales_kw)
     kw = str(keyword or "").strip()
     if kw:
+        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         like = f"%{escape_like_keyword(kw)}%"
         kw_cond = " OR ".join(f"{f} LIKE ? ESCAPE '!'" for f in _INSTALL_SEARCH_FIELDS)
         conds.append(f"({kw_cond})")
@@ -2607,6 +2746,7 @@ def query_install_page(page_no: int, page_size: int, keyword: str = "",
                        include_manual: bool = True,
                        include_tuidan: bool = True) -> tuple:
     """安装清单分页查询，返回 (total, rows)。"""
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     page_no, page_size = clamp_page(page_no, page_size)
     conn = _get_conn()
     where, params = _build_install_where(keyword, ym, sales,
@@ -2660,6 +2800,7 @@ def install_sales_options() -> list:
 
 def _log_install_options_failure(kind: str, exc: Exception):
     """下拉候选查询失败记日志。"""
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         from core.conn_logger import conn_logger
         conn_logger.error("install_options", f"{kind}候选查询失败: {exc}")
@@ -2698,6 +2839,7 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
     from openpyxl.styles import Alignment
     from openpyxl.utils import get_column_letter
 
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     conn = _get_conn()
     where, params = _build_install_where(keyword, ym, sales,
                                          include_test, include_manual,
@@ -2710,6 +2852,7 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
         f"b.createTime DESC, b.name",
         params).fetchall()
 
+    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
     wb = Workbook()
     wb.remove(wb.active)
     ws = wb.create_sheet(_install_export_sheet_name(ym))
@@ -2719,6 +2862,7 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
     center = Alignment(horizontal="center", vertical="center")
 
     for name, room, addr, create_time, sales_v, transfer, room_count in rows:
+        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         room = str(room or "").strip()
         install_date = _install_parse_date(create_time)
         ws.append([room, str(addr or ""), int(room_count or 0),
@@ -2737,6 +2881,7 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
     start = 2
     group_key = None
     for i, r in enumerate(rows):
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         room = str(r[1] or "").strip()
         month = str(r[3] or "")[:7]
         key = (room, month)
@@ -2745,6 +2890,7 @@ def export_install_xlsx(path: str, keyword: str = "", ym: str = "",
                 end = i + 1
                 for col_letter in ("A", "B", "C"):
                     ws.merge_cells(f"{col_letter}{start}:{col_letter}{end}")
+            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             group_key = key
             start = i + 2
     # 收尾：最后一组
@@ -2762,19 +2908,24 @@ def query_status_cursor(table_name: str = "kd_status", last_id=None, page_size: 
     """状态表 keyset 游标分页：WHERE id < last_id ORDER BY id DESC。"""
     if table_name not in ("kd_status", "xqzg_status"):
         raise ValueError(f"不支持的状态表: {table_name!r}")
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     ps = max(1, min(int(page_size or 50), 500))
     conds, params = [], []
     if last_id is not None and str(last_id) != "":
         lid = int(last_id)
         if lid > 0:
+            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             conds.append("id < ?")
             params.append(lid)
     if file_path:
+        # 这一段按顺序调用相关方法，把数据一步步处理到位
         conds.append("file_path = ?")
         params.append(str(file_path))
     if device_code:
+        # 下面几步连续调用方法把这段流程走完，顺序有先后
         conds.append("device_code = ?")
         params.append(str(device_code).strip())
+    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     conn = _get_conn()
     cur = conn.execute(

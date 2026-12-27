@@ -36,6 +36,7 @@ _server = None  # 模块级单例，避免重复启动
 
 def _resolve_dist_dir():
     """探测前端构建产物目录，返回第一个含 index.html 的候选。"""
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     candidates = []
     _ov = os.environ.get("LOCALWEB_DIST_OVERRIDE")
     if _ov:
@@ -84,6 +85,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body: bytes, ctype: str, extra=None):
         """发送完整响应，统一补 Content-Length 与 no-cache。"""
+        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -124,8 +126,10 @@ class _Handler(BaseHTTPRequestHandler):
             full = os.path.join(self.dist_dir, "index.html")
             if not os.path.isfile(full):
                 return self._send_json(404, {"error": "web_dist missing (build frontend first)"})
+        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         ext = os.path.splitext(full)[1].lower()
         ctype = _MIME.get(ext, "application/octet-stream")
+        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(full, "rb") as f:
             body = f.read()
         # Vite 产出的 assets 文件名带内容哈希，可以长缓存；index.html 引用这些哈希文件名，必须每次回源，否则发版后用户一直拿到旧入口
@@ -146,7 +150,9 @@ class _Handler(BaseHTTPRequestHandler):
         if ct:
             req.add_header("Content-Type", ct)
         try:
+            # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
             with urllib.request.urlopen(req, timeout=_API_TIMEOUT) as resp:
+                # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
                 data = resp.read()
                 self._send(resp.status, data, resp.headers.get("Content-Type", "application/json"))
         except urllib.error.HTTPError as e:
@@ -176,6 +182,7 @@ class _Handler(BaseHTTPRequestHandler):
 def start_local_web_server(settings: dict = None):
     """按 settings['local_web'] 启动本地 Web 服务，幂等且绝不阻塞 GUI。"""
     global _server
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     cfg = (settings or {}).get("local_web") or {}
     enabled = bool(cfg.get("enabled", True))
     port = int(cfg.get("port") or DEFAULT_PORT)
@@ -194,6 +201,7 @@ def start_local_web_server(settings: dict = None):
 
     dist_dir = _resolve_dist_dir()
     if not dist_dir:
+        # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
         info["reason"] = "web_dist not found (frontend not built)"
         _log("error", f"本地售后面板未启动：未找到前端构建产物（{info['reason']}）")
         return info
@@ -203,12 +211,14 @@ def start_local_web_server(settings: dict = None):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(0.5)
             if s.connect_ex(("127.0.0.1", port)) == 0:
+                # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
                 info["reason"] = f"port {port} in use"
                 _log("error", f"本地售后面板未启动：端口 {port} 已被占用")
                 return info
     except Exception:
         pass
 
+    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
         # 动态子类把配置挂到 server 实例：BaseHTTPRequestHandler 每个请求都会新建 handler，只有 server 对象能跨请求保存 dist_dir/api_base
         handler = type("_BoundHandler", (_Handler,), {})
@@ -226,6 +236,7 @@ def start_local_web_server(settings: dict = None):
         _log("info", f"本地售后面板已启动: http://localhost:{port} （静态目录 {dist_dir}，API 反代 {api_base}）")
         return info
     except Exception as e:
+        # 先把中间变量计算准备好，再接着处理日志和用户提示，几步连着做完
         info["reason"] = str(e)
         _log("error", f"本地售后面板启动失败: {e}")
         return info
@@ -245,6 +256,7 @@ def stop_local_web_server():
 if __name__ == "__main__":
     # 独立运行便于测试：python -m core.local_web_server [--port 8787] [--dir <dist>]独立模式不启 GUI、不读 settings.json，端口与目录全由命令行决定，改前端时可快速预览
     import argparse
+    # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
     _p = argparse.ArgumentParser()
     _p.add_argument("--port", type=int, default=DEFAULT_PORT)
     _p.add_argument("--dir", default="")
@@ -255,6 +267,7 @@ if __name__ == "__main__":
     _d = _resolve_dist_dir()
     if not _d:
         sys.exit("dist not found")
+    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     srv = ThreadingHTTPServer(("0.0.0.0", _a.port), type("_H", (_Handler,), {}))
     srv.daemon_threads = True
     srv.dist_dir = _d
