@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""售后记录页工具栏的异步任务反馈：状态文字、确定进度与取消入口。
-
-按钮置灰只说明不能重复点击，用户仍不知道任务在做什么、进行到哪一步。
-本控件紧贴在触发按钮旁，空闲时不占流式布局位置；任务结束后保留结果条数，
-直到下一次任务或页面复位，方便用户回头确认刚才那批数据的规模。
-"""
+"""售后记录页工具栏的异步任务反馈：状态文字、确定进度与取消入口。按钮置灰只说明不能重复点击，用户仍不知道任务在做什么、进行到哪一步。"""
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget, QHBoxLayout
@@ -14,7 +9,7 @@ from core.design_tokens import SEMANTIC, UI_V2
 
 
 class TaskFeedback(QWidget):
-    """可嵌入工具栏的任务状态条（idle / running / cancelling / terminal）。"""
+    """可嵌入工具栏的任务状态条。"""
 
     cancel_requested = Signal()
     layout_changed = Signal()
@@ -134,11 +129,7 @@ class TaskFeedback(QWidget):
         self.layout_changed.emit()
 
     def finish(self, text: str, kind: str = "neutral"):
-        """任务进入终态：保留结果或取消文案，收起进度条与取消按钮。
-
-        kind 取 neutral/success/warning/danger/info，按语义给终态文字着色；
-        不传时与旧行为一致（neutral），既有导入/统计调用无需改动。
-        """
+        """任务进入终态：保留结果或取消文案，收起进度条与取消按钮。kind 取 neutral/success/warning/danger/info，按语义给终态文字着色；不传时与旧行为一致，既有导入/统计调用无需改动。"""
         self.state = "terminal"
         self._pct = None
         self.label.setText(str(text))

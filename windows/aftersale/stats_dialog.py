@@ -1,23 +1,5 @@
 # -*- coding: utf-8 -*-
-"""售后统计弹窗（「售后总数」卡点击后打开）
-
-AfterSaleStatsDialog：独立可缩放非模态窗口（与双击行编辑面板同范式，
-非 Qt 原生控件）——套用全局 QSS 的独立顶层 QDialog，可拖动/缩放、
-非模态不阻塞记录页操作。内容：
-
-- KPI 行：售后总数 / 已解决 / 未解决 / 解决率 / 主动发起 / 我方问题
-- 每日售后趋势：QPainter 自绘柱状图（默认展示当前筛选周期跨度，
-  可切换 近7天 / 近30天 / 全部），悬停显示当日条数与已解决数
-- 地区分布：QPainter 自绘水平条形（数量 + 占比，降序）
-- 问题类型分布：表格（数量 / 已解决 / 未解决）+ 堆叠条 delegate
-
-统计口径与四张概览卡完全一致（keyword + issue_type + cycle_start 动态
-归属过滤，不带 resolved/is_initiative/is_our_problem 筛选），数据经
-``aftersale_db.query_stats_detail`` 一次取回（异步 Worker，不阻塞 UI）。
-
-图表全部 QPainter 自绘（零新依赖、深浅主题自适应）；若视觉效果不达预期，
-可降级为打开本地 HTML 网页（预留注释标记切换点）。
-"""
+"""售后统计弹窗：KPI 行：售后总数 / 已解决 / 未解决 / 解决率 / 主动发起 / 我方问题。"""
 
 import math
 from datetime import datetime, timedelta
@@ -38,8 +20,7 @@ from core.theme_qss import apply_window_qss, current_accent_hex
 from database import aftersale_db
 from workers.aftersale_worker import AftersaleDBWorker
 
-# 主题取色辅助（浅/深主题各自一套，避免硬编码）
-# QSS 能写主题变量，但 QPainter 取色必须落到具体色值，故统一收口在这里
+# 主题取色辅助 QSS 能写主题变量，但 QPainter 取色必须落到具体色值，故统一收口在这里
 def _text_color() -> str:
     """正文与轴标签色：图中所有文字共用，保证与当前主题一致。"""
     return "#6B7280" if not isDarkTheme() else "#8892a2"
@@ -51,18 +32,14 @@ def _grid_color() -> str:
 
 
 def _muted_color() -> str:
-    """次要说明文字色（加载提示、图例说明）。"""
+    """次要说明文字色。"""
     return "#9CA3AF" if not isDarkTheme() else "#555f6b"
 
 
-# ==================== 每日趋势柱状图（QPainter 自绘） ====================
+# 每日趋势柱状图
 
 class _DailyBarChart(QWidget):
-    """每日售后趋势柱状图：X=日期（MM-DD），Y=条数；峰值日高亮，悬停提示。
-
-    数据按日期升序传入，柱宽随天数自适应：7 天与 90 天共用一套绘制，
-    柱宽被夹在 4~30px，避免天数少时柱子过粗、天数多时细到看不见。
-    """
+    """每日售后趋势柱状图：X=日期，Y=条数；峰值日高亮，悬停提示。数据按日期升序传入，柱宽随天数自适应：7 天与 90 天共用一套绘制，柱宽被夹在 4~30px，避免天数少时柱子过粗、天数多时细到看不见。"""
 
     # 左/右/上/下留白：左侧放 Y 轴刻度，底部放 MM-DD 标签
     _M_L, _M_R, _M_T, _M_B = 44, 10, 12, 26
@@ -83,17 +60,13 @@ class _DailyBarChart(QWidget):
         return QSize(620, 190)
 
     def setData(self, daily):
-        """整体替换数据并清空悬停；排序由调用方保证（升序）。"""
+        """整体替换数据并清空悬停；排序由调用方保证。"""
         self._data = list(daily or [])
         self._hover = -1
         self.update()
 
     def mouseMoveEvent(self, e):
-        """按 x 落点反算列号并弹 tooltip；越界时只清理高亮。
-
-        用 mapToGlobal 取全局坐标：tooltip 是独立顶层窗口，
-        传控件内坐标会在多屏/缩放场景下飘到错误位置。
-        """
+        """按 x 落点反算列号并弹 tooltip；越界时只清理高亮。用 mapToGlobal 取全局坐标：tooltip 是独立顶层窗口，传控件内坐标会在多屏/缩放场景下飘到错误位置。"""
         if not self._data:
             return
         n = len(self._data)
@@ -122,11 +95,7 @@ class _DailyBarChart(QWidget):
         super().leaveEvent(e)
 
     def paintEvent(self, _e):
-        """全量重绘：网格、柱子、悬停描边与日期标签一次性画出。
-
-        空数据单独走占位文案，避免 max() 对空序列抛异常；
-        max_v 用 or 1 兜底，防止全零数据时除零。
-        """
+        """全量重绘：网格、柱子、悬停描边与日期标签一次性画出。空数据单独走占位文案，避免 max() 对空序列抛异常；max_v 用 or 1 兜底，防止全零数据时除零。"""
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
@@ -146,7 +115,7 @@ class _DailyBarChart(QWidget):
         slot = plot_w / n
         bar_w = min(30.0, max(4.0, slot * 0.62))
 
-        # 水平网格线（4 段）与 Y 轴标签
+        # 水平网格线与 Y 轴标签
         p.setPen(QPen(QColor(_grid_color()), 1))
         for i in range(4):
             y = plot_y + plot_h * i / 3
@@ -162,7 +131,7 @@ class _DailyBarChart(QWidget):
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    "0")
 
-        # 柱体（峰值日深色高亮，悬停日描边 + 数值）
+        # 柱体峰值日深色高亮，悬停日描边 + 数值
         for i, d in enumerate(self._data):
             x = plot_x + i * slot + (slot - bar_w) / 2
             bh = (d["count"] / max_v) * plot_h
@@ -180,8 +149,7 @@ class _DailyBarChart(QWidget):
                                   bar_w + 68, 14),
                            Qt.AlignmentFlag.AlignCenter, str(d["count"]))
 
-        # 日期标签（MM-DD）：天数多时抽稀，最多约 12 个
-        # 步长按"最多约 12 个标签"反推；90 天全画会把日期挤成一条黑带
+        # 日期标签：天数多时抽稀，最多约 12 个步长按"最多约 12 个标签"反推；90 天全画会把日期挤成一条黑带
         step = 1 if n <= 14 else math.ceil(n / 12)
         p.setPen(QColor(_text_color()))
         for i, d in enumerate(self._data):
@@ -192,13 +160,10 @@ class _DailyBarChart(QWidget):
                        Qt.AlignmentFlag.AlignCenter, d["date"][5:])
 
 
-# ==================== 地区水平条形图（QPainter 自绘） ====================
+# 地区水平条形图
 
 class _HBarList(QWidget):
-    """水平条形列表：label | 条形 | 数量　占比（语义色轮换，降序输入）
-
-    行可点击：rowClicked 发射该行地区名，供「点击联动」筛选记录列表。
-    """
+    """水平条形列表：label | 条形 | 数量　占比。行可点击：rowClicked 发射该行地区名，供「点击联动」筛选记录列表。"""
 
     # 行高与标签列宽固定，条形区宽度由控件宽度反推，保证多行对齐
     ROW_H = 26
@@ -214,10 +179,7 @@ class _HBarList(QWidget):
         self.setToolTip("点击地区行：在记录列表筛选该地区（弹窗保持打开）")
 
     def setRows(self, rows, total):
-        """替换行数据并按行数定最小高度，让外层滚动区正确计算内容高。
-
-        total 是全部地区总量（不是当前行之和），占比因此能反映真实份额。
-        """
+        """替换行数据并按行数定最小高度，让外层滚动区正确计算内容高。total 是全部地区总量，占比因此能反映真实份额。"""
         # 空地区并入「未填地区」：这类记录不参与联动，但数量必须计入总量
         self._rows = [(str(r.get("region") or "未填地区"),
                        int(r.get("count") or 0)) for r in (rows or [])]
@@ -239,11 +201,7 @@ class _HBarList(QWidget):
         super().mousePressEvent(e)
 
     def paintEvent(self, _e):
-        """逐行画「标签 + 条形 + 数量　占比」，条形长度相对当前最大行。
-
-        颜色按行序轮换：地区之间没有语义色差异，轮换只为视觉可分；
-        条形长度必须相对 max_v 而非 total，否则长尾地区会全部看不见。
-        """
+        """逐行画「标签 + 条形 + 数量　占比」，条形长度相对当前最大行。颜色按行序轮换：地区之间没有语义色差异，轮换只为视觉可分；条形长度必须相对 max_v 而非 total，否则长尾地区会全部看不见。"""
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         if not self._rows:
@@ -280,14 +238,10 @@ class _HBarList(QWidget):
                        f"{count} 条　{pct}%")
 
 
-# ==================== 类型表「构成」列堆叠条 delegate ====================
+# 类型表「构成」列堆叠条 delegate
 
 class _StackedBarDelegate(QStyledItemDelegate):
-    """问题类型构成条：已解决(绿) + 未解决(红) 堆叠，宽度相对当前最大数量。
-
-    宽度不按百分比铺满：若各类型条都按 100% 画，数量差异会被抹平，
-    因此用「本行总数 / 本次最大总数」控制条长，再看内部解决/未解决比例。
-    """
+    """问题类型构成条：已解决 + 未解决堆叠，宽度相对当前最大数量。宽度不按百分比铺满：若各类型条都按 100% 画，数量差异会被抹平，因此用「本行总数 / 本次最大总数」控制条长，再看内部解决/未解决比例。"""
 
     def __init__(self, scale_max=1, parent=None):
         """scale_max 为本次数据的最大类型数量，用于换算条长基准。"""
@@ -299,10 +253,7 @@ class _StackedBarDelegate(QStyledItemDelegate):
         self.scale_max = max(1, int(scale_max or 1))
 
     def paint(self, painter, option, index):
-        """自绘构成条；选中背景要手动补，否则委托会盖掉整行高亮。
-
-        两个数值放在 UserRole / UserRole+1，不占用显示文本列。
-        """
+        """自绘构成条；选中背景要手动补，否则委托会盖掉整行高亮。两个数值放在 UserRole / UserRole+1，不占用显示文本列。"""
         painter.save()
         if option.state & QStyle.StateFlag.State_Selected:
             painter.fillRect(option.rect, option.palette.highlight())
@@ -326,23 +277,10 @@ class _StackedBarDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-# ==================== 统计弹窗 ====================
+# 统计弹窗
 
 class AfterSaleStatsDialog(QDialog):
-    """「售后总数」详细统计弹窗：独立可缩放非模态窗口（Fluent 自绘）
-
-    统计范围默认跟随记录页当前筛选（周期 / 类型 / 关键词），与四张概览
-    卡完全同口径；「每日趋势」默认展示当前筛选周期的跨度（如 08/18-08/24
-    展示该 7 天，周期模式为自然月则展示整月），可切换 近7天/近30天/全部。
-
-    点击联动：点击地区行 → 发射 apply_filter({"keyword": 地区})；点击
-    类型行 → 发射 apply_filter({"issue_type": 类型})。弹窗保持打开，
-    由记录页在后台切换列表并按条件筛选（「未填地区/未分类」无真实值，
-    不参与联动）。
-
-    信号必须是 dict：记录页的筛选接口按字段增量合并，直接传字符串
-    会迫使记录页猜字段名，后续加联动维度也要改签名。
-    """
+    """「售后总数」详细统计弹窗：独立可缩放非模态窗口。信号必须是 dict：记录页的筛选接口按字段增量合并，直接传字符串会迫使记录页猜字段名，后续加联动维度也要改签名。"""
 
     apply_filter = Signal(dict)   # {"issue_type": str} / {"keyword": str}
 
@@ -369,7 +307,7 @@ class AfterSaleStatsDialog(QDialog):
         self._update_scope()
         self._reload()
 
-    # ---------- UI 构造 ----------
+    # UI 构造
 
     def _init_ui(self):
         root = QVBoxLayout(self)
@@ -394,7 +332,7 @@ class AfterSaleStatsDialog(QDialog):
         head.addWidget(self._btn_refresh)
         root.addLayout(head)
 
-        # KPI 行（六项）
+        # KPI 行
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(8)
         # key → (卡片, 数字标签, 副文案) 三元组；刷新时按 key 定位，省去六组属性名
@@ -409,7 +347,7 @@ class AfterSaleStatsDialog(QDialog):
             kpi_row.addWidget(card, 1)
         root.addLayout(kpi_row)
 
-        # 每日售后趋势（QPainter 柱状图）
+        # 每日售后趋势
         trend_card = CardWidget(self)
         tlay = QVBoxLayout(trend_card)
         tlay.setContentsMargins(16, 12, 16, 10)
@@ -510,8 +448,7 @@ class AfterSaleStatsDialog(QDialog):
             header.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
             self._type_table.setColumnWidth(c, 64)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        # 构成条 delegate 单实例复用：旧写法每次刷新新建且 parent 挂本表，
-        # Qt 不会删除旧列 delegate，导致非模态弹窗每刷新一次就泄漏一个对象。
+        # 构成条 delegate 单实例复用：旧写法每次刷新新建且 parent 挂本表，Qt 不会删除旧列 delegate，导致非模态弹窗每刷新一次就泄漏一个对象
         self._type_delegate = _StackedBarDelegate(1, self._type_table)
         self._type_table.setItemDelegateForColumn(4, self._type_delegate)
         self._type_table.itemClicked.connect(self._on_type_cell_clicked)
@@ -521,7 +458,7 @@ class AfterSaleStatsDialog(QDialog):
         root.addLayout(cols, 4)
 
     def _apply_table_smooth_all(self):
-        """平滑滚动统一刷新入口：供自身开关变化与主窗口全局广播调用"""
+        """平滑滚动统一刷新入口：供自身开关变化与主窗口全局广播调用。"""
         tbl = getattr(self, "_type_table", None)
         if tbl is not None:
             apply_table_smooth_mode(tbl, panel="aftersale")
@@ -532,11 +469,7 @@ class AfterSaleStatsDialog(QDialog):
         self._apply_table_smooth_all()
 
     def _make_kpi(self, key, label):
-        """KPI 卡片：标签 + 大数字 + 副说明（返回 (card, num_label, sub_label)）。
-
-        返回三元组而不是把控件挂到 self 上，刷新时按 key 直接定位，
-        省去六组重复的属性名。
-        """
+        """KPI 卡片：标签 + 大数字 + 副说明。返回三元组而不是把控件挂到 self 上，刷新时按 key 直接定位，省去六组重复的属性名。"""
         card = CardWidget(self)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(14, 10, 14, 10)
@@ -553,16 +486,13 @@ class AfterSaleStatsDialog(QDialog):
         lay.addWidget(sub)
         return card, num, sub
 
-    # ---------- 范围与查询 ----------
+    # 范围与查询
 
     def _update_scope(self):
-        """统计范围说明（仅列出真正参与统计口径的筛选：周期/类型/关键词）。
-
-        说明文案必须与实际查询参数一一对应，否则用户会以为状态筛选也生效。
-        """
+        """统计范围说明。说明文案必须与实际查询参数一一对应，否则用户会以为状态筛选也生效。"""
         f = self._filters
         cycle = str(f.get("cycle_start") or "")
-        # cycle_label 负责把 "2026-08" / "2026-08-18" 转成人话，避免这里判格式
+        # cycle_label 负责把 "2026-08" / "" 转成人话，避免这里判格式
         cyc_txt = aftersale_db.cycle_label(cycle) if cycle else "全部周期"
         typ_txt = f.get("issue_type") or "全部类型"
         kw = str(f.get("keyword") or "").strip()
@@ -571,11 +501,7 @@ class AfterSaleStatsDialog(QDialog):
             f"统计范围：{cyc_txt}　{typ_txt}　{kw_txt}")
 
     def _trend_range(self) -> tuple:
-        """按趋势分段选择返回 (trend_start, trend_end)（YYYY-MM-DD，空=不过滤）
-
-        当前周期：周期起止（month 模式整月，其余起始日 + span-1 天）；
-        近 7/30 天：以今天为终点回推；全部：不过滤。
-        """
+        """按趋势分段选择返回 (trend_start, trend_end)。当前周期：周期起止；近 7/30 天：以今天为终点回推；全部：不过滤。"""
         key = self._trend_seg.currentRouteKey()
         today = datetime.now().date()
         if key == "cycle":
@@ -595,11 +521,7 @@ class AfterSaleStatsDialog(QDialog):
         return "", ""
 
     def _reload(self):
-        """按当前统计范围异步查询（与四卡片同口径，走 query_stats_detail）。
-
-        重入时先打断上一个 Worker：连点刷新或切分段会叠多个查询，
-        旧结果后到就会把新图表覆盖成过期数据。
-        """
+        """按当前统计范围异步查询。重入时先打断上一个 Worker：连点刷新或切分段会叠多个查询，旧结果后到就会把新图表覆盖成过期数据。"""
         # 旧 Worker 仍在跑：先断信号再打断，避免它把新一次的结果覆盖成过期数据
         if self._worker and self._worker.isRunning():
             # 先断开信号再打断：旧 Worker 的 error 回调不应把新一次加载标成失败
@@ -623,10 +545,7 @@ class AfterSaleStatsDialog(QDialog):
         self._worker.start()
 
     def set_filters(self, filters: dict):
-        """外部更新统计范围（记录页筛选变化后复用弹窗时调用），立即刷新。
-
-        复用同一窗口而不新建：避免多次点击「售后总数」后堆出一排窗口。
-        """
+        """外部更新统计范围，立即刷新。复用同一窗口而不新建：避免多次点击「售后总数」后堆出一排窗口。"""
         self._filters = dict(filters or {})
         self._update_scope()
         # 周期筛选变化时趋势默认跟随「当前周期」
@@ -634,25 +553,16 @@ class AfterSaleStatsDialog(QDialog):
             self._trend_seg.setCurrentItem("cycle")
         self._reload()
 
-    # ---------- 点击联动 ----------
+    # 点击联动
 
     def _on_region_clicked(self, label: str):
-        """点击地区行：按精确地区字段联动筛选（未填地区无真实值，不参与）。
-
-        改走 region_eq 精确条件而非 keyword LIKE：否则地区名若同时出现在球房名
-        或故障原因文本里，跳回列表的条数会多于弹窗统计出的条数。关键词与周期
-        等其余口径由记录页在联动时保持与弹窗一致，弹窗保持打开。
-        """
+        """点击地区行：按精确地区字段联动筛选：改走 region_eq 精确条件而非 keyword LIKE：否则地区名若同时出现在球房名或故障原因文本里，跳回列表的条数会多于弹窗统计出的条数。"""
         if label == "未填地区":
             return
         self.apply_filter.emit({"region_eq": label})
 
     def _on_type_cell_clicked(self, item):
-        """点击类型行：按类型联动筛选（未分类无真实值，不参与）。
-
-        只有第 0 列（类型名）可点：数量/构成列点击若也联动，会误伤
-        想选中数字查看的用户。弹窗保持打开，仅通知记录页筛选。
-        """
+        """点击类型行：按类型联动筛选。只有第 0 列可点：数量/构成列点击若也联动，会误伤想选中数字查看的用户。弹窗保持打开，仅通知记录页筛选。"""
         if item.column() != 0:
             return
         t = self._type_table.item(item.row(), 0).text()
@@ -660,7 +570,7 @@ class AfterSaleStatsDialog(QDialog):
             return
         self.apply_filter.emit({"issue_type": t})
 
-    # ---------- 渲染 ----------
+    # 渲染
 
     def _on_loaded(self, result):
         """查询成功：先恢复按钮，再分别渲染 KPI、趋势、地区与类型四块。"""
@@ -690,11 +600,7 @@ class AfterSaleStatsDialog(QDialog):
         self._lbl_chart.setText(f"统计加载失败：{msg}")
 
     def _update_summary(self, s: dict):
-        """把汇总字典刷进六张 KPI 卡，并给每张卡补上有参照意义的副文案。
-
-        颜色跟语义走而不是跟数值大小走：未解决为 0 时不着红，
-        否则「没有积压」反而看起来像告警。
-        """
+        """把汇总字典刷进六张 KPI 卡，并给每张卡补上有参照意义的副文案。颜色跟语义走而不是跟数值大小走：未解决为 0 时不着红，否则「没有积压」反而看起来像告警。"""
         base = "font-size: 26px; font-weight: 600; background: transparent;"
         total = int(s.get("total") or 0)
         resolved = int(s.get("resolved") or 0)
@@ -736,16 +642,11 @@ class AfterSaleStatsDialog(QDialog):
             f"{len(regions)} 个地区" if regions else "无")
 
     def _update_types(self, types):
-        """重建类型表：行数据、构成条基准与只读标志都在这里一次性设置。
-
-        blockSignals 必须包住整个重建过程：itemClicked 已连到联动槽，
-        逐格 setItem 会触发表格内部信号，可能在渲染中途误触发筛选。
-        """
+        """重建类型表：行数据、构成条基准与只读标志都在这里一次性设置。blockSignals 必须包住整个重建过程：itemClicked 已连到联动槽，逐格 setItem 会触发表格内部信号，可能在渲染中途误触发筛选。"""
         self._type_table.blockSignals(True)
         try:
             self._type_table.setRowCount(len(types))
-            # 基准取本次最大数量而不是全表，保证小样本下条长依旧可读；
-            # 复用 _init_ui 已挂好的 delegate，只更新基准数值（条长由 paint 现算）
+            # 基准取本次最大数量而不是全表，保证小样本下条长依旧可读；复用 _init_ui 已挂好的 delegate，只更新基准数值
             max_count = max((int(t.get("count") or 0) for t in types),
                             default=0)
             if self._type_delegate is None:

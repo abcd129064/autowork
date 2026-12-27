@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""页签5 成员与分类（稿 597-635）：左右等宽两卡，成员表 + 分类标签流
-
-稿 620/632 的两条实现注记是本页的红线：
-* 停用 ≠ 删除 —— 成员与分类都只做 active 翻转，历史记录的归属原样保留；
-* 有记录引用的分类禁删，界面上干脆不给「删除」入口，只给停用/启用。
-
-分类的增改改的是 config JSON（core.app_settings 的 misc 域），不走数据库：
-分类只有名字+启用位两个字段，且内置 7 项要能在没建库的环境里也显示。
-成员/分类改动后发 ``changed`` 信号，由 Hub 广播给其余页签重查候选。
-"""
+"""页签 5 成员与分类：左右等宽两卡，成员表 + 分类标签流。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
@@ -38,7 +29,7 @@ _ROW_H = 38
 
 
 class _NameDialog(QDialog):
-    """添加 / 重命名分类的单词输入框（稿 624 按钮的落点）"""
+    """添加 / 重命名分类的单词输入框。"""
 
     def __init__(self, title, initial="", parent=None):
         super().__init__(parent)
@@ -71,7 +62,7 @@ class _NameDialog(QDialog):
 
 
 class _MemberDialog(QDialog):
-    """成员新增 / 编辑（稿 602 按钮的落点）：名字手输，别名与排序号可选"""
+    """成员新增 / 编辑：名字手输，别名与排序号可选。"""
 
     def __init__(self, member=None, parent=None):
         super().__init__(parent)
@@ -147,7 +138,7 @@ class _MemberDialog(QDialog):
 
 
 class MembersPage(WorklogPage):
-    """成员与分类维护页：所有写操作走 controller.mutate 的后台线程"""
+    """成员与分类维护页：所有写操作走 controller.mutate 的后台线程。"""
 
     changed = Signal()
 
@@ -175,10 +166,10 @@ class MembersPage(WorklogPage):
             lambda tag, msg: show_info_bar(msg, "error", title="操作失败",
                                            parent=self, duration=4000))
 
-    # ---------------- 布局 ----------------
+    # 布局
 
     def _card_head(self, card, title, btn_text, on_click):
-        """稿 98-100 的 .card-h：15px/600 标题 + 右端 sm 主色按钮"""
+        """稿 98-100 的 .card-h：15px/600 标题 + 右端 sm 主色按钮。"""
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(SPACE[2])
@@ -234,11 +225,7 @@ class MembersPage(WorklogPage):
         return card
 
     def _new_cat_host(self, parent):
-        """标签流宿主：整块重建而不是运行时增删 FlowLayout 的项
-
-        qfw FlowLayout 的 takeAt/replaceWidget 会把它内部索引与实际位置
-        弄错位（主窗口工具栏重叠过），整块换宿主 Widget 就没有这个问题。
-        """
+        """标签流宿主：整块重建而不是运行时增删 FlowLayout 的项。qfw FlowLayout 的 takeAt/replaceWidget 会把它内部索引与实际位置弄错位，整块换宿主 Widget 就没有这个问题。"""
         host = QWidget(parent)
         flow = FlowLayout(host, needAni=False)
         flow.setContentsMargins(0, 0, 0, 0)
@@ -246,7 +233,7 @@ class MembersPage(WorklogPage):
         flow.setVerticalSpacing(SPACE[2])     # 稿 625 line-height:2.4
         return host
 
-    # ---------------- 取数 ----------------
+    # 取数
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -310,10 +297,10 @@ class MembersPage(WorklogPage):
         self._card_categories.lay.replaceWidget(old, host)
         old.deleteLater()
 
-    # ---------------- 交互 ----------------
+    # 交互
 
     def _member_at(self, row):
-        """行序与 self._members 一致（_fill_members 按序灌入，中间不插行）"""
+        """行序与 self._members 一致。"""
         if 0 <= row < len(self._members):
             return self._members[row]
         return None
@@ -386,8 +373,7 @@ class MembersPage(WorklogPage):
         show_info_bar(ok if payload else bad,
                       "success" if payload else "warning",
                       parent=self, duration=2000)
-        # 成员/分类是其余页签的下拉候选与配色来源：自己重拉一遍，
-        # 再广播让 Hub 通知其它页签（本页不接 on_options_changed，不会回环）
+        # 成员/分类是其余页签的下拉候选与配色来源：自己重拉一遍，再广播让 Hub 通知其它页签
         self._ctl.fetch_options()
         self.changed.emit()
 

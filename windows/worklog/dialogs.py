@@ -1,19 +1,5 @@
 # -*- coding: utf-8 -*-
-"""工作留痕录入对话框（稿 642-674）：新增 / 编辑 + 连续录入
-
-连续录入的语义照抄售后面板 EditRecordDialog(continuous=True) 的先例：
-保存成功不关窗，只清掉「这一条」的字段等下一条；编辑已有记录时即使调用方
-传了 continuous 也必须保存即关窗，否则用户会以为没存上而重复录入。
-
-与先例的两处不同（稿与先例冲突时以稿为准）：
-* 底部是三个按钮且「保存并继续录入」靠左（稿 672-674），MessageBoxBase 的
-  按钮盒给不了这个排布，所以本对话框是裸 QDialog 自排头/身/尾三段；
-* 尺寸取 DIALOG_SIZE 的 S 档宽 480，高度按内容撑开（8 个字段行加头尾约
-  460px，S 档的 380 高装不下，硬压会把备注行裁掉）。
-
-成员 / 分类 / 项目候选由调用方传入：对话框自己不查库（§4.2 的读也要走
-worker，页面已经用 controller 拉过一份 options，复用即可）。
-"""
+"""工作留痕录入对话框：新增 / 编辑 + 连续录入。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -39,7 +25,7 @@ _PCT_W = 40
 
 
 class _FieldRow(QWidget):
-    """一个字段行（稿 213-218）：76px 标签 + 弹性控件区，行间距 11"""
+    """一个字段行：76px 标签 + 弹性控件区，行间距 11。"""
 
     def __init__(self, label: str, parent=None, required: bool = False,
                  top_align: bool = False):
@@ -51,7 +37,7 @@ class _FieldRow(QWidget):
         lbl.setFixedWidth(_LABEL_W)
         lbl.setFont(px_font(TYPE_SCALE_PX["base"]))
         if top_align:
-            # 稿 228：备注标签与输入框首行对齐（padding-top:6px）
+            # 稿 228：备注标签与输入框首行对齐
             lbl.setContentsMargins(0, 6, 0, 0)
             lbl.setAlignment(Qt.AlignmentFlag.AlignLeft
                              | Qt.AlignmentFlag.AlignTop)
@@ -66,7 +52,7 @@ class _FieldRow(QWidget):
 
 
 class EditWorklogDialog(QDialog):
-    """新增 / 编辑一条工作记录；continuous=True 时保存后留窗等下一条"""
+    """新增 / 编辑一条工作记录；continuous=True 时保存后留窗等下一条。"""
 
     def __init__(self, record: dict = None, parent=None,
                  continuous: bool = False, on_saved=None,
@@ -94,13 +80,13 @@ class EditWorklogDialog(QDialog):
         self.set_values(self._record)
 
         w, h = DIALOG_SIZE["S"]
-        # 宽度照 S 档；高度取内容所需与 S 档的较大值（8 行字段压不进 380）
+        # 宽度照 S 档；高度取内容所需与 S 档的较大值
         self.resize(w, max(h, self.sizeHint().height()))
 
-    # ---------------- 三段布局 ----------------
+    # 三段布局
 
     def _build_head(self, root):
-        """稿 214-215：padding 16/20/10，16px/700 标题 + 连续录入标签靠右"""
+        """稿 214-215：padding 16/20/10，16px/700 标题 + 连续录入标签靠右。"""
         head = QWidget(self)
         lay = QHBoxLayout(head)
         lay.setContentsMargins(SPACE[4], SPACE[4], SPACE[4], SPACE[2])
@@ -117,7 +103,7 @@ class EditWorklogDialog(QDialog):
         root.addWidget(head)
 
     def _build_body(self, root):
-        """稿 215 的 .dlg-body：padding 6/20/16，字段行间距 11"""
+        """稿 215 的 .dlg-body：padding 6/20/16，字段行间距 11。"""
         body = QWidget(self)
         lay = QVBoxLayout(body)
         lay.setContentsMargins(SPACE[4], SPACE[1], SPACE[4], SPACE[4])
@@ -129,7 +115,7 @@ class EditWorklogDialog(QDialog):
         lay.addWidget(r)
 
         r = _FieldRow("日期", body, required=True)
-        # 稿 649 点名 ZhDatePicker；工具栏那处用 CalendarPicker（按钮态）
+        # 稿 649 点名 ZhDatePicker；工具栏那处用 CalendarPicker
         self.date_box = DateBox(body, steps=False, picker_cls=ZhDatePicker)
         r.ctl.addWidget(self.date_box, 1)
         lay.addWidget(r)
@@ -195,7 +181,7 @@ class EditWorklogDialog(QDialog):
         root.addWidget(body, 1)
 
     def _build_foot(self, root):
-        """稿 229-231：1px 上沿 + 白底，「保存并继续」靠左、取消/保存靠右"""
+        """稿 229-231：1px 上沿 + 白底，「保存并继续」靠左、取消/保存靠右。"""
         root.addWidget(Hairline(self))
         foot = QWidget(self)
         lay = QHBoxLayout(foot)
@@ -216,7 +202,7 @@ class EditWorklogDialog(QDialog):
         self.btn_continue.setVisible(self._continuous)
         root.addWidget(foot)
 
-    # ---------------- 取值 / 填值 ----------------
+    # 取值 / 填值
 
     def _fill_options(self, members, categories, projects):
         self._members = list(members)
@@ -275,7 +261,7 @@ class EditWorklogDialog(QDialog):
         }
 
     def clear_form(self):
-        """连续录入的清场：保留成员/日期/项目/分类，清掉内容与工时（稿 674）"""
+        """连续录入的清场：保留成员/日期/项目/分类，清掉内容与工时。"""
         self.edt_title.clear()
         self.edt_note.clear()
         self.spin_hours.setValue(0)
@@ -287,7 +273,7 @@ class EditWorklogDialog(QDialog):
         self.cbo_status.setCurrentIndex(max(0, i))
         self.edt_title.setFocus()
 
-    # ---------------- 校验与落库 ----------------
+    # 校验与落库
 
     def _on_progress(self, value):
         self.lbl_pct.setText("%d%%" % value)
@@ -298,11 +284,7 @@ class EditWorklogDialog(QDialog):
                 self.cbo_status.setCurrentIndex(i)
 
     def validate(self):
-        """必填校验，返回缺失项名单；空名单即通过
-
-        做成独立方法而不是塞进提交槽：连续录入与单次保存都要先过这一关，
-        校验失败只提示并聚焦，不改窗口状态，用户输入不丢。
-        """
+        """必填校验，返回缺失项名单；空名单即通过。做成独立方法而不是塞进提交槽：连续录入与单次保存都要先过这一关，校验失败只提示并聚焦，不改窗口状态，用户输入不丢。"""
         missing = []
         if not self.cbo_member.currentData():
             missing.append(("成员", self.cbo_member))

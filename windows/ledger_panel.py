@@ -1,19 +1,8 @@
 # -*- coding: utf-8 -*-
-"""跑视频面板（re-export shim）
+"""跑视频面板：common.py / form.py / entry.py / records.py / settings.py / window.py。"""
 
-功能实现在 ``windows/run_video/`` 包：
-- common.py / form.py / entry.py / records.py / settings.py / window.py
-
-本文件仅做 re-export（``from windows.run_video import *``），并保留
-独立进程入口（``python windows/ledger_panel.py``，供打包分发或调试）：
-- ``from windows.ledger_panel import LedgerPanelWindow``
-"""
-
-# ---- Qt 运行时引导 ----
-# 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL（qtbase/qtwebengine 等，位于
-# <conda>\Library\bin），它们与 PySide6 自带的 Qt 二进制冲突，导致 Qt 平台插件加载失败
-# （qt.qpa.plugin / DLL load failed）。必须在 import PySide6 之前用 os.add_dll_directory
-# 固定 PySide6 自身的 Qt 搜索路径，并让其使用自带的插件目录。
+# Qt 运行时引导
+# 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL，它们与 PySide6 自带的 Qt 二进制冲突，导致 Qt 平台插件加载失败。必须在 import PySide6 之前用 os.add_dll_directory 固定 PySide6 自身的 Qt 搜索路径，并让其使用自带的插件目录
 import os as _os
 import importlib.util as _qt_iu
 _qt_handles = []
@@ -50,7 +39,7 @@ if __name__ == "__main__":
     from qfluentwidgets import setTheme, setThemeColor, Theme
 
     def _debug_theme():
-        """读取配置门面主题配置（与主程序入口一致）"""
+        """读取配置门面主题配置。"""
         try:
             from core import app_settings
             cfg = app_settings.get_merged()

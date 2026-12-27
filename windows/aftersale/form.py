@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
-"""售后记录表单：字段布局、取值与必填校验。
-
-表单不负责落库，录入页与编辑弹窗共用同一套控件（AftersaleForm），
-改字段口径时两条路径会同时生效，不要只验证其中一条。"""
+"""售后记录表单：字段布局、取值与必填校验。表单不负责落库，录入页与编辑弹窗共用同一套控件，改字段口径时两条路径会同时生效，不要只验证其中一条。"""
 
 import os
 from datetime import datetime, timedelta
@@ -29,25 +26,17 @@ from workers.aftersale_worker import AftersaleDBWorker
 
 from windows.aftersale.common import *  # noqa: F401,F403
 
-# ==================== 共享表单（录入页与编辑弹窗复用） ====================
+# 共享表单
 
 class AftersaleForm(QWidget):
-    """售后记录表单：字段与 售后问题汇总8月.xlsx 对齐 + 系统附加字段
-
-    桌号输入防抖搜索球桌管理库，候选列表点选后自动带出球房/SNK；
-    精确匹配单台球桌时静默带出，无需点选。
-    """
+    """售后记录表单：字段与售后问题汇总 8 月.xlsx 对齐 + 系统附加字段。桌号输入防抖搜索球桌管理库，候选列表点选后自动带出球房/SNK；精确匹配单台球桌时静默带出，无需点选。"""
 
     def __init__(self, parent=None):
-        """构造表单并挂上球房搜索的防抖计时器。
-
-        构造期会读「上次填写人/解决人」等偏好，面板常驻时改设置不会即时
-        生效，需要重开面板；搜索计时器同理只创建一次。
-        """
+        """构造表单并挂上球房搜索的防抖计时器。构造期会读「上次填写人/解决人」等偏好，面板常驻时改设置不会即时生效，需要重开面板；搜索计时器同理只创建一次。"""
         super().__init__(parent)
-        self._snk_code = ""      # 关联球桌带出（隐藏字段，随记录落库）
+        self._snk_code = ""      # 关联球桌带出
         self._search_kw = ""
-        self._last_city = ""     # 上次由球桌带出的城市（球房变动时联动清空）
+        self._last_city = ""     # 上次由球桌带出的城市
         self._cand_worker = None
         self._init_ui()
 
@@ -58,28 +47,21 @@ class AftersaleForm(QWidget):
         self._search_timer.timeout.connect(self._do_room_search)
 
     def _init_ui(self):
-        """按「基本信息/位置关联/问题描述」三块线性搭界面。
-
-        各字段形态差异大（日期步进、搜索带出、分段开关），抽通用构建器
-        反而更难读；要调布局按板块定位即可。
-        """
+        """按「基本信息/位置关联/问题描述」三块线性搭界面。各字段形态差异大，抽通用构建器反而更难读；要调布局按板块定位即可。"""
         root = QVBoxLayout(self)
-        # 外边距交给宿主：录入页在滚动区、编辑弹窗在对话框，两处留白不同，
-        # 表单再加一层会双重缩进
+        # 外边距交给宿主：录入页在滚动区、编辑弹窗在对话框，两处留白不同，表单再加一层会双重缩进
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(UI["space"]["lg"])
 
-        # ---------- 板块一：基本信息（标签上置，控件固定宽度，右侧留白） ----------
+        # 板块一：基本信息
         sec1 = _SectionCard("基本信息", self)
         row1 = QHBoxLayout()
         row1.setSpacing(UI["space"]["sm"])
-        # 每个字段列固定「标签-控件-内联错误」三段；错误行常驻占位，
-        # 只切显隐，避免报错瞬间整行高度跳动
+        # 每个字段列固定「标签-控件-内联错误」三段；错误行常驻占位，只切显隐，避免报错瞬间整行高度跳动
         col_type = QVBoxLayout()
         col_type.setSpacing(UI["space"]["2xs"])
         col_type.addWidget(_field_label("问题类型", True, self))
-        # 与「问题描述-问题」同规格：EditableComboBox（可选预置也可手输，
-        # 需求13 替换 FluentCombo 原生 QComboBox 为 qfluentwidgets 组件）
+        # 与「问题描述-问题」同规格：EditableComboBox
         self.type_combo = EditableComboBox(self)
         self.type_combo.addItems(aftersale_db.ISSUE_TYPES)
         # 与「问题」下拉同为 320：两列字段的左右边缘才对得齐
@@ -97,16 +79,13 @@ class AftersaleForm(QWidget):
         occurred_row = QHBoxLayout()
         occurred_row.setSpacing(UI["space"]["2xs"])
         self.occurred_picker = ZhDatePicker(self)
-        # 高度写死 33 与步进按钮对齐：ZhDatePicker 默认比 ToolButton 高 1px，
-        # 不显式指定时整行看起来是歪的
+        # 高度写死 33 与步进按钮对齐：ZhDatePicker 默认比 ToolButton 高 1px，不显式指定时整行看起来是歪的
         self.occurred_picker.setFixedWidth(UI["size"]["date"])
         self.occurred_picker.setFixedHeight(UI["size"]["control"])
-        # 默认日期走 _default_occurred_date()：开「记住上次发生日期」时
-        # 沿用上一条新增的日期（连续补录同一天免重复拨日期），否则当日
+        # 默认日期走 _default_occurred_date()：开「记住上次发生日期」时沿用上一条新增的日期，否则当日
         self.occurred_picker.setDate(self._default_occurred_date())
         occurred_row.addWidget(self.occurred_picker)
-        # 日期步进按钮（实心三角成组）：连续点击逐日前移/后移，
-        # 补录历史发生日期（如 8/25 录 8/20 的售后）连续点 ◀ 即可回退
+        # 日期步进按钮：连续点击逐日前移/后移，补录历史发生日期连续点 ◀ 即可回退
         self._btn_occurred_prev = ToolButton(
             FluentIcon.CARE_LEFT_SOLID, self)
         self._btn_occurred_prev.setFixedSize(
@@ -128,8 +107,7 @@ class AftersaleForm(QWidget):
         col_creator = QVBoxLayout()
         col_creator.setSpacing(UI["space"]["2xs"])
         col_creator.addWidget(_field_label("填写人", False, self))
-        # 默认值三级回退：上次填写 → 配置默认 → 空；读取发生在构造期
-        # 填写人：可编辑下拉（默认取配置，可手输；候选由 load_candidates 从历史填充）
+        # 默认值三级回退：上次填写 → 配置默认 → 空；读取发生在构造期填写人：可编辑下拉
         self.creator_edit = EditableComboBox(self)
         # 默认优先取「上次填写」，无则取配置，可改
         self.creator_edit.setText(aftersale_db.load_last_creator() or _default_creator())
@@ -142,7 +120,7 @@ class AftersaleForm(QWidget):
         sec1.content_layout.addLayout(row1)
         root.addWidget(sec1)
 
-        # ---------- 板块二：位置关联（控件固定宽度，带出芯片 + 关联确认条） ----------
+        # 板块二：位置关联
         sec2 = _SectionCard("位置关联", self)
         row2 = QHBoxLayout()
         row2.setSpacing(UI["space"]["sm"])
@@ -162,8 +140,7 @@ class AftersaleForm(QWidget):
         tbl_col = QVBoxLayout()
         tbl_col.setSpacing(UI["space"]["2xs"])
         tbl_col.addWidget(_field_label("桌号", False, self))
-        # 桌号允许手填但不参与必填：历史工单里有没桌号的记录，
-        # 强制必填会让老数据无法补录
+        # 桌号允许手填但不参与必填：历史工单里有没桌号的记录，强制必填会让老数据无法补录
         self.table_no_edit = LineEdit(self)
         self.table_no_edit.setPlaceholderText("选择桌号")
         self.table_no_edit.setFixedWidth(UI["size"]["field_narrow"])
@@ -174,7 +151,7 @@ class AftersaleForm(QWidget):
         reg_col = QVBoxLayout()
         reg_col.setSpacing(UI["space"]["2xs"])
         reg_col.addWidget(_field_label("地区", True, self))
-        self.region_combo = EditableComboBox(self)  # 需求13：QFluentWidgets 组件
+        self.region_combo = EditableComboBox(self)  # 需求 13：QFluentWidgets 组件
         self.region_combo.addItems(aftersale_db.REGIONS_PRESET)
         self.region_combo.setFixedWidth(UI["size"]["field_mid"])
         reg_col.addWidget(self.region_combo)
@@ -183,25 +160,21 @@ class AftersaleForm(QWidget):
         row2.addLayout(reg_col)
         row2.addStretch(1)
         sec2.content_layout.addLayout(row2)
-        # 球桌候选列表（默认隐藏，搜索命中后展示）
-        # 候选用原生 QListWidget：单列点选即可，TableWidget 还要定义表头
-        # 与列宽，反而多写一堆无用配置
+        # 球桌候选列表
+        # 候选用原生 QListWidget：单列点选即可，TableWidget 还要定义表头与列宽，反而多写一堆无用配置
         self._cand_list = QListWidget(self)
         self._cand_list.setFixedHeight(UI["size"]["cand_list"])
         self._cand_list.setVisible(False)
         self._cand_list.itemClicked.connect(self._on_candidate_clicked)
         _style_cand_list(self._cand_list)
-        # 主题切换后重刷候选样式；极早期启动路径下 qconfig 可能未就绪，
-        # 失败只是颜色不跟随，不应阻断表单构建
+        # 主题切换后重刷候选样式；极早期启动路径下 qconfig 可能未就绪，失败只是颜色不跟随，不应阻断表单构建
         try:
             qconfig.themeChanged.connect(
                 lambda: _style_cand_list(self._cand_list))
         except Exception:
             pass
         sec2.content_layout.addWidget(self._cand_list)
-        # 关联确认条：选桌后展示桌号 + SNK，隐藏字段 snk_code 的可视反馈
-        # 样式用 objectName 限定：同进程还有多个 QLabel，不限定选择器
-        # 会把绿色底刷到别的控件上
+        # 关联确认条：选桌后展示桌号 + SNK，隐藏字段 snk_code 的可视反馈样式用 objectName 限定：同进程还有多个 QLabel，不限定选择器会把绿色底刷到别的控件上
         self._link_bar = QLabel(self)
         self._link_bar.setObjectName("aftersaleLinkBar")
         self._link_bar.setWordWrap(True)
@@ -213,8 +186,7 @@ class AftersaleForm(QWidget):
                UI["space"]["sm"], ui_qss("caption")))
         self._link_bar.setVisible(False)
         sec2.content_layout.addWidget(self._link_bar)
-        # 关联失效提示条（琥珀色）：选了桌之后又改球房文本时展示。
-        # 不再静默清掉已填桌号——只提示「请确认桌号」，由用户决定改还是留
+        # 关联失效提示条：选了桌之后又改球房文本时展示。不再静默清掉已填桌号——只提示「请确认桌号」，由用户决定改还是留
         self._stale_bar = QLabel(self)
         self._stale_bar.setObjectName("aftersaleLinkStaleBar")
         self._stale_bar.setWordWrap(True)
@@ -229,14 +201,14 @@ class AftersaleForm(QWidget):
         sec2.content_layout.addWidget(self._stale_bar)
         root.addWidget(sec2)
 
-        # ---------- 板块三：问题描述 ----------
+        # 板块三：问题描述
         sec3 = _SectionCard("问题描述", self)
         v3 = sec3.content_layout
         v3.addWidget(_field_label("问题", True, self))
-        # 问题行：下拉 + 「常用句」按钮（点击弹窗内条目复制到剪贴板，不自动填入）
+        # 问题行：下拉 + 「常用句」按钮
         prob_row = QHBoxLayout()
         prob_row.setSpacing(UI["space"]["xs"])
-        self.problem_combo = EditableComboBox(self)  # 需求13：QFluentWidgets 组件
+        self.problem_combo = EditableComboBox(self)  # 需求 13：QFluentWidgets 组件
         # 锁 320：再宽会把右侧「常用句」按钮挤出可视区
         self.problem_combo.setFixedWidth(UI["size"]["field_wide"])
         prob_row.addWidget(self.problem_combo)
@@ -250,7 +222,7 @@ class AftersaleForm(QWidget):
         v3.addLayout(prob_row)
         self._err_problem = _inline_error("必填项未填写", self)
         v3.addWidget(self._err_problem)
-        # 发生原因 / 解决方案：等宽等高多行文本框并排（64px ≈ 3 行）
+        # 发生原因 / 解决方案：等宽等高多行文本框并排
         txt_row = QHBoxLayout()
         txt_row.setSpacing(UI["space"]["sm"])
         col_cause = QVBoxLayout()
@@ -274,11 +246,10 @@ class AftersaleForm(QWidget):
         col_sol.addWidget(self.solution_edit)
         txt_row.addLayout(col_sol, 1)
         v3.addLayout(txt_row)
-        # 三个是/否判定：分段开关（默认值与旧版一致：是 / 否 / 是）
+        # 三个是/否判定：分段开关
         seg_row = QHBoxLayout()
         seg_row.setSpacing(UI["space"]["sm"])
-        # 用分段开关而非复选框：复选框的「未勾选」既可能是「否」也可能是
-        # 「没填」，分段开关没有这种歧义
+        # 用分段开关而非复选框：复选框的「未勾选」既可能是「否」也可能是「没填」，分段开关没有这种歧义
         seg_row.addWidget(_field_label("已解决", True, self))
         self.resolved_combo = YesNoSegment("是", self)
         seg_row.addWidget(self.resolved_combo)
@@ -288,21 +259,19 @@ class AftersaleForm(QWidget):
         seg_row.addWidget(_field_label("我方问题", False, self))
         self.is_our_problem_combo = YesNoSegment("是", self)
         seg_row.addWidget(self.is_our_problem_combo)
-        # 重要标记：勾选后「记录与统计」列表中该条显示淡黄色底色，代表比较重要
-        # 重要标记是唯一真正的布尔字段，其余三个判定都是二选一
+        # 重要标记：勾选后「记录与统计」列表中该条显示淡黄色底色，代表比较重要重要标记是唯一真正的布尔字段，其余三个判定都是二选一
         self.is_important_check = CheckBox("重要", self)
         self.is_important_check.setToolTip("标记为重要售后（记录列表中该条显示淡黄色底色）")
         seg_row.addWidget(self.is_important_check)
         seg_row.addStretch(1)
         v3.addLayout(seg_row)
-        # 解决人 / 解决时间：左右平分两列
-        # 解决人与解决时间并排：都是选填且同为 220 宽，对称排布更省纵向空间
+        # 解决人 / 解决时间：左右平分两列解决人与解决时间并排：都是选填且同为 220 宽，对称排布更省纵向空间
         res_row = QHBoxLayout()
         res_row.setSpacing(UI["space"]["sm"])
         col_res = QVBoxLayout()
         col_res.setSpacing(UI["space"]["2xs"])
         col_res.addWidget(_field_label("解决人", False, self))
-        self.resolver_combo = EditableComboBox(self)  # 需求13：QFluentWidgets 组件
+        self.resolver_combo = EditableComboBox(self)  # 需求 13：QFluentWidgets 组件
         # 默认取「上次填写」，重新打开面板时解决人保持不变
         if aftersale_db.load_last_resolver():
             self.resolver_combo.setText(aftersale_db.load_last_resolver())
@@ -312,7 +281,7 @@ class AftersaleForm(QWidget):
         col_resp = QVBoxLayout()
         col_resp.setSpacing(UI["space"]["2xs"])
         col_resp.addWidget(_field_label("解决时间", False, self))
-        self.response_combo = EditableComboBox(self)  # 需求13：QFluentWidgets 组件
+        self.response_combo = EditableComboBox(self)  # 需求 13：QFluentWidgets 组件
         self.response_combo.setToolTip(
             "对应列表「响应」列：可填响应耗时（如 30分钟）或处理时间，也可手输")
         self.response_combo.addItems(aftersale_db.RESPONSE_TIME_PRESET)
@@ -329,11 +298,7 @@ class AftersaleForm(QWidget):
         self.first_error = None
 
     def _apply_uniform_sizes(self):
-        """把所有单行控件锁到 32px，消除 qfw 默认 33px 的 1px 错位。
-
-        qfluentwidgets 的 EditableComboBox / LineEdit 默认高度是 33px，不在
-        4px 网格上；同一行里与 32px 的日期、按钮并排时基线会差 1px。
-        """
+        """把所有单行控件锁到 32px，消除 qfw 默认 33px 的 1px 错位。"""
         for w in (self.type_combo, self.creator_edit, self.room_edit,
                   self.table_no_edit, self.region_combo, self.problem_combo,
                   self.resolver_combo, self.response_combo,
@@ -341,15 +306,11 @@ class AftersaleForm(QWidget):
             w.setFixedHeight(UI["size"]["control"])
 
     def showEvent(self, event):
-        """库在 show 时会把 ZhDatePicker 的高度压回 30，这里补一次统一高度。
-
-        分段开关不在此处理：YesNoSegment 已在构造期把内部 item 一起锁到 32px，
-        Pivot 的 SetMinimumSize 布局约束算出的最小高度本身就是 32，不会被回写。
-        """
+        """库在 show 时会把 ZhDatePicker 的高度压回 30，这里补一次统一高度。"""
         super().showEvent(event)
         self.occurred_picker.setFixedHeight(UI["size"]["control"])
 
-    # ---------- 候选值加载 ----------
+    # 候选值加载
 
     def load_candidates(self, cands: dict):
         """用历史候选刷新问题、解决人、地区、填写人四个下拉，不清掉用户已敲的字。"""
@@ -394,7 +355,7 @@ class AftersaleForm(QWidget):
         except Exception:
             pass
 
-    # ---------- 常用句 ----------
+    # 常用句
 
     def _open_quick_phrases(self):
         """非模态打开常用句浮窗，点条目复制到剪贴板，方便边看边改表单。"""
@@ -413,12 +374,12 @@ class AftersaleForm(QWidget):
         dlg.raise_()
         dlg.activateWindow()
 
-    # ---------- 球房搜索与带出 ----------
+    # 球房搜索与带出
 
     def _on_room_text_changed(self, text):
         """球房文本改动后作废旧 SNK 关联、重启 300ms 防抖，避免逐字查库卡顿。"""
         self._search_kw = str(text or "").strip()
-        # 桌号保留不清（用户可能只是改错字），但提示确认关联是否还成立
+        # 桌号保留不清，但提示确认关联是否还成立
         was_linked = bool(self._snk_code) or self._link_bar.isVisible()
         self._snk_code = ""
         if was_linked and self.table_no_edit.text().strip():
@@ -426,7 +387,7 @@ class AftersaleForm(QWidget):
         else:
             self._hide_link_stale()
         self._set_linked(False)
-        # 地区：仅当当前文本是上次带出的城市时联动清空（手填/改过的地区保留）
+        # 地区：仅当当前文本是上次带出的城市时联动清空
         if (self._last_city and
                 self.region_combo.currentText().strip() == self._last_city):
             self.region_combo.setText("")
@@ -437,16 +398,11 @@ class AftersaleForm(QWidget):
         self._search_timer.start()
 
     def _do_room_search(self):
-        """防抖到期后发起一次异步球桌查询。
-
-        查询跑在 QThread 里，回调自带关键词快照；主线程不等结果，避免
-        数据库慢查询冻结界面。
-        """
+        """防抖到期后发起一次异步球桌查询。查询跑在 QThread 里，回调自带关键词快照；主线程不等结果，避免数据库慢查询冻结界面。"""
         kw = self._search_kw
         if not kw:
             return
-        # 上限 30 条：同一球房正常不会更多，候选太长反而难选；worker 存
-        # 实例属性，线程被提前回收时回调会静默丢失
+        # 上限 30 条：同一球房正常不会更多，候选太长反而难选；worker 存实例属性，线程被提前回收时回调会静默丢失
         self._cand_worker = AftersaleDBWorker(
             table_db.query_tables_by_room, kw, 30)
         self._cand_worker.result_ready.connect(
@@ -465,7 +421,7 @@ class AftersaleForm(QWidget):
             return
         self._cand_list.clear()
         if not rows:
-            # 无结果提示（不可选中，不干扰后续手填）
+            # 无结果提示
             item = QListWidgetItem(f"未找到「{kw}」的球桌，可直接填写")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             self._cand_list.addItem(item)
@@ -490,15 +446,10 @@ class AftersaleForm(QWidget):
         self._hide_candidates()
 
     def _apply_table(self, row):
-        """把一行球桌数据回填到桌号/球房/地区，并记住隐藏的 SNK。
-
-        球房写入时阻断信号，否则 textChanged 会反过来清掉刚带出的字段；
-        城市为空说明老库没采集，此时只清「上一桌带出的」地区，人工填的保留。
-        """
+        """把一行球桌数据回填到桌号/球房/地区，并记住隐藏的 SNK。球房写入时阻断信号，否则 textChanged 会反过来清掉刚带出的字段；城市为空说明老库没采集，此时只清「上一桌带出的」地区，人工填的保留。"""
         self.table_no_edit.setText(str(row.get("name") or ""))
         room = str(row.get("roomName") or "")
-        # 必须阻断信号：setText 会走 _on_room_text_changed，把刚带出的桌号
-        # 和 SNK 当成用户改动清掉
+        # 必须阻断信号：setText 会走 _on_room_text_changed，把刚带出的桌号和 SNK 当成用户改动清掉
         self.room_edit.blockSignals(True)
         self.room_edit.setText(room)
         self.room_edit.blockSignals(False)
@@ -509,27 +460,22 @@ class AftersaleForm(QWidget):
             self.region_combo.setText(city)
             self._last_city = city
         elif self.region_combo.currentText().strip() == self._last_city:
-            # 新球桌城市未知（老库未采集）：清掉上一桌带出的残留城市，
-            # 避免换球房后地区仍显示旧城市；手填的地区不受影响
+            # 新球桌城市未知：清掉上一桌带出的残留城市，避免换球房后地区仍显示旧城市；手填的地区不受影响
             self.region_combo.setText("")
             self._last_city = ""
         self._hide_link_stale()
         self._set_linked(True, row)
 
     def _show_link_stale(self):
-        """显示关联失效提示（球房已改但桌号仍保留，需要用户确认）"""
+        """显示关联失效提示。"""
         self._stale_bar.setVisible(True)
 
     def _hide_link_stale(self):
-        """收起关联失效提示（重新选桌 / 清空表单时调用）"""
+        """收起关联失效提示。"""
         self._stale_bar.setVisible(False)
 
     def _set_linked(self, on, row=None):
-        """显示/隐藏关联确认条，让隐藏字段 snk_code 可见。
-
-        用户看不到 SNK 就无从判断关联对不对，所以带出球桌后必须给出
-        可视反馈；取消关联时同样要收起，避免旧提示残留。
-        """
+        """显示/隐藏关联确认条，让隐藏字段 snk_code 可见。用户看不到 SNK 就无从判断关联对不对，所以带出球桌后必须给出可视反馈；取消关联时同样要收起，避免旧提示残留。"""
         if not on or not row:
             self._link_bar.setVisible(False)
             return
@@ -549,36 +495,23 @@ class AftersaleForm(QWidget):
         self._cand_list.setVisible(False)
 
     def _step_occurred(self, delta_days: int):
-        """把发生时间按天前后挪动，负数为前移。
-
-        补录历史工单时常见「今天录前几天的售后」，连点步进比反复拨日历
-        快；取值统一走 picker.date，不需要额外维护内部状态。
-        """
+        """把发生时间按天前后挪动，负数为前移。补录历史工单时常见「今天录前几天的售后」，连点步进比反复拨日历快；取值统一走 picker.date，不需要额外维护内部状态。"""
         new_d = self.occurred_picker.date.addDays(delta_days)
         self.occurred_picker.setDate(new_d)
-        # qfw ZhDatePicker 只在面板点「确认」时发 dateChanged，setDate 不发；
-        # 步进按钮属于用户主动改期，补发信号让草稿防抖与归属周期芯片同步刷新。
+        # qfw ZhDatePicker 只在面板点「确认」时发 dateChanged，setDate 不发；步进按钮属于用户主动改期，补发信号让草稿防抖与归属周期芯片同步刷新
         self.occurred_picker.dateChanged.emit(new_d)
 
     @staticmethod
     def _default_occurred_date() -> QDate:
-        """新增/清空表单时「发生时间」的默认值。
-
-        开「记住上次发生日期」（统一设置-面板设置-售后，默认开）且已记住
-        日期时用记住值；否则回落到当日。记住值非法（格式损坏）同样回落当日。
-        """
+        """新增/清空表单时「发生时间」的默认值。开「记住上次发生日期」且已记住日期时用记住值；否则回落到当日。记住值非法同样回落当日。"""
         last = QDate.fromString(aftersale_db.load_last_occurred(),
                                 "yyyy-MM-dd")
         return last if last.isValid() else QDate.currentDate()
 
-    # ---------- 值读写 ----------
+    # 值读写
 
     def set_values(self, rec: dict):
-        """编辑模式回填：把一条已有记录写进各控件。
-
-        逐个控件 setText/setValue 而不走统一映射：日期、分段开关、多行
-        文本的写入口径各不相同，再包一层只会增加理解成本。
-        """
+        """编辑模式回填：把一条已有记录写进各控件。逐个控件 setText/setValue 而不走统一映射：日期、分段开关、多行文本的写入口径各不相同，再包一层只会增加理解成本。"""
         self.type_combo.setText(str(rec.get("issue_type") or ""))  # setText 回显
         occurred = str(rec.get("occurred_at") or "").strip()
         occ_d = QDate.fromString(occurred, "yyyy-MM-dd")
@@ -602,18 +535,12 @@ class AftersaleForm(QWidget):
         self.response_combo.setText(str(rec.get("response_time") or ""))
         self.creator_edit.setText(str(rec.get("creator") or ""))
         self._snk_code = str(rec.get("snk_code") or "")
-        # 清空 _last_city：否则改球房时会误判「当前地区是自动带出的」，
-        # 把原记录里人工填写的地区抹掉
+        # 清空 _last_city：否则改球房时会误判「当前地区是自动带出的」，把原记录里人工填写的地区抹掉
         self._last_city = ""  # 编辑回填不参与城市联动
         self.clear_error()
 
     def collect(self, remember_people: bool = True) -> dict:
-        """把表单读成一条记录 dict，不做必填校验。
-
-        顺带记住本次填写人/解决人，下次打开面板默认带出。校验与取值分开，
-        是为了编辑场景能只取不校验；草稿自动保存传 remember_people=False，
-        避免每次防抖落盘都去改一次「上次填写人」配置。
-        """
+        """把表单读成一条记录 dict，不做必填校验。"""
         if remember_people:
             aftersale_db.save_last_people(
                 self.creator_edit.text().strip(),
@@ -638,10 +565,7 @@ class AftersaleForm(QWidget):
         }
 
     def _required_map(self):
-        """必填字段 → (取值, 错误控件, 输入控件)，顺序即校验/聚焦顺序
-
-        桌号为选填（2026-08 需求：允许不填写桌号），不参与必填进度与校验。
-        """
+        """必填字段 → (取值, 错误控件, 输入控件)，顺序即校验/聚焦顺序。桌号为选填，不参与必填进度与校验。"""
         # 顺序即校验顺序：validate 按此顺序报缺项，first_error 取第一个
         return [
             ("类型", not self.type_combo.currentText().strip(),
@@ -655,10 +579,7 @@ class AftersaleForm(QWidget):
         ]
 
     def validate(self) -> list:
-        """必填校验：返回缺失字段中文名列表，并驱动字段级红框/内联提示
-
-        同时记录 first_error（首个错误输入控件），供调用方滚动聚焦。
-        """
+        """必填校验：返回缺失字段中文名列表，并驱动字段级红框/内联提示。同时记录 first_error，供调用方滚动聚焦。"""
         missing = []
         self.first_error = None
         for name, bad, err_lbl, ctl in self._required_map():
@@ -672,7 +593,7 @@ class AftersaleForm(QWidget):
         return missing
 
     def clear_error(self):
-        """清除全部字段级错误态（输入恢复后由调用方触发）"""
+        """清除全部字段级错误态。"""
         for _name, _bad, err_lbl, ctl in self._required_map():
             err_lbl.setVisible(False)
             if hasattr(ctl, "setError"):
@@ -680,11 +601,7 @@ class AftersaleForm(QWidget):
         self.first_error = None
 
     def clear_form(self):
-        """清空表单，保留填写人与解决人的「上次填写」值。
-
-        连续补录同一批工单时这两个人通常不变，重置掉反而要重敲；其余
-        字段回到默认，发生时间由 _default_occurred_date 决定。
-        """
+        """清空表单，保留填写人与解决人的「上次填写」值。连续补录同一批工单时这两个人通常不变，重置掉反而要重敲；其余字段回到默认，发生时间由 _default_occurred_date 决定。"""
         self.room_edit.clear()
         self.table_no_edit.clear()
         self.cause_edit.clear()

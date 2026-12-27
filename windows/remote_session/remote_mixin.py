@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MainWindow 远程连接 Mixin：P2P 面板、XTCP/TCP 连接、frpc 管理、SFTP/SSH/RDP 窗口启动
-
-（2026-09-23 自 main_window/remote_mixin.py 迁入：远程页面文件统一归口
-windows/remote_session/；main_window.main_window 按新路径导入，无 shim。）
-"""
+"""MainWindow 远程连接 Mixin：P2P 面板、XTCP/TCP 连接、frpc 管理、SFTP/SSH/RDP 窗口启动。"""
 from __future__ import annotations
 
 import importlib.util
@@ -17,8 +13,7 @@ from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import QFormLayout, QCompleter
 from qfluentwidgets import (EditableComboBox, FluentIcon,
                             PushButton as FluentPushButton)
-# CompleterMenu / MenuAnimationManager 未在 qfluentwidgets 顶层导出
-# （同 core/perf.py 引用 menu 内部类的方式）
+# CompleterMenu / MenuAnimationManager 未在 qfluentwidgets 顶层导出同 core/perf.py 引用 menu 内部类的方式
 from qfluentwidgets.components.widgets.line_edit import CompleterMenu
 from qfluentwidgets.components.widgets.menu import (
     MenuAnimationManager, MenuAnimationType)
@@ -26,8 +21,7 @@ from qfluentwidgets.components.widgets.menu import (
 if TYPE_CHECKING:
     from autowork_with_table import Ui_MainWindow
 
-# 可用性探测不执行模块：paramiko 导入链约 0.4s，本 mixin 只查可用性，
-# 实际 SSH/SFTP 调用都在 worker 线程内按需导入
+# 可用性探测不执行模块：paramiko 导入链约 0.4s，本 mixin 只查可用性，实际 SSH/SFTP 调用都在 worker 线程内按需导入
 PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
 from p2p import generate_random_port
@@ -37,8 +31,7 @@ from core.frp_remote import (
 )
 from windows.hub_widgets import wrap_panel_in_scroll
 
-# 面板/窗口类只在真正开面板时经 SessionUi 延迟构造；本模块顶层不再 import
-# sftp_window / ssh_terminal / rdp_window，避免主窗口 import 阶段就把四个重面板拉起。
+# 面板/窗口类只在真正开面板时经 SessionUi 延迟构造；本模块顶层不再 import sftp_window / ssh_terminal / rdp_window，避免主窗口 import 阶段就把四个重面板拉起
 if TYPE_CHECKING:
     from workers.network_workers import TCPWorker
     from windows.remote_session.remote_session_window import RemoteSessionWindow
@@ -46,12 +39,7 @@ from database import table_db
 
 
 class TablePickerMenu(CompleterMenu):
-    """球桌候选弹层：已展示时原位刷新，不重跑淡入动画
-
-    逐键过滤会反复 popup()；库内 FADE_IN_* 动画每次都把 windowOpacity 从 0
-    动画到 1 并位移 8px，表现为弹层随输入闪烁跳动（「弹层错位」观感）。
-    已展示且锚点未变时直接落位到同一终点，只换内容。
-    """
+    """球桌候选弹层：已展示时原位刷新，不重跑淡入动画。"""
 
     def exec(self, pos, ani=True, aniType=MenuAnimationType.DROP_DOWN):
         if not self.isVisible():
@@ -74,32 +62,24 @@ class TablePickerMenu(CompleterMenu):
 
 
 class TablePickerComboBox(EditableComboBox):
-    """球桌库选择下拉：EditableComboBox + 补全弹层承载大候选集
-
-    交互与售后面板 form.py 的「问题类型」type_combo 一致：点箭头展开选择，
-    输入即搜索。差别只在候选规模——球桌候选有数百条，库内置下拉（ComboBoxMenu）
-    逐条 addAction，且每条都要 _hasItemIcon/adjustSize 全量重算尺寸（O(n²)，
-    550 条实测约 350ms 卡顿，菜单宽度还会被最长候选撑到 550px 以上）。
-    故下拉箭头改走 QCompleter 的补全弹层（CompleterMenu）：bulk setItems
-    （550 条约 5ms）、宽度可控、且不取焦点（键盘始终留在输入框，不会抢焦点）。
-    """
+    """球桌库选择下拉：EditableComboBox + 补全弹层承载大候选集。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.popupMinWidth = 0     # 弹层最小宽度(px)，0 = 跟随输入框宽度
+        self.popupMinWidth = 0     # 弹层最小宽度，0 = 跟随输入框宽度
         self.aboutToPopup = None   # callable：弹层展示前的候选刷新钩子
-        # 是否允许 textEdited 排队的延时补全弹层展示（见 _showCompleterMenu）
+        # 是否允许 textEdited 排队的延时补全弹层展示
         self._popupAllowed = False
         self.textEdited.connect(self._onPickerTextEdited)
 
     def _onPickerTextEdited(self, _text: str):
-        """用户真实编辑：重新允许随后的延时补全展示"""
+        """用户真实编辑：重新允许随后的延时补全展示。"""
         self._popupAllowed = True
 
-    # ---------------------------------------------------------- 弹层控制
+    # 弹层控制
 
     def showPopup(self):
-        """展示补全弹层：内容为当前过滤结果，空输入即全部候选"""
+        """展示补全弹层：内容为当前过滤结果，空输入即全部候选。"""
         if callable(self.aboutToPopup):
             self.aboutToPopup()
         completer = self.completer()
@@ -122,14 +102,13 @@ class TablePickerComboBox(EditableComboBox):
         # setMaxVisibleItems 会全量重算尺寸，值未变时不重复调用
         if menu.view.maxVisibleItems() != completer.maxVisibleItems():
             menu.setMaxVisibleItems(completer.maxVisibleItems())
-        # items 未变且弹层已展示时不重复 popup（避免每次按键重跑弹出动画）
+        # items 未变且弹层已展示时不重复 popup
         if changed or not menu.isVisible():
             menu.popup()
 
     def hidePopup(self) -> bool:
-        """收起补全弹层（返回是否确实收起了一个可见弹层）"""
-        # 收起即失效：此前 textEdited 排队的延时展示不再执行，
-        # 否则 Esc / 无命中收起后弹层会「自己弹回来」（候选残留）
+        """收起补全弹层。"""
+        # 收起即失效：此前 textEdited 排队的延时展示不再执行，否则 Esc / 无命中收起后弹层会「自己弹回来」
         self._popupAllowed = False
         menu = self._completerMenu
         if menu is None:
@@ -143,7 +122,7 @@ class TablePickerComboBox(EditableComboBox):
         return True
 
     def isPopupVisible(self) -> bool:
-        """补全弹层是否正在展示"""
+        """补全弹层是否正在展示。"""
         menu = self._completerMenu
         if menu is None:
             return False
@@ -153,13 +132,7 @@ class TablePickerComboBox(EditableComboBox):
             return False
 
     def popupCurrentText(self):
-        """弹层高亮行文本（↑↓ 导航 / 悬停后的明确选择）；未展示或无高亮返回 None
-
-        弹层默认无高亮行（库内 setItems 只 bulk addItems，不选首行），
-        这正是「回车不误选第一条模糊命中」的前提；高亮行只能由用户主动
-        导航产生（弹层持有 Qt.Popup 键盘抓取，↑↓ 由库内 CompleterMenu
-        直接转给列表，本类不插手以免一键跳两行）。
-        """
+        """弹层高亮行文本；未展示或无高亮返回 None。弹层默认无高亮行，这正是「回车不误选第一条模糊命中」的前提；高亮行只能由用户主动导航产生。"""
         menu = self._completerMenu
         if menu is None:
             return None
@@ -172,26 +145,22 @@ class TablePickerComboBox(EditableComboBox):
             return None
         return item.text() if item is not None else None
 
-    # -------------------------------------------------- 覆盖库内下拉行为
+    # 覆盖库内下拉行为
 
     def _showComboMenu(self):
-        """下拉箭头：切换补全弹层（不走库内 ComboBoxMenu，原因见类注释）"""
+        """下拉箭头：切换补全弹层。"""
         if not self.hidePopup():
             self.showPopup()
 
     def _showCompleterMenu(self):
-        """输入触发的补全弹层（库内 textEdited 钩子延时 50ms 调用）
-
-        弹层可见时按键由库内 CompleterMenu 转发回本输入框，焦点判定不可靠，
-        故只按「空输入」与「是否被显式收起」两个条件忽略延时调用。
-        """
+        """输入触发的补全弹层。弹层可见时按键由库内 CompleterMenu 转发回本输入框，焦点判定不可靠，故只按「空输入」与「是否被显式收起」两个条件忽略延时调用。"""
         if not self.text().strip() or not self._popupAllowed:
             return
         self.showPopup()
 
 
 class RemoteMixin:
-    """远程连接相关方法（Mixin，需与 FluentWindowBase 组合使用）"""
+    """远程连接相关方法。"""
 
     # 类型声明：由其他 Mixin / 主类提供，仅供 IDE 静态分析
     if TYPE_CHECKING:
@@ -210,20 +179,16 @@ class RemoteMixin:
         def _on_p2p_search_changed(self, text: str) -> None: ...
         def _resolve_remote_target(self, tag: str, feature_name: str) -> tuple[str, int, str, str, str] | None: ...
 
-    # 球桌库选择：弹层可见条数 / 候选与查询上限 / 宽度(px) / 候选保鲜间隔(s)
+    # 球桌库选择：弹层可见条数 / 候选与查询上限 / 宽度 / 候选保鲜间隔
     _TABLE_PICKER_VISIBLE_ROWS = 10
-    _TABLE_PICKER_MAX_ITEMS = 1200      # 候选上限（现库约 550 台带 snk 的球桌）
+    _TABLE_PICKER_MAX_ITEMS = 1200      # 候选上限
     _TABLE_PICKER_QUERY_LIMIT = 3000    # 单次查库行数上限
     _TABLE_PICKER_WIDTH = 270           # 控件宽度上限 ≈ p2p_panel 内容宽度
-    _TABLE_PICKER_POPUP_WIDTH = 320     # 弹层宽度：完整显示「球桌名 / 球房名 (snk)」
+    _TABLE_PICKER_POPUP_WIDTH = 320     # 弹层宽度：完整显示「球桌名 / 球房名 」
     _TABLE_PICKER_REFRESH_SEC = 600     # 超时后展开弹层时重载一次候选
 
     def _init_p2p_panel(self):
-        """初始化远程面板状态，从统一会话中心恢复手工 visitor 列表
-
-        权威数据在会话中心，本地 _p2p_visitors 只是可编辑副本；启动时先恢复
-        副本、再接线信号，此后两侧改动互相同步。
-        """
+        """初始化远程面板状态，从统一会话中心恢复手工 visitor 列表。权威数据在会话中心，本地 _p2p_visitors 只是可编辑副本；启动时先恢复副本、再接线信号，此后两侧改动互相同步。"""
         settings = self._load_settings()
         ssh_user = settings.get("ssh_user", "")
         ssh_pass = settings.get("ssh_pass", "")
@@ -231,8 +196,7 @@ class RemoteMixin:
             self.ui.p2p_ssh_user.setText(ssh_user)
         if ssh_pass:
             self.ui.p2p_ssh_pass.setText(ssh_pass)
-        # 接入统一远程会话中心：frpc 日志转发到日志区，状态变化刷新按钮；
-        # 「删除 snk」彻底移除 visitor 时同步清理本地列表，避免残留
+        # 接入统一远程会话中心：frpc 日志转发到日志区，状态变化刷新按钮；「删除 snk」彻底移除 visitor 时同步清理本地列表，避免残留
         self._session_mgr = get_session_manager()
         self._session_mgr.log_message.connect(self._append_log)
         self._session_mgr.frpc_state_changed.connect(
@@ -243,13 +207,11 @@ class RemoteMixin:
         # 端口预填随机值：写死默认端口会与已有隧道撞车，生成时已排除已用端口
         self.ui.p2p_form_port.setValue(self._get_new_random_port())
         self._init_table_picker()
-        # 布局调整（Task #46）：按钮归位 + 服务器搜索框默认隐藏(Ctrl+F 唤起)
+        # 布局调整：按钮归位 + 服务器搜索框默认隐藏
         self._rearrange_p2p_layout()
         self._init_p2p_search_shortcuts()
-        # 开机静默预连（2026-09-23）：延迟 6s 自动拉起 frpc 恢复启用隧道，
-        # 成功后后台预热打洞——点 SSH/SFTP 从"冷启动等 2.5s+打洞"变为秒连。
-        # 延迟让位启动关键路径（DB/窗口/网络初始化）；frp_autostart=False
-        # 或无启用隧道时 autostart 内部自静默跳过。
+        # 开机静默预连：延迟 6s 自动拉起 frpc 恢复启用隧道，成功后后台预热打洞——点 SSH/SFTP 从"冷启动等 2.5s+打洞"变为秒连
+        # 延迟让位启动关键路径；frp_autostart=False 或无启用隧道时 autostart 内部自静默跳过
         QTimer.singleShot(6000, self._frp_autostart)
         # 「当前隧道」入口：挂在远程面板标题下方，展示全局活跃隧道
         self._tunnel_panel_window = None
@@ -261,42 +223,29 @@ class RemoteMixin:
         # 显隐与按钮态最后统一刷一次：上面的注册可能改动了 visitor 列表与 frpc 状态
         self._update_p2p_visibility()
         self._update_p2p_buttons()
-        # 面板行多、最小内容高远超矮窗口，外套纵向滚动防 serverName/端口/密码行互相压叠；
-        # 外层宽 308 预留了滚动条位置，面板 290px 内容宽不被吃掉。
-        # 所有布局重排与「当前隧道」插入完成后才包，内部 layout 与 setVisible 接口不变。
+        # 面板行多、最小内容高远超矮窗口，外套纵向滚动防 serverName/端口/密码行互相压叠；外层宽 308 预留了滚动条位置，面板 290px 内容宽不被吃掉
+        # 所有布局重排与「当前隧道」插入完成后才包，内部 layout 与 setVisible 接口不变
         wrap_panel_in_scroll(self.ui.p2p_panel,
                              self.ui.p2p_panel.parentWidget().layout(),
                              host_width=308)
 
     def _frp_autostart(self):
-        """开机静默预连：自动拉起 frpc 并预热打洞（启动 6s 后延迟触发）
-
-        口径「静默」：不弹 InfoBar、不阻塞、失败只进日志区——现场无网或
-        frps 不可达属常态（笔记本带去现场才需要远程），惊扰开机流程不如
-        留给人工连接路径重试。隧道配置页「开启时静默预连」开关可关。
-        """
+        """开机静默预连：自动拉起 frpc 并预热打洞。口径「静默」：不弹 InfoBar、不阻塞、失败只进日志区——现场无网或 frps 不可达属常态，惊扰开机流程不如留给人工连接路径重试。隧道配置页「开启时静默预连」开关可关。"""
         try:
             from core import app_settings
             if app_settings.get("frp_autostart", True) is False:
                 return
         except Exception:
-            pass  # 配置门面异常按默认（开）处理
+            pass  # 配置门面异常按默认处理
         mgr = self._session_mgr
         result = mgr.autostart()
         if result in ("started", "restarted", "reloaded"):
-            # 隧道端口就绪≠可秒连：XTCP 打洞在首个本地 connect 才触发，
-            # 轮询 bindPort 监听就绪（200ms 间隔、8s 上限）后立即后台预热
-            # 一轮（串行 3s 超时 connect）。UI 联动无需手动刷新：apply 成功
-            # 已发 frpc_state_changed，各视图与按钮随信号自动翻转。
+            # 隧道端口就绪≠可秒连：XTCP 打洞在首个本地 connect 才触发，轮询 bindPort 监听就绪后立即后台预热一轮
+            # UI 联动无需手动刷新：apply 成功已发 frpc_state_changed，各视图与按钮随信号自动翻转
             mgr.prewarm_when_ready()
 
     def _rearrange_p2p_layout(self):
-        """布局调整：添加/删除按钮移到 secretKey 下方，连接/断开按钮移到密码框下方
-
-        控件均在 Ui 构建阶段创建且信号已绑定，此处仅做运行时布局重排，
-        不改变功能与信号连接。添加/删除按钮保留常显（TCP 模式复用为
-        保存/删除服务器），故不加入 p2p_xtcp_widgets 显隐列表。
-        """
+        """布局调整：添加/删除按钮移到 secretKey 下方，连接/断开按钮移到密码框下方。"""
         main_lay = self.ui.p2p_panel.layout()
         # 1) 从面板主布局取出「添加/删除」所在行布局，改挂到 XTCP 表单 secretKey 下方
         for i in range(main_lay.count()):
@@ -305,18 +254,14 @@ class RemoteMixin:
                 main_lay.removeItem(sub)
                 self.ui.p2p_xtcp_form.addRow("", sub)
                 break
-        # 2) 连接/断开按钮容器从主布局移到「权限与配置」密码框下方（跨列行）
+        # 2) 连接/断开按钮容器从主布局移到「权限与配置」密码框下方
         main_lay.removeWidget(self.ui.p2p_conn_widget)
         self.ui.p2p_ssh_form.addRow(self.ui.p2p_conn_widget)
 
     def _init_p2p_search_shortcuts(self):
-        """服务器搜索框默认隐藏：Ctrl+F 显示并聚焦，Esc/清空后隐藏
-
-        快捷键以 WidgetWithChildrenShortcut 上下文挂在远程面板上，仅焦点在
-        面板区域内生效，不与主窗口全局 Ctrl+F/Esc 冲突。
-        """
+        """服务器搜索框默认隐藏：Ctrl+F 显示并聚焦，Esc/清空后隐藏。快捷键以 WidgetWithChildrenShortcut 上下文挂在远程面板上，仅焦点在面板区域内生效，不与主窗口全局 Ctrl+F/Esc 冲突。"""
         self.ui.p2p_search.setVisible(False)
-        self._p2p_search_fresh = False  # 刚被快捷键唤起（尚未输入）时不因空文本隐藏
+        self._p2p_search_fresh = False  # 刚被快捷键唤起时不因空文本隐藏
         self.ui.p2p_search.textChanged.connect(self._on_p2p_search_edited)
         # 上下文限定在远程面板内：主窗口已有全局 Ctrl+F，用窗口级上下文会互相抢键
         ctx = Qt.ShortcutContext.WidgetWithChildrenShortcut
@@ -329,10 +274,7 @@ class RemoteMixin:
         self._p2p_search_esc.activated.connect(self._hide_p2p_search)
 
     def _toggle_p2p_search(self):
-        """Ctrl+F：切换服务器搜索框显示/隐藏（参考主窗口搜索快捷键模式）
-
-        同一个快捷键负责开与关，用户不必记两个键；显示时直接全选，输入即替换。
-        """
+        """Ctrl+F：切换服务器搜索框显示/隐藏。同一个快捷键负责开与关，用户不必记两个键；显示时直接全选，输入即替换。"""
         if self.ui.p2p_search.isVisible():
             self._hide_p2p_search()
         else:
@@ -343,10 +285,7 @@ class RemoteMixin:
             self._p2p_search_esc.setEnabled(True)
 
     def _hide_p2p_search(self):
-        """隐藏服务器搜索框：清空内容并恢复完整列表（过滤逻辑不变）
-
-        clear() 会发 textChanged，先屏蔽信号再清，否则会再绕回本函数重入一次。
-        """
+        """隐藏服务器搜索框：清空内容并恢复完整列表。clear() 会发 textChanged，先屏蔽信号再清，否则会再绕回本函数重入一次。"""
         self._p2p_search_fresh = False
         self.ui.p2p_search.blockSignals(True)
         self.ui.p2p_search.clear()
@@ -356,11 +295,7 @@ class RemoteMixin:
         self._on_p2p_search_changed("")
 
     def _on_p2p_search_edited(self, text):
-        """搜索框清空后自动隐藏（刚唤起尚未输入时除外）
-
-        _p2p_search_fresh 区分「快捷键刚唤起还没打字」与「用户把字删空」：
-        前者保持展开，否则按 Ctrl+F 会看到框一闪就没。
-        """
+        """搜索框清空后自动隐藏。_p2p_search_fresh 区分「快捷键刚唤起还没打字」与「用户把字删空」：前者保持展开，否则按 Ctrl+F 会看到框一闪就没。"""
         if text:
             self._p2p_search_fresh = False
         elif not self._p2p_search_fresh and self.ui.p2p_search.isVisible():
@@ -369,23 +304,14 @@ class RemoteMixin:
             self._on_p2p_search_changed("")
 
     def _load_visitors_from_manager(self):
-        """从统一会话中心恢复 visitor 列表（manager 启动时已解析
-        frpc_xtcp_panel.toml，含手工/球桌库来源与关联球桌元数据）
-
-        用 extend 而不是赋值：调用点只在初始化跑一次，重复调用会把列表翻倍。
-        """
+        """从统一会话中心恢复 visitor 列表。用 extend 而不是赋值：调用点只在初始化跑一次，重复调用会把列表翻倍。"""
         restored = self._session_mgr.manual_visitors()
         self._p2p_visitors.extend(restored)
         if restored:
             self._append_log(f"[远程] 从会话中心恢复了 {len(restored)} 个 visitor")
 
     def _on_visitor_removed_external(self, server_name: str):
-        """隧道面板「删除 snk」彻底移除 visitor 后，立即同步清理本地列表并刷新，
-        避免已删除的 snk 残留在远程面板 visitor 列表中。
-
-        仅 delete_visitor 发此信号；主面板自己的断开/删除流程不经此路径，
-        断开（非删除）后列表保留可重连的语义不受影响。
-        """
+        """隧道面板「删除 snk」彻底移除 visitor 后，立即同步清理本地列表并刷新，避免已删除的 snk 残留在远程面板 visitor 列表中。"""
         name = str(server_name or "").strip()
         if not name:
             return
@@ -403,11 +329,7 @@ class RemoteMixin:
         self._refresh_p2p_list()
 
     def _open_tunnel_panel(self):
-        """打开全局「当前隧道」面板（单例复用，展示所有入口的活跃隧道）
-
-        复用同一个窗口而不是每次新建：面板会订阅会话中心信号，多开会让同一
-        条日志重复显示。窗口被关掉时 destroyed 回调清引用，下次重新创建。
-        """
+        """打开全局「当前隧道」面板。复用同一个窗口而不是每次新建：面板会订阅会话中心信号，多开会让同一条日志重复显示。窗口被关掉时 destroyed 回调清引用，下次重新创建。"""
         from windows.remote_session.window import TunnelPanelWindow
         win = self._tunnel_panel_window
         if win is not None:
@@ -425,19 +347,14 @@ class RemoteMixin:
         win.activateWindow()
 
     def _get_new_random_port(self):
-        """生成不冲突的随机端口（排除会话中心与本地 visitor 列表已用端口）"""
-        # 两处已用端口都要排除：注册表与本地列表可能短暂不同步，
-        # 只查一边会把另一边的已用端口分配出去造成冲突
+        """生成不冲突的随机端口。"""
+        # 两处已用端口都要排除：注册表与本地列表可能短暂不同步，只查一边会把另一边的已用端口分配出去造成冲突
         taken = set(self._session_mgr.used_ports())
         taken |= {int(v.get("bindPort") or 0) for v in self._p2p_visitors}
         return generate_random_port(exclude_ports=taken)
 
     def _on_p2p_toggled(self, checked):
-        """切换远程面板显示/隐藏
-
-        只切显隐，不动 frpc 与 visitor 列表：面板收起后隧道仍在跑，这是用户
-        把面板当抽屉用的前提。
-        """
+        """切换远程面板显示/隐藏。只切显隐，不动 frpc 与 visitor 列表：面板收起后隧道仍在跑，这是用户把面板当抽屉用的前提。"""
         self.ui.p2p_panel.setVisible(checked)
         # 面板外层还套了一层纵向滚动容器，两者一起显隐才不会留下空占位或藏起面板
         scroll = getattr(self.ui.p2p_panel, "_panel_scroll_area", None)
@@ -445,10 +362,7 @@ class RemoteMixin:
             scroll.setVisible(checked)
 
     def _on_p2p_add(self):
-        """添加按钮：XTCP 模式添加 visitor，TCP 模式保存当前服务器(ip:port)
-
-        两种模式的列表语义不同，故首行就分流，后面不再重复判断模式。
-        """
+        """添加按钮：XTCP 模式添加 visitor，TCP 模式保存当前服务器。两种模式的列表语义不同，故首行就分流，后面不再重复判断模式。"""
         if self.ui.p2p_mode_combo.currentText() == "TCP":
             self._on_tcp_server_add()
             return
@@ -456,8 +370,7 @@ class RemoteMixin:
         if not server_name:
             self._append_log("[远程] 请填写 serverName")
             return
-        # 同名防护：列表已有同 serverName 时仅选中该行——否则同名两条，
-        # 注册表按 name 键控会互相顶掉，frpc diff 出现不可预期行为
+        # 同名防护：列表已有同 serverName 时仅选中该行——否则同名两条，注册表按 name 键控会互相顶掉，frpc diff 出现不可预期行为
         dup_idx = next(
             (i for i, v in enumerate(self._p2p_visitors)
              if v.get("serverName", "").strip() == server_name), -1)
@@ -466,9 +379,7 @@ class RemoteMixin:
             self.ui.p2p_visitor_list.setCurrentRow(dup_idx)
             self._show_info_bar(f"{server_name} 已在列表中", "info")
             return
-        # 端口框与选中行取值同步（行值可原样写回），无法区分「沿用选中行端口」
-        # 与「无新端口」：此时用户只是改了 serverName 想加新隧道，自动换到
-        # 空闲端口，而不是弹「端口已被占用」把添加流程卡死
+        # 端口框与选中行取值同步，无法区分「沿用选中行端口」与「无新端口」：此时用户只是改了 serverName 想加新隧道，自动换到空闲端口，而不是弹「端口已被占用」把添加流程卡死
         if 0 <= self._p2p_current_index < len(self._p2p_visitors) \
                 and self.ui.p2p_form_port.value() == \
                 self._p2p_visitors[self._p2p_current_index].get("bindPort"):
@@ -477,8 +388,7 @@ class RemoteMixin:
         taken = set(self._session_mgr.used_ports())
         taken |= {v["bindPort"] for v in self._p2p_visitors}
         if 0 <= self._p2p_current_index < len(self._p2p_visitors):
-            # 编辑已有项时先把它自己的端口从占用集合里剔除，
-            # 否则校验会自己和自己冲突，原端口永远保存不了
+            # 编辑已有项时先把它自己的端口从占用集合里剔除，否则校验会自己和自己冲突，原端口永远保存不了
             taken.discard(self._p2p_visitors[self._p2p_current_index].get("bindPort"))
         if port in taken:
             self._append_log(f"[远程] 端口 {port} 已被其他隧道使用，请更换端口")
@@ -498,8 +408,7 @@ class RemoteMixin:
         self._p2p_current_index = len(self._p2p_visitors) - 1
         self.ui.p2p_visitor_list.setCurrentRow(self._p2p_current_index)
         self.ui.p2p_form_port.setValue(self._get_new_random_port())
-        # 添加即注册进会话中心（不启动 frpc）：「当前隧道」面板立即可见该 snk，
-        # 注册表与持久化文件同步对齐；frpc 运行中直接热重载生效
+        # 添加即注册进会话中心：「当前隧道」面板立即可见该 snk，注册表与持久化文件同步对齐；frpc 运行中直接热重载生效
         self._register_visitor_to_manager(visitor)
         if self._session_mgr.is_running():
             try:
@@ -520,7 +429,7 @@ class RemoteMixin:
                     "success", duration=4000)
 
     def _on_p2p_delete(self):
-        """删除按钮：XTCP 模式删除 visitor，TCP 模式删除选中的服务器"""
+        """删除按钮：XTCP 模式删除 visitor，TCP 模式删除选中的服务器。"""
         if self.ui.p2p_mode_combo.currentText() == "TCP":
             self._on_tcp_server_delete()
             return
@@ -530,18 +439,13 @@ class RemoteMixin:
             # 原下标已失效，置 -1 防止后续保存表单写回一条已移除的 visitor
             self._p2p_current_index = -1
             self._refresh_p2p_list()
-            # 同步会话中心（双向）：运行中先关该端口会话再 apply 释放端口；
-            # 未运行仅移除并落盘——添加即注册后，不同步会残留在
-            # 「当前隧道」面板与 frpc_xtcp_panel.toml 恢复文件中
+            # 同步会话中心：运行中先关该端口会话再 apply 释放端口；未运行仅移除并落盘——添加即注册后，不同步会残留在「当前隧道」面板与 frpc_xtcp_panel.toml 恢复文件中
             name = removed.get("serverName", "")
             if name and self._session_mgr.delete_visitor(name) == "error":
                 self._append_log(f"[远程] 应用变更失败: 删除 {name}")
 
     def _on_p2p_visitor_selected(self, row):
-        """列表选择：XTCP 模式加载 visitor 到表单，TCP 模式填充 host/port
-
-        切换前先保存上一行：否则未提交的编辑会被新选中项直接盖掉。
-        """
+        """列表选择：XTCP 模式加载 visitor 到表单，TCP 模式填充 host/port。切换前先保存上一行：否则未提交的编辑会被新选中项直接盖掉。"""
         if self.ui.p2p_mode_combo.currentText() == "TCP":
             self._on_tcp_server_selected(row)
             return
@@ -556,7 +460,7 @@ class RemoteMixin:
             self._p2p_current_index = -1
 
     def _save_current_form(self):
-        """将当前表单内容保存回 visitor 数据"""
+        """将当前表单内容保存回 visitor 数据。"""
         if 0 <= self._p2p_current_index < len(self._p2p_visitors):
             v = self._p2p_visitors[self._p2p_current_index]
             v["serverName"] = self.ui.p2p_form_server.text()
@@ -568,10 +472,7 @@ class RemoteMixin:
                 item.setText(v["serverName"])
 
     def _refresh_p2p_list(self):
-        """刷新 visitor 列表显示
-
-        清空重建后必须重放搜索词，否则搜索框里还有字、列表却已回到全量。
-        """
+        """刷新 visitor 列表显示。清空重建后必须重放搜索词，否则搜索框里还有字、列表却已回到全量。"""
         self.ui.p2p_visitor_list.clear()
         for v in self._p2p_visitors:
             self.ui.p2p_visitor_list.addItem(v.get("serverName", ""))
@@ -581,20 +482,13 @@ class RemoteMixin:
     # 从球桌库选择
 
     def _init_table_picker(self):
-        """在 XTCP visitor 表单顶部插入「从球桌库选择」可编辑下拉
-
-        与售后面板 form.py 的「问题类型」type_combo 同款交互：点箭头即展开
-        全部球桌候选，输入即按球桌名 / 球房名 / snk_code 模糊过滤；选中后
-        自动回填 serverName(snk)/secretKey 并走「添加」流程注册为 visitor。
-        直连入口由面板下方「功能」区的文件管理/SSH 终端/远程桌面承担，
-        此处不再重复提供快捷按钮。
-        """
+        """在 XTCP visitor 表单顶部插入「从球桌库选择」可编辑下拉。"""
         self._p2p_selected_table = None   # 当前选中的球桌行 dict
         self._p2p_picking = False         # 选中回填期间抑制过滤与弹层
         self._p2p_table_entries = []      # [(候选显示文本, 球桌行)]，已排序去重
         self._p2p_table_map = {}          # 候选显示文本 -> 球桌行 dict
-        self._p2p_table_matches = []      # 当前过滤命中的球桌行（回车判定用）
-        self._p2p_table_loaded_at = 0.0   # 候选载入时间戳（保鲜判定）
+        self._p2p_table_matches = []      # 当前过滤命中的球桌行
+        self._p2p_table_loaded_at = 0.0   # 候选载入时间戳
 
         combo = TablePickerComboBox(self.ui.p2p_panel)
         self._p2p_table_search = combo
@@ -602,9 +496,7 @@ class RemoteMixin:
         combo.setPlaceholderText("从球桌库选择")
         combo.setClearButtonEnabled(True)
         combo.setToolTip("可按球桌名、球房名或 snk 搜索")
-        # 宽度固定：ComboBoxBase.setText 会 adjustSize()，长球桌名/球房名/snk
-        # 回填时会把控件拉宽进而撑破 290px 面板；setFixedWidth 下只省略号截断，
-        # 且宽度恒定——弹层锚定控件位置，控件宽度不再因文本变化而抖动
+        # 宽度固定：ComboBoxBase.setText 会 adjustSize()，长球桌名/球房名/snk 回填时会把控件拉宽进而撑破 290px 面板；setFixedWidth 下只省略号截断，且宽度恒定——弹层锚定控件位置，控件宽度不再因文本变化而抖动
         panel_max = self.ui.p2p_panel.maximumWidth()
         inner = panel_max - 20 if 0 < panel_max < 4096 \
             else self._TABLE_PICKER_WIDTH
@@ -613,8 +505,7 @@ class RemoteMixin:
         combo.aboutToPopup = self._ensure_table_candidates
 
         # 弹层内容 = _p2p_table_model，过滤与排序全由 _apply_table_filter 掌控：
-        # 球桌标签前缀是球桌名而非关键字，交给 QCompleter 自己过滤会把 snk /
-        # 球房命中全筛没，故用 UnfilteredPopupCompletion 全量展示 model
+        # 球桌标签前缀是球桌名而非关键字，交给 QCompleter 自己过滤会把 snk /球房命中全筛没，故用 UnfilteredPopupCompletion 全量展示 model
         self._p2p_table_model = QStringListModel([], combo)
         completer = QCompleter(self._p2p_table_model, combo)
         completer.setCompletionMode(
@@ -625,20 +516,18 @@ class RemoteMixin:
         combo.setCompleter(completer)
         self._p2p_table_completer = completer
 
-        # 插入 XTCP 表单首行（跨整行）：随模式切换的显隐复用既有
-        # p2p_xtcp_widgets 遍历，无需改动 _update_p2p_visibility
-        # 「球桌库」标题暂时隐藏腾出列表空间（Task #51）
+        # 插入 XTCP 表单首行：随模式切换的显隐复用既有 p2p_xtcp_widgets 遍历，无需改动 _update_p2p_visibility「球桌库」标题暂时隐藏腾出列表空间
         self.ui.p2p_xtcp_form.insertRow(0, combo)
         self.ui.p2p_xtcp_widgets.append(combo)
 
         combo.textChanged.connect(self._on_table_filter_changed)
-        # 回车/Esc 统一由本类 eventFilter 截获（须在库内行为之前）
+        # 回车/Esc 统一由本类 eventFilter 截获
         combo.installEventFilter(self)
-        # 候选异步载入：不阻塞主窗口构建（现库 550+ 台带 snk 的球桌）
+        # 候选异步载入：不阻塞主窗口构建
         QTimer.singleShot(0, self._load_table_candidates)
 
     def _load_table_candidates(self):
-        """载入全部可用球桌候选（默认展示，不需先输入关键字）"""
+        """载入全部可用球桌候选。"""
         rows = self._fetch_snk_table_rows()
         entries, table_map = [], {}
         for r in rows:
@@ -653,9 +542,7 @@ class RemoteMixin:
 
         combo = self._p2p_table_search
         typed = combo.text()
-        # items 承载全量候选，EditableComboBox 的 findText/currentIndex 语义
-        # 与「问题类型」下拉一致；重建期间屏蔽信号：addItem 首项会写入文本、
-        # setCurrentIndex(-1) 又清一次，不屏蔽会白跑两轮过滤
+        # items 承载全量候选，EditableComboBox 的 findText/currentIndex 语义与「问题类型」下拉一致；重建期间屏蔽信号：addItem 首项会写入文本、setCurrentIndex(-1) 又清一次，不屏蔽会白跑两轮过滤
         combo.blockSignals(True)
         try:
             combo.clear()                # ComboBoxBase.clear：清 items 与文本
@@ -669,7 +556,7 @@ class RemoteMixin:
         self._append_log(f"[球桌库] 已加载 {len(entries)} 台可选球桌候选")
 
     def _ensure_table_candidates(self):
-        """展开弹层前的候选保鲜：首次未载入完成或超时才重查库"""
+        """展开弹层前的候选保鲜：首次未载入完成或超时才重查库。"""
         if self._p2p_table_entries and \
                 time.time() - self._p2p_table_loaded_at \
                 < self._TABLE_PICKER_REFRESH_SEC:
@@ -677,18 +564,13 @@ class RemoteMixin:
         self._load_table_candidates()
 
     def _fetch_snk_table_rows(self):
-        """查全部 snk_code 非空的球桌（排除公司测试与手动版本设备）
-
-        测试设备与手动录入行没有可用的 snk 隧道，留在候选里只会让人点选后
-        才发现建不起来；超上限只截断候选，不动库里数据。
-        """
+        """查全部 snk_code 非空的球桌。测试设备与手动录入行没有可用的 snk 隧道，留在候选里只会让人点选后才发现建不起来；超上限只截断候选，不动库里数据。"""
         try:
             _, rows = table_db.query_page(
                 1, self._TABLE_PICKER_QUERY_LIMIT, "",
                 include_test=False, include_manual=False)
         except Exception as e:
-            # 记录异常类型与数据库实际路径：打包版曾因种子库未随包分发
-            # 连到自建空库导致无候选，日志带 DB 路径可秒定位此类问题
+            # 记录异常类型与数据库实际路径：打包版曾因种子库未随包分发连到自建空库导致无候选，日志带 DB 路径可秒定位此类问题
             self._append_log(
                 f"[球桌库] 查询失败: {type(e).__name__}: {e} "
                 f"(db={table_db.DB_PATH})")
@@ -707,44 +589,27 @@ class RemoteMixin:
                 f"[球桌库] 候选 {len(picked)} 台超出上限，仅保留最近 "
                 f"{self._TABLE_PICKER_MAX_ITEMS} 台（可输入关键字缩小范围）")
             picked = picked[:self._TABLE_PICKER_MAX_ITEMS]
-        # 球房 + 球桌名排序：同球房的球桌聚在一起，长列表里更好找
-        # （query_page 本身按 id DESC，即新增优先）
+        # 球房 + 球桌名排序：同球房的球桌聚在一起，长列表里更好找 query_page 本身按 id DESC，即新增优先
         picked.sort(key=lambda r: (str(r.get("roomName") or ""),
                                    str(r.get("name") or "")))
         return picked
 
     @staticmethod
     def _format_table_label(row: dict) -> str:
-        """候选显示文本：球桌名 / 球房名 (snk_code)，便于区分同名球桌
-
-        球房为空时省略斜杠段；名称缺失给占位，否则会出现只剩 " (snk)" 的
-        空白候选行，用户根本不知道该点哪一行。
-        """
+        """候选显示文本：球桌名 / 球房名，便于区分同名球桌。球房为空时省略斜杠段；名称缺失给占位，否则会出现只剩 " (snk)" 的空白候选行，用户根本不知道该点哪一行。"""
         name = str(row.get("name") or "").strip() or "未命名"
         room = str(row.get("roomName") or "").strip()
         snk = str(row.get("snk_code") or "").strip()
         return f"{name} / {room} ({snk})" if room else f"{name} ({snk})"
 
     def _on_table_filter_changed(self, text: str):
-        """输入变化：实时过滤候选（选中回填写入的文本不参与过滤）
-
-        选中回填同样会触发本槽；不拦的话刚选中的 snk 会立刻被当成关键字，
-        把除自己以外的候选全滤掉。
-        """
+        """输入变化：实时过滤候选。选中回填同样会触发本槽；不拦的话刚选中的 snk 会立刻被当成关键字，把除自己以外的候选全滤掉。"""
         if self._p2p_picking:
             return
         self._apply_table_filter(text)
 
     def _apply_table_filter(self, keyword: str):
-        """按关键字过滤候选并刷新弹层内容
-
-        空格分隔的多关键字需全部命中（如「星牌 3」）；snk_code 命中的排前面
-        （球桌库以 snk 隧道为选中目标，名称/球房含同数字的行往后排）。
-        空关键字恢复展示全量候选。
-
-        候选文本与 _p2p_table_matches 必须同时重建：弹层按行号回查球桌，
-        两边错位会让用户选中隔壁那台。
-        """
+        """按关键字过滤候选并刷新弹层内容：候选文本与 _p2p_table_matches 必须同时重建：弹层按行号回查球桌，两边错位会让用户选中隔壁那台。"""
         kw = (keyword or "").strip().lower()
         entries = self._p2p_table_entries
         # 空关键字不过滤：刚展开弹层时应看到全量候选
@@ -767,18 +632,8 @@ class RemoteMixin:
             combo.showPopup()        # 已展示：原位刷新为过滤结果
 
     def eventFilter(self, obj, event):
-        """截获球桌库下拉的回车 / Esc，统一走安全选中语义
-
-        库内 EditableComboBox 的 returnPressed 会把输入文本 addItem 进候选
-        （污染全量候选），弹层又只在有高亮行时响应回车——两者都不可靠，
-        故在它们之前截获：回车交 _on_table_search_return 判定，Esc 仅收起弹层
-        并丢弃排队中的延时展示（避免候选关了又自己弹回来）。
-        ↑↓ 不在此处理：弹层可见时按键由库内 CompleterMenu 直接转发给列表，
-        重复驱动会一次跳两行。
-        """
-        # 搜索框在 super().__init__() 之后才创建；构造期间基类会向窗口
-        # 派发 WindowStateChange 等事件并进入本过滤器，须容忍属性尚未
-        # 初始化（直接访问会在 C++ 构造栈中升级为 SystemError）
+        """截获球桌库下拉的回车 / Esc，统一走安全选中语义。"""
+        # 搜索框在 super().__init__() 之后才创建；构造期间基类会向窗口派发 WindowStateChange 等事件并进入本过滤器，须容忍属性尚未初始化直接访问会在 C++ 构造栈中升级为 SystemError
         if obj is getattr(self, "_p2p_table_search", None) \
                 and event.type() == QEvent.Type.KeyPress:
             key = event.key()
@@ -786,23 +641,16 @@ class RemoteMixin:
                 self._on_table_search_return()
                 return True  # 消费回车：库内默认行为与弹层均不再处理
             if key == Qt.Key.Key_Escape:
-                # 确实收起了弹层才消费，否则 Esc 照旧上传（关面板搜索框等）
+                # 确实收起了弹层才消费，否则 Esc 照旧上传
                 return self._p2p_table_search.hidePopup()
         return super().eventFilter(obj, event)
 
     def _on_table_search_return(self):
-        """回车选中（安全语义）：弹层有高亮行（↑↓ 导航/悬停的明确选择）
-        时选该行；无高亮时仅当关键词能唯一定位一台球桌——snk 精确命中，
-        或当前命中仅一条——才自动选中。
-    
-        多条模糊命中绠不猜第一条：短关键词（如两位数字）会子串命中大量
-        球桌，自动选首条极易连错球房（严重 bug），此时仅提示并展开候选
-        列表，由用户明确选择。
-        """
+        """回车选中：弹层有高亮行时选该行；无高亮时仅当关键词能唯一定位一台球桌——snk 精确命中，或当前命中仅一条——才自动选中。"""
         if self._p2p_picking:
             return  # 选中回填流程进行中，忽略后续重复回车
         combo = self._p2p_table_search
-        # 弹层高亮行优先（弹层默认无高亮，高亮只能由用户主动导航产生）
+        # 弹层高亮行优先
         row = self._p2p_table_map.get(combo.popupCurrentText() or "")
         if row is not None:
             self._on_table_picked(row)
@@ -828,13 +676,9 @@ class RemoteMixin:
             combo.showPopup()
     
     def _on_table_match_activated(self, text: str):
-        """候选选中（鼠标点击 / 弹层高亮行回车）：按显示文本反查球桌行
-
-        弹层与候选表短暂不同步（展开期间候选被保鲜重载）时，兜底从显示
-        文本尾部解析 snk 在已载入的候选里回查，保证连续选择不静默失败。
-        """
+        """候选选中：按显示文本反查球桌行。弹层与候选表短暂不同步时，兜底从显示文本尾部解析 snk 在已载入的候选里回查，保证连续选择不静默失败。"""
         if self._p2p_picking:
-            return  # 同一次选择的其它触发路径（弹层与回车）不重复添加
+            return  # 同一次选择的其它触发路径不重复添加
         label = str(text or "")
         row = self._p2p_table_map.get(label)
         if row is None:
@@ -849,14 +693,14 @@ class RemoteMixin:
         self._on_table_picked(row)
 
     def _on_table_picked(self, row: dict):
-        """选中球桌：回填表单后自动走「添加」流程，注册为 visitor 加入列表"""
+        """选中球桌：回填表单后自动走「添加」流程，注册为 visitor 加入列表。"""
         self._p2p_picking = True
         try:
             snk = row["snk_code"]
             name = str(row.get("name") or "").strip() or "未命名"
             room = str(row.get("roomName") or "").strip()
             self.ui.p2p_form_server.setText(snk)
-            # secretKey 与会话中心生成逻辑一致（settings 优先，缺省 abc123）
+            # secretKey 与会话中心生成逻辑一致
             secret = str(self._load_settings().get("xtcp_secret_key") or "abc123")
             self.ui.p2p_form_key.setText(secret)
             self._p2p_selected_table = row
@@ -867,22 +711,14 @@ class RemoteMixin:
         finally:
             self._p2p_table_search.hidePopup()
             # 选中结果由 InfoBar + visitor 列表选中行反馈，输入框延时清空：
-            # 库内 CompleterMenu 先 setText(候选文本) 再发 activated，
-            # EditableComboBox.__onActivated 随后又按 findText 写回一次，
-            # 必须等本次调用栈结束再清，否则清完立刻被写回（选中后
-            # 输入框残留长文本）；清空后直接可输下一个关键词
+            # 库内 CompleterMenu 先 setText(候选文本) 再发 activated，EditableComboBox.__onActivated 随后又按 findText 写回一次，必须等本次调用栈结束再清，否则清完立刻被写回；清空后直接可输下一个关键词
             QTimer.singleShot(0, self._finish_table_pick)
 
     def _finish_table_pick(self):
-        """选中收尾：清空输入框并恢复全量候选（候选文本回写已在此前发生）
-
-        由 _on_table_picked 用 singleShot 延后调用：库内 activated 处理没结束
-        就清输入，随后还会被写回一次。
-        """
+        """选中收尾：清空输入框并恢复全量候选。由 _on_table_picked 用 singleShot 延后调用：库内 activated 处理没结束就清输入，随后还会被写回一次。"""
         combo = self._p2p_table_search
         try:
-            # setCurrentIndex(-1) 清文本并恢复 placeholder；回车路径下库内
-            # 未写回候选文本、currentIndex 本就是 -1，此时显式 setText 兜底
+            # setCurrentIndex(-1) 清文本并恢复 placeholder；回车路径下库内未写回候选文本、currentIndex 本就是 -1，此时显式 setText 兜底
             combo.setCurrentIndex(-1)
             if combo.text():
                 combo.setText("")
@@ -892,11 +728,7 @@ class RemoteMixin:
         self._apply_table_filter("")
 
     def _add_picked_table(self, snk: str, table_name: str = ""):
-        """把选中的球桌按表单注册为 XTCP visitor（复用「添加」按钮完整路径）
-
-        重复添加保护：serverName 已在列表中时仅 InfoBar 提示并选中该行。
-        球桌库仅在 XTCP 模式下可见，故此处按 XTCP visitor 语义添加。
-        """
+        """把选中的球桌按表单注册为 XTCP visitor。重复添加保护：serverName 已在列表中时仅 InfoBar 提示并选中该行。球桌库仅在 XTCP 模式下可见，故此处按 XTCP visitor 语义添加。"""
         # 同一球桌只允许一条 visitor：重复注册会让两个隧道抢同一个 serverName
         existing = next(
             (i for i, v in enumerate(self._p2p_visitors)
@@ -907,9 +739,7 @@ class RemoteMixin:
             self.ui.p2p_visitor_list.setCurrentRow(existing)
             self._append_log(f"[球桌库] {snk} 已在 visitor 列表中，跳过重复添加")
             return
-        # 复用添加按钮槽函数（表单已回填，内部完成端口校验/列表刷新/选中新行）
-        # 先重新分配空闲端口：连接状态下表单残留的旧端口可能已被现有隧道
-        # 占用，直接走 _on_p2p_add 会被端口校验拒绝导致添加静默失败
+        # 复用添加按钮槽函数先重新分配空闲端口：连接状态下表单残留的旧端口可能已被现有隧道占用，直接走 _on_p2p_add 会被端口校验拒绝导致添加静默失败
         self.ui.p2p_form_port.setValue(self._get_new_random_port())
         self._on_p2p_add()
         if self._p2p_visitors \
@@ -920,23 +750,18 @@ class RemoteMixin:
             added["tableId"] = str(
                 self._p2p_selected_table.get("name") or "").strip() \
                 if self._p2p_selected_table else ""
-            # 添加即注册进会话中心（不启动 frpc）：「当前隧道」面板立即可见
+            # 添加即注册进会话中心：「当前隧道」面板立即可见
             self._register_visitor_to_manager(added)
             # 带球桌名提示：输入框选中后会被清空，反馈全靠这条 InfoBar
             self._show_info_bar(
                 f"已添加 {table_name}（{snk}）" if table_name
                 else f"已添加 {snk}", "success")
         else:
-            # 添加未生效（如端口校验拒绝）：明确记日志，避免静默失败无迹可查
+            # 添加未生效：明确记日志，避免静默失败无迹可查
             self._append_log(f"[球桌库] 添加 {snk} 失败，请查看上方日志中的拒绝原因")
 
     def _register_visitor_to_manager(self, visitor: dict):
-        """把面板 visitor 同步注册进会话中心（不启动 frpc）
-
-        添加即注册：「当前隧道」面板读注册表，注册后球桌库/手工添加的
-        snk 无需连接即可见；persist() 落盘即时对齐（重启后不丢不复活）。
-        连接时 _on_xtcp_connect 差量同步同名保留端口，两处注册口径一致。
-        """
+        """把面板 visitor 同步注册进会话中心。"""
         name = str(visitor.get("serverName") or "").strip()
         if not name:
             return
@@ -951,13 +776,9 @@ class RemoteMixin:
         except (OSError, RuntimeError, ValueError) as e:
             self._append_log(f"[远程] 注册 visitor {name} 失败: {e}")
 
-    # ------------------------------------------------------------------ TCP 保存的服务器
+    # TCP 保存的服务器
     def _load_tcp_servers(self):
-        """从 settings.json 读取保存的服务器列表（ip:port 字符串）
-
-        settings.json 可能被手改成非列表，也可能混进非字符串；逐项过滤而不是
-        整体信任，列表里才不会出现点不中的空行。
-        """
+        """从 settings.json 读取保存的服务器列表。settings.json 可能被手改成非列表，也可能混进非字符串；逐项过滤而不是整体信任，列表里才不会出现点不中的空行。"""
         settings = self._load_settings()
         servers = settings.get("tcp_servers", [])
         if not isinstance(servers, list):
@@ -966,11 +787,11 @@ class RemoteMixin:
         return [s for s in servers if isinstance(s, str) and s.strip()]
 
     def _save_tcp_servers(self, servers):
-        """持久化保存的服务器列表到 settings.json"""
+        """持久化保存的服务器列表到 settings.json。"""
         self._save_settings({"tcp_servers": servers})
 
     def _refresh_tcp_server_list(self):
-        """刷新保存的服务器列表显示（TCP 模式复用 p2p_visitor_list）"""
+        """刷新保存的服务器列表显示。"""
         self.ui.p2p_visitor_list.clear()
         for s in self._load_tcp_servers():
             self.ui.p2p_visitor_list.addItem(s)
@@ -978,11 +799,7 @@ class RemoteMixin:
         self._on_p2p_search_changed(self.ui.p2p_search.text())
 
     def _reload_p2p_list_for_mode(self):
-        """按当前模式重载列表内容（XTCP=visitors，TCP=保存的服务器）
-
-        重建期间屏蔽信号：列表会发 currentRowChanged，不屏蔽会把一行的选中
-        回填到另一模式的数据里。XTCP 分支记下原行号恢复，切回来仍在原处。
-        """
+        """按当前模式重载列表内容。重建期间屏蔽信号：列表会发 currentRowChanged，不屏蔽会把一行的选中回填到另一模式的数据里。XTCP 分支记下原行号恢复，切回来仍在原处。"""
         mode = self.ui.p2p_mode_combo.currentText()
         self.ui.p2p_visitor_list.blockSignals(True)
         if mode == "TCP":
@@ -998,11 +815,7 @@ class RemoteMixin:
         self.ui.p2p_visitor_list.blockSignals(False)
 
     def _on_tcp_server_add(self):
-        """TCP 模式：把当前 host:port 保存到服务器列表
-
-        存的是连接参数快照而不是活连接：保存完仍需点「连接」，端口取表单
-        当前值。
-        """
+        """TCP 模式：把当前 host:port 保存到服务器列表。存的是连接参数快照而不是活连接：保存完仍需点「连接」，端口取表单当前值。"""
         host = self.ui.p2p_ssh_host.text().strip()
         if not host:
             self._append_log("[远程] 请先填写主机地址 host")
@@ -1020,7 +833,7 @@ class RemoteMixin:
         self._append_log(f"[远程] 已保存服务器: {entry}")
 
     def _on_tcp_server_delete(self):
-        """TCP 模式：删除选中的服务器"""
+        """TCP 模式：删除选中的服务器。"""
         row = self.ui.p2p_visitor_list.currentRow()
         servers = self._load_tcp_servers()
         if 0 <= row < len(servers):
@@ -1030,11 +843,7 @@ class RemoteMixin:
             self._append_log(f"[远程] 已删除服务器: {removed}")
 
     def _on_tcp_server_selected(self, row):
-        """TCP 模式：选中服务器时填充 host/port
-
-        rpartition 兼容没有端口的旧条目：解析不出端口时按 22 兜底，坏数据
-        不该让整个列表点不动。
-        """
+        """TCP 模式：选中服务器时填充 host/port。rpartition 兼容没有端口的旧条目：解析不出端口时按 22 兜底，坏数据不该让整个列表点不动。"""
         servers = self._load_tcp_servers()
         if not (0 <= row < len(servers)):
             return
@@ -1052,10 +861,7 @@ class RemoteMixin:
         self.ui.p2p_ssh_port.setValue(port)
 
     def _on_p2p_connect(self):
-        """连接按钮 - 根据当前模式分发连接
-
-        模式只读一次：分发途中用户改下拉也不会出现连到一半换协议的情况。
-        """
+        """连接按钮 - 根据当前模式分发连接。模式只读一次：分发途中用户改下拉也不会出现连到一半换协议的情况。"""
         mode = self.ui.p2p_mode_combo.currentText()
         self._append_log(f"[远程] 连接按钮点击，模式: {mode}")
         if mode == "XTCP":
@@ -1064,7 +870,7 @@ class RemoteMixin:
             self._on_tcp_connect()
 
     def _on_p2p_disconnect(self):
-        """断开按钮 - 根据当前模式分发断开"""
+        """断开按钮 - 根据当前模式分发断开。"""
         mode = self.ui.p2p_mode_combo.currentText()
         if mode == "XTCP":
             self._on_xtcp_disconnect()
@@ -1072,20 +878,12 @@ class RemoteMixin:
             self._on_tcp_disconnect()
 
     def _on_p2p_mode_changed(self, _index):
-        """连接方式切换时更新 UI 显隐
-
-        先保存再切：表单内容属于即将隐藏的那个模式，不保存就随显隐一起丢。
-        """
+        """连接方式切换时更新 UI 显隐。先保存再切：表单内容属于即将隐藏的那个模式，不保存就随显隐一起丢。"""
         self._save_current_form()
         self._update_p2p_visibility()
 
     def _update_p2p_visibility(self):
-        """根据当前模式显示/隐藏对应表单
-
-        标签要单独隐藏：QFormLayout 的字段名项不在 p2p_xtcp_widgets 里，只按
-        控件列表切会留下一排孤零零的字段名。列表内容与按钮态在末尾统一刷新，
-        避免中间态（新表单已显示、按钮还按旧模式置灰）被用户看到。
-        """
+        """根据当前模式显示/隐藏对应表单。标签要单独隐藏：QFormLayout 的字段名项不在 p2p_xtcp_widgets 里，只按控件列表切会留下一排孤零零的字段名。列表内容与按钮态在末尾统一刷新，避免中间态被用户看到。"""
         mode = self.ui.p2p_mode_combo.currentText()
         is_xtcp = (mode == "XTCP")
         is_tcp = not is_xtcp
@@ -1095,7 +893,7 @@ class RemoteMixin:
         for w in self.ui.p2p_xtcp_widgets:
             w.setVisible(is_xtcp)
         for i in range(self.ui.p2p_xtcp_form.rowCount()):
-            # 每行两个 item（标签 + 字段），标签不会随控件列表一起隐藏
+            # 每行两个 item，标签不会随控件列表一起隐藏
             lbl = self.ui.p2p_xtcp_form.itemAt(i * 2, QFormLayout.ItemRole.LabelRole)
             if lbl and lbl.widget():
                 lbl.widget().setVisible(is_xtcp)
@@ -1103,7 +901,7 @@ class RemoteMixin:
         self.ui.p2p_conn_widget.setVisible(is_xtcp)
         for w in self.ui.p2p_ssh_widgets:
             w.setVisible(is_tcp)
-        # SSH 表单只有前两行（host/port）随模式切换，账号密码两模式共用
+        # SSH 表单只有前两行随模式切换，账号密码两模式共用
         for row_idx in range(2):
             lbl = self.ui.p2p_ssh_form.itemAt(row_idx, QFormLayout.ItemRole.LabelRole)
             if lbl and lbl.widget():
@@ -1113,11 +911,7 @@ class RemoteMixin:
         self._update_p2p_buttons()
 
     def _on_xtcp_connect(self):
-        """将手工 visitor 注册到统一会话中心并启动 frpc（共享单一进程/TOML）
-
-        会话中心是唯一事实来源：连接前把表单差量同步进注册表，frpc 只按注册
-        表起隧道，因此表单与注册表不同步就会连到上一次配置。
-        """
+        """将手工 visitor 注册到统一会话中心并启动 frpc。会话中心是唯一事实来源：连接前把表单差量同步进注册表，frpc 只按注册表起隧道，因此表单与注册表不同步就会连到上一次配置。"""
         # 连接前先把正在编辑的表单写回列表，否则最后改的那条 visitor 用的还是旧值
         self._save_current_form()
         if not self._p2p_visitors:
@@ -1125,10 +919,7 @@ class RemoteMixin:
             return
         mgr = self._session_mgr
         try:
-            # 差量同步（不再全清重注册）：全清会让 frpc 把「端口未变」的
-            # 既有隧道也当成删除重建，热重载下旧 SSH 窗口立即持死端口。
-            # 现按表单逐项注册（同名保留原端口），最后仅移除表单里已删除的项。
-            # 先取现有端口快照：注册要优先沿用它，端口一变旧会话立刻连不上
+            # 差量同步：全清会让 frpc 把「端口未变」的既有隧道也当成删除重建，热重载下旧 SSH 窗口立即持死端口。现按表单逐项注册，最后仅移除表单里已删除的项。先取现有端口快照：注册要优先沿用它，端口一变旧会话立刻连不上
             existing_ports = {r["serverName"]: r["bindPort"] for r in mgr.records()}
             form_names = set()
             for v in self._p2p_visitors:
@@ -1150,7 +941,7 @@ class RemoteMixin:
                 v["bindPort"] = port
                 # 记下表单出现过的名字，下一步据此判断哪些注册项该移除
                 form_names.add(server_name)
-            # 差量清理：移除表单里已删除的面板来源 visitor（保留 snk 快捷连接来源）
+            # 差量清理：移除表单里已删除的面板来源 visitor
             for r in mgr.records():
                 if r["source"] in (SOURCE_MANUAL, SOURCE_TABLE) \
                         and r["serverName"] not in form_names:
@@ -1173,25 +964,16 @@ class RemoteMixin:
 
     @staticmethod
     def _lookup_table_name_by_snk(snk: str) -> str:
-        """按 snk 反查球桌库中的球桌号（手工添加 visitor 的关联球桌补全）
-
-        查不到或库异常时返回空串：关联球桌只是隧道面板的展示信息，不该因为
-        库不可用而挡住一次能成功的连接。
-        """
+        """按 snk 反查球桌库中的球桌号。查不到或库异常时返回空串：关联球桌只是隧道面板的展示信息，不该因为库不可用而挡住一次能成功的连接。"""
         try:
             return table_db.get_table_name_by_snk(snk)
         except Exception:
             return ""
 
     def _on_xtcp_disconnect(self):
-        """断开：注销手工 visitor；仍有其他隧道时 frpc 保持运行，否则停止
-
-        先关会话再注销：端口一旦释放，还活着的窗口每次 IO 都要等超时才失败。
-        最后按剩余注册表决定 frpc 是否停止，不能因为自己断开就连坐别人的隧道。
-        """
+        """断开：注销手工 visitor；仍有其他隧道时 frpc 保持运行，否则停止。先关会话再注销：端口一旦释放，还活着的窗口每次 IO 都要等超时才失败。最后按剩余注册表决定 frpc 是否停止，不能因为自己断开就连坐别人的隧道。"""
         mgr = self._session_mgr
-        # 先优雅关闭这些隧道端口上的会话（所有入口的面板都统一在同一个会话窗口里，
-        # 按端口精确关闭即可，不再整窗关闭以免连坐其它隧道或 TCP 直连标签）
+        # 先优雅关闭这些隧道端口上的会话
         for v in self._p2p_visitors:
             port = v.get("bindPort")
             if port:
@@ -1267,7 +1049,7 @@ class RemoteMixin:
         self._update_p2p_buttons()
 
     def _on_tcp_disconnect(self):
-        """断开 TCP 连接并关闭远程会话窗口"""
+        """断开 TCP 连接并关闭远程会话窗口。"""
         if self._tcp_worker is None:
             self._append_log("[TCP] 未连接")
             return
@@ -1299,12 +1081,7 @@ class RemoteMixin:
         self._update_p2p_buttons()
 
     def _update_p2p_buttons(self):
-        """更新连接/断开按钮状态，以及 SFTP/SSH 终端/远程桌面按钮状态
-
-        XTCP 下三个入口跟着 frpc 运行态走：隧道没起时 127.0.0.1 上根本没有
-        监听。TCP 分支恒为可用，因为直连不依赖 frpc；模式无法识别时全禁，
-        宁可点不动也不要按错误模式连出去。
-        """
+        """更新连接/断开按钮状态，以及 SFTP/SSH 终端/远程桌面按钮状态。TCP 分支恒为可用，因为直连不依赖 frpc；模式无法识别时全禁，宁可点不动也不要按错误模式连出去。"""
         mode = self.ui.p2p_mode_combo.currentText()
         if mode == "XTCP":
             running = self._session_mgr.is_running()
@@ -1324,11 +1101,7 @@ class RemoteMixin:
             self.ui.p2p_rdp_btn.setEnabled(False)
 
     def _close_p2p_windows(self):
-        """关闭远程会话标签容器窗口（释放所有会话面板）。
-
-        先置空引用再 close：close 会触发面板析构与 destroyed 回调，重入时不该
-        再看到旧窗口，也不该对它重复 close。
-        """
+        """关闭远程会话标签容器窗口。先置空引用再 close：close 会触发面板析构与 destroyed 回调，重入时不该再看到旧窗口，也不该对它重复 close。"""
         mgr = getattr(self, '_session_mgr', None)
         win = (mgr._live_session_window() if mgr is not None and hasattr(mgr, '_live_session_window')
                else None)
@@ -1342,7 +1115,7 @@ class RemoteMixin:
                 pass
 
     def _remember_device_credentials(self) -> bool:
-        """主面板「记住密码」是否勾选（控件缺失时视为勾选 = 原行为）"""
+        """主面板「记住密码」是否勾选。"""
         box = getattr(self.ui, "p2p_ssh_remember", None)
         if box is None:
             return True
@@ -1352,11 +1125,7 @@ class RemoteMixin:
             return True
 
     def _credential_settings(self) -> dict:
-        """凭据解析用的设置快照（读不到时返回空 dict，绝不阻塞连接）
-
-        拷一份 dict 再交出去：解析链可能边读边补默认值，直接传原始配置会让
-        调用方看到意料之外的副作用。读不到就返回空，凭据会自然回落到会话表。
-        """
+        """凭据解析用的设置快照。拷一份 dict 再交出去：解析链可能边读边补默认值，直接传原始配置会让调用方看到意料之外的副作用。读不到就返回空，凭据会自然回落到会话表。"""
         loader = getattr(self, "_load_settings", None)
         if callable(loader):
             try:
@@ -1366,12 +1135,7 @@ class RemoteMixin:
         return {}
 
     def _save_ssh_credentials(self):
-        """将当前 SSH 账号/密码保存到 settings.json
-
-        P1-8 阶段 1：取消「记住密码」时**不写密码键**（``core.credentials``
-        构造上保证），密码只进本次运行的内存会话表——临时试用的密码不再静默
-        覆盖已保存的密码，且本次运行内后续连接/恢复会话仍可用。
-        """
+        """将当前 SSH 账号/密码保存到 settings.json。阶段 1：取消「记住密码」时不写密码键，密码只进本次运行的内存会话表——临时试用的密码不再静默覆盖已保存的密码，且本次运行内后续连接/恢复会话仍可用。"""
         username = self.ui.p2p_ssh_user.text().strip()
         password = self.ui.p2p_ssh_pass.text()
         remember = self._remember_device_credentials()
@@ -1379,26 +1143,16 @@ class RemoteMixin:
             cred.get_session_store().set(cred.KIND_DEVICE, username, password)
             self._append_log("[远程] 设备 SSH 凭据仅用于本次会话"
                              "（未勾选记住密码，未写入 ssh_pass）")
-        # credential_patch 只返回需要写的键：未勾选记住密码时不含密码字段，
-        # 落盘不会把之前保存的密码覆盖掉；返回空 dict 时连写盘都省了
+        # credential_patch 只返回需要写的键：未勾选记住密码时不含密码字段，落盘不会把之前保存的密码覆盖掉；返回空 dict 时连写盘都省了
         data = cred.credential_patch(cred.KIND_DEVICE, username, password,
                                     remember=remember)
         if data:
             self._save_settings(data)
 
-    # ------------------------------------------------------------------ 远程窗口通用逻辑
+    # 远程窗口通用逻辑
 
     def _resolve_remote_target(self, tag: str, feature_name: str):
-        """解析当前远程连接模式的目标参数（通用逻辑，供三个远程窗口按钮复用）
-
-        根据 p2p_mode_combo 当前模式获取 host/port/server_name，校验必填项。
-        XTCP 连的是本机 frpc 的监听口，远端设备由服务端 visitor 决定；TCP 直接
-        用表单里的 host/port。三个远程按钮共用本函数，校验口径一旦分叉，就会有
-        某个入口连到错误目标上去。
-
-        Returns:
-            (host, port, server_name, username, password) 元组；校验失败时记录日志并返回 None。
-        """
+        """解析当前远程连接模式的目标参数。"""
         mode = self.ui.p2p_mode_combo.currentText()
         server_name = ''
         if mode == "XTCP":
@@ -1426,8 +1180,7 @@ class RemoteMixin:
         if not host:
             self._append_log(f"[{tag}] 主机地址不能为空")
             return None
-        # P1-8 阶段 1：表单 > 本次会话 > 已保存（取消「记住密码」后本次运行
-        # 仍能连上；表单被清空但设置里存过凭据时也不再拿空账号去认证）
+        # 阶段 1：表单 > 本次会话 > 已保存
         creds = cred.resolve_credentials(
             cred.KIND_DEVICE, form_username=username, form_password=password,
             settings=self._credential_settings(),
@@ -1435,13 +1188,7 @@ class RemoteMixin:
         return host, port, server_name, creds.username, creds.password
 
     def _ensure_session_window(self) -> RemoteSessionWindow:
-        """获取全局唯一的远程会话标签容器窗口（委托会话中心统一管理）。
-
-        历史上 RemoteMixin 自己维护 _remote_session_window、RemoteSessionManager
-        又维护 _session_window，导致同机开了两个「远程会话」窗口，且会话中心的
-        sessions_on_port / close_sessions_on_port 找不到主窗口按钮打开的标签。
-        现在窗口单例归会话中心，_remote_session_window 仅作镜像兼容引用。
-        """
+        """获取全局唯一的远程会话标签容器窗口。"""
         mgr = getattr(self, '_session_mgr', None) or get_session_manager()
         win = mgr.ensure_session_window()
         self._remote_session_window = win
@@ -1457,15 +1204,15 @@ class RemoteMixin:
         self._remote_session_window = None
 
     def _session_mgr_or_default(self):
-        """返回会话中心实例（_session_mgr 未初始化或被替换为 None 时取全局单例）。"""
+        """返回会话中心实例。"""
         mgr = getattr(self, '_session_mgr', None)
         return mgr if mgr is not None else get_session_manager()
 
-    # ------------------------------------------------------------------ 远程窗口按钮
+    # 远程窗口按钮
 
     @staticmethod
     def _session_icon(kind):
-        """会话标签图标（qicon() 跟随主题，避免深色模式下固化黑色图标）。"""
+        """会话标签图标。"""
         try:
             if kind == "ssh":
                 return FluentIcon.COMMAND_PROMPT.qicon()
@@ -1478,14 +1225,14 @@ class RemoteMixin:
         return None
 
     def _sftp_default_paths(self, server_name, start_dir=''):
-        """计算 SFTP 默认远端/本地初始目录（复用会话中心的统一规则）。"""
+        """计算 SFTP 默认远端/本地初始目录。"""
         settings = self._load_settings()
         remote = (start_dir or settings.get("sftp_default_remote_path", "")) or None
         local = resolve_sftp_local_dir(server_name, settings.get("videos_dir"))
         return remote, local
 
     def _on_sftp_btn_clicked(self):
-        """打开 SFTP 文件管理标签页（本地初始目录按球桌号对齐 snk 会话入口）。"""
+        """打开 SFTP 文件管理标签页。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SFTP] paramiko 未安装")
             return
@@ -1503,7 +1250,7 @@ class RemoteMixin:
             default_local_path=local_dir, notifier=self)
 
     def _open_terminal_at(self, target, start_dir=''):
-        """在指定目标打开 SSH 终端标签并定位起始目录（target 为五元组）。"""
+        """在指定目标打开 SSH 终端标签并定位起始目录。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SSH] paramiko 未安装")
             return
@@ -1516,7 +1263,7 @@ class RemoteMixin:
             server_name=server_name, start_dir=start_dir, notifier=self)
 
     def _open_sftp_at(self, target, start_dir=''):
-        """在指定目标打开 SFTP 标签并定位远端目录（start_dir 优先于默认配置）。"""
+        """在指定目标打开 SFTP 标签并定位远端目录。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SFTP] paramiko 未安装")
             return
@@ -1531,7 +1278,7 @@ class RemoteMixin:
             default_local_path=local_dir, notifier=self)
 
     def _on_ssh_terminal_btn_clicked(self):
-        """打开 SSH 终端标签页（目标校验走 _resolve_remote_target，凭据同源）。"""
+        """打开 SSH 终端标签页。"""
         if not PARAMIKO_AVAILABLE:
             self._append_log("[SSH] paramiko 未安装")
             return
@@ -1546,11 +1293,7 @@ class RemoteMixin:
             server_name=server_name, notifier=self)
 
     def _on_rdp_btn_clicked(self):
-        """打开远程桌面标签页（嵌入 mstsc.exe）
-
-        mstsc.exe 只存在于 Windows，非 win32 直接拒绝，比让面板构造到一半再
-        失败更清楚。RDP 面板没有目录概念，因此不接反向跳转。
-        """
+        """打开远程桌面标签页。mstsc.exe 只存在于 Windows，非 win32 直接拒绝，比让面板构造到一半再失败更清楚。RDP 面板没有目录概念，因此不接反向跳转。"""
         # 平台判断放在解析目标之前：不支持的平台连提示 target 都没必要
         if sys.platform != 'win32':
             self._append_log("[RDP] 远程桌面仅支持 Windows")
@@ -1569,14 +1312,10 @@ class RemoteMixin:
         self._ensure_session_window().add_session(
             panel, icon=self._session_icon("rdp"))
 
-    # ------------------------------------------------------------------ 会话恢复
+    # 会话恢复
 
     def _save_remote_sessions(self):
-        """关闭前保存当前远程会话信息到 settings.json，下次启动可自动恢复
-
-        存的是「下次该恢复什么」而不是「上次开过什么」：窗口已关或恢复开关被
-        关掉时都要写空列表，不能让旧存档留着下回又自动恢复。
-        """
+        """关闭前保存当前远程会话信息到 settings.json，下次启动可自动恢复。存的是「下次该恢复什么」而不是「上次开过什么」：窗口已关或恢复开关被关掉时都要写空列表，不能让旧存档留着下回又自动恢复。"""
         # 会话恢复开关关闭时写入空列表：避免旧数据残留导致意外恢复
         if not bool(self._load_settings().get("restore_remote_sessions", True)):
             self._save_settings({"remote_sessions": []})
@@ -1600,14 +1339,7 @@ class RemoteMixin:
         self._save_settings({"remote_sessions": sessions})
 
     def _extract_session_info(self, panel):
-        """从面板提取会话信息（类型/主机/端口/用户名/服务器名/当前路径）
-
-        P2-5：SFTP 同时存档本地目录（恢复时作 default_local_path），
-        不再让重启后的 SFTP 本地侧回到桌面、丢掉用户翻到的目录。
-
-        按类名分派而不是 isinstance：面板可能来自旧版存档或其它模块，认不出
-        的类型返回 None，由调用方跳过这条记录。
-        """
+        """从面板提取会话信息。SFTP 同时存档本地目录，不再让重启后的 SFTP 本地侧回到桌面、丢掉用户翻到的目录。按类名分派而不是 isinstance：面板可能来自旧版存档或其它模块，认不出的类型返回 None，由调用方跳过这条记录。"""
         # 认不出类名就返回 None：宁可不恢复，也不要猜错类型造出坏面板
         panel_type = type(panel).__name__
         if panel_type == 'SFTPPanel':
@@ -1627,7 +1359,7 @@ class RemoteMixin:
                 'port': getattr(panel, '_port', 0),
                 'username': getattr(panel, '_username', ''),
                 'server_name': getattr(panel, '_server_name', ''),
-                # P1-2：记住上次所在目录（OSC 7 上报；恢复时作 start_dir）
+                # 记住上次所在目录
                 'remote_path': getattr(panel, 'remote_path', ''),
             }
         elif panel_type == 'RDPPanel':
@@ -1641,11 +1373,7 @@ class RemoteMixin:
         return None
 
     def _restore_remote_sessions(self):
-        """启动时从 settings.json 恢复上次的远程会话（延迟 1s 执行，等待主窗口就绪）
-
-        延迟是因为主窗口的设定值回填尚未跑完，过早读表单会拿到空账号。缺
-        paramiko 也直接跳过，没有 SSH 栈时恢复只会得到一串失败标签。
-        """
+        """启动时从 settings.json 恢复上次的远程会话。延迟是因为主窗口的设定值回填尚未跑完，过早读表单会拿到空账号。缺 paramiko 也直接跳过，没有 SSH 栈时恢复只会得到一串失败标签。"""
         from PySide6.QtCore import QTimer
         # 会话恢复开关：默认开启，关闭时不自动恢复
         if not bool(self._load_settings().get("restore_remote_sessions", True)):
@@ -1660,10 +1388,7 @@ class RemoteMixin:
             sessions, self._device_password_for_restore()))
 
     def _device_password_for_restore(self) -> str:
-        """恢复会话用的设备密码（P1-8 阶段 1：表单 > 本次会话 > 已保存）
-
-        在 1s 定时器内取值而非调度时取值：启动阶段主窗口的设定值回填可能还没跑完。
-        """
+        """恢复会话用的设备密码。在 1s 定时器内取值而非调度时取值：启动阶段主窗口的设定值回填可能还没跑完。"""
         creds = cred.resolve_credentials(
             cred.KIND_DEVICE,
             form_username=self.ui.p2p_ssh_user.text(),
@@ -1673,11 +1398,7 @@ class RemoteMixin:
         return creds.password
 
     def _do_restore_sessions(self, sessions, password):
-        """实际执行会话恢复（P2-5：SFTP 恢复本地目录；P2-6：恢复后延迟体检）
-
-        每条会话单独 try：一条坏档不该中断其余会话的恢复。恢复完延迟 5s 才
-        体检，因为面板要先等连接建立或认证失败落地才有结论。
-        """
+        """实际执行会话恢复。每条会话单独 try：一条坏档不该中断其余会话的恢复。恢复完延迟 5s 才体检，因为面板要先等连接建立或认证失败落地才有结论。"""
         restored = 0
         restored_panels = []
         mgr = self._session_mgr_or_default()
@@ -1718,26 +1439,21 @@ class RemoteMixin:
                 self._append_log(f"[会话恢复] 失败: {e}")
         if restored:
             self._append_log(f"[会话恢复] 已恢复 {restored} 个远程会话")
-            # P2-6：延迟 5s 检查各恢复面板连通性——认证失败被面板内部消化，
-            # 只体现为标签页里的一行小字/一块橙条；此处汇总成主窗口 toast
+            # ：延迟 5s 检查各恢复面板连通性——认证失败被面板内部消化，只体现为标签页里的一行小字/一块橙条；此处汇总成主窗口 toast
             from PySide6.QtCore import QTimer
             QTimer.singleShot(
                 5000, lambda: self._check_restored_sessions_health(restored_panels))
 
     def _check_restored_sessions_health(self, panels):
-        """P2-6：恢复面板延迟体检——失败的汇总提示（密码变更/设备离线等）
-
-        只汇总数量，不在这里自动重连：密码是否还能用要由用户决定，自动重试
-        只会反复打设备，还会把失败原因埋进更深的日志里。
-        """
+        """恢复面板延迟体检——失败的汇总提示。只汇总数量，不在这里自动重连：密码是否还能用要由用户决定，自动重试只会反复打设备，还会把失败原因埋进更深的日志里。"""
         failed = []
         for p in panels:
             try:
                 if not p.is_connected:
                     failed.append(p)
             except (AttributeError, RuntimeError):
-                # RuntimeError：用户已手动关标签（C++ 对象销毁）；
-                # AttributeError：面板类型无 is_connected 探针（如 RDP）
+                # RuntimeError：用户已手动关标签
+                # AttributeError：面板类型无 is_connected 探针
                 continue
         if failed:
             self._show_info_bar(

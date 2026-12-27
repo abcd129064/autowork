@@ -1,16 +1,5 @@
 # -*- coding: utf-8 -*-
-"""页签3 思维导图（稿 459-518）：周期汇总 → 分组维度 → 任务叶子三级导图
-
-稿 508-513 的实现注记逐条落地：QGraphicsView + QGraphicsScene 自绘节点与
-贝塞尔连线（不引第三方导图库）；折叠态只存内存；双击叶子开 EditWorklogDialog；
-单次渲染节点 > 500 时不画，改用 InfoBar 提示缩小周期（防场景卡顿）。
-
-节点坐标照抄稿 468-505 的 SVG：根 x=24 / 166×48、二级 x=330 / 230×48、
-叶子 x=660 / 330×38、叶间距 24、块间距 32。稿里二级节点第二行是个裸数字
-（"13"，与同行括号里的"12 项"还对不上），按示意稿笔误处理，实装改成
-「已完成 X 项　完成率 Y%」；连线同理——稿把李工那条连到 y=180 而节点中心
-在 200，实装一律连到节点几何中心。
-"""
+"""页签 3 思维导图：周期汇总 → 分组维度 → 任务叶子三级导图。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QDate, Signal
@@ -34,8 +23,7 @@ from windows.worklog.dialogs import EditWorklogDialog
 _AXES = (("member", "按成员分组"), ("project", "按项目分组"),
          ("category", "按分类分组"), ("date", "按日期分组"))
 
-# 稿 463 只画了「本周」一档，另配五档常用的；键名与 period_range 无关，
-# 窗口在本页算（上周/上月/近 30 天都不在 worklog_db.PERIOD_RANGES 里）
+# 稿 463 只画了「本周」一档，另配五档常用的；键名与 period_range 无关，窗口在本页算
 _PERIODS = (("today", "今天"), ("week", "本周"), ("last_week", "上周"),
             ("month", "本月"), ("last_month", "上月"), ("days30", "近 30 天"))
 
@@ -43,22 +31,21 @@ _PERIODS = (("today", "今天"), ("week", "本周"), ("last_week", "上周"),
 _ROOT_X, _ROOT_W, _ROOT_H = 24, 166, 48
 _GROUP_X, _GROUP_W, _GROUP_H = 330, 230, 48
 _LEAF_X, _LEAF_W, _LEAF_H = 660, 330, 38
-_TOP = 30            # 首叶 y（稿 483）
-_LEAF_GAP = 24       # 同组叶间距（稿 483→495：30+38=68 到 92）
-_BLOCK_GAP = 32      # 组块间距（稿 495→502：130 到 162）
+_TOP = 30            # 首叶 y 稿 483
+_LEAF_GAP = 24       # 同组叶间距
+_BLOCK_GAP = 32      # 组块间距
 _NODE_R = 9          # 稿 rect 的 rx=9
 _MARGIN = 24         # 场景右/下留白
 _BAR_W, _BAR_H = 24, 6      # 稿 490 的迷你进度条
 _EMPTY_H = 400              # 稿 467 svg 的 height：首帧还没数据时铺点阵底用
 _MAX_NODES = 500            # 稿 512 的护栏
 
-# 项目 / 日期两条轴的分支配色板：不含 accent（那是根的专座），按名字码点
-# 求和取模而非 hash()——后者带 PYTHONHASHSEED 随机化，同一分支每次启动换色
+# 项目 / 日期两条轴的分支配色板：不含 accent，按名字码点求和取模而非 hash()——后者带 PYTHONHASHSEED 随机化，同一分支每次启动换色
 _BRANCH_KEYS = ("accent_dark", "info", "success", "warning", "violet", "lime")
 
 
 def branch_color(seed) -> str:
-    """无既有色映射的分支（项目名 / 日期）→ 稳定轮转色"""
+    """无既有色映射的分支→ 稳定轮转色。"""
     text = str(seed or "")
     if not text:
         return color_hex("neutral")
@@ -67,7 +54,7 @@ def branch_color(seed) -> str:
 
 
 def period_window(key: str, today: QDate) -> tuple:
-    """周期键 → (起, 止)；口径与售后周期设置一致（自然周周一起、自然月）"""
+    """周期键 → (起, 止)；口径与售后周期设置一致。"""
     if key == "today":
         d = iso(today)
         return d, d
@@ -84,20 +71,16 @@ def period_window(key: str, today: QDate) -> tuple:
 
 
 def _tokens():
-    """当前主题的 (灰阶, 导图专属色) 一对"""
+    """当前主题的 (灰阶, 导图专属色) 一对。"""
     dark = isDarkTheme()
     return (GRAY_DARK if dark else GRAY_LIGHT,
             MINDMAP_TOKENS["dark" if dark else "light"])
 
 
-# ==================== 场景图元 ====================
+# 场景图元
 
 class _NodeItem(QGraphicsObject):
-    """节点基类：矩形 + 圆角 + 左键单击/双击信号
-
-    用 QGraphicsObject 而不是 QGraphicsItem：折叠与开对话框都要回调页面，
-    图元自带 Signal 比挂裸函数属性稳（图元被 scene.clear() 删掉时自动断连）。
-    """
+    """节点基类：矩形 + 圆角 + 左键单击/双击信号。用 QGraphicsObject 而不是 QGraphicsItem：折叠与开对话框都要回调页面，图元自带 Signal 比挂裸函数属性稳。"""
 
     clicked = Signal(object)
     doubleClicked = Signal(object)
@@ -140,7 +123,7 @@ class _NodeItem(QGraphicsObject):
 
 
 class _RootNode(_NodeItem):
-    """根节点（稿 483-485）：主色实底 + 「本周工作总览」+「38 项　112.5h」"""
+    """根节点：主色实底 + 「本周工作总览」+「38 项　112.5h」。"""
 
     def __init__(self, title, sub):
         super().__init__(_ROOT_W, _ROOT_H)
@@ -165,7 +148,7 @@ class _RootNode(_NodeItem):
 
 
 class _GroupNode(_NodeItem):
-    """二级分支（稿 486-490）：分组色实底 + 名称（N 项　Xh）+ −/+ 折叠钮"""
+    """二级分支：分组色实底 + 名称+ −/+ 折叠钮。"""
 
     def __init__(self, key, label, sub, hex_color, collapsed=False):
         super().__init__(_GROUP_W, _GROUP_H)
@@ -187,8 +170,7 @@ class _GroupNode(_NodeItem):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._color)
         painter.drawPath(self._round_path())
-        # 文本区右边界让出折叠钮：钮中心距右缘 38（稿 490 的 x=522 对 560），
-        # 加半个字形与 8px 间隙共 54
+        # 文本区右边界让出折叠钮：钮中心距右缘 38，加半个字形与 8px 间隙共 54
         text_w = self._w - 18 - 54
         fm = QFontMetrics(px_font(12.5))
         label = fm.elidedText(self._label, Qt.TextElideMode.ElideRight,
@@ -211,7 +193,7 @@ class _GroupNode(_NodeItem):
 
 
 class _LeafNode(_NodeItem):
-    """任务叶子（稿 495-501）：白底 + 分组色 55% 描边 + 标题/工时进度/迷你条"""
+    """任务叶子：白底 + 分组色 55% 描边 + 标题/工时进度/迷你条。"""
 
     def __init__(self, rec, hex_color):
         super().__init__(_LEAF_W, _LEAF_H)
@@ -228,11 +210,10 @@ class _LeafNode(_NodeItem):
         painter.setBrush(QColor(gray["surface"]))
         pen = QPen(self._stroke, 1.2)
         painter.setPen(pen)
-        # 内缩半个笔宽：不缩的话 1.2px 描边有一半画在几何矩形外，
-        # 相邻叶子的描边会互相压到
+        # 内缩半个笔宽：不缩的话 1.2px 描边有一半画在几何矩形外，相邻叶子的描边会互相压到
         painter.drawPath(self._round_path(0.6))
 
-        text_w = _LEAF_W - 34 - 8 - 14      # 右侧让出迷你条（稿 490 x=956）
+        text_w = _LEAF_W - 34 - 8 - 14      # 右侧让出迷你条
         title = self.rec.get("title") or "（无标题）"
         fm = QFontMetrics(px_font(TYPE_SCALE_PX["sm"]))
         painter.setPen(QColor(gray["text_primary"]))
@@ -262,10 +243,7 @@ class _LeafNode(_NodeItem):
 
 
 class _LinkItem(QGraphicsObject):
-    """贝塞尔连线（稿 468-482）：控制点取两端 x 的中点，横向 S 形
-
-    稿的路径 M190,200 C260,200 260,80 330,80 就是这个算式：260 = (190+330)/2。
-    """
+    """贝塞尔连线：控制点取两端 x 的中点，横向 S 形。稿的路径 M190,200 C260,200 260,80 330,80 就是这个算式：260 = /2。"""
 
     def __init__(self, p1, p2, hex_color, width, alpha=1.0):
         super().__init__()
@@ -289,15 +267,10 @@ class _LinkItem(QGraphicsObject):
         painter.drawPath(self._path)
 
 
-# ==================== 画布 ====================
+# 画布
 
 class _MindView(QGraphicsView):
-    """稿 193-195 的 .mm-scroll：surface 底 + 18px 点阵 + 双向滚动
-
-    点阵在 drawBackground 里画而不是给场景铺 QPixmap：场景矩形会随数据
-    长到几千像素，平铺一张图要先造出那么大的画布；背景绘制拿到的是可视
-    矩形，只画看得见的那些点。
-    """
+    """稿 193-195 的 .mm-scroll：surface 底 + 18px 点阵 + 双向滚动。"""
 
     _DOT_STEP = 18
 
@@ -318,7 +291,7 @@ class _MindView(QGraphicsView):
         qconfig.themeColorChanged.connect(self._repaint_all)
 
     def reset(self, items, bounds):
-        """整场景重建：clear() 会 delete 图元，信号随之自动断开"""
+        """整场景重建：clear() 会 delete 图元，信号随之自动断开。"""
         self._scene.clear()
         for item in items:
             self._scene.addItem(item)
@@ -357,11 +330,7 @@ class _MindView(QGraphicsView):
 
 
 class _CanvasBox(QWidget):
-    """稿 466 的 .mm-scroll 外框：高 430、圆角 6、1px --border
-
-    边框画在容器上、视图内缩 1px：QGraphicsView 自己的 frame 取 style 的
-    默认边框色，与令牌灰阶对不上，也没有圆角。
-    """
+    """稿 466 的 .mm-scroll 外框：高 430、圆角 6、1px --border。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -384,10 +353,10 @@ class _CanvasBox(QWidget):
             QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), r, r)
 
 
-# ==================== 页面 ====================
+# 页面
 
 class MindmapPage(WorklogPage):
-    """思维导图页：只读回看 + 双击叶子编辑"""
+    """思维导图页：只读回看 + 双击叶子编辑。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -419,10 +388,10 @@ class MindmapPage(WorklogPage):
             lambda msg: show_info_bar(msg, "error", title="候选加载失败",
                                       parent=self, duration=4000))
 
-    # ---------------- 布局 ----------------
+    # 布局
 
     def _build_toolbar(self):
-        """稿 460-465：分组维度 + 周期，右端只读说明"""
+        """稿 460-465：分组维度 + 周期，右端只读说明。"""
         bar = FlowToolbar(self)
         self.cbo_axis = ComboBox(bar)
         self.cbo_axis.setMinimumWidth(150)
@@ -435,7 +404,7 @@ class MindmapPage(WorklogPage):
         self.cbo_period.setMinimumWidth(110)
         for key, text in _PERIODS:
             self.cbo_period.addItem(text, userData=key)
-        self.cbo_period.setCurrentIndex(1)      # 默认「本周」（稿 463）
+        self.cbo_period.setCurrentIndex(1)      # 默认「本周」
         self.cbo_period.currentIndexChanged.connect(
             lambda _i: self.refresh())
         bar.addWidget(self.cbo_period)
@@ -448,7 +417,7 @@ class MindmapPage(WorklogPage):
         bar.addWidget(self._note)
         self.lay.addWidget(bar)
 
-    # ---------------- 取数 ----------------
+    # 取数
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -464,7 +433,7 @@ class MindmapPage(WorklogPage):
         self._ctl.stop_all()
 
     def on_options_changed(self):
-        """成员/分类被页签5 改动后由 Hub 广播：候选与导图都要重拉"""
+        """成员/分类被页签 5 改动后由 Hub 广播：候选与导图都要重拉。"""
         self._ctl.fetch_options()
         self.refresh()
 
@@ -515,7 +484,7 @@ class MindmapPage(WorklogPage):
         self._lbl_state.setVisible(bool(text))
         self.canvas.setVisible(not text)
 
-    # ---------------- 组装 ----------------
+    # 组装
 
     def _populate(self):
         rows = self._rows
@@ -543,7 +512,7 @@ class MindmapPage(WorklogPage):
         self.canvas.view.reset(items, bounds)
 
     def _group(self, rows):
-        """[(键, 一级标签, 分支色, 记录列表)]，顺序按维度各自的口径"""
+        """[(键, 一级标签, 分支色, 记录列表)]，顺序按维度各自的口径。"""
         axis = self._axis()
         buckets, order = {}, []
         for rec in rows:
@@ -590,7 +559,7 @@ class MindmapPage(WorklogPage):
         return branch_color(key)
 
     def _sort_keys(self, axis, order, buckets):
-        """分支顺序：日期按时间升序、成员按排序号、分类按内置序、项目按工时降序"""
+        """分支顺序：日期按时间升序、成员按排序号、分类按内置序、项目按工时降序。"""
         if axis == "date":
             return sorted(order)
         if axis == "member":
@@ -609,7 +578,7 @@ class MindmapPage(WorklogPage):
         return sorted(order, key=lambda k: (-hours[k], str(k)))
 
     def _build_scene(self, groups, rows, period_text):
-        """按稿的三列坐标摆节点，返回 (图元列表, 场景矩形)"""
+        """按稿的三列坐标摆节点，返回 (图元列表, 场景矩形)。"""
         items = []
         blocks = []          # [(组节点, [叶节点])]
         cursor = float(_TOP)
@@ -635,7 +604,7 @@ class MindmapPage(WorklogPage):
                     y += _LEAF_H + _LEAF_GAP
                 span = y - _LEAF_GAP - cursor
                 height = max(span, float(_GROUP_H))
-                # 分支节点几何中心对齐叶子跨度中心（稿 486 的 y=56 对 30..130）
+                # 分支节点几何中心对齐叶子跨度中心
                 node.setPos(_GROUP_X, cursor + (span - _GROUP_H) / 2.0)
             blocks.append((node, leaves))
             items.append(node)
@@ -673,11 +642,7 @@ class MindmapPage(WorklogPage):
 
     @staticmethod
     def _center_of(blocks):
-        """首末分支中心的中点——根节点垂直居中在分支群里（稿 483）
-
-        取中点而不是各中心的均值：某一条分支特别长时，均值会被它拽过去，
-        根节点就不在扇形连线的中间了。稿的三分支等长，两种算法同值。
-        """
+        """首末分支中心的中点——根节点垂直居中在分支群里。取中点而不是各中心的均值：某一条分支特别长时，均值会被它拽过去，根节点就不在扇形连线的中间了。稿的三分支等长，两种算法同值。"""
         centers = [node.pos().y() + _GROUP_H / 2.0 for node, _leaves in blocks]
         if not centers:
             return float(_TOP)
@@ -690,10 +655,10 @@ class MindmapPage(WorklogPage):
         rate = int(round(done * 100.0 / len(recs))) if recs else 0
         return "已完成 %d 项　完成率 %d%%" % (done, rate)
 
-    # ---------------- 交互 ----------------
+    # 交互
 
     def _on_group_clicked(self, node):
-        """折叠/展开：只改内存态并就地重排，不重查库（稿 512）"""
+        """折叠/展开：只改内存态并就地重排，不重查库。"""
         self._collapsed[node.key] = not node.collapsed
         self._populate()
 

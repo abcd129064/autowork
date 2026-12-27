@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""相机面板 Hub：面板级导航（主窗口左侧「相机」）。
-
-单子页起步，P2 预留扩展位（多相机管理 / OSD 模板批量推送）。
-弹出独立窗口复用全局 btn_popout 机制（objectName=cameraHub）。
-"""
+"""相机面板 Hub：面板级导航。单子页起步，P2 预留扩展位。弹出独立窗口复用全局 btn_popout 机制。"""
 from __future__ import annotations
 
 from qfluentwidgets import FluentIcon
@@ -14,11 +10,7 @@ from windows.camera.encode_page import EncodePage
 
 
 class CameraHub(PivotPage):
-    """相机面板：子页签 = 相机工具 | 编码设置
-
-    frps 相机隧道（*_cam）内嵌在相机工具页登录卡底部（2026-10-09），
-    不单开页签。
-    """
+    """相机面板：子页签 = 相机工具 | 编码设置。frps 相机隧道内嵌在相机工具页登录卡底部，不单开页签。"""
 
     def __init__(self, win=None, parent=None):
         super().__init__(parent)

@@ -1,25 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SSH 终端（invoke_shell 交互式 PTY + VT 虚拟终端 + 直接键盘输入）。
-
-分层职责（面板只编排 UI 与生命周期，不在 GUI 线程做阻塞网络 I/O）：
-- ``core.vt_screen.VTScreen``：零 Qt 的终端屏幕模型（网格/光标/转义/回滚/OSC 7）；
-- ``windows.remote_session.ansi_terminal.ANSITerminalWidget``：键盘/鼠标编码与增量块渲染；
-- ``workers.network_workers``：``SSHConnectWorker`` 建连、``SSHShellOpenWorker`` 异步开 PTY；
-- ``core.ssh_session.SSHShellSession``：后台线程统一收发 channel、队列化输入与 resize、
-  合并输出并做背压流控；每个会话实例持有独立 stop 标志，重连不会复活旧 reader；
-- ``windows.remote_session.session_log.SessionLogRecorder``：后台线程剥离 ANSI 并写会话日志；
-- ``windows.remote_session.forensic_report.ForensicWorker``：复用同一 client 的独立 channel 取证。
-
-安全关闭策略：stop 标志 → 有界 join I/O 线程（I/O 线程不阻塞在 recv 上，毫秒级退出）→
-关 channel → 非阻塞关闭 Transport（safe_close_transport join_timeout=0，未退出线程由
-_retired_transports 保活回收）。面板 C++ 销毁前先置 _closing 并递增 _conn_seq 代次，
-所有迟到的建连/shell/输出回调都按代次与 _closing 丢弃并就地释放资源。
-
-形态：
-- ``SSHTerminalPanel(QWidget)``：可嵌入标签页的核心面板；
-- ``SSHTerminalWindow(QDialog)``：独立窗口薄壳（向后兼容）；
-- ``SshCommandEditDialog(QDialog)``：常用命令管理对话框。
-"""
+"""SSH 终端：``windows.remote_session.forensic_report.ForensicWorker``：复用同一 client 的独立 channel 取证。"""
 
 import os
 import shlex
@@ -60,12 +40,12 @@ _ENCODING_OPTIONS = [
     ("UTF-8", "utf-8"), ("GBK", "gbk"), ("GB2312", "gb2312"), ("Big5", "big5"),
     ("Shift-JIS", "shift_jis"), ("EUC-KR", "euc_kr"), ("Latin-1", "iso8859-1"),
 ]
-# 自动重连退避秒数（指数递增封顶 30s，最多尝试次数即元组长度），默认关闭
+# 自动重连退避秒数，默认关闭
 _AUTO_RECONNECT_DELAYS = (3, 6, 12, 24, 30, 30, 30, 30)
 
 
 def _safe_release_worker(w):
-    """保活运行中的 worker 直到线程退出（实现共享自 core.utils.release_qthread）。"""
+    """保活运行中的 worker 直到线程退出。"""
     release_qthread(w, _pending_workers)
 
 
@@ -99,7 +79,7 @@ def _load_settings() -> dict:
 
 
 def _save_settings(data: dict):
-    """按键逐个经配置门面合并写入（走域路由与敏感字段加密，失败静默）。"""
+    """按键逐个经配置门面合并写入。"""
     try:
         from core import app_settings
         for k, v in data.items():
@@ -109,23 +89,20 @@ def _save_settings(data: dict):
 
 
 def get_session_log_dir() -> str:
-    """SSH 会话日志目录 {app_dir}/logs/ssh_sessions（与短文本连接日志分目录）。"""
+    """SSH 会话日志目录 {app_dir}/logs/ssh_sessions。"""
     return os.path.join(get_app_dir(), "logs", "ssh_sessions")
 
 
 class SSHTerminalPanel(QWidget):
-    """SSH 终端面板：可嵌入标签页容器，也可被独立窗口包装使用。
+    """SSH 终端面板：可嵌入标签页容器，也可被独立窗口包装使用。所有资源统一在 ``shutdown()`` 收口。"""
 
-    所有资源统一在 ``shutdown()`` 收口（容器关标签与独立窗口 closeEvent 都走它）。
-    """
-
-    # reader/session 输出与断线的 Qt 信号入口（跨线程投递到 GUI 线程）
+    # reader/session 输出与断线的 Qt 信号入口
     _output_signal = Signal(str)
     _link_lost_signal = Signal()
     # 后台 I/O 会话的合并唤醒与关闭事件，携带代次 gen 防止旧会话干扰新连接
     _shell_ready = Signal(int)
     _shell_closed = Signal(int, str)
-    # 请求上层在远端当前目录打开 SFTP 标签（OSC 7）
+    # 请求上层在远端当前目录打开 SFTP 标签
     open_sftp_here = Signal(str)
 
     def __init__(self, host, port, username, password, log_callback=None, parent=None,
@@ -149,7 +126,7 @@ class SSHTerminalPanel(QWidget):
         self._closing = False
         self._opening_pty_size = None
 
-        # 会话日志记录器（后台写盘）；_session_path 供取证读取会话日志尾部
+        # 会话日志记录器；_session_path 供取证读取会话日志尾部
         self._session_log = SessionLogRecorder(
             get_session_log_dir(), log_fn=lambda m: conn_logger.info('SSH', m))
         self._session_path = None
@@ -208,7 +185,7 @@ class SSHTerminalPanel(QWidget):
         return f"SSH - {self._host}:{self._port}"
 
     def _target_desc(self) -> str:
-        """日志/确认弹窗用的目标描述（server_name 优先）。"""
+        """日志/确认弹窗用的目标描述。"""
         if getattr(self, '_server_name', ''):
             return self._server_name
         return f"{self._host}:{self._port}"
@@ -236,15 +213,15 @@ class SSHTerminalPanel(QWidget):
             live = ''
         return live or self._last_cwd or self._start_dir
 
-    # ─── 远端工作目录（OSC 7） ─────────────────────────────────────────────
+    # 远端工作目录
 
     def _on_cwd_changed(self, path):
-        """缓存远端上报的 cwd 并刷新状态条（只缓存字符串，控件销毁后仍能回答）。"""
+        """缓存远端上报的 cwd 并刷新状态条。"""
         self._last_cwd = str(path or '')
         self._refresh_cwd_label()
 
     def _display_cwd(self) -> str:
-        """把 home 缩写成 ~（纯本地字符串推断，不在 GUI 线程查远端 $HOME）。"""
+        """把 home 缩写成 ~。"""
         cwd = self.remote_path
         if not cwd:
             return ''
@@ -255,7 +232,7 @@ class SSHTerminalPanel(QWidget):
         return cwd
 
     def _refresh_cwd_label(self):
-        """刷新 cwd chip 文案/提示与跳转按钮可用性（文案只在变化时写控件）。"""
+        """刷新 cwd chip 文案/提示与跳转按钮可用性。"""
         cwd = self.remote_path
         try:
             disp = self._display_cwd()
@@ -294,10 +271,10 @@ class SSHTerminalPanel(QWidget):
         self._last_cwd = target
         self._refresh_cwd_label()
 
-    # ─── UI 构建 ──────────────────────────────────────────────────────────
+    # UI 构建
 
     def _init_ui(self):
-        """三段式布局：断线通知条 + 终端控件 + 单行工具条（全部按钮 NoFocus 防抢键盘）。"""
+        """三段式布局：断线通知条 + 终端控件 + 单行工具条。"""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(4)
@@ -403,7 +380,7 @@ class SSHTerminalPanel(QWidget):
         self._btn_sftp_here.clicked.connect(self._open_sftp_here)
         btn_layout.addWidget(self._btn_sftp_here)
 
-        # DropDown 主体做常规取证（运行中点击 = 取消），下拉选死机取证
+        # DropDown 主体做常规取证，下拉选死机取证
         self._forensic_btn = DropDownPushButton("一键取证")
         self._forensic_btn.setFocusPolicy(Qt.NoFocus)
         self._forensic_btn.setToolTip(_FORENSIC_BTN_TIP)
@@ -464,7 +441,7 @@ class SSHTerminalPanel(QWidget):
         layout.addWidget(self._bottom_bar_widget)
         self._rebuild_cmd_menu()
 
-    # ─── 连接与重连编排（GUI 线程只做编排，网络握手/开 PTY 全部在 worker） ────
+    # 连接与重连编排
 
     def _connect_ssh(self):
         """用 worker 线程异步建连；失败由 _on_connect_error 统一处理。"""
@@ -509,7 +486,7 @@ class SSHTerminalPanel(QWidget):
         is_current = (not self._closing and self._client is not None
                       and (w is None or w is self._shell_worker))
         if not is_current:
-            # 迟到的 channel（关闭后/重连后/重复回调）：就地关闭，防孤儿会话泄漏
+            # 迟到的 channel：就地关闭，防孤儿会话泄漏
             try:
                 channel.close()
             except Exception:
@@ -558,7 +535,7 @@ class SSHTerminalPanel(QWidget):
             session.send(cmd)
 
     def _on_shell_open_error(self, error):
-        """invoke_shell 失败（ForceCommand / MaxSessions 等）→ 转断线态给重连入口。"""
+        """invoke_shell 失败→ 转断线态给重连入口。"""
         self._shell_worker = None
         if self._closing:
             return
@@ -573,7 +550,7 @@ class SSHTerminalPanel(QWidget):
         self._reconnect_bar.show()
 
     def _on_connect_error(self, error):
-        """SSH 连接失败 → 显示重连条（含初次连接与重连失败）。"""
+        """SSH 连接失败 → 显示重连条。"""
         self._cleanup_connect_worker()
         if self._closing:
             return
@@ -616,7 +593,7 @@ class SSHTerminalPanel(QWidget):
         self._connect_ssh()
 
     def _on_link_lost(self):
-        """断线单点收口（幂等）：冲掉剩余输出、关日志、停输入、亮重连条。"""
+        """断线单点收口：冲掉剩余输出、关日志、停输入、亮重连条。"""
         if self._disconnected or self._closing:
             return
         # 把后台会话缓冲里尚未投递的尾巴先画出来，再断输入与写日志收尾
@@ -697,7 +674,7 @@ class SSHTerminalPanel(QWidget):
                 pass
         self._close_client_nonblocking()
 
-    # ─── 交互式 Shell I/O（GUI 侧只收发队列文本，不直接调 channel.recv/send） ─
+    # 交互式 Shell I/O ─
 
     def _drain_shell_output(self, gen: int):
         """GUI 槽：整批取走当前会话积压输出，一次喂给终端与日志记录器。"""
@@ -719,18 +696,18 @@ class SSHTerminalPanel(QWidget):
         self._on_link_lost()
 
     def _on_shell_output(self, text: str):
-        """兼容入口（_output_signal 槽）：外部直接 emit 时也走统一终端+日志写入。"""
+        """兼容入口：外部直接 emit 时也走统一终端+日志写入。"""
         if self._closing:
             return
         self._write_terminal_and_log(text)
 
     def _write_terminal_and_log(self, text: str):
-        """把文本同时写入终端控件与后台日志记录器（均在 GUI 线程读取界面状态）。"""
+        """把文本同时写入终端控件与后台日志记录器。"""
         self._terminal.write_output(text)
         self._session_log.write_output(text, self._terminal.alt_screen)
 
     def _on_key_input(self, data: str):
-        """键盘输入先喂日志重组器，再交给后台会话发送队列（不阻塞 GUI）。"""
+        """键盘输入先喂日志重组器，再交给后台会话发送队列。"""
         self._feed_session_input(data)
         if self._closing:
             return
@@ -738,7 +715,7 @@ class SSHTerminalPanel(QWidget):
         if session is not None:
             session.send(data)
             return
-        # 兜底：无会话包装但 channel 尚在（手动测试/特殊场景）时直发
+        # 兜底：无会话包装但 channel 尚在时直发
         ch = self._channel
         if ch is not None and not ch.closed:
             try:
@@ -753,7 +730,7 @@ class SSHTerminalPanel(QWidget):
             self._pty_timer.start()
 
     def _apply_pty_size(self):
-        """去抖到期后通过会话队列下发尺寸（I/O 线程执行 resize_pty，不卡 GUI）。"""
+        """去抖到期后通过会话队列下发尺寸。"""
         size = self._pending_pty_size
         if size is None or self._closing or size == self._pty_size_sent:
             return
@@ -770,7 +747,7 @@ class SSHTerminalPanel(QWidget):
             except Exception:
                 pass
 
-    # ─── 会话记录器（委托给后台 SessionLogRecorder） ────────────────────────
+    # 会话记录器
 
     def _open_session_log(self):
         """开启本次连接的会话录像文件；清理历史日志也在后台写入线程执行。"""
@@ -796,7 +773,7 @@ class SSHTerminalPanel(QWidget):
 
     @staticmethod
     def _cleanup_session_logs(session_dir: str):
-        """按设置清理历史会话日志（兼容保留入口；正常流程由后台记录器执行）。"""
+        """按设置清理历史会话日志。"""
         try:
             settings = _load_settings()
             max_age = int(settings.get("ssh_session_log_retention_days", 30))
@@ -813,12 +790,12 @@ class SSHTerminalPanel(QWidget):
         self._session_log.write_output(text, self._terminal.alt_screen)
 
     def _close_session_log(self, reason: str = "结束"):
-        """幂等关闭录像文件（后台线程写结束标记后关闭文件句柄）。"""
+        """幂等关闭录像文件。"""
         self._session_log.close(reason)
         self._session_path = None
 
     def _feed_session_input(self, data: str):
-        """重组上行键流中的已完成命令行并送入录像（方向键/退格/Ctrl+U 已处理）。"""
+        """重组上行键流中的已完成命令行并送入录像。"""
         for line in self._cmd_tracker.feed(data):
             self._session_log.write_command(line)
 
@@ -831,7 +808,7 @@ class SSHTerminalPanel(QWidget):
         except Exception as e:
             self._log(f"[SSH] 打开会话日志目录失败: {e}")
 
-    # ─── 连接状态指示灯 ───────────────────────────────────────────────────
+    # 连接状态指示灯
 
     def _on_health_tick(self):
         """5s 定时回调：只在标签可见时刷新指示灯，后台标签零无效样式刷新。"""
@@ -843,7 +820,7 @@ class SSHTerminalPanel(QWidget):
         self._update_conn_health()
 
     def _update_conn_health(self):
-        """只读本地状态刷新状态灯：断线优先判红（shell exit 后 TCP 仍活着也不能显示绿）。"""
+        """只读本地状态刷新状态灯：断线优先判红。"""
         if self._closing:
             return
         if self._disconnected:
@@ -878,7 +855,7 @@ class SSHTerminalPanel(QWidget):
         except Exception:
             pass
 
-    # ─── 一键取证（复用现有 client 的独立 channel，不占交互 shell） ──────────
+    # 一键取证
 
     def _start_forensic(self, crash_mode: bool = False):
         """启动后台取证；运行中再次点击主体按钮 = 取消。"""
@@ -965,7 +942,7 @@ class SSHTerminalPanel(QWidget):
         except Exception as e:
             self._log(f"[SSH] 打开报告文件失败: {e}")
 
-    # ─── 常用命令条 ───────────────────────────────────────────────────────
+    # 常用命令条
 
     def _get_commands(self) -> list:
         settings = _load_settings()
@@ -975,7 +952,7 @@ class SSHTerminalPanel(QWidget):
         return commands
 
     def _rebuild_cmd_menu(self):
-        """用配置里的命令列表整棵替换下拉菜单（lambda 默认参数绑定当前命令）。"""
+        """用配置里的命令列表整棵替换下拉菜单。"""
         commands = self._get_commands()
         self._auto_run = bool(_load_settings().get("ssh_cmd_auto_run", False))
         menu = RoundMenu("常用命令", self)
@@ -995,7 +972,7 @@ class SSHTerminalPanel(QWidget):
         self._cmd_menu_btn.setMenu(menu)
 
     def _send_command(self, cmd: str):
-        """把常用命令当作键盘输入发送（走日志重组器，默认不自动回车）。"""
+        """把常用命令当作键盘输入发送。"""
         if self._channel is None or self._channel.closed or self._disconnected:
             self._terminal.write_output("[提示] 未连接，无法发送命令\r\n")
             return
@@ -1014,10 +991,10 @@ class SSHTerminalPanel(QWidget):
             _save_settings({"ssh_commands": dlg.commands()})
             self._rebuild_cmd_menu()
 
-    # ─── 外部客户端 ───────────────────────────────────────────────────────
+    # 外部客户端
 
     def _open_in_cmd(self):
-        """用系统 OpenSSH 在独立 CMD 窗口打开同一目标（密码由 ssh 自行交互输入）。"""
+        """用系统 OpenSSH 在独立 CMD 窗口打开同一目标。"""
         if not shutil.which('ssh'):
             w = MessageBox(
                 "未找到 SSH 客户端",
@@ -1037,7 +1014,7 @@ class SSHTerminalPanel(QWidget):
                                   host=self._host, port=self._port)
 
     def _open_in_xshell(self):
-        """用 Xshell 拉起同一目标（ssh:// URL 带密码是 Xshell 协议限制，仅用户显式点击时调用）。"""
+        """用 Xshell 拉起同一目标。"""
         xshell_path = shutil.which('xshell') or shutil.which('Xshell')
         if not xshell_path:
             self._log("[SSH] 未找到 Xshell，请确认已安装并加入系统 PATH")
@@ -1048,10 +1025,10 @@ class SSHTerminalPanel(QWidget):
         except Exception as e:
             self._log(f"[SSH] 启动 Xshell 失败: {e}")
 
-    # ─── 快捷命令栏 / 广播 / 编码切换 ──────────────────────────────────────
+    # 快捷命令栏 / 广播 / 编码切换
 
     def _can_send_input(self) -> bool:
-        """当前是否有可写会话（后台会话或兜底 channel）且未断开/关闭。"""
+        """当前是否有可写会话且未断开/关闭。"""
         if self._closing or self._disconnected:
             return False
         if self._shell_session is not None:
@@ -1060,7 +1037,7 @@ class SSHTerminalPanel(QWidget):
         return ch is not None and not ch.closed
 
     def eventFilter(self, obj, event):
-        """快捷命令输入框按键（回车/上下键）与编码下拉框悬停滚轮拦截。"""
+        """快捷命令输入框按键与编码下拉框悬停滚轮拦截。"""
         if (obj is getattr(self, '_encoding_combo', None)
                 and event.type() == QEvent.Type.Wheel):
             event.ignore()
@@ -1092,11 +1069,7 @@ class SSHTerminalPanel(QWidget):
             self._quick_cmd_edit.setText(self._quick_cmd_history[pos])
 
     def _send_quick_command(self, text: str | None = None, *, execute: bool = True) -> bool:
-        """把快捷命令栏文本发往远端（默认追加回车执行），勾选广播时同步发其它会话。
-
-        走 ``_on_key_input`` 与手敲键盘同一条路径，因此命令行录像、字符编码、
-        会话队列背压等行为完全一致。返回是否成功投递。
-        """
+        """把快捷命令栏文本发往远端，勾选广播时同步发其它会话。走 ``_on_key_input`` 与手敲键盘同一条路径，因此命令行录像、字符编码、会话队列背压等行为完全一致。返回是否成功投递。"""
         if text is None:
             text = self._quick_cmd_edit.text()
         text = str(text).rstrip('\r\n')
@@ -1136,7 +1109,7 @@ class SSHTerminalPanel(QWidget):
         self._apply_encoding(int(index), notify=True)
 
     def _apply_encoding(self, index_or_label, *, notify: bool = True):
-        """切换会话上下行字符编码（UTF-8 / GBK 等），重建会话增量解码器。"""
+        """切换会话上下行字符编码，重建会话增量解码器。"""
         label = None
         codec = None
         if isinstance(index_or_label, int):
@@ -1173,10 +1146,10 @@ class SSHTerminalPanel(QWidget):
                 # 只写本地终端提示，不写 _session_log，避免伪造远端输出污染会话日志
                 self._terminal.write_output(f"\r\n[编码已切换为 {label}]\r\n")
 
-    # ─── 偏好持久化、右键扩展与全屏 ───────────────────────────────────────
+    # 偏好持久化、右键扩展与全屏
 
     def _apply_initial_term_prefs(self):
-        """启动时静默恢复字体/配色/鼠标偏好并接持久化信号（emit=False 不写盘）。"""
+        """启动时静默恢复字体/配色/鼠标偏好并接持久化信号。"""
         s = _load_settings()
         t = self._terminal
         try:
@@ -1226,7 +1199,7 @@ class SSHTerminalPanel(QWidget):
         })
 
     def _extend_terminal_menu(self, menu):
-        """给终端右键菜单追加会话级入口（SFTP 跳转、自动重连、快捷命令栏显隐）。"""
+        """给终端右键菜单追加会话级入口。"""
         menu.addSeparator()
         act_sftp = menu.addAction('SFTP 打开目录')
         act_sftp.setEnabled(bool(self.remote_path))
@@ -1285,7 +1258,7 @@ class SSHTerminalPanel(QWidget):
         self._terminal.setFocus()
         self._terminal._update_cursor_overlay()
 
-    # ─── 断线自动重连（指数退避，默认关闭） ────────────────────────────────
+    # 断线自动重连
 
     def _schedule_auto_reconnect(self):
         if self._closing or not self._auto_reconnect or not self._disconnected:
@@ -1325,14 +1298,10 @@ class SSHTerminalPanel(QWidget):
             return
         self._begin_reconnect()
 
-    # ─── 生命周期 ─────────────────────────────────────────────────────────
+    # 生命周期
 
     def shutdown(self):
-        """释放面板持有的全部会话与后台任务（幂等，不阻塞 GUI 等网络超时）。
-
-        先置 _closing 并递增代次，再断开内部信号连接、停定时器、停 I/O 会话、
-        非阻塞关闭 Transport，最后关闭后台录像文件。
-        """
+        """释放面板持有的全部会话与后台任务。先置 _closing 并递增代次，再断开内部信号连接、停定时器、停 I/O 会话、非阻塞关闭 Transport，最后关闭后台录像文件。"""
         if self._closing:
             return
         self._closing = True
@@ -1432,7 +1401,7 @@ class SshCommandEditDialog(QDialog):
 
 
 class SSHTerminalWindow(QDialog):
-    """把终端面板包成独立窗口的兼容外壳（新代码优先用面板加标签容器）。"""
+    """把终端面板包成独立窗口的兼容外壳。"""
 
     def __init__(self, host, port, username, password, log_callback=None, parent=None,
                  start_dir=''):

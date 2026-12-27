@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""页签4 统计汇总（稿 522-595）：周期切换 + 四卡 + 自绘堆叠柱/环图 + 成员汇总
-
-周期口径：SegmentedWidget 的按日/按周/按月决定「本期」的窗口与柱的粒度
-（按日=近 7 天逐日、按周=近 4 周逐周、按月=近 6 月逐月）。稿里只给了按日
-态的一张截图（近 7 天柱 + 112.5h），另两档的窗口宽度没有标注，取「4 周 /
-6 月」是让柱数与按日档的 7 根量级相当、又不至于密到读不出标签。
-
-堆叠柱与环图全部 QPainter 自绘（稿 591 明令不引图表库）；柱的切片色 = 成员
-语义色，与页签3 分支、页签1 头像同一套 member_color，跨页签才对得上号。
-"""
+"""页签 4 统计汇总：周期切换 + 四卡 + 自绘堆叠柱/环图 + 成员汇总。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QDate, QRectF
@@ -46,11 +37,7 @@ _ROW_H = 38
 
 
 def period_buckets(key: str, today: QDate) -> list:
-    """本期桶清单（升序）：[(标签, 起, 止)]，本期窗口 = 首桶起 ~ 末桶止
-
-    桶边界在 UI 侧算而不是 SQL 侧：日历换算是纯逻辑，放数据层会逼着
-    SQLite/MySQL 各写一套 strftime/DATE_FORMAT，两边还容易差一天。
-    """
+    """本期桶清单：[(标签, 起, 止)]，本期窗口 = 首桶起 ~ 末桶止。"""
     out = []
     if key == "week":
         monday = today.addDays(-(today.dayOfWeek() - 1))
@@ -71,16 +58,10 @@ def period_buckets(key: str, today: QDate) -> list:
 
 
 class _StackedBars(QWidget):
-    """按成员堆叠的工时柱（稿 544-552）：柱顶数值 + 底部标签 + 本期高亮
+    """按成员堆叠的工时柱：柱顶数值 + 底部标签 + 本期高亮。"""
 
-    稿的 CSS 只画了单色柱（``.bar-wrap i`` 一层），堆叠是 impl-note 592 的
-    要求（「堆叠柱按成员语义色切片」），两者以 impl-note 为准。非高亮桶的
-    切片压到 55% 不透明度：稿用 #93c7d1（主色冲淡）区分普通日与今日，
-    堆叠态下冲淡整根柱会丢成员色，改成冲淡「非本期」这一维度。
-    """
-
-    _VALUE_H = 16      # 柱顶数值行（稿 .bv 11px + gap 5）
-    _LABEL_H = 16      # 底部日期行（稿 .bl 11px）
+    _VALUE_H = 16      # 柱顶数值行
+    _LABEL_H = 16      # 底部日期行
     _BAR_W_RATIO = 0.7
     _BAR_W_MAX = 38    # 稿 .bar-wrap i 的 max-width:38px
 
@@ -89,8 +70,7 @@ class _StackedBars(QWidget):
         self._bars = []        # [(标签, 总量, [(QColor, 工时)])]
         self._hot = -1
         self.setFixedHeight(150)          # 稿 .bar-wrap 的 height:150px
-        # 高度锁死、宽度吃满卡片：柱宽是按可用宽度均分的，不锁高会让卡片
-        # 每次重排都跟着 sizeHint 抖一下
+        # 高度锁死、宽度吃满卡片：柱宽是按可用宽度均分的，不锁高会让卡片每次重排都跟着 sizeHint 抖一下
         self.setSizePolicy(QSizePolicy.Policy.Expanding,
                            QSizePolicy.Policy.Fixed)
 
@@ -132,8 +112,8 @@ class _StackedBars(QWidget):
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(c)
                 if abs(y - first_top) < 0.5:
-                    # 只有最上面一段带圆角（稿 border-radius:5px 5px 0 0）：
-                    # 先画四角都圆的，再用一块方角矩形把底部 5px 盖回来。
+                    # 只有最上面一段带圆角：
+                    # 先画四角都圆的，再用一块方角矩形把底部 5px 盖回来
                     # 不走 QPainterPath 的并集 —— 默认奇偶填充会把重叠区掏空
                     p.drawRoundedRect(QRectF(x, y, bar_w, seg_h), 5, 5)
                     p.drawRect(QRectF(x, y + max(0.0, seg_h - 5), bar_w,
@@ -142,8 +122,7 @@ class _StackedBars(QWidget):
                     p.drawRect(QRectF(x, y, bar_w, seg_h))
             p.setPen(value_pen)
             p.setFont(tabular(px_font(TYPE_SCALE_PX["xs"])))
-            # 稿 .bw 是 justify-content:flex-end 的列：数值贴在柱顶上方，
-            # 不是钉在绘图区顶行（柱矮的时候顶行数字会离柱很远）
+            # 稿 .bw 是 justify-content:flex-end 的列：数值贴在柱顶上方，不是钉在绘图区顶行
             vy = max(0.0, first_top - self._VALUE_H)
             p.drawText(QRectF(cx - slot / 2, vy, slot, self._VALUE_H),
                        Qt.AlignmentFlag.AlignCenter, fmt_hours(total))
@@ -153,7 +132,7 @@ class _StackedBars(QWidget):
 
 
 class _Donut(QWidget):
-    """分类占比环（稿 555-565）：130×130、环宽 20、中心总工时"""
+    """分类占比环：130×130、环宽 20、中心总工时。"""
 
     _SIZE = 130
     _RING = 20
@@ -201,7 +180,7 @@ class _Donut(QWidget):
 
 
 class StatsPage(WorklogPage):
-    """统计汇总页：本期窗口内的分布、占比与成员产出"""
+    """统计汇总页：本期窗口内的分布、占比与成员产出。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -229,10 +208,10 @@ class StatsPage(WorklogPage):
         self.lay.addStretch(1)
         self._connect()
 
-    # ---------------- 布局 ----------------
+    # 布局
 
     def _build_toolbar(self):
-        """稿 523-529：周期分段 + 成员筛选，右端复制报告/导出"""
+        """稿 523-529：周期分段 + 成员筛选，右端复制报告/导出。"""
         bar = FlowToolbar(self)
         self.seg_period = SegmentedWidget(bar)
         for key, text in _PERIODS:
@@ -257,7 +236,7 @@ class StatsPage(WorklogPage):
         self.lay.addWidget(bar)
 
     def _build_cards(self):
-        """稿 531-540：四等分汇总卡，口径换成「本期」"""
+        """稿 531-540：四等分汇总卡，口径换成「本期」。"""
         wrap = QWidget(self)
         grid = QGridLayout(wrap)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -279,7 +258,7 @@ class StatsPage(WorklogPage):
         self.lay.addWidget(wrap)
 
     def _build_charts(self):
-        """稿 541-572：1.5fr:1fr 两卡，左堆叠柱右环图+图例"""
+        """稿 541-572：1.5fr:1fr 两卡，左堆叠柱右环图+图例。"""
         wrap = QWidget(self)
         grid = QGridLayout(wrap)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -323,7 +302,7 @@ class StatsPage(WorklogPage):
         self._charts_wrap = wrap
 
     def _build_table(self):
-        """稿 574-589：贴边成员汇总表，末列两条复制链接"""
+        """稿 574-589：贴边成员汇总表，末列两条复制链接。"""
         card = CardBox(padding=0, parent=self)
         self._table = TableWidget(card)
         self._table.setColumnCount(len(_COLUMNS))
@@ -344,7 +323,7 @@ class StatsPage(WorklogPage):
             self._table.setColumnWidth(i, w)
         # 成员列吃掉剩余宽度：稿 574 的表是通栏的，全定宽会留一大块空白
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        # 稿 576：只有「个人报告」表头右对齐（其余 th 一律 text-align:left）
+        # 稿 576：只有「个人报告」表头右对齐
         last = self._table.horizontalHeaderItem(len(_COLUMNS) - 1)
         last.setTextAlignment(Qt.AlignmentFlag.AlignRight
                               | Qt.AlignmentFlag.AlignVCenter)
@@ -373,7 +352,7 @@ class StatsPage(WorklogPage):
             lambda msg: show_info_bar(msg, "error", title="导出失败",
                                       parent=self, duration=4000))
 
-    # ---------------- 取数 ----------------
+    # 取数
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -389,7 +368,7 @@ class StatsPage(WorklogPage):
         self._ctl.stop_all()
 
     def on_options_changed(self):
-        """成员被页签5 改动后由 Hub 广播：候选与统计都要重拉"""
+        """成员被页签 5 改动后由 Hub 广播：候选与统计都要重拉。"""
         self._ctl.fetch_options()
         self.refresh()
 
@@ -405,7 +384,7 @@ class StatsPage(WorklogPage):
         return self.cbo_member.currentData() or 0
 
     def refresh(self):
-        """稿 590 要求切换即重查：四族查询并发，seq 守卫丢弃过期帧"""
+        """稿 590 要求切换即重查：四族查询并发，seq 守卫丢弃过期帧。"""
         self._seq += 1
         seq = self._seq
         self._totals = self._stacked = self._cats = self._summary = None
@@ -446,8 +425,7 @@ class StatsPage(WorklogPage):
         if seq != self._seq:
             return
         rows = rows or []
-        # 汇总表在 SQL 侧没有成员维度（member_summary 只收日期区间），
-        # 成员筛选在这里过滤行：每行的数字本就是按成员算好的，砍行不砍列
+        # 汇总表在 SQL 侧没有成员维度，成员筛选在这里过滤行：每行的数字本就是按成员算好的，砍行不砍列
         mid = self._member_id()
         if mid:
             rows = [r for r in rows if int(r.get("member_id") or 0) == mid]
@@ -488,7 +466,7 @@ class StatsPage(WorklogPage):
         self._fill_donut()
         self._fill_table()
 
-    # ---------------- 填卡 / 填图 / 填表 ----------------
+    # 填卡 / 填图 / 填表
 
     def _fill_cards(self):
         t = self._totals or {}
@@ -519,7 +497,7 @@ class StatsPage(WorklogPage):
         self._fill_bar_legend()
 
     def _fill_bar_legend(self):
-        """柱图右上角的成员色签（稿 543）：只列本期真有工时的成员"""
+        """柱图右上角的成员色签：只列本期真有工时的成员。"""
         while self._legend_lay.count():
             item = self._legend_lay.takeAt(0)
             if item.widget():
@@ -576,7 +554,7 @@ class StatsPage(WorklogPage):
                     "%d%%" % (row.get("done_rate") or 0),
                     "%d%%" % (row.get("avg_progress") or 0))
             for c, value in enumerate(nums, start=1):
-                # 稿 153 的 td.num 只给等宽数字、不右对齐（th 才分左/右）
+                # 稿 153 的 td.num 只给等宽数字、不右对齐
                 cell = QTableWidgetItem(str(value))
                 cell.setFont(tabular(px_font(TYPE_SCALE_PX["base"])))
                 self._table.setItem(r, c, cell)
@@ -600,7 +578,7 @@ class StatsPage(WorklogPage):
             self._report_label = "%s 的周报" % (rec.get("member_name") or "")
             self._ctl.build_report(start, end, mid, title="周报")
 
-    # ---------------- 报告 / 导出 ----------------
+    # 报告 / 导出
 
     def _on_copy_report(self):
         _buckets, start, end = self._window()
@@ -636,7 +614,7 @@ class StatsPage(WorklogPage):
 
 
 class _LegendTag(QWidget):
-    """柱图图例的小色签（稿 543 的 .tag acc/info/on）"""
+    """柱图图例的小色签。"""
 
     def __init__(self, text, hex_color, parent=None):
         super().__init__(parent)

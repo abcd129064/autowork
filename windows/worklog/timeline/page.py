@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""页签2 时间轴（稿 412-455）：按天 / 按成员两轴的只读回看
-
-稿 452-454 的实现注记逐条落地：滚动区与条目卡全是自绘 QWidget（外壳复用
-common.WorklogPage 的 QScrollArea）、不引第三方时间轴库、与页签1 共用同一
-查询 Worker（controller.query_records）。
-
-分组头的三个数字（工时/项数/完成率）直接对 worker 回来的明细做聚合，不为
-第二轴再加一族 SQL：明细行已带全部字段，两轴口径天然一致，也省掉「按成员
-聚合」在 SQLite / MySQL 双后端各写一份的维护面。
-"""
+"""页签 2 时间轴：按天 / 按成员两轴的只读回看。"""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QRectF, Signal
@@ -29,17 +20,12 @@ from windows.worklog.common import (AvatarDot, CardBox, ColorLabel, DateBox,
                                     week_scope_zh, weekday_zh)
 from windows.worklog.controller import WorklogController
 
-# 稿 415 的下拉只有一处，anno 说是「按天/按成员 两轴切换」，文案照抄稿面
+# 稿 415 的下拉只有一处，anno 说是「按天/按成员两轴切换」，文案照抄稿面
 _MODES = ("按天　全部成员", "按成员　全部成员")
 
 
 class _EntryCard(CardBox):
-    """稿 184-190 的条目卡：标题行（内容 + 成员头像）+ meta 行
-
-    整卡可点（稿 419 点条目跳页签1 定位），所以给 PointingHand 光标；
-    圆点不画在这里 —— CSS 上它在卡片矩形外 left:-21px，Qt 子控件画不出
-    父矩形，交给 _TimelineBody 统一画。
-    """
+    """稿 184-190 的条目卡：标题行+ meta 行。"""
 
     clicked = Signal(dict)
 
@@ -98,7 +84,7 @@ class _EntryCard(CardBox):
 
 
 class _TimelineBody(QWidget):
-    """稿 181-188：左缩进 22 的条目容器，竖线与圆点在本层自绘"""
+    """稿 181-188：左缩进 22 的条目容器，竖线与圆点在本层自绘。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -134,7 +120,7 @@ class _TimelineBody(QWidget):
 
 
 def _meta_label(text) -> BodyLabel:
-    """meta 行的 12px 灰字（稿 190 .tl-meta）"""
+    """meta 行的 12px 灰字。"""
     lbl = BodyLabel(text)
     lbl.setFont(px_font(TYPE_SCALE_PX["sm"]))
     lbl.setTextColor(*text_color_tier(2))
@@ -142,7 +128,7 @@ def _meta_label(text) -> BodyLabel:
 
 
 class TimelinePage(WorklogPage):
-    """时间轴页：只读回看，点条目经 Hub 转发到页签1 定位"""
+    """时间轴页：只读回看，点条目经 Hub 转发到页签 1 定位。"""
 
     locate_requested = Signal(dict)
 
@@ -170,10 +156,10 @@ class TimelinePage(WorklogPage):
         self._ctl.rows_ready.connect(self._on_rows)
         self._ctl.load_failed.connect(self._on_load_failed)
 
-    # ---------------- 布局 ----------------
+    # 布局
 
     def _build_toolbar(self):
-        """稿 414-419：轴向下拉 + 日期组，右端只读说明"""
+        """稿 414-419：轴向下拉 + 日期组，右端只读说明。"""
         bar = FlowToolbar(self)
         self.cbo_mode = ComboBox(bar)
         self.cbo_mode.setMinimumWidth(150)
@@ -193,7 +179,7 @@ class TimelinePage(WorklogPage):
         bar.addWidget(self._note)
         self.lay.addWidget(bar)
 
-    # ---------------- 取数 ----------------
+    # 取数
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -210,7 +196,7 @@ class TimelinePage(WorklogPage):
         self._rows = None
         self._set_state("加载中…")
         start, end = worklog_db.week_range(iso(self.date_box.date()))
-        # 天序倒排（稿 440 的 11月6日 在 11月5日 之前），天内按成员排序号
+        # 天序倒排，天内按成员排序号
         self._ctl.query_records(seq, date_from=start, date_to=end)
 
     def _on_rows(self, rows, seq):
@@ -230,10 +216,10 @@ class TimelinePage(WorklogPage):
         self._lbl_state.setText(text)
         self._lbl_state.setVisible(bool(text))
 
-    # ---------------- 组装 ----------------
+    # 组装
 
     def _populate(self):
-        """按当前轴重建小节；旧卡片带信号，必须 deleteLater 解绑"""
+        """按当前轴重建小节；旧卡片带信号，必须 deleteLater 解绑。"""
         while self._host_lay.count():
             item = self._host_lay.takeAt(0)
             if item.widget() is not None:
@@ -250,7 +236,7 @@ class TimelinePage(WorklogPage):
         self._host_lay.addStretch(1)
 
     def _sections(self, rows):
-        """[(小节键, 记录列表)]：按天保倒序首现顺序，按成员按排序号"""
+        """[(小节键, 记录列表)]：按天保倒序首现顺序，按成员按排序号。"""
         if self.cbo_mode.currentIndex() == 0:
             out = []
             index = {}
@@ -315,7 +301,7 @@ class TimelinePage(WorklogPage):
         return section
 
     def _sum_pills(self, recs, parent):
-        """稿 424 日头右侧三枚：⏱ 工时 / 📋 项数 / ✅ 完成率"""
+        """稿 424 日头右侧三枚：⏱ 工时 / 📋 项数 / ✅ 完成率。"""
         hours = sum(float(r.get("hours") or 0) for r in recs)
         done = sum(1 for r in recs
                    if r.get("status") == worklog_db.DONE_STATUS)

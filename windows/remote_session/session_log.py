@@ -1,15 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SSH 会话录像与命令行重组（纯 Python，零 Qt，可在后台线程独立工作）。
-
-把原先跑在 GUI 线程里的三件事搬出事件循环：
-1. ANSI 转义剥离（CSI/OSC/字符集设计符正则）；
-2. 全屏应用下 \\r → \\n 的日志换行归一化；
-3. 磁盘写入与 flush（后台线程按批合并 flush，空闲时单条即时落盘，崩溃前数据不丢）。
-
-会话日志目录清理由写入线程在建文件前执行，避免开标签时 GUI 同步遍历几百个文件。
-文件句柄只由写入线程打开与关闭，``close()`` 投递关闭哨兵后 join 等待其收尾，
-不会跨线程竞争写同一个文件对象。
-"""
+"""SSH 会话录像与命令行重组：磁盘写入与 flush。"""
 
 from __future__ import annotations
 
@@ -21,13 +11,12 @@ from datetime import datetime
 
 __all__ = ["ANSI_RE", "strip_ansi", "CommandLineTracker", "SessionLogRecorder"]
 
-# 终止字节按 VT 规范取 0x40-0x7E 而非只看字母：否则漏 \x1b[1P 这类序列；
-# 字符集设计符（\x1b(0 / \x1b(B）是三字节，必须单独吃掉，否则会漏一个 'B' 混进日志。
+# 终止字节按 VT 规范取 0x40-0x7E 而非只看字母：否则漏 \x1b[1P 这类序列；字符集设计符是三字节，必须单独吃掉，否则会漏一个 'B' 混进日志
 ANSI_RE = re.compile(
     r'\x1b\[[0-9;?<>=]*[ -/]*[@-~]'          # CSI：参数 + 中间字节 + 终止字节
     r'|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?'   # OSC：BEL 或 ST 终止
     r'|\x1b[()*+\-./][0-9A-Za-z]'            # 字符集设计符 / 指定
-    r'|\x1b[ -~]'                            # 其它两字节转义（ESC 7 / ESC = 等）
+    r'|\x1b[ -~]'                            # 其它两字节转义
 )
 
 _TAG_SAFE_RE = re.compile(r'[\\/:*?"<>|\s]+')
@@ -39,11 +28,7 @@ def strip_ansi(text: str) -> str:
 
 
 class CommandLineTracker:
-    """把用户原始键流重组成「按回车时确认的命令行」，滤掉方向键与转义序列。
-
-    四态小解析机：0 普通态、1 刚见 ESC、2 CSI/OSC 内部、3 三字节序列（SS3/字符集）
-    还差最后一字节。只重组字符串，不发信号也不碰文件，纯同步可单测。
-    """
+    """把用户原始键流重组成「按回车时确认的命令行」，滤掉方向键与转义序列。四态小解析机：0 普通态、1 刚见 ESC、2 CSI/OSC 内部、3 三字节序列还差最后一字节。只重组字符串，不发信号也不碰文件，纯同步可单测。"""
 
     def __init__(self):
         self._buf: list[str] = []
@@ -101,7 +86,7 @@ class SessionLogRecorder:
         self.log_dir = log_dir
         self.retention_days = int(retention_days)
         self.max_files = int(max_files)
-        # log_fn 由调用方注入（如 conn_logger.info），本模块因此不依赖 Qt/日志单例
+        # log_fn 由调用方注入，本模块因此不依赖 Qt/日志单例
         self._log_fn = log_fn
         self._lock = threading.Lock()
         self._queue: queue.Queue | None = None
@@ -111,7 +96,7 @@ class SessionLogRecorder:
 
     @property
     def path(self):
-        """本次会话日志文件路径（open_session 后立即返回，不必等后台建文件）。"""
+        """本次会话日志文件路径。"""
         return self._path
 
     @property
@@ -119,10 +104,7 @@ class SessionLogRecorder:
         return not self._closed
 
     def open_session(self, tag: str, target_line: str, cleanup: bool = True) -> str:
-        """开启新会话日志：先收尾旧记录器，立即算好路径并启动写入线程建文件。
-
-        文件命名与头部格式与历史版本保持一致：{YYYYMMDD_HHMMSS}_{tag}.log。
-        """
+        """开启新会话日志：先收尾旧记录器，立即算好路径并启动写入线程建文件。文件命名与头部格式与历史版本保持一致：{YYYYMMDD_HHMMSS}_{tag}.log。"""
         self.close("结束")
         now = datetime.now()
         safe_tag = _TAG_SAFE_RE.sub('_', tag or '').strip('_') or 'ssh'
@@ -150,14 +132,14 @@ class SessionLogRecorder:
         """投递一段终端原始输出；alt_screen 在调用线程读取后作为布尔快照传入。"""
         if not text:
             return
-        # q.put 在锁内完成（无界队列 O(1)）：与 close 的哨兵严格保序，杜绝关闭后落字节
+        # q.put 在锁内完成：与 close 的哨兵严格保序，杜绝关闭后落字节
         with self._lock:
             if self._closed or self._queue is None:
                 return
             self._queue.put(('out', text, bool(alt_screen)))
 
     def write_command(self, line: str) -> None:
-        """投递一条已重组完成的命令（落盘为 '> cmd\\n'）。"""
+        """投递一条已重组完成的命令。"""
         if not line:
             return
         with self._lock:
@@ -166,7 +148,7 @@ class SessionLogRecorder:
             self._queue.put(('cmd', line, False))
 
     def close(self, reason: str = "结束") -> None:
-        """写结束标记并关闭日志文件（幂等；会等写入线程把队列刷完）。"""
+        """写结束标记并关闭日志文件。"""
         with self._lock:
             if self._closed:
                 return
@@ -202,8 +184,7 @@ class SessionLogRecorder:
                 except Exception:
                     pass
             try:
-                # newline='' 禁止 Windows 把 \n 翻译成 \r\n：否则普通 shell 的 \r\n
-                # 会被写成 \r\r\n；换行符完全由上面的 alt_screen 归一化逻辑决定
+                # newline='' 禁止 Windows 把 \n 翻译成 \r\n：否则普通 shell 的 \r\n 会被写成 \r\r\n；换行符完全由上面的 alt_screen 归一化逻辑决定
                 f = open(path, 'a', encoding='utf-8', errors='replace', newline='')
             except Exception:
                 f = None
@@ -217,8 +198,7 @@ class SessionLogRecorder:
             while True:
                 item = q.get()
                 batch = [item]
-                # 首元素本身就是关闭哨兵时必须直接收尾退出；若漏判会写完 footer 后再
-                # 次阻塞在 q.get() 上，导致 close() 每次卡满 join 超时并泄漏线程与句柄
+                # 首元素本身就是关闭哨兵时必须直接收尾退出；若漏判会写完 footer 后再次阻塞在 q.get() 上，导致 close() 每次卡满 join 超时并泄漏线程与句柄
                 stop_after_batch = item[0] is None
                 # 合并队列里已经排队的后续块，减少小碎块写盘次数；遇关闭标记立刻收尾
                 while not stop_after_batch:

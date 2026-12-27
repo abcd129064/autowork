@@ -1,31 +1,5 @@
 # -*- coding: utf-8 -*-
-"""轻量级 ANSI 虚拟终端控件（Xshell 手感增强版，支持键盘直接输入）
-
-屏幕语义（光标定位、滚动区域、擦除、插入/删除行列、备用屏幕、SGR 颜色、
-``\\E(0``/``\\E(B`` 线框字符集、自动换行）全部由 ``core.vt_screen.VTScreen``
-实现——那一层零 Qt 依赖、可离线单测；本文件只做四件事：
-
-1. 键盘/鼠标/IME 输入 → ``key_input`` 信号（快捷键拦截、复制粘贴、功能键映射）；
-2. 把屏幕网格增量渲染进 QTextEdit 的 QTextBlock（8ms 合并，~120fps 上限）+ Overlay 光标；
-3. 按控件实际尺寸算出 cols/rows，``grid_resized`` 通知上层同步远端 PTY；
-4. 终端交互手感：快捷键独占（ShortcutOverride）、Ctrl+F 回滚搜索、Ctrl+点击 URL、
-   双击选词/三击选行、选中即复制/右键粘贴、字体缩放与配色切换、全屏模式。
-
-开源借鉴与许可证说明（均为 MIT，原文已收录于 licenses/ 并在 NOTICE 声明）：
-- ShortcutOverride 防应用快捷键抢键、聚焦实心/失焦空心光标、双击词字符集 ``_-./~:@``、
-  中键粘贴、备用屏幕滚轮转 3 次方向键、Ctrl+Space/Alt+Backspace 等键编码，借鉴自
-  Conduit（Paul Wenzlaff，https://github.com/paulwenzlaff/conduit，MIT）；
-- Ctrl+F 搜索循环回绕、当前/其它命中分色、宽字符列映射、URL 正则与尾部标点剔除，
-  借鉴自 SSLTool（Urtaome，https://github.com/Urtaome0211/SSLTool，MIT）；
-- Ctrl+滚轮/快捷键缩放及 event() 层防 Qt 自带 fontZoom 叠加、复制时把 ``\\u2029``
-  与 ``\\xa0`` 还原为换行与普通空格、增量解码器编码切换思路，借鉴自 xshell-like
-  （weixin_53700778，MIT）。
-
-历史教训（2026-10-04，用户截图）：旧实现把解析和渲染揉在一起，只认少数序列，漏掉
-ncurses 常用的 ``\\E[<n>d``（VPA）等行定位序列导致 nano 首屏塌成一行；``\\E(B`` 漏成
-字面 ``B``；光标用 HTML span 混进文本导致复制多字符、覆盖宽字符。参见
-docs/终端全屏应用渲染修复.md 与本轮终端手感优化报告。
-"""
+"""轻量级 ANSI 虚拟终端控件：终端交互手感：快捷键独占、Ctrl+F 回滚搜索、Ctrl+点击 URL、双击选词/三击选行、选中即复制/右键粘贴、字体缩放与配色切换、全屏模式。"""
 
 import re
 import time
@@ -41,14 +15,13 @@ from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QPoint, QRectF, QUrl
 from core.vt_screen import (COLORS, DEFAULT_ATTRS, DEFAULT_BG, DEFAULT_FG,
                             VTScreen, WIDE_SENTINEL)
 
-# 默认深色配色：深浅主题都不跟随（终端观感是功能需求，非主题样式，勿删）
+# 默认深色配色：深浅主题都不跟随
 _BG = "#1e1e1e"
 _FG = "#e5e5e5"
 _CURSOR_BG = "#00ff00"
 DEFAULT_PALETTE_NAME = "深色经典"
 
-# 终端配色方案：第一套必须与原历史默认值完全一致，保证老用户升级后外观零变化。
-# 亮色经典的 16 色取自 Conduit 的 LIGHT_PALETTE（MIT，Paul Wenzlaff）。
+# 终端配色方案：第一套必须与原历史默认值完全一致，保证老用户升级后外观零变化。亮色经典的 16 色取自 Conduit 的 LIGHT_PALETTE
 TERMINAL_PALETTES = {
     DEFAULT_PALETTE_NAME: {
         "bg": _BG, "fg": _FG, "cursor": _CURSOR_BG, "colors": list(COLORS),
@@ -82,9 +55,8 @@ TERMINAL_PALETTES = {
     },
 }
 
-# 终端字体默认新宋体：ASCII 恰为 CJK 半宽（精确 2:1），宽字符占两格正好画满。
-# Consolas 的 CJK 回退字形宽≈1.82×ASCII，两格画不满；因此可选 Consolas 作备选，
-# 默认仍是新宋体，保证 vim/htop 边框对齐不漂移。
+# 终端字体默认新宋体：ASCII 恰为 CJK 半宽，宽字符占两格正好画满
+# Consolas 的 CJK 回退字形宽≈1.82×ASCII，两格画不满；因此可选 Consolas 作备选，默认仍是新宋体，保证 vim/htop 边框对齐不漂移
 _FONT_FAMILIES = ["NSimSun", "SimSun", "Courier New", "monospace"]
 OPTIONAL_FONT_FAMILIES = ["NSimSun", "Consolas", "Cascadia Mono", "Courier New"]
 _FONT_PT = 10
@@ -99,63 +71,53 @@ _DEFAULT_COLS = 120
 _DEFAULT_ROWS = 40
 _MIN_COLS, _MIN_ROWS = 20, 4
 
-# 光标闪烁半周期（毫秒）：对齐 Conduit / xterm 常用的 530ms
+# 光标闪烁半周期：对齐 Conduit / xterm 常用的 530ms
 _BLINK_MS = 530
 # 双击选词额外视为词内字符：IP:端口、路径、user@host、~/.bashrc 都能一次选中
 _WORD_EXTRA = "_-./~:@"
-# Ctrl+F 搜索命中配色（当前命中亮黄黑字、其它命中暗金黄字，借鉴 SSLTool 分层思路）
+# Ctrl+F 搜索命中配色
 _SEARCH_CUR_BG = "#f7d700"
 _SEARCH_CUR_FG = "#000000"
 _SEARCH_OTHER_BG = "#6b5b00"
 _SEARCH_OTHER_FG = "#ffe98a"
 # ExtraSelection 只铺视口附近的命中：即使搜 "a" 命中上万次也不会拖慢 Qt 排版
 _SEARCH_MAX_HIGHLIGHTS = 200
-# URL 匹配排除空白/引号/尖括号，尾部标点单独剔除（SSLTool 正则 + 中文句读补充）
+# URL 匹配排除空白/引号/尖括号，尾部标点单独剔除
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 _URL_TRAIL = ".,;:!?。，；：！？"
-# 搜索节流间隔（非重启动式节流，持续 tail -f 刷屏时也能按期刷新搜索结果）
+# 搜索节流间隔
 _SEARCH_THROTTLE_MS = 180
 
 
 def _utf16_len(text: str) -> int:
-    """Python 字符串在 QTextCursor 坐标系（UTF-16 code unit）里占的长度。"""
+    """Python 字符串在 QTextCursor 坐标系里占的长度。"""
     return len(text.encode("utf-16-le")) // 2
 
 
 def _escape(text: str) -> str:
-    """HTML 转义 + 空格转 &nbsp;（先转义再换空格，避免把 &nbsp; 二次转义）。
-
-    <pre> 会折叠连续空格，而终端恰恰靠空格对齐；不转 &nbsp; 时表格线
-    与缩进会整体塌掉，nano/vim 的界面直接看不出结构。复制时由 copy() 还原。
-    """
+    """HTML 转义 + 空格转 &nbsp;。<pre> 会折叠连续空格，而终端恰恰靠空格对齐；不转 &nbsp; 时表格线与缩进会整体塌掉，nano/vim 的界面直接看不出结构。复制时由 copy() 还原。"""
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return text.replace(" ", "&nbsp;")
 
 
 class ANSITerminalWidget(QTextEdit):
-    """支持 ANSI 序列解析 + 键盘直接输入 + Xshell 式交互手感的终端控件。
+    """支持 ANSI 序列解析 + 键盘直接输入 + Xshell 式交互手感的终端控件。"""
 
-    用户按键 → key_input 信号发射对应字符 → 远端 shell 回显 → write_output 渲染。
-    控件本身不持有连接：所有上行字节都走信号，便于同一控件接本地/远端两种壳。
-    光标不再写入 QTextDocument，而是 paintEvent 叠加绘制（Overlay）：
-    聚焦实心反色并闪烁、失焦空心框，选区与复制内容里永不混入光标伪字符。
-    """
-
-    # 用户键盘输入通过此信号发射（str 为要发送给 shell 的原始字符，编码由会话层决定）
+    # 用户键盘输入通过此信号发射
     key_input = Signal(str)
-    # 网格尺寸变化 → 上层应同步远端 PTY（paramiko channel.resize_pty）
+    # 网格尺寸变化 → 上层应同步远端 PTY
     grid_resized = Signal(int, int)
-    # 远端工作目录变化（shell 上报 OSC 7）→ 状态条显示 / "在 SFTP 中打开此目录"
+    # 远端工作目录变化→ 状态条显示 / "在 SFTP 中打开此目录"
     cwd_changed = Signal(str)
     # F11、全屏态 Esc 或右键「全屏显示」触发 → 由外层决定窗口/面板沉浸方式
     fullscreen_requested = Signal()
-    # 用户通过缩放快捷键或右键菜单修改字体后发出（family, point_size）供面板持久化
+    # 用户通过缩放快捷键或右键菜单修改字体后发出供面板持久化
     font_prefs_changed = Signal(str, int)
-    # 用户通过右键菜单切换配色后发出（配色名）
+    # 用户通过右键菜单切换配色后发出
     palette_changed = Signal(str)
     # 选中即复制 / 右键粘贴 / 光标闪烁开关变化 → dict 供面板持久化
     term_prefs_changed = Signal(dict)
-    # 右键菜单即将弹出前发出（QMenu），供外层面板追加会话级动作
+    # 右键菜单即将弹出前发出，供外层面板追加会话级动作
     context_menu_populate = Signal(object)
 
     def __init__(self, parent=None):
@@ -185,12 +147,12 @@ class ANSITerminalWidget(QTextEdit):
         self.document().setUndoRedoEnabled(False)
         self._apply_selection_style()
 
-        # 屏幕模型（纯逻辑）
+        # 屏幕模型
         self._screen = VTScreen(cols=_DEFAULT_COLS, rows=_DEFAULT_ROWS)
         self._input_enabled = False
-        # 是否已经真正显示过（未显示时视口尺寸不可信，网格保持默认值）
+        # 是否已经真正显示过
         self._ever_shown = False
-        # 实测行高与字宽缓存（Qt 富文本 line-height 语义必须实测）
+        # 实测行高与字宽缓存
         self._line_px = None
         self._char_w_px = None
         self._line_sig = None
@@ -198,8 +160,7 @@ class ANSITerminalWidget(QTextEdit):
 
         self._in_render = False
         self._grid_sync_pending = False
-        # 渲染合并定时器：8ms（~120fps 上限）兼顾敲键回显跟手与高频输出合并；
-        # 固定 16ms 会让单次敲键回显平均多等约 8ms（Windows 计时器粒度下常到 17ms）
+        # 渲染合并定时器：8ms 兼顾敲键回显跟手与高频输出合并；固定 16ms 会让单次敲键回显平均多等约 8ms
         self._render_timer = QTimer(self)
         self._render_timer.setInterval(8)
         self._render_timer.setSingleShot(True)
@@ -214,7 +175,7 @@ class ANSITerminalWidget(QTextEdit):
         self._fmt_cache = {}
         self._last_cwd = ""
 
-        # Overlay 光标状态（聚焦闪烁、失焦空心；只对 viewport 局部重绘，不改文本）
+        # Overlay 光标状态
         self._blink_enabled = True
         self._cursor_phase = True
         self._last_cursor_rect = None
@@ -222,7 +183,7 @@ class ANSITerminalWidget(QTextEdit):
         self._blink_timer.setInterval(_BLINK_MS)
         self._blink_timer.timeout.connect(self._on_blink_tick)
 
-        # 选中即复制 / 右键粘贴默认关闭（保持既有体验，右键菜单可一键开启）
+        # 选中即复制 / 右键粘贴默认关闭
         self.copy_on_select = False
         self.right_click_paste = False
         self._fullscreen_active = False
@@ -230,7 +191,7 @@ class ANSITerminalWidget(QTextEdit):
         self._last_dbl_pos = None
         self._triple_active = False
 
-        # Ctrl+F 终端内搜索（浮在右上角，不压缩视口高度 → 不触发远端 PTY resize）
+        # Ctrl+F 终端内搜索
         self._search_text = ""
         self._search_case = False
         self._search_matches = []      # [(block_number, start_u16, end_u16), ...]
@@ -247,7 +208,7 @@ class ANSITerminalWidget(QTextEdit):
         # 首帧按当前控件尺寸对齐网格
         self._sync_grid()
 
-    # ─── 字体 / 配色 / 缩放 ────────────────────────────────────────────────
+    # 字体 / 配色 / 缩放
 
     def _build_font(self) -> QFont:
         font = QFont(self._font_families[0], self._font_pt)
@@ -263,7 +224,7 @@ class ANSITerminalWidget(QTextEdit):
         return ",".join(f"'{f}'" if " " in f else f for f in self._font_families)
 
     def _pre_style(self) -> str:
-        """当前字号/字体对应的 <pre> 内联样式（缩放后重建 HTML 必须同步改它）。"""
+        """当前字号/字体对应的 <pre> 内联样式。"""
         return (f"margin:0; font-family:{self._font_css()}; "
                 f"font-size:{self._font_pt}pt; line-height:{_LINE_HEIGHT};")
 
@@ -279,7 +240,7 @@ class ANSITerminalWidget(QTextEdit):
         )
 
     def set_font_config(self, family: str = "", pt=None, *, emit: bool = False):
-        """设置字体族与字号（family 为空串时恢复默认 2:1 新宋体族）。"""
+        """设置字体族与字号。"""
         pt_val = self._font_pt if pt is None else max(
             MIN_FONT_PT, min(MAX_FONT_PT, int(pt)))
         family = str(family or "").strip()
@@ -307,7 +268,7 @@ class ANSITerminalWidget(QTextEdit):
         return self._font_family_custom, self._font_pt
 
     def zoom_in(self):
-        """放大一档字体（6–32pt 夹取），返回是否真的改变。"""
+        """放大一档字体，返回是否真的改变。"""
         if self._font_pt >= MAX_FONT_PT:
             return False
         self.set_font_config(self._font_family_custom, self._font_pt + 1, emit=True)
@@ -321,14 +282,14 @@ class ANSITerminalWidget(QTextEdit):
         return True
 
     def zoom_reset(self):
-        """恢复默认字号 10pt（保留所选字体族）。"""
+        """恢复默认字号 10pt。"""
         if self._font_pt == _FONT_PT:
             return False
         self.set_font_config(self._font_family_custom, _FONT_PT, emit=True)
         return True
 
     def set_blink_enabled(self, enabled: bool):
-        """开关光标闪烁（关闭时光标常亮实心，失焦仍为空心框）。"""
+        """开关光标闪烁。"""
         self._blink_enabled = bool(enabled)
         self._cursor_phase = True
         self._update_blink_timer()
@@ -343,7 +304,7 @@ class ANSITerminalWidget(QTextEdit):
         return self._palette_name
 
     def set_palette(self, name: str, *, emit: bool = False):
-        """切换终端配色方案（未知名字忽略），立即重绘当前屏与回滚。"""
+        """切换终端配色方案，立即重绘当前屏与回滚。"""
         spec = TERMINAL_PALETTES.get(name)
         if spec is None:
             return
@@ -360,15 +321,15 @@ class ANSITerminalWidget(QTextEdit):
         if emit:
             self.palette_changed.emit(name)
 
-    # ─── 公开接口 ─────────────────────────────────────────────────────────
+    # 公开接口
 
     @property
     def cwd(self):
-        """远端 shell 最近上报的工作目录（OSC 7）；未上报过为空串。"""
+        """远端 shell 最近上报的工作目录；未上报过为空串。"""
         return self._screen.cwd
 
     def set_input_enabled(self, enabled: bool):
-        """设置是否允许键盘输入（连接成功后启用）；光标显示随之即时刷新。"""
+        """设置是否允许键盘输入；光标显示随之即时刷新。"""
         enabled = bool(enabled)
         if self._input_enabled != enabled:
             self._input_enabled = enabled
@@ -379,11 +340,7 @@ class ANSITerminalWidget(QTextEdit):
             self._schedule_render()
 
     def write_output(self, data: str):
-        """写入终端数据（解析 ANSI 序列，延迟合并渲染）。
-
-        解析是同步的，渲染才合并：PTY 一次 read 可能带回几十条序列，
-        每条都 setHtml 会把 UI 拖死，因此只在定时器空闲时启动一次短窗口合并（8ms）。
-        """
+        """写入终端数据。解析是同步的，渲染才合并：PTY 一次 read 可能带回几十条序列，每条都 setHtml 会把 UI 拖死，因此只在定时器空闲时启动一次短窗口合并。"""
         if not data:
             return
         self._screen.feed(data)
@@ -406,7 +363,7 @@ class ANSITerminalWidget(QTextEdit):
         return self._screen.cols, self._screen.rows
 
     def set_grid_size(self, cols: int, rows: int):
-        """显式设置网格尺寸（面板/冒烟脚本可用；尺寸变化会发 grid_resized）。"""
+        """显式设置网格尺寸。"""
         cols = max(_MIN_COLS, int(cols))
         rows = max(_MIN_ROWS, int(rows))
         if (cols, rows) == (self._screen.cols, self._screen.rows):
@@ -417,34 +374,29 @@ class ANSITerminalWidget(QTextEdit):
         self._schedule_render()
 
     def screen_text(self, strip: bool = True):
-        """把当前屏幕（含回滚）导出为纯文本，调试/冒烟断言用。"""
+        """把当前屏幕导出为纯文本，调试/冒烟断言用。"""
         return [self._screen.row_text(i, strip) for i in range(self._screen.total_rows())]
 
     @property
     def alt_screen(self):
-        """是否处于备用屏幕（远端全屏应用正在画屏）"""
+        """是否处于备用屏幕。"""
         return self._screen.alt_screen
 
     def sync_grid(self, force: bool = False):
-        """按当前控件尺寸对齐网格（invoke_shell 前用 force=True 显式对齐）。"""
+        """按当前控件尺寸对齐网格。"""
         del force
         self.set_grid_size(*self._grid_for_size())
 
-    # ─── 网格同步 ─────────────────────────────────────────────────────────
+    # 网格同步
 
     def _metrics(self):
-        """(字符宽, 行高)，单位与控件逻辑像素一致（随 _line_height 的字体签名缓存）。"""
+        """(字符宽, 行高)，单位与控件逻辑像素一致。"""
         self._line_height()
         fm = QFontMetricsF(self.font())
         return self._char_w_px, max(1.0, fm.lineSpacing() * _LINE_HEIGHT)
 
     def _measure_line_height(self) -> float:
-        """用真实 QTextDocument 量 <pre> 的一行像素高。
-
-        Qt 富文本里无单位 ``line-height:1.3`` 是按 font-size 的倍数解释的，
-        与 ``QFontMetricsF.lineSpacing()*1.3`` 相差约 5%——按后者算行数会多出
-        一行，视口正好放不下，全屏应用最后一行被裁掉。以实测高度为准。
-        """
+        """用真实 QTextDocument 量 <pre> 的一行像素高。"""
         doc = QTextDocument()
         doc.setDocumentMargin(self.document().documentMargin())
         doc.setDefaultFont(self.font())
@@ -464,17 +416,12 @@ class ANSITerminalWidget(QTextEdit):
         return self._line_px
 
     def _grid_for_size(self):
-        """按控件尺寸换算网格：列数按字宽、行数按实测行高（宁可少一行也不裁行）。
-
-        用控件自身尺寸而不是 ``viewport()``：没显示过的控件（隐藏页签/恢复会话）
-        viewport 还没被布局过，会一直停在 Qt 默认的 640x480，导致开 PTY 尺寸错误。
-        """
+        """按控件尺寸换算网格：列数按字宽、行数按实测行高。用控件自身尺寸而不是 ``viewport()``：没显示过的控件 viewport 还没被布局过，会一直停在 Qt 默认的 640x480，导致开 PTY 尺寸错误。"""
         char_w, _ = self._metrics()
         line_h = self._line_height()
         width = self.size().width()
         height = self.size().height()
-        # 切全屏/分栏折叠等过渡帧会给出几十像素的瞬态尺寸：若按它收窄到 _MIN_COLS，
-        # 远端全屏程序与 bash 提示符会被迫按 20 列重排且恢复宽度后无法回流（行已断）
+        # 切全屏/分栏折叠等过渡帧会给出几十像素的瞬态尺寸：若按它收窄到 _MIN_COLS，远端全屏程序与 bash 提示符会被迫按 20 列重排且恢复宽度后无法回流
         if width < 120 or height < 80:
             return self._screen.cols, self._screen.rows
         scrollbar = self.verticalScrollBar()
@@ -490,8 +437,7 @@ class ANSITerminalWidget(QTextEdit):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # endEditBlock 同步结算布局时也会触发 resizeEvent：渲染事务进行中不能改模型尺寸，
-        # 否则会改掉本帧正在写的行号并污染 structure_revision，记下来渲染完再对齐
+        # endEditBlock 同步结算布局时也会触发 resizeEvent：渲染事务进行中不能改模型尺寸，否则会改掉本帧正在写的行号并污染 structure_revision，记下来渲染完再对齐
         if self._in_render:
             self._grid_sync_pending = True
         else:
@@ -510,18 +456,10 @@ class ANSITerminalWidget(QTextEdit):
         self._blink_timer.stop()
         super().hideEvent(event)
 
-    # ─── 快捷键独占（防主窗口 Space / P / Ctrl+L 等抢键） ───────────────────
+    # 快捷键独占
 
     def event(self, event):
-        """在 Qt 快捷键匹配前拦截终端按键（ShortcutOverride）。
-
-        原理：Qt 分发按键前会先给焦点控件发 ShortcutOverride，若控件 accept，
-        QShortcutMap 便不再匹配全局/窗口快捷键，按键直达 keyPressEvent。
-        这解决了终端嵌入主窗口时敲空格触发「开始采集」、敲 p 触发暂停、
-        Ctrl+L 打不开 bash 清屏反而弹主程序日志的问题（借鉴 Conduit，MIT）。
-
-        例外留给应用或窗口管理器：Ctrl+Tab/Ctrl+Shift+Tab 切标签、Alt+F4 关窗。
-        """
+        """在 Qt 快捷键匹配前拦截终端按键：原理：Qt 分发按键前会先给焦点控件发 ShortcutOverride，若控件 accept，QShortcutMap 便不再匹配全局/窗口快捷键，按键直达 keyPressEvent。"""
         etype = event.type()
         if etype == QEvent.Type.ShortcutOverride:
             key = event.key()
@@ -530,7 +468,7 @@ class ANSITerminalWidget(QTextEdit):
                 return super().event(event)
             if mods & Qt.AltModifier and key == Qt.Key_F4:
                 return super().event(event)
-            # 纯 Alt+无文本组合（菜单助记键，如 Alt+F 开文件菜单）留给窗口菜单
+            # 纯 Alt+无文本组合留给窗口菜单
             if (mods & Qt.AltModifier and not (mods & Qt.ControlModifier)
                     and not event.text()
                     and key not in self._CURSOR_FINAL and key not in self._TILDE_KEYS
@@ -547,7 +485,7 @@ class ANSITerminalWidget(QTextEdit):
             return True
         return super().event(event)
 
-    # ─── 键盘输入处理 ─────────────────────────────────────────────────────
+    # 键盘输入处理
 
     def _scroll_local_pages(self, direction: int):
         sb = self.verticalScrollBar()
@@ -566,14 +504,14 @@ class ANSITerminalWidget(QTextEdit):
         self._update_cursor_overlay()
 
     def keyPressEvent(self, event: QKeyEvent):
-        """捕获所有按键，转换为终端字节序列发射到远端 shell（本地功能键优先处理）。"""
+        """捕获所有按键，转换为终端字节序列发射到远端 shell。"""
         key = event.key()
         modifiers = event.modifiers()
         ctrl = bool(modifiers & Qt.ControlModifier)
         alt = bool(modifiers & Qt.AltModifier)
         shift = bool(modifiers & Qt.ShiftModifier)
 
-        # ── 本地功能快捷键（即使未连接也可用缩放/全屏/查找/复制） ──
+        # 本地功能快捷键
         if key == Qt.Key_F11 and not (ctrl or alt or shift):
             self.fullscreen_requested.emit()
             event.accept()
@@ -589,7 +527,7 @@ class ANSITerminalWidget(QTextEdit):
                 return
         if ctrl and not alt and key == Qt.Key_F:
             if shift:
-                # Ctrl+Shift+F 也打开搜索（部分用户习惯）
+                # Ctrl+Shift+F 也打开搜索
                 self.open_search()
                 event.accept()
                 return
@@ -636,14 +574,14 @@ class ANSITerminalWidget(QTextEdit):
                 super().keyPressEvent(event)
             return
 
-        # Ctrl+Tab / Ctrl+Shift+Tab 不发给远端（已在 event() 留给应用切标签）
+        # Ctrl+Tab / Ctrl+Shift+Tab 不发给远端
         if ctrl and key in (Qt.Key_Tab, Qt.Key_Backtab):
             event.ignore()
             return
 
-        # ── 剪贴板快捷键（Xshell / Windows Terminal 混合惯例） ──
+        # 剪贴板快捷键
         if ctrl and not shift and not alt and key == Qt.Key_C:
-            # 有选中 → 复制并清除选区（下次 Ctrl+C 恢复发 SIGINT）；无选中 → SIGINT
+            # 有选中 → 复制并清除选区；无选中 → SIGINT
             if self.textCursor().hasSelection():
                 self.copy()
                 self._clear_selection_only()
@@ -660,27 +598,27 @@ class ANSITerminalWidget(QTextEdit):
             event.accept()
             return
 
-        # ── Ctrl + Space → NUL（readline set-mark 等依赖它） ──
+        # Ctrl + Space → NUL
         if ctrl and key == Qt.Key_Space:
             self._send_input('\x00')
             event.accept()
             return
 
-        # ── Ctrl + 字母 → 控制字符（带 Alt 时前置 ESC，对应 readline meta 控制键） ──
+        # Ctrl + 字母 → 控制字符
         if ctrl and not shift and Qt.Key_A <= key <= Qt.Key_Z:
             ch = chr(key - Qt.Key_A + 1)
             self._send_input(('\x1b' + ch) if alt else ch)
             event.accept()
             return
 
-        # ── 功能键 / 方向键（含 Ctrl/Alt/Shift 组合）→ 转义序列 ──
+        # 功能键 / 方向键→ 转义序列
         seq = self._special_key_seq(key, modifiers)
         if seq is not None:
             self._send_input(seq)
             event.accept()
             return
 
-        # ── Ctrl + 标点特殊键（Ctrl+\ = SIGQUIT 0x1c 等） ──
+        # Ctrl + 标点特殊键
         if ctrl:
             mapped = self._CTRL_PUNCT.get(key)
             if mapped is not None:
@@ -691,7 +629,7 @@ class ANSITerminalWidget(QTextEdit):
             event.ignore()
             return
 
-        # ── 普通可打印字符 ──
+        # 普通可打印字符
         text = event.text()
         if text:
             if alt:
@@ -734,11 +672,7 @@ class ANSITerminalWidget(QTextEdit):
         return code
 
     def _special_key_seq(self, key: int, modifiers) -> str | None:
-        """把特殊键映射为终端转义序列（含 DECCKM 应用模式与修饰键组合）。
-
-        Ctrl+Tab 返回 None（外层直接拦截不发远端）；Alt+Backspace 发 ``\\x1b\\x7f``
-        （readline backward-kill-word，借鉴 Conduit）；Ctrl+Backspace 保持 ``\\x17``。
-        """
+        """把特殊键映射为终端转义序列。Ctrl+Tab 返回 None；Alt+Backspace 发 ``\\x1b\\x7f``；Ctrl+Backspace 保持 ``\\x17``。"""
         mod = self._mod_code(modifiers)
         plain = (mod == 1)
         if key in self._CURSOR_FINAL:
@@ -774,7 +708,7 @@ class ANSITerminalWidget(QTextEdit):
         return None
 
     def inputMethodEvent(self, event):
-        """处理 IME 输入法（中文等）：只发 commitString，忽略预编辑串。"""
+        """处理 IME 输入法：只发 commitString，忽略预编辑串。"""
         if self._input_enabled:
             commit = event.commitString()
             if commit:
@@ -783,7 +717,7 @@ class ANSITerminalWidget(QTextEdit):
         else:
             super().inputMethodEvent(event)
 
-    # ─── 鼠标交互（URL 点击、词/行选择、中键粘贴、滚轮） ────────────────────
+    # 鼠标交互
 
     def mousePressEvent(self, event):
         """点击终端区域时立即获取键盘焦点；远端开了鼠标上报则把事件发过去。"""
@@ -805,7 +739,7 @@ class ANSITerminalWidget(QTextEdit):
                     self._open_url(url)
                     event.accept()
                     return
-            # 三击检测：Qt 双击后紧接着的下一次 press 即第三次点击（Windows 400ms 内）
+            # 三击检测：Qt 双击后紧接着的下一次 press 即第三次点击
             pos = event.position().toPoint()
             now = time.monotonic()
             if (self._last_dbl_pos is not None and now - self._last_dbl_mono < 0.45
@@ -833,7 +767,7 @@ class ANSITerminalWidget(QTextEdit):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        """松开按键也上报（kind='m'）；本地左键松开时按需执行「选中即复制」。"""
+        """松开按键也上报；本地左键松开时按需执行「选中即复制」。"""
         if self._reporting_mouse(event.modifiers()):
             button = {Qt.LeftButton: 0, Qt.MiddleButton: 1, Qt.RightButton: 2}.get(
                 event.button(), 0)
@@ -847,7 +781,7 @@ class ANSITerminalWidget(QTextEdit):
                 self._copy_to_clipboard(self.textCursor().selectedText())
 
     def mouseDoubleClickEvent(self, event):
-        """双击按终端词边界选中（含 ``_-./~:@``，IP、路径、邮箱一次选中）。"""
+        """双击按终端词边界选中。"""
         if self._reporting_mouse(event.modifiers()):
             super().mouseDoubleClickEvent(event)
             return
@@ -894,7 +828,7 @@ class ANSITerminalWidget(QTextEdit):
             self._send_mouse('M', code, event.position())
             event.accept()
             return
-        # 借鉴 Conduit（MIT）：less/man/vim/htop 未开鼠标上报时，滚轮转 3 次方向键
+        # 借鉴 Conduit：less/man/vim/htop 未开鼠标上报时，滚轮转 3 次方向键
         delta = event.angleDelta().y()
         if delta and self._screen.alt_screen and self._input_enabled:
             seq = '\x1b[A' if delta > 0 else '\x1b[B'
@@ -905,7 +839,7 @@ class ANSITerminalWidget(QTextEdit):
         super().wheelEvent(event)
 
     def focusInEvent(self, event):
-        """焦点进入时按 ?1004 上报 CSI I，并启动光标闪烁（仅聚焦时闪烁）。"""
+        """焦点进入时按 ?1004 上报 CSI I，并启动光标闪烁。"""
         self._cursor_phase = True
         if self._input_enabled and self._screen.focus_events:
             self.key_input.emit('\x1b[I')
@@ -922,12 +856,12 @@ class ANSITerminalWidget(QTextEdit):
         self._update_cursor_overlay()
 
     def _reporting_mouse(self, modifiers) -> bool:
-        """是否把鼠标事件发给远端（按住 Shift 时留给本地选择/右键菜单）"""
+        """是否把鼠标事件发给远端。"""
         return bool(self._input_enabled and self._screen.mouse_mode
                     and not (modifiers & Qt.ShiftModifier))
 
     def _mouse_cell(self, pos):
-        """控件坐标 → 终端 (列, 行)，1 基（SGR 鼠标协议要求）。"""
+        """控件坐标 → 终端 (列, 行)，1 基。"""
         char_w, _ = self._metrics()
         line_h = self._line_height()
         margin = self.document().documentMargin()
@@ -944,14 +878,10 @@ class ANSITerminalWidget(QTextEdit):
             self.key_input.emit('\x1b[M' + chr(32 + button) +
                                 chr(32 + min(col, 223)) + chr(32 + min(row, 223)))
 
-    # ─── 词 / 行选择、URL 定位、剪贴板 ─────────────────────────────────────
+    # 词 / 行选择、URL 定位、剪贴板
 
     def _block_and_index_at(self, pos):
-        """位置（QPoint 或 QPointF）→ (QTextBlock, 渲染行号, 块内 UTF-16 偏移)；无效返回 (None,-1,0)。
-
-        右键 QContextMenuEvent.pos() 给的是 QPoint（无 toPoint()），鼠标事件
-        position() 给的是 QPointF——两种都必须兼容，否则右键菜单直接抛异常。
-        """
+        """位置；无效返回 (None,-1,0)。右键 QContextMenuEvent.pos() 给的是 QPoint，鼠标事件 position() 给的是 QPointF——两种都必须兼容，否则右键菜单直接抛异常。"""
         pt = pos if isinstance(pos, QPoint) else pos.toPoint()
         tc = self.cursorForPosition(pt)
         if tc is None:
@@ -964,7 +894,7 @@ class ANSITerminalWidget(QTextEdit):
 
     @staticmethod
     def _u16_offsets(s: str) -> list:
-        """生成 Python 字符下标 i → UTF-16 偏移的映射表（长度 len(s)+1）。"""
+        """生成 Python 字符下标 i → UTF-16 偏移的映射表。"""
         out = [0]
         total = 0
         for ch in s:
@@ -1002,7 +932,7 @@ class ANSITerminalWidget(QTextEdit):
         def is_word(ch: str) -> bool:
             return bool(ch) and (ch.isalnum() or ch in _WORD_EXTRA)
 
-        # 点在词边界右侧空白上时尝试向左落在词尾（符合 Xshell 双击体验）
+        # 点在词边界右侧空白上时尝试向左落在词尾
         if (i >= len(s) or not is_word(s[i])) and i > 0 and is_word(s[i - 1]):
             i -= 1
         if i >= len(s) or not is_word(s[i]):
@@ -1020,17 +950,17 @@ class ANSITerminalWidget(QTextEdit):
         if b is None or row_idx < 0:
             return
         start = b.position()
-        # 三击选中整行（不含末尾换行符，粘贴到 shell 不会误执行）
+        # 三击选中整行
         end = b.position() + _utf16_len(b.text())
         self._set_doc_selection(start, end)
 
     @staticmethod
     def _row_text_only(cells) -> str:
-        """行内非哨兵字符组成的文本（与文档块文本一一对应）。"""
+        """行内非哨兵字符组成的文本。"""
         return ''.join(ch for ch, _ in cells if ch != WIDE_SENTINEL)
 
     def _urls_on_row(self, row_index: int) -> list:
-        """返回 [(url, start_u16, end_u16), ...]（start/end 为文档绝对 UTF-16 位置）。"""
+        """返回 [(url, start_u16, end_u16), ...]start/end 为文档绝对 UTF-16 位置。"""
         cells = self._screen.row_cells(row_index)
         s = self._row_text_only(cells)
         if not s or 'http' not in s:
@@ -1070,7 +1000,7 @@ class ANSITerminalWidget(QTextEdit):
             pass
 
     def copy(self):
-        """复制选中内容：还原段落分隔符为 \\n、&nbsp;（\\xa0）为普通空格。"""
+        """复制选中内容：还原段落分隔符为 \\n、&nbsp;为普通空格。"""
         tc = self.textCursor()
         if tc.hasSelection():
             self._copy_to_clipboard(tc.selectedText())
@@ -1078,7 +1008,7 @@ class ANSITerminalWidget(QTextEdit):
     def _copy_to_clipboard(self, text: str) -> bool:
         if not text:
             return False
-        # 借鉴 xshell-like（MIT）：Qt 选区里的 \\u2029 是块分隔符，\\xa0 来自 &nbsp;
+        # 借鉴 xshell-like：Qt 选区里的 \\u2029 是块分隔符，\\xa0 来自 &nbsp;
         text = text.replace('\u2029', '\n').replace('\xa0', ' ')
         QApplication.clipboard().setText(text)
         return True
@@ -1087,14 +1017,14 @@ class ANSITerminalWidget(QTextEdit):
         self.selectAll()
 
     def _clear_selection_only(self):
-        """清除选区但保持当前滚动位置不动（供 Ctrl+C 复制后 / 右键粘贴后调用）。"""
+        """清除选区但保持当前滚动位置不动。"""
         pos = self.textCursor().position()
         cur = QTextCursor(self.document())
         cur.setPosition(max(0, min(pos, self.document().characterCount() - 1)))
         self.setTextCursor(cur)
 
     def contextMenuEvent(self, event):
-        """Xshell 风格右键菜单（Shift+右键或本地模式弹出；远端鼠标上报时留给远端）。"""
+        """Xshell 风格右键菜单。"""
         if self._reporting_mouse(event.modifiers()):
             return
         if self.right_click_paste and not (event.modifiers() & Qt.ShiftModifier):
@@ -1184,7 +1114,7 @@ class ANSITerminalWidget(QTextEdit):
         act_blink.toggled.connect(
             lambda on: self._on_local_toggle('cursor_blink', bool(on)))
 
-        # 外层会话面板扩展入口（在 SFTP 打开、自动重连等）
+        # 外层会话面板扩展入口
         self.context_menu_populate.emit(menu)
 
         menu.addSeparator()
@@ -1212,13 +1142,13 @@ class ANSITerminalWidget(QTextEdit):
         })
 
     def _paste_from_clipboard(self):
-        """将剪贴板文本粘贴（发送）到远端 shell。"""
+        """将剪贴板文本粘贴到远端 shell。"""
         if not self._input_enabled:
             return
         self.paste_text(QApplication.clipboard().text())
 
     def paste_text(self, text: str):
-        """按终端换行与括号粘贴规则发送一段文本（不回显到本地文档）。"""
+        """按终端换行与括号粘贴规则发送一段文本。"""
         if not text or not self._input_enabled:
             return
         # 换行统一成 \r：终端里 Enter 就是 CR，发 \n 时 bash 只当普通字符
@@ -1228,7 +1158,7 @@ class ANSITerminalWidget(QTextEdit):
             text = '\x1b[200~' + text + '\x1b[201~'
         self._send_input(text)
 
-    # ─── Ctrl+F 终端内搜索 ────────────────────────────────────────────────
+    # Ctrl+F 终端内搜索
 
     def _build_search_bar(self):
         bar = QFrame(self)
@@ -1326,7 +1256,7 @@ class ANSITerminalWidget(QTextEdit):
         return super().eventFilter(obj, event)
 
     def open_search(self):
-        """弹出搜索条（若当前有单行选中内容则自动填入并搜索）。"""
+        """弹出搜索条。"""
         if self._search_bar is None:
             return
         sel = self.textCursor().selectedText().replace('\u2029', '').strip()
@@ -1388,7 +1318,7 @@ class ANSITerminalWidget(QTextEdit):
         self._goto_match(-1)
 
     def _goto_match(self, delta: int):
-        """按 ``% n`` 循环回绕跳转（借鉴 SSLTool，MIT），跳到末尾再按下一个回到开头。"""
+        """按 ``% n`` 循环回绕跳转，跳到末尾再按下一个回到开头。"""
         n = len(self._search_matches)
         if not n:
             self._search_index = -1
@@ -1409,10 +1339,10 @@ class ANSITerminalWidget(QTextEdit):
 
     def _on_search_tick(self):
         if self._search_text and self._search_bar.isVisible():
-            # 保留当前命中序号（若数量变化夹紧），只刷新命中列表与高亮，不打断浏览
+            # 保留当前命中序号，只刷新命中列表与高亮，不打断浏览
             self._recompute_search(reset_index=False)
         elif self._search_matches:
-            # 搜索条已隐藏但有残留（外部直接 search() 后又输入输出）时同步刷新
+            # 搜索条已隐藏但有残留时同步刷新
             self._recompute_search(reset_index=False)
 
     def _recompute_search(self, *, reset_index: bool):
@@ -1428,8 +1358,7 @@ class ANSITerminalWidget(QTextEdit):
             flags = 0 if self._search_case else re.IGNORECASE
             self._search_re = re.compile(re.escape(needle), flags)
 
-        # 搜索命中位置是 QTextDocument 的 UTF-16 坐标：若合并渲染帧还没落盘，
-        # 文档块数与位置仍是旧的，必须先同步渲染一次保证行号与偏移一致
+        # 搜索命中位置是 QTextDocument 的 UTF-16 坐标：若合并渲染帧还没落盘，文档块数与位置仍是旧的，必须先同步渲染一次保证行号与偏移一致
         if (self._screen.revision != self._rendered_revision
                 or self._screen.structure_revision != self._rendered_structure
                 or self.document().blockCount() != self._screen.total_rows()):
@@ -1438,7 +1367,7 @@ class ANSITerminalWidget(QTextEdit):
         doc = self.document()
         matches = []
         total = self._screen.total_rows()
-        cap = 50000  # 硬上限防止畸形超大回滚撑爆内存（高亮另有 200 条视口上限）
+        cap = 50000  # 硬上限防止畸形超大回滚撑爆内存
         for row in range(total):
             s = self._row_text_only(self._screen.row_cells(row))
             if not s:
@@ -1487,7 +1416,7 @@ class ANSITerminalWidget(QTextEdit):
         if sb.maximum() <= 0:
             return
         line_h = self._line_height()
-        # 将命中行放到视口中部（scrollbar 单位与像素一致）
+        # 将命中行放到视口中部
         target = int(round(row * line_h - self.viewport().height() / 2 + line_h / 2))
         sb.setValue(max(0, min(sb.maximum(), target)))
 
@@ -1499,13 +1428,13 @@ class ANSITerminalWidget(QTextEdit):
         doc = self.document()
         sb = self.verticalScrollBar()
         line_h = max(1.0, self._line_height())
-        # 视口可见块号范围（上下各多算 5 行余量，滚动时平滑衔接）
+        # 视口可见块号范围
         first_vis = max(0, int(sb.value() / line_h) - 5)
         vis_rows = int(self.viewport().height() / line_h) + 12
         last_vis = first_vis + vis_rows
 
         picks = []  # (match_idx, start, end)
-        # 当前命中始终优先加入（即使不在视口内也要让当前项标签正确高亮）
+        # 当前命中始终优先加入
         if 0 <= self._search_index < len(self._search_matches):
             _, s0, s1 = self._search_matches[self._search_index]
             picks.append((self._search_index, s0, s1))
@@ -1543,7 +1472,7 @@ class ANSITerminalWidget(QTextEdit):
         self.setExtraSelections(selections)
         self.viewport().update()
 
-    # ─── 拖放（拖本地文件进终端 = 以括号粘贴规则发送路径） ────────────────────
+    # 拖放拖本地文件进终端 = 以括号粘贴规则发送路径
 
     def dragEnterEvent(self, event):
         if self._input_enabled and event.mimeData().hasUrls():
@@ -1562,7 +1491,7 @@ class ANSITerminalWidget(QTextEdit):
         super().dropEvent(event)
 
     def _send_paths_to_remote(self, paths):
-        """本地路径拼接为命令参数发送（含空白/引号的路径加单引号，bash 语义）。"""
+        """本地路径拼接为命令参数发送。"""
         parts = []
         for p in paths:
             if any(c in p for c in " \t'\""):
@@ -1574,10 +1503,10 @@ class ANSITerminalWidget(QTextEdit):
         self._send_input(text)
 
     def focusNextPrevChild(self, next_: bool) -> bool:
-        """禁止 Tab/Shift+Tab 触发焦点导航，确保 Tab 作为普通按键处理"""
+        """禁止 Tab/Shift+Tab 触发焦点导航，确保 Tab 作为普通按键处理。"""
         return False
 
-    # ─── Overlay 光标绘制与闪烁 ───────────────────────────────────────────
+    # Overlay 光标绘制与闪烁
 
     def _update_blink_timer(self):
         want = (self._blink_enabled and self._input_enabled
@@ -1597,7 +1526,7 @@ class ANSITerminalWidget(QTextEdit):
             self._apply_search_highlights()
 
     def paintEvent(self, event):
-        """先画 QTextDocument（文本/选区/搜索高亮），再在 viewport 上叠加光标方块。"""
+        """先画 QTextDocument，再在 viewport 上叠加光标方块。"""
         super().paintEvent(event)
         self._draw_cursor_overlay()
 
@@ -1613,7 +1542,7 @@ class ANSITerminalWidget(QTextEdit):
         return ' ', DEFAULT_ATTRS, cells, col
 
     def _cursor_overlay_rect(self):
-        """计算光标方块的 viewport 像素矩形；不该显示时返回 None（供测试与绘制共用）。"""
+        """计算光标方块的 viewport 像素矩形；不该显示时返回 None。"""
         if not (self._input_enabled and self._screen.cursor_visible):
             return None
         row_disp = self._screen.cursor_display_row()
@@ -1623,7 +1552,7 @@ class ANSITerminalWidget(QTextEdit):
             return None
         ch, _, cells, col = self._cursor_char_and_attrs()
 
-        # 文档块里只写非哨兵字符（无补空格），光标列对应字符数 = 光标前列内非哨兵数
+        # 文档块里只写非哨兵字符，光标列对应字符数 = 光标前列内非哨兵数
         end = len(cells)
         while end > 0 and cells[end - 1] == (' ', DEFAULT_ATTRS):
             end -= 1
@@ -1638,18 +1567,18 @@ class ANSITerminalWidget(QTextEdit):
         tc = QTextCursor(b)
         tc.setPosition(b.position() + min(char_off, n_chars))
         r = self.cursorRect(tc)
-        # cursorRect 是 caret 矩形（宽为 0），Qt 的 QRect.isValid() 对宽 0 返回 False，不能用它判有效性
+        # cursorRect 是 caret 矩形，Qt 的 QRect.isValid() 对宽 0 返回 False，不能用它判有效性
         if r.height() <= 0:
             return None
         x = r.left()
-        # 超出非空文本末尾的光标列（补白列未写入文档）：按列宽外推
+        # 超出非空文本末尾的光标列：按列宽外推
         if col > end:
             x += (col - end) * char_w
 
         wide = (col + 1 < len(cells) and cells[col + 1][0] == WIDE_SENTINEL)
         n_cols_cell = 2 if wide else 1
         width = char_w * n_cols_cell
-        # 光标落在已排版的字符上时，用下一字符位置差实测真实字形宽（兼容任意字体）
+        # 光标落在已排版的字符上时，用下一字符位置差实测真实字形宽
         if col < end and col + 1 < len(cells) and cells[col + 1][0] != WIDE_SENTINEL:
             tc2 = QTextCursor(b)
             tc2.setPosition(b.position() + min(char_off + 1, n_chars))
@@ -1661,7 +1590,7 @@ class ANSITerminalWidget(QTextEdit):
         rect_x = int(round(x))
         rect_y = int(round(r.top()))
         vp_h = self.viewport().height()
-        # 光标滚出视口或回看历史时（光标不在视口内）不画假光标
+        # 光标滚出视口或回看历史时不画假光标
         if rect_y + height < 0 or rect_y > vp_h:
             return None
         return QRectF(rect_x, rect_y, max(1, int(round(width))), height).toRect()
@@ -1675,7 +1604,7 @@ class ANSITerminalWidget(QTextEdit):
         try:
             cc = QColor(self._cursor_color)
             if self.hasFocus() and self._blink_enabled and not self._cursor_phase:
-                # 闪烁暗相位画空心框，保持位置可辨（Xshell 默认也是暗相位留框）
+                # 闪烁暗相位画空心框，保持位置可辨
                 p.setPen(QPen(cc, 1))
                 p.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))
                 return
@@ -1690,7 +1619,7 @@ class ANSITerminalWidget(QTextEdit):
                     p.setPen(QColor(self._bg))
                     p.drawText(QRectF(rect), Qt.AlignCenter, ch)
             else:
-                # 失焦空心光标（Conduit 风格）：用户切走窗口也能一眼看到光标停在哪
+                # 失焦空心光标：用户切走窗口也能一眼看到光标停在哪
                 p.setPen(QPen(cc, 1))
                 p.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))
         finally:
@@ -1706,7 +1635,7 @@ class ANSITerminalWidget(QTextEdit):
         if new is not None:
             vp.update(new.adjusted(-2, -2, 2, 2))
 
-    # ─── 渲染 ─────────────────────────────────────────────────────────────
+    # 渲染
 
     def _schedule_render(self):
         """调度渲染：8ms 合并窗口内的多次 write_output 合并为一帧。"""
@@ -1714,19 +1643,14 @@ class ANSITerminalWidget(QTextEdit):
             self._render_timer.start()
 
     def _invalidate_render(self):
-        """硬失效（清屏/改网格尺寸/换字体配色）：下一帧按整表全量重建。"""
+        """硬失效：下一帧按整表全量重建。"""
         self._rendered_revision = -1
         self._rendered_structure = -1
         self._rendered_cursor_row = None
         self._cursor_dirty = True
 
     def _render(self):
-        """把屏幕模型同步到 QTextDocument：硬结构变则全量 setHtml，否则只改脏块。
-
-        每个终端行对应一个独立 QTextBlock（<pre> 内用 \\n 分隔而不是 <br>）。
-        光标不进文档（Overlay 绘制），因此文档文本就是纯屏幕字符，选区恢复与复制
-        都比把光标 span 混进 HTML 的时代更干净。
-        """
+        """把屏幕模型同步到 QTextDocument：硬结构变则全量 setHtml，否则只改脏块。"""
         screen = self._screen
         if screen.cwd != self._last_cwd:
             self._last_cwd = screen.cwd
@@ -1750,7 +1674,7 @@ class ANSITerminalWidget(QTextEdit):
                 self._sync_grid()
 
     def _render_body(self, screen, struct_rev_at_start: int):
-        """_render 的实际执行体（在 _in_render 保护内运行，防止重入改尺寸撕裂块号）。"""
+        """_render 的实际执行体。"""
         alt = screen.alt_screen
         want_policy = Qt.ScrollBarAlwaysOff if alt else Qt.ScrollBarAsNeeded
         if self.verticalScrollBarPolicy() != want_policy:
@@ -1781,9 +1705,8 @@ class ANSITerminalWidget(QTextEdit):
             text_cursor = self.textCursor()
             selection = ((text_cursor.selectionStart(), text_cursor.selectionEnd())
                          if text_cursor.hasSelection() else None)
-            # 全量分支必须无条件 setHtml：增量帧只改 QTextDocument 不会同步 _cached_html，
-            # 若拿旧 _cached_html 比对跳过 setHtml（例如清屏回全空 HTML 与初始缓存相同），
-            # 会把增量留下的旧字符残留在文档里。硬结构变化本身就罕见，全量重建该花则花。
+            # 全量分支必须无条件 setHtml：增量帧只改 QTextDocument 不会同步 _cached_html，若拿旧 _cached_html 比对跳过 setHtml，会把增量留下的旧字符残留在文档里
+            # 硬结构变化本身就罕见，全量重建该花则花
             self.setHtml(html)
             self.document().setUndoRedoEnabled(False)
             self.setCursorWidth(0)
@@ -1828,7 +1751,7 @@ class ANSITerminalWidget(QTextEdit):
             self._rendered_revision = screen.revision
             self._rendered_structure = screen.structure_revision
         else:
-            # 渲染期间有外部显式 resize（非窗口 resizeEvent 路径）：下帧强制全量对齐
+            # 渲染期间有外部显式 resize：下帧强制全量对齐
             self._rendered_revision = -1
             self._rendered_structure = -1
             self._cursor_dirty = True
@@ -1840,7 +1763,7 @@ class ANSITerminalWidget(QTextEdit):
 
     @staticmethod
     def _trim_end_position(doc, trimmed: int) -> int:
-        """删除文档前 trimmed 个块时对应的字符结束位置（与删块选区右端严格一致）。"""
+        """删除文档前 trimmed 个块时对应的字符结束位置。"""
         if trimmed <= 0 or doc.blockCount() == 0:
             return 0
         cut = min(trimmed, doc.blockCount())
@@ -1850,7 +1773,7 @@ class ANSITerminalWidget(QTextEdit):
 
     def _apply_incremental(self, doc, trimmed: int, appended: int,
                            total: int, cursor_row: int) -> None:
-        """在单个 editBlock 事务里完成回滚块增删与脏行重写（一次排版、撤销已关）。"""
+        """在单个 editBlock 事务里完成回滚块增删与脏行重写。"""
         screen = self._screen
         sb = screen.scrollback_rows
         block_fmt = QTextBlockFormat(doc.lastBlock().blockFormat()) if doc.blockCount() else None
@@ -1873,9 +1796,7 @@ class ANSITerminalWidget(QTextEdit):
                         c.setBlockFormat(block_fmt)
 
             if trimmed or appended:
-                # 删顶部 trimmed 块并在末尾补 appended 空块后，文档前段 [0, sb-appended)
-                # 恰好仍是旧回滚保留段 SB_old[T:]（无需重写）；[sb-appended, total) 则混有
-                # 旧屏幕行、新滚入回滚行与补位空块（一帧可滚过多屏），必须全部重写。
+                # 删顶部 trimmed 块并在末尾补 appended 空块后，文档前段 [0, sb-appended)恰好仍是旧回滚保留段 SB_old[T:]；[sb-appended, total) 则混有旧屏幕行、新滚入回滚行与补位空块，必须全部重写
                 dirty = set(range(max(0, sb - appended), total))
             else:
                 dirty = {sb + r for r in screen.dirty_rows()}
@@ -1888,13 +1809,13 @@ class ANSITerminalWidget(QTextEdit):
             outer.endEditBlock()
 
     def _row_html_for(self, index: int, is_cursor_row: bool = False) -> str:
-        """渲染指定行 HTML（光标由 Overlay 画，HTML 只含纯屏幕文本）。"""
+        """渲染指定行 HTML。"""
         del is_cursor_row
         cells = self._screen.row_cells(index)
         return self._row_html(cells, -1)
 
     def _char_format(self, key):
-        """把 run 属性键转换为 QTextCharFormat（带缓存，切配色/字号时清空缓存）。"""
+        """把 run 属性键转换为 QTextCharFormat。"""
         fmt = self._fmt_cache.get(key)
         if fmt is not None:
             return fmt
@@ -1918,7 +1839,7 @@ class ANSITerminalWidget(QTextEdit):
         return fmt
 
     def _write_row_block(self, block, index: int, cursor_row: int) -> None:
-        """用 QTextCursor.insertText 替换指定块的文本与字符格式（保留块格式/行高）。"""
+        """用 QTextCursor.insertText 替换指定块的文本与字符格式。"""
         del cursor_row
         cells = self._screen.row_cells(index)
         runs = self._row_runs(cells)
@@ -1937,11 +1858,7 @@ class ANSITerminalWidget(QTextEdit):
 
     @staticmethod
     def _row_runs(cells, cursor_col: int = -1) -> list:
-        """把一行单元格整理成 [(文本, attrs), ...]：HTML 与 QTextCursor 共用单源。
-
-        宽字符的续格哨兵不产出字符；``cursor_col`` 仅为兼容旧调用签名保留，
-        光标显示改由 Overlay 叠加绘制，文档文本里不再混入伪光标字符。
-        """
+        """把一行单元格整理成 [(文本, attrs), ...]：HTML 与 QTextCursor 共用单源。"""
         del cursor_col
         if not cells:
             return []
@@ -1975,7 +1892,7 @@ class ANSITerminalWidget(QTextEdit):
         return runs
 
     def _wrap_span(self, text: str, attrs) -> str:
-        """把已转义文本包进带样式的 span（用实例当前默认前景/背景色）。"""
+        """把已转义文本包进带样式的 span。"""
         if attrs is None or attrs == DEFAULT_ATTRS:
             return f'<span style="color:{self._fg}">{text}</span>'
         fg, bg, bold, underline, reverse = attrs
@@ -1993,7 +1910,7 @@ class ANSITerminalWidget(QTextEdit):
         return f'<span style="{";".join(styles)}">{text}</span>'
 
     def _row_html(self, cells, cursor_col: int = -1) -> str:
-        """渲染一行 HTML（全量重建用）；内容切分与增量块渲染共用 _row_runs。"""
+        """渲染一行 HTML；内容切分与增量块渲染共用 _row_runs。"""
         del cursor_col
         runs = self._row_runs(cells)
         parts = [self._wrap_span(_escape(text), key) for text, key in runs if text]

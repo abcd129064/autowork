@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""跑视频面板填写录入页：表单 + 必填进度 + 提交/清空。
-
-与售后录入页共用 LedgerForm 与进度条交互，差异只在数据表与文案；
-页头标题默认隐藏，交给面板外壳统一展示。
-"""
+"""跑视频面板填写录入页：表单 + 必填进度 + 提交/清空。与售后录入页共用 LedgerForm 与进度条交互，差异只在数据表与文案；页头标题默认隐藏，交给面板外壳统一展示。"""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 
@@ -21,11 +17,7 @@ from windows.run_video.form import LedgerForm
 
 
 class EntryPage(QWidget):
-    """填写录入页：页头 + 表单 + 随内容操作条。
-
-    saved 信号在提交成功后发出，由面板转发给记录页触发刷新；
-    本页不直接持有记录页引用，避免两个页面互相引用。
-    """
+    """填写录入页：页头 + 表单 + 随内容操作条。saved 信号在提交成功后发出，由面板转发给记录页触发刷新；本页不直接持有记录页引用，避免两个页面互相引用。"""
 
     saved = Signal()
 
@@ -35,11 +27,7 @@ class EntryPage(QWidget):
         self._init_ui()
 
     def _init_ui(self):
-        """搭骨架：页头、可滚表单区、底部进度与按钮条。
-
-        表单放进 ScrollArea 是为了小窗口下仍能滚到操作条；操作条
-        放在滚动区外，保证提交按钮始终可见。
-        """
+        """搭骨架：页头、可滚表单区、底部进度与按钮条。表单放进 ScrollArea 是为了小窗口下仍能滚到操作条；操作条放在滚动区外，保证提交按钮始终可见。"""
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 16, 20, 12)
         root.setSpacing(8)
@@ -49,10 +37,7 @@ class EntryPage(QWidget):
         head.setSpacing(12)
         head_l = QVBoxLayout()
         head_l.setSpacing(4)
-        # head_l.addWidget(TitleLabel("填写录入", self))
-        # head_l.addWidget(CaptionLabel(
-        #     "提交后写入数据库，"
-        #     "多人协作刷新可见", self))
+        # head_l.addWidget(TitleLabel("填写录入", self))head_l.addWidget(CaptionLabel("提交后写入数据库，""多人协作刷新可见", self))
         head.addLayout(head_l)
         head.addStretch(1)
         root.addLayout(head)
@@ -101,8 +86,7 @@ class EntryPage(QWidget):
         root.addWidget(scroll, 1)
         self._scroll = scroll
 
-        # 必填进度联动（需求12：kind_combo 已为 EditableComboBox（LineEdit 子类），
-        # 手输触发 textChanged 而非 QComboBox 的 editTextChanged）
+        # 必填进度联动
         f = self.form
         for sig in (f.kind_combo.currentTextChanged,
                     f.kind_combo.textChanged,
@@ -112,14 +96,10 @@ class EntryPage(QWidget):
             except Exception:
                 pass
 
-    # ---------- 必填进度 ----------
+    # 必填进度
 
     def _update_required_progress(self, *_a):
-        """静默校验三项必填并刷新进度条与文案，不弹红框。
-
-        用户还在填的时候就报错会打断输入，所以这里只做提示；
-        真正拦截在提交时，由 _on_submit 统一给出错误项。
-        """
+        """静默校验三项必填并刷新进度条与文案，不弹红框。用户还在填时就报错会打断输入，所以这里只做提示；真正拦截在提交时，由 _on_submit 统一给出错误项。"""
         bad = self.form.validate(show_errors=False)
         done = 3 - len(bad)
         self._prog.setValue(done)
@@ -145,21 +125,14 @@ class EntryPage(QWidget):
                     SEMANTIC["warning"]))
 
     def _on_clear(self):
-        """清空表单后立即重算进度。
-
-        不重算的话进度条会停在上一份数据上，用户以为还有内容没清掉。
-        """
+        """清空表单后立即重算进度。不重算的话进度条会停在上一份数据上，用户以为还有内容没清掉。"""
         self.form.clear_form()
         self._update_required_progress()
 
-    # ---------- 提交 ----------
+    # 提交
 
     def _on_submit(self):
-        """校验必填后后台写库，成功再清表单。
-
-        校验失败时滚动到首个错误控件并聚焦，长表单里用户才知道
-        该改哪里；写库期间禁用按钮，防止连点产生重复记录。
-        """
+        """校验必填后后台写库，成功再清表单。校验失败时滚动到首个错误控件并聚焦，长表单里用户才知道该改哪里；写库期间禁用按钮，防止连点产生重复记录。"""
         missing = self.form.validate()
         if missing:
             show_info_bar(f"请先填写必填项: {'、'.join(missing)}", "warning",
@@ -181,13 +154,9 @@ class EntryPage(QWidget):
         self._save_worker.start()
 
     def _on_saved(self, _new_id, occurred_at=None):
-        """写库成功：恢复按钮、记住本次日期、清表单并通知记录页。
-
-        日期只在有值时记忆，空值不覆盖上一条，保证连续录入默认沿用
-        最近一次记录的日期。
-        """
+        """写库成功：恢复按钮、记住本次日期、清表单并通知记录页。日期只在有值时记忆，空值不覆盖上一条，保证连续录入默认沿用最近一次记录的日期。"""
         self._btn_submit.setEnabled(True)
-        # 记住本次视频日期（需求3：与售后连续录入同逻辑——下一条默认沿用）
+        # 记住本次视频日期
         if occurred_at:
             ledger_db.save_last_occurred(str(occurred_at))
         show_info_bar("已提交跑视频记录（列表页刷新可见）", "success",
@@ -197,20 +166,14 @@ class EntryPage(QWidget):
         self.saved.emit()
 
     def _on_save_error(self, msg):
-        """写库失败：恢复提交按钮并保留表单内容。
-
-        错误详情交给 InfoBar，表单不清是为了让用户直接重试。
-        """
+        """写库失败：恢复提交按钮并保留表单内容。错误详情交给 InfoBar，表单不清是为了让用户直接重试。"""
         self._btn_submit.setEnabled(True)
         show_info_bar(msg, "error", title="提交失败",
                       parent=self, duration=4000)
 
-    # ---------- 外部入口 ----------
+    # 外部入口
 
     def prefill(self, ctx: dict):
-        """主界面入口调用：预填当前球桌会话上下文。
-
-        预填后立刻重算进度，否则进度条与实际已填内容不一致。
-        """
+        """主界面入口调用：预填当前球桌会话上下文。预填后立刻重算进度，否则进度条与实际已填内容不一致。"""
         self.form.prefill(ctx)
         self._update_required_progress()

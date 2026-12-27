@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""跑视频面板：设置页（默认署名 + 数据库设置）
-
-默认署名读写 settings.json 的 newlog_target_name（与主界面
-NewLog 批量整理共用同一键，_default_creator 预填口径一致）；
-数据库卡片复用 MysqlSyncCard（sync_scope="run_video"，仅推跑视频记录）。
-"""
+"""跑视频面板：设置页。默认署名读写 settings.json 的 newlog_target_name；数据库卡片复用 MysqlSyncCard。"""
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 from PySide6.QtCore import Signal
 
@@ -21,11 +16,7 @@ from windows.mysql_sync_card import (MysqlSyncCard, _load_settings,
 
 
 class SignerSettingsCard(CardWidget):
-    """默认署名卡片：给跑视频与售后表单的「署名」栏提供预填值。
-
-    读写的是 settings.json 里的 newlog_target_name，与主界面 NewLog 批量整理
-    共用同一键，所以这里改一次两处同时生效，不会各存一份配置再慢慢分叉。
-    """
+    """默认署名卡片：给跑视频与售后表单的「署名」栏提供预填值。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -53,17 +44,12 @@ class SignerSettingsCard(CardWidget):
         vbox.addLayout(row)
 
     def load(self):
-        """回显当前默认署名，外部改过配置时下次进入即同步。
-
-        读不到配置就填空串而不是保留旧值：settings.json 被删或换过之后，
-        界面应如实显示「没有预填」，否则会把残留值当成有效配置再写回去。
-        """
+        """回显当前默认署名，外部改过配置时下次进入即同步。读不到配置就填空串而不是保留旧值：settings.json 被删或换过之后，界面应如实显示「没有预填」，否则会把残留值当成有效配置再写回去。"""
         self.sign_edit.setText(
             str(_load_settings().get("newlog_target_name", "") or ""))
 
     def _on_save(self):
-        # 合并写：只覆盖署名键，settings.json 里其它配置原样保留；
-        # 顺手去首尾空格，署名会拼进导出文本，多余空格事后极难发现
+        # 合并写：只覆盖署名键，settings.json 里其它配置原样保留；顺手去首尾空格，署名会拼进导出文本，多余空格事后极难发现
         ok = _save_settings({"newlog_target_name": self.sign_edit.text().strip()})
         if ok is False:
             show_info_bar("写入磁盘失败：请检查配置目录权限/只读属性/杀毒拦截，本次修改重启后会丢失",
@@ -74,13 +60,9 @@ class SignerSettingsCard(CardWidget):
 
 
 class AutoRefreshCard(CardWidget):
-    """自动刷新卡片（需求4）：开关 + 间隔下拉，写 ledger_db 配置并发信号
+    """自动刷新卡片：开关 + 间隔下拉，写 ledger_db 配置并发信号。与售后「自动刷新记录」同范式：定时比对全表指纹，仅在数据真的变化时静默重查记录页，他人填写免手动同步。开关/间隔变更即时转发记录页生效。"""
 
-    与售后「自动刷新记录」同范式：定时比对全表指纹，仅在数据真的变化时
-    静默重查记录页，他人填写免手动同步。开关/间隔变更即时转发记录页生效。
-    """
-
-    # 开关或间隔变更后发出（窗口据此调记录页 _sync_auto_timer）
+    # 开关或间隔变更后发出
     changed = Signal()
 
     # 预设档位就是全部合法值：配置只存秒数，界面按秒数反查对应档位
@@ -118,7 +100,7 @@ class AutoRefreshCard(CardWidget):
             self.combo_interval.addItem(label)
         # 档位与 _INTERVALS 一一对应，索引差一位就会把间隔存成别的档
         cur = ledger_db.auto_refresh_interval()
-        # 配置里的秒数可能不在预设档内（旧版本或手改过），此时回退到 30 秒档
+        # 配置里的秒数可能不在预设档内，此时回退到 30 秒档
         idx = next((i for i, (_l, v) in enumerate(self._INTERVALS)
                     if v == cur), 1)
         self.combo_interval.setCurrentIndex(idx)
@@ -128,11 +110,7 @@ class AutoRefreshCard(CardWidget):
         vbox.addLayout(row_iv)
 
     def load(self):
-        """回显自动刷新开关与间隔，期间屏蔽信号免得回显被当成用户操作。
-
-        不屏蔽的话 setChecked 会触发 _on_toggle 写盘并发 changed，
-        每次进页面都可能重建一遍记录页定时器。
-        """
+        """回显自动刷新开关与间隔，期间屏蔽信号免得回显被当成用户操作。不屏蔽的话 setChecked 会触发 _on_toggle 写盘并发 changed，每次进页面都可能重建一遍记录页定时器。"""
         self.sw_enabled.blockSignals(True)
         self.sw_enabled.setChecked(ledger_db.auto_refresh_enabled())
         self.sw_enabled.blockSignals(False)
@@ -157,15 +135,11 @@ class AutoRefreshCard(CardWidget):
 
 
 class SettingsPage(QWidget):
-    """跑视频设置面板：默认署名、自动刷新、性能开关与数据库卡片。
+    """跑视频设置面板：默认署名、自动刷新、性能开关与数据库卡片。各卡片自己读写各自的配置段，本页只负责组装和转发信号，避免把 ledger_db 与 settings.json 的读写逻辑散落进窗口层。"""
 
-    各卡片自己读写各自的配置段，本页只负责组装和转发信号，
-    避免把 ledger_db 与 settings.json 的读写逻辑散落进窗口层。
-    """
-
-    # 表格平滑滚动开关变更（窗口据此刷新记录页表格滚动模式）
+    # 表格平滑滚动开关变更
     table_smooth_changed = Signal(bool)
-    # 自动刷新开关/间隔变更（窗口据此调记录页 _sync_auto_timer，需求4）
+    # 自动刷新开关/间隔变更
     auto_refresh_changed = Signal()
 
     def __init__(self, parent=None):
@@ -184,18 +158,17 @@ class SettingsPage(QWidget):
         self.signer_card.load()
         cl.addWidget(self.signer_card)
 
-        # 自动刷新卡片（需求4）
+        # 自动刷新卡片
         self.auto_refresh_card = AutoRefreshCard(content)
         # 卡片的 changed 原样转发，窗口据它重建记录页的自动刷新定时器
         self.auto_refresh_card.changed.connect(self.auto_refresh_changed.emit)
         cl.addWidget(self.auto_refresh_card)
 
-        # 性能卡片（动画/表格平滑滚动，仅影响本面板）
+        # 性能卡片
         self._perf_card = self._make_perf_card(content)
         cl.addWidget(self._perf_card)
 
-        # 数据库设置卡片（MySQL 开关/连接/测试；scope 文案为跑视频记录）
-        # sync_scope 只影响卡片文案与推送范围，不会串到售后或主界面的同步配置
+        # 数据库设置卡片 sync_scope 只影响卡片文案与推送范围，不会串到售后或主界面的同步配置
         self.mysql_card = MysqlSyncCard(content, sync_scope="run_video")
         self.mysql_card.load()
         cl.addWidget(self.mysql_card)
@@ -210,15 +183,11 @@ class SettingsPage(QWidget):
         root.addWidget(scroll)
 
     def showEvent(self, event):
-        """每次进入都重新回显署名、数据库卡片与两个性能开关的生效值。
-
-        不用导航信号驱动：部分 qfluentwidgets 版本的导航切换不发信号，
-        挂在 Qt 原生显示事件上才对所有进入路径都成立。
-        """
+        """每次进入都重新回显署名、数据库卡片与两个性能开关的生效值。不用导航信号驱动：部分 qfluentwidgets 版本的导航切换不发信号，挂在 Qt 原生显示事件上才对所有进入路径都成立。"""
         super().showEvent(event)
         self.signer_card.load()
         self.mysql_card.load()
-        # 回显两个性能开关当前生效值（覆盖→全局），blockSignals 避免误触发持久化
+        # 回显两个性能开关当前生效值，blockSignals 避免误触发持久化
         self.sw_table_smooth.blockSignals(True)
         self.sw_table_smooth.setChecked(get_table_smooth("video"))
         self.sw_table_smooth.blockSignals(False)
@@ -227,11 +196,7 @@ class SettingsPage(QWidget):
         self.sw_animation.blockSignals(False)
 
     def _make_perf_card(self, parent):
-        """构建性能卡片，只放影响本面板的两个开关，不越权改全局配置。
-
-        两个开关都写入 video 作用域，未单独拨动时继承主界面全局值，
-        因此这里只做回显与持久化。
-        """
+        """构建性能卡片，只放影响本面板的两个开关，不越权改全局配置。两个开关都写入 video 作用域，未单独拨动时继承主界面全局值，因此这里只做回显与持久化。"""
         card = CardWidget(parent)
         vbox = QVBoxLayout(card)
         vbox.setContentsMargins(16, 14, 16, 14)
@@ -240,7 +205,7 @@ class SettingsPage(QWidget):
         vbox.addWidget(CaptionLabel(
             "仅影响跑视频面板的菜单/下拉动画与记录列表滚动表现；"
             "未单独拨动时跟随主界面全局开关", card))
-        # 菜单弹出动画（下一次弹出即生效，无需信号联动）
+        # 菜单弹出动画
         row_ani = QHBoxLayout()
         row_ani.setSpacing(8)
         lbl_ani = BodyLabel("菜单弹出动画", card)
@@ -272,17 +237,10 @@ class SettingsPage(QWidget):
         return card
 
     def _on_animation_toggled(self, checked):
-        """只持久化本面板的覆盖值，不做即时重绘。
-
-        动画在每次弹出菜单或下拉时才被读取，此刻刷新反而会打断交互，
-        下一次弹出自然生效。
-        """
+        """只持久化本面板的覆盖值，不做即时重绘。动画在每次弹出菜单或下拉时才被读取，此刻刷新反而会打断交互，下一次弹出自然生效。"""
         set_animation("video", checked)
 
     def _on_table_smooth_toggled(self, checked):
-        """持久化本面板覆盖值并广播，让记录页表格立刻切换滚动模式。
-
-        滚动模式的差异用户马上就能感知，必须即时生效，所以要额外发信号。
-        """
+        """持久化本面板覆盖值并广播，让记录页表格立刻切换滚动模式。滚动模式的差异用户马上就能感知，必须即时生效，所以要额外发信号。"""
         set_table_smooth("video", checked)
         self.table_smooth_changed.emit(checked)

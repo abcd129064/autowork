@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MySQL 配置卡片（可复用组件：运维面板 / 售后面板共用）
-
-- 连接表单 + 启用开关 + 测试连接/保存配置按钮
-- sync_scope="ops" 运维业务数据；sync_scope="aftersale" 售后记录
-- 配置读写：DPAPI 加密落盘；以磁盘最新内容为 base 合并，避免双缓存覆盖
-- 镜像推送（自动同步/立即同步）已随机制 B 下线：仅保留连接测试与配置保存
-"""
+"""MySQL 配置卡片：连接表单 + 启用开关 + 测试连接/保存配置按钮。"""
 
 
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -22,22 +16,17 @@ from workers.mysql_sync_worker import MysqlTestWorker
 
 
 def _load_settings() -> dict:
-    """读取 database 域配置（敏感字段透明解密）；缺失返回 {}"""
+    """读取 database 域配置；缺失返回 {}。"""
     return app_settings.get_domain("database")
 
 
 def _save_settings(data: dict) -> bool:
-    """合并写 database 域；返回是否真正写盘成功（供调用方拦截假保存）"""
+    """合并写 database 域；返回是否真正写盘成功。"""
     return app_settings.update_domain("database", data)
 
 
 class MysqlSyncCard(CardWidget):
-    """MySQL 同步配置卡片（运维/售后/跑视频面板共用）
-
-    Args:
-        sync_scope: "ops" 推 5 张运维业务表；"aftersale" 只推售后记录；
-            "run_video" 只推跑视频记录（仅影响说明文案，开关/连接配置共用）
-    """
+    """MySQL 同步配置卡片。Args:sync_scope: "ops" 推 5 张运维业务表；"aftersale" 只推售后记录；"run_video" 只推跑视频记录。"""
 
     def __init__(self, parent=None, sync_scope: str = "ops"):
         super().__init__(parent)
@@ -45,14 +34,10 @@ class MysqlSyncCard(CardWidget):
         self._test_worker = None
         self._init_ui()
 
-    # ---------- UI ----------
+    # UI
 
     def _init_ui(self):
-        """搭卡片：标题/范围说明、启用开关、连接表单、测试与保存按钮。
-
-        三种 sync_scope 只在文案上不同，连接配置共用一套，避免同一份
-        凭据在多个卡片里各存一份而互相覆盖。
-        """
+        """搭卡片：标题/范围说明、启用开关、连接表单、测试与保存按钮。三种 sync_scope 只在文案上不同，连接配置共用一套，避免同一份凭据在多个卡片里各存一份而互相覆盖。"""
         vbox = QVBoxLayout(self)
         vbox.setContentsMargins(16, 14, 16, 14)
         vbox.setSpacing(8)
@@ -113,13 +98,10 @@ class MysqlSyncCard(CardWidget):
         btn_row.addWidget(self._btn_save)
         vbox.addLayout(btn_row)
 
-    # ---------- 配置读写 ----------
+    # 配置读写
 
     def load(self):
-        """把配置写进表单，进入页面和保存后都会调用。
-
-        缺键时回落到默认值，避免空输入框把默认端口/库名盖掉。
-        """
+        """把配置写进表单，进入页面和保存后都会调用。缺键时回落到默认值，避免空输入框把默认端口/库名盖掉。"""
         # 每项都兜底默认值：配置缺键时表单不能显示成空字符串
         cfg = _load_settings().get("mysql_sync", {})
         self._edit_host.setText(str(cfg.get("host", "")))
@@ -130,10 +112,7 @@ class MysqlSyncCard(CardWidget):
         self._switch_enabled.setChecked(bool(cfg.get("enabled", False)))
 
     def _collect_cfg(self, enabled: bool = None) -> dict:
-        """把表单值收成配置字典，端口非法时回落 3306。
-
-        页面允许留空端口，这里统一兜底，保存与测试连接共用同一份结果。
-        """
+        """把表单值收成配置字典，端口非法时回落 3306。页面允许留空端口，这里统一兜底，保存与测试连接共用同一份结果。"""
         try:
             port = int(self._edit_port.text().strip() or 3306)
         except ValueError:
@@ -149,20 +128,14 @@ class MysqlSyncCard(CardWidget):
         }
 
     def _on_save(self):
-        """保存配置：合并写 database 域并提示
-
-        实时主库模式下写入直接进 MySQL，本地无新增，「立即同步」/自动
-        推送已随镜像推送机制 B 下线；保存只负责写配置并让 backend 各线程
-        按新配置重建连接。
-        """
+        """保存配置：合并写 database 域并提示。实时主库模式下写入直接进 MySQL，本地无新增，「立即同步」/自动推送已随镜像推送机制 B 下线；保存只负责写配置并让 backend 各线程按新配置重建连接。"""
         try:
             cfg = self._collect_cfg()
             if _save_settings({"mysql_sync": cfg}) is False:
                 raise RuntimeError(
                     "数据库配置写入磁盘失败：请检查 config/database.json 权限、"
                     "只读属性或杀毒软件拦截（本次修改未保存）")
-            # backend 的开关/凭据走进程缓存；保存成功后让各线程在下一次
-            # 数据库访问时按新配置重建连接，避免继续使用旧 host/账号。
+            # backend 的开关/凭据走进程缓存；保存成功后让各线程在下一次数据库访问时按新配置重建连接，避免继续使用旧 host/账号
             backend.invalidate_mysql_settings_cache()
             if cfg["enabled"]:
                 hint = "已启用 远程SQL，将直接读写服务器SQL"
@@ -175,19 +148,15 @@ class MysqlSyncCard(CardWidget):
             show_info_bar(str(e), "error",
                           title="保存失败", parent=self, duration=4000)
 
-    # ---------- 测试连接 ----------
+    # 测试连接
 
     def _on_test(self):
-        """用当前表单配置异步测试连接，进行中不重复发起。
-
-        测试走后台线程，避免网络超时把 UI 卡住；按钮在回调里恢复。
-        """
+        """用当前表单配置异步测试连接，进行中不重复发起。测试走后台线程，避免网络超时把 UI 卡住；按钮在回调里恢复。"""
         if self._test_worker and self._test_worker.isRunning():
             show_info_bar("已有测试进行中，请稍候", "warning",
                           title="提示", parent=self, duration=2000)
             return
-        # 入口防御：未启用 MySQL 或密码为空时直接提示当前为本地 SQLite，
-        # 避免调用 MysqlTestWorker 产生误导性"MySQL 连接成功/失败"提示
+        # 入口防御：未启用 MySQL 或密码为空时直接提示当前为本地 SQLite，避免调用 MysqlTestWorker 产生误导性"MySQL 连接成功/失败"提示
         form_cfg = self._collect_cfg()
         can, hint = should_attempt_test(form_cfg)
         if not can:
@@ -201,10 +170,7 @@ class MysqlSyncCard(CardWidget):
         self._test_worker.start()
 
     def _on_test_done(self, ok, msg):
-        """测试回调：恢复按钮，并按结果弹成功或失败提示。
-
-        失败文案原样透出，方便区分认证错误、端口不通与库不存在。
-        """
+        """测试回调：恢复按钮，并按结果弹成功或失败提示。失败文案原样透出，方便区分认证错误、端口不通与库不存在。"""
         self._btn_test.setEnabled(True)
         if ok:
             show_info_bar(msg, "success", title="MySQL 连接成功",

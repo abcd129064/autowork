@@ -1,14 +1,5 @@
 # -*- coding: utf-8 -*-
-"""查询在途骨架屏：数据层灰行占位。
-
-查询发起到结果落地之间，表格 viewport 上叠一层灰色占位行，替代等待期
-的空白表。三条硬约束：
-- 只在表格没有数据行时显示——不盖住用户正在读的旧数据（记录页三态
-  契约的延续：有旧数据时加载/失败都不藏表格）；
-- 延迟显示（默认 150ms）：延迟内返回的快查询永远看不到骨架，避免闪一下；
-- 纯 QPainter 自绘、零 cellWidget——上百行的表格不能为占位增加控件开销。
-颜色走 core/design_tokens 的纯中性灰，亮暗主题按角色反相，不另调配色。
-"""
+"""查询在途骨架屏：数据层灰行占位：纯 QPainter 自绘、零 cellWidget——上百行的表格不能为占位增加控件开销。"""
 
 from PySide6.QtCore import Qt, QTimer, QEvent
 from PySide6.QtGui import QPainter, QColor
@@ -23,7 +14,7 @@ _WIDTH_PATTERN = (0.82, 0.55, 0.68, 0.45, 0.75, 0.60)
 _ACCENT_EVERY = 5
 _BAR_HEIGHT = 12
 _CELL_PAD = 12
-# 窄列（勾选列等）画小方块而不是长条
+# 窄列画小方块而不是长条
 _NARROW_COL = 56
 _CHECK_SQUARE = 14
 # 单次绘制的行数上限：viewport 再高也不无限画，滚动加载场景够用
@@ -31,12 +22,7 @@ _MAX_ROWS = 40
 
 
 class TableSkeleton(QWidget):
-    """挂在表格 viewport 上的骨架覆盖层，随查询 begin/end 显隐。
-
-    用法：建表后实例化一次；查询发起处 begin()，结果/错误回调处 end()。
-    begin 只是启动延迟定时器，真正显示前再检查一次「无数据行 + 表格可见」，
-    因此对已有数据的表格调用 begin 是安全的（定时器空转后自行放弃）。
-    """
+    """挂在表格 viewport 上的骨架覆盖层，随查询 begin/end 显隐。用法：建表后实例化一次；查询发起处 begin()，结果/错误回调处 end()。"""
 
     def __init__(self, table, delay_ms: int = 150):
         # 父级是 viewport 而非表格本体：覆盖区天然对齐数据区，不含表头
@@ -54,7 +40,7 @@ class TableSkeleton(QWidget):
         table.viewport().installEventFilter(self)
         table.installEventFilter(self)
 
-    # ---------- 对外契约 ----------
+    # 对外契约
 
     def begin(self):
         """查询发起：重启延迟计时。重复 begin 以最新一次为准。"""
@@ -67,11 +53,10 @@ class TableSkeleton(QWidget):
         self._timer.stop()
         self.hide()
 
-    # ---------- 内部 ----------
+    # 内部
 
     def _maybe_show(self):
-        # 有数据行绝不盖数据；表格不可见（懒构建未展开/页签切走）也不画，
-        # 但保留 pending：Show 事件到来时补判定，别把骨架漏在隐藏期
+        # 有数据行绝不盖数据；表格不可见也不画，但保留 pending：Show 事件到来时补判定，别把骨架漏在隐藏期
         if not self._pending:
             return
         if self._table.rowCount() > 0 or not self._table.isVisible():
@@ -92,7 +77,7 @@ class TableSkeleton(QWidget):
         return super().eventFilter(obj, event)
 
     def paintEvent(self, event):
-        # 兜底：结果绕过 end 直接填了行（如外部 populate），立刻让位
+        # 兜底：结果绕过 end 直接填了行，立刻让位
         if self._table.rowCount() > 0:
             self._pending = False
             self.hide()

@@ -1,18 +1,5 @@
 # -*- coding: utf-8 -*-
-"""画质提升 Hub —— 工具页「画质提升」页签的五子页容器（纯 ffmpeg 滤镜链）
-
-设计稿 design/video_enhance_tool.html。命令拼装、滤镜链、进度解析全在
-core.video_enhance（纯 stdlib，可离线单测），子进程与线程收尾在
-workers.video_enhance_worker，本文件只做界面与状态编排。
-
-五子页共享**同一份参数字典**（VideoEnhanceHub.params），任何一处改动都经
-paramsChanged 广播刷新。不做副本是刻意的：滤镜页显示的 -vf 串和编码页显示的
-完整命令必须是真跑的那一条，两份状态迟早漂移，而漂移的代价是用户看着 A 调出来
-的结果其实是 B 跑出来的。
-
-弹出按钮沿用基类那颗 btn_popout（不另建）：hub_popout 是按属性名隐藏的，
-另建一颗会永远留在弹出窗口里，变成「窗口里再弹一层」（同 windows/worklog/hub.py）。
-"""
+"""画质提升 Hub —— 工具页「画质提升」页签的五子页容器。"""
 import os
 import time
 from contextlib import contextmanager
@@ -39,17 +26,15 @@ from core import video_enhance as ve
 from workers.video_enhance_worker import VideoEnhanceWorker
 
 
-# busy 守卫属性名：挂在窗口上（不是页面上），内嵌视图与弹出窗口才能互斥。
-# 四个名字都要登记进 main_window/hub_popout.py 的 _BUSY_ATTRS 与
-# main_window/shutdown.py 的关窗清理清单，漏一个就会双开 ffmpeg 抢 CPU。
+# busy 守卫属性名：挂在窗口上，内嵌视图与弹出窗口才能互斥
+# 四个名字都要登记进 main_window/hub_popout.py 的 _BUSY_ATTRS 与 main_window/shutdown.py 的关窗清理清单，漏一个就会双开 ffmpeg 抢 CPU
 W_ENHANCE = "_ve_enhance_worker"
 W_PROBE = "_ve_probe_worker"
 W_ENV = "_ve_env_worker"
 W_CMP = "_ve_cmp_worker"
 WORKER_ATTRS = (W_ENHANCE, W_PROBE, W_ENV, W_CMP)
 
-# 环境检测页要核对的滤镜：只列 UI 真会拼进 -vf 的那些，ffmpeg 上千个滤镜
-# 全列出来等于没列。psnr/ssim/libvmaf 归「质量对比」页用，一并在这里报。
+# 环境检测页要核对的滤镜：只列 UI 真会拼进 -vf 的那些，ffmpeg 上千个滤镜全列出来等于没列。psnr/ssim/libvmaf 归「质量对比」页用，一并在这里报
 WANTED_FILTERS = ("hqdn3d", "atadenoise", "vaguedenoiser", "nlmeans", "bm3d",
                   "cas", "unsharp", "eq", "scale", "minterpolate", "fruc_vulkan",
                   "format", "psnr", "ssim", "libvmaf")
@@ -74,10 +59,10 @@ _STATES = {
 }
 
 
-# ==================== 通用小控件 ====================
+# 通用小控件
 
 def _fmt_dur(sec):
-    """秒 → mm:ss（超过一小时补 h:），表格里时长与耗时共用"""
+    """秒 → mm:ss，表格里时长与耗时共用。"""
     sec = int(sec or 0)
     if sec >= 3600:
         return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
@@ -85,8 +70,7 @@ def _fmt_dur(sec):
 
 
 def _paint(label, text, color):
-    """给状态文字上色：qfw 标签走 setTextColor（内部是 CustomStyleSheet），
-    直接 setStyleSheet 会被主题切换轮询冲掉（同 tool_hub.VideoRepairWork._paint）"""
+    """给状态文字上色：qfw 标签走 setTextColor，直接 setStyleSheet 会被主题切换轮询冲掉。"""
     label.setText(text)
     try:
         label.setTextColor(color, color.lighter(135))
@@ -95,7 +79,7 @@ def _paint(label, text, color):
 
 
 def _page_head(parent, title, sub):
-    """稿 78-80：20px/700 标题 + 13px 副标题，五子页共用同一套页头规格"""
+    """稿 78-80：20px/700 标题 + 13px 副标题，五子页共用同一套页头规格。"""
     head = QWidget(parent)
     _transparent(head)
     v = QVBoxLayout(head)
@@ -117,7 +101,7 @@ def _page_head(parent, title, sub):
 
 
 def _card(parent, title, sub=""):
-    """卡片 + 卡头（稿 43-47），返回 (卡片, 内容 VBox, 卡头右端 HBox)"""
+    """卡片 + 卡头，返回 (卡片, 内容 VBox, 卡头右端 HBox)。"""
     card = CardWidget(parent)
     v = QVBoxLayout(card)
     v.setContentsMargins(16, 14, 16, 14)
@@ -139,7 +123,7 @@ def _card(parent, title, sub=""):
 
 
 def _field(parent, label):
-    """稿 89 ``.fld``：96px 标签列 + 控件区，返回已放好标签的 HBox"""
+    """稿 89 ``.fld``：96px 标签列 + 控件区，返回已放好标签的 HBox。"""
     row = QHBoxLayout()
     row.setSpacing(8)
     lab = BodyLabel(label, parent)
@@ -155,11 +139,7 @@ def _hint(parent, text):
 
 
 def _combo(parent, pairs, width=None):
-    """带 userData 的下拉框；pairs = [(值, 显示文本)]
-
-    userData 必须走关键字：qfw ComboBox 重写过 addItem，第二个位置参数会被
-    当成 icon 而不是数据（本仓踩过，见 memory/qfluentwidgets-combobox-additem-userdata）。
-    """
+    """带 userData 的下拉框；pairs = [(值, 显示文本)]。userData 必须走关键字：qfw ComboBox 重写过 addItem，第二个位置参数会被当成 icon 而不是数据。"""
     c = ComboBox(parent)
     for value, text in pairs:
         c.addItem(text, userData=value)
@@ -169,7 +149,7 @@ def _combo(parent, pairs, width=None):
 
 
 def _combo_set(c, value):
-    """按 userData 选中；找不到就退回第 0 项（旧配置里的值可能已下线）"""
+    """按 userData 选中；找不到就退回第 0 项。"""
     i = c.findData(value)
     c.setCurrentIndex(i if i >= 0 else 0)
 
@@ -180,12 +160,7 @@ def _combo_val(c, fallback):
 
 
 class _FSlider(QWidget):
-    """定标滑块 + 数值回显
-
-    qfw Slider 只吃整数，浮点参数统一按 1/step 定标后取整。setValue 掐掉信号：
-    刷新界面时若让它回吐 valueChanged，就会 paramsChanged → refresh → setValue
-    转成死循环。
-    """
+    """定标滑块 + 数值回显：qfw Slider 只吃整数，浮点参数统一按 1/step 定标后取整。"""
 
     valueChanged = Signal(float)
 
@@ -222,7 +197,7 @@ class _FSlider(QWidget):
 
 
 class _StatStrip(QWidget):
-    """稿 30 ``.stat-strip``：一排等宽小卡，每张 [数字, 说明]"""
+    """稿 30 ``.stat-strip``：一排等宽小卡，每张 [数字, 说明]。"""
 
     def __init__(self, labels, parent=None):
         super().__init__(parent)
@@ -250,7 +225,7 @@ class _StatStrip(QWidget):
             self.nums.append(n)
 
     def set(self, idx, text, color=None):
-        """改第 idx 格的数字；color=None 表示用默认前景色（不着色）"""
+        """改第 idx 格的数字；color=None 表示用默认前景色。"""
         lab = self.nums[idx]
         lab.setText(str(text))
         if color is not None:
@@ -261,11 +236,7 @@ class _StatStrip(QWidget):
 
 
 class _ImagePane(QWidget):
-    """抽帧对比的一格（稿 268-275）：标题行 + 等比缩放的图
-
-    自己在 resizeEvent 里重算缩放：QLabel.setScaledContents(True) 无视
-    KeepAspectRatio 会把图拉变形，台球桌变椭圆就看不出锐化到底做没做。
-    """
+    """抽帧对比的一格：标题行 + 等比缩放的图。"""
 
     def __init__(self, title, parent=None):
         super().__init__(parent)
@@ -313,16 +284,10 @@ class _ImagePane(QWidget):
         self._rescale()
 
 
-# ==================== 子页外壳 ====================
+# 子页外壳
 
 class VePage(QWidget):
-    """子页通用外壳：页头 + 由子类决定「滚动」还是「splitter」
-
-    刻意不在此定义 detach_workers：PivotPage 广播时先找页面钩子、找不到才扫
-    ``*_worker`` 后缀属性，基类给个空实现会让持有线程的子页漏掉兜底扫描
-    （同 windows/worklog/common.WorklogPage 的口径）。本 Hub 的 worker 全挂在
-    窗口属性上，由 VideoEnhanceHub.detach_workers 统一中断。
-    """
+    """子页通用外壳：页头 + 由子类决定「滚动」还是「splitter」。"""
 
     def __init__(self, hub, title, sub, parent=None):
         super().__init__(parent)
@@ -336,7 +301,7 @@ class VePage(QWidget):
 
     @contextmanager
     def _quiet(self):
-        """刷新期间掐断回写：控件 setValue 触发的信号只改界面，不再写回 params"""
+        """刷新期间掐断回写：控件 setValue 触发的信号只改界面，不再写回 params。"""
         self._syncing = True
         try:
             yield
@@ -348,7 +313,7 @@ class VePage(QWidget):
             self._hub.set_param(key, value)
 
     def add_scrolled_body(self):
-        """建一个带滚动的 body 挂进 outer，返回 (body, 内容布局)"""
+        """建一个带滚动的 body 挂进 outer，返回 (body, 内容布局)。"""
         body = QWidget(self)
         _transparent(body)
         lay = QVBoxLayout(body)
@@ -358,10 +323,10 @@ class VePage(QWidget):
         return body, lay
 
 
-# ==================== 子页 1：增强任务 ====================
+# 子页 1：增强任务
 
 class EnhanceTaskPage(VePage):
-    """增强任务：文件队列 + 统计条 + 批量运行 + ffmpeg 终端"""
+    """增强任务：文件队列 + 统计条 + 批量运行 + ffmpeg 终端。"""
 
     COLS = ("", "文件", "分辨率", "帧率", "时长", "大小", "状态", "进度")
 
@@ -381,8 +346,7 @@ class EnhanceTaskPage(VePage):
 
         card, cv, right = _card(body, "任务列表",
                                "勾选的行才会被跑；「开始增强」期间参数改动不影响已启动的批次")
-        # QSplitter 只认 minimumHeight：220 表格加标题与底部按钮行需约 340，
-        # 不设下限会被压到 144 高导致表格盖住「开始增强」按钮。
+        # QSplitter 只认 minimumHeight：220 表格加标题与底部按钮行需约 340，不设下限会被压到 144 高导致表格盖住「开始增强」按钮
         card.setMinimumHeight(340)
         self.btn_add = PushButton(FluentIcon.FOLDER_ADD, "添加文件", card)
         self.btn_add.clicked.connect(self._on_add_files)
@@ -408,7 +372,7 @@ class EnhanceTaskPage(VePage):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
-        # 列宽：勾选固定、文件名吃满剩余、其余按内容自适应（同 UploadListWork 口径）
+        # 列宽：勾选固定、文件名吃满剩余、其余按内容自适应
         for col, mode in ((0, QHeaderView.ResizeMode.Fixed),
                           (1, QHeaderView.ResizeMode.Stretch),
                           (7, QHeaderView.ResizeMode.Fixed)):
@@ -464,27 +428,21 @@ class EnhanceTaskPage(VePage):
 
         self.splitter = _make_vsplitter(body, card, out_card)
         bl.addWidget(self.splitter, 1)
-        # 与同 Hub 其它子页一致改走滚动容器：最小窗口高度装不下整页时纵向滚动，
-        # 不再硬压上方任务卡。
+        # 与同 Hub 其它子页一致改走滚动容器：最小窗口高度装不下整页时纵向滚动，不再硬压上方任务卡
         self.outer.addWidget(
             _make_scroll(body, self, hscroll=True, fit_content=True), 1)
 
         hub.paramsChanged.connect(self.refresh)
-        # stateChanged 单独接 _sync_buttons：预警文案只由 params 决定，但开始按钮
-        # 还要看 ffmpeg 定位成没成、探测/增强 worker 在不在跑。少接这一条，用户
-        # 去「环境检测」把 ffmpeg 点通了回来，开始按钮仍然是灰的。
+        # stateChanged 单独接 _sync_buttons：预警文案只由 params 决定，但开始按钮还要看 ffmpeg 定位成没成、探测/增强 worker 在不在跑
+        # 少接这一条，用户去「环境检测」把 ffmpeg 点通了回来，开始按钮仍然是灰的
         hub.stateChanged.connect(self._sync_buttons)
         self.rebuild()
         self.refresh()
 
-    # ---------- 表格 ----------
+    # 表格
 
     def rebuild(self):
-        """按 hub.rows 全量重建表格
-
-        全量而不是增量 diff：队列通常几十条，重建比维护行号映射更不容易错位。
-        重建期间屏蔽 itemChanged，否则每行 setCheckState 都会触发一次全表扫描。
-        """
+        """按 hub.rows 全量重建表格。全量而不是增量 diff：队列通常几十条，重建比维护行号映射更不容易错位。重建期间屏蔽 itemChanged，否则每行 setCheckState 都会触发一次全表扫描。"""
         rows = self._hub.rows
         self.table.blockSignals(True)
         try:
@@ -510,7 +468,7 @@ class EnhanceTaskPage(VePage):
         self._refresh_stats()
 
     def _fill_row(self, i, r):
-        """把一行的探测结果与运行状态写进单元格（不重建行，只改内容）"""
+        """把一行的探测结果与运行状态写进单元格。"""
         info = r.get("info") or {}
         ok = bool(info.get("ok"))
         cells = {
@@ -570,7 +528,7 @@ class EnhanceTaskPage(VePage):
         self.strip.set(4, f"{pct}%" if rows else "—", _C_ACCENT if pct else None)
 
     def _on_item_changed(self, item):
-        """勾选列翻转 → 写回 hub.rows（其余列不可编辑，不会走到这里）"""
+        """勾选列翻转 → 写回 hub.rows。"""
         if item.column() != 0 or self._syncing:
             return
         i = item.row()
@@ -580,7 +538,7 @@ class EnhanceTaskPage(VePage):
         self._refresh_stats()
 
     def refresh(self):
-        """参数变了：只重算耗时预警与开始按钮，表格内容不动"""
+        """参数变了：只重算耗时预警与开始按钮，表格内容不动。"""
         p = self._hub.params
         warn = []
         if p.get("interp_on"):
@@ -624,10 +582,10 @@ class EnhanceTaskPage(VePage):
         self.btn_copy_cmd.setEnabled(has_rows)
 
     def append_line(self, text):
-        """往终端追加一行；worker 的 line 信号直连这里"""
+        """往终端追加一行；worker 的 line 信号直连这里。"""
         self.log_view.append(str(text))
 
-    # ---------- 添加 / 移除 ----------
+    # 添加 / 移除
 
     def _on_add_files(self):
         self._hub.pick_paths("选择要增强的视频", self._add_paths, mode="files",
@@ -638,7 +596,7 @@ class EnhanceTaskPage(VePage):
                              self._add_dir, mode="dir")
 
     def _add_dir(self, paths):
-        """目录 → 递归收集视频文件（右键整理会按日期建子目录，只扫一层会漏）"""
+        """目录 → 递归收集视频文件。"""
         exts = (".mp4", ".mkv", ".avi", ".mov", ".flv", ".ts", ".webm", ".m4v")
         found = []
         for d in paths:
@@ -652,11 +610,7 @@ class EnhanceTaskPage(VePage):
         self._add_paths(found)
 
     def _add_paths(self, paths):
-        """去重后追加进队列，并起后台 ffprobe 填分辨率/帧率/时长
-
-        探测必须离开 UI 线程：ffprobe 探一个几百 MB 的录像要几十毫秒，
-        几十条一起加会把整个 FluentWindow 冻住。
-        """
+        """去重后追加进队列，并起后台 ffprobe 填分辨率/帧率/时长。探测必须离开 UI 线程：ffprobe 探一个几百 MB 的录像要几十毫秒，几十条一起加会把整个 FluentWindow 冻住。"""
         have = {r["src"] for r in self._hub.rows}
         added = []
         for p in paths or []:
@@ -682,7 +636,7 @@ class EnhanceTaskPage(VePage):
             row_map=list(range(first, first + len(added))))
 
     def _on_probed(self, i, info):
-        """探测结果逐条回传（不攒到最后：大目录要几十秒，干等没有反馈）"""
+        """探测结果逐条回传。"""
         row = self._hub.row_of(W_PROBE, i)
         if row is None:
             return
@@ -730,10 +684,10 @@ class EnhanceTaskPage(VePage):
             self._hub.rows[:] = []
             self.rebuild()
 
-    # ---------- 运行 ----------
+    # 运行
 
     def _on_start(self):
-        """开始增强：busy 守卫 → 落配置 → 置运行态 → 拉起线程"""
+        """开始增强：busy 守卫 → 落配置 → 置运行态 → 拉起线程。"""
         hub = self._hub
         if hub.worker_running(W_ENHANCE):
             hub.info("增强任务正在运行中，请等待完成或先停止", "warning")
@@ -777,8 +731,7 @@ class EnhanceTaskPage(VePage):
         if row is None:
             return
         r = self._hub.rows[row]
-        # 单条耗时从「这一条真正开始编码」算起。批量 worker 是顺序跑的，
-        # 拿批次启动时刻当基准会把前面几条的时间也算进后面的 elapsed。
+        # 单条耗时从「这一条真正开始编码」算起。批量 worker 是顺序跑的，拿批次启动时刻当基准会把前面几条的时间也算进后面的 elapsed
         r.setdefault("_t0", time.time())
         r["state"], r["pct"], r["speed"] = "running", int(pct), float(speed)
         self.refresh_row(row)
@@ -786,7 +739,7 @@ class EnhanceTaskPage(VePage):
         self._refresh_stats()
 
     def _on_item_done(self, i, src, dst):
-        """dst 为空串 = 「输出已存在」被跳过，不是失败（worker 的第三态）"""
+        """dst 为空串 = 「输出已存在」被跳过，不是失败。"""
         row = self._hub.row_of(W_ENHANCE, i)
         if row is None:
             return
@@ -828,7 +781,7 @@ class EnhanceTaskPage(VePage):
                            f"跳过 {s.get('skipped', 0)}", "success", duration=5000)
 
     def _on_stop(self):
-        """二次确认后中断；ffmpeg 在子进程边界响应，先禁用按钮防重入"""
+        """二次确认后中断；ffmpeg 在子进程边界响应，先禁用按钮防重入。"""
         w = self._hub.worker(W_ENHANCE)
         if w is None or not w.isRunning():
             return
@@ -843,13 +796,10 @@ class EnhanceTaskPage(VePage):
         self.btn_stop.setEnabled(False)
         w.requestInterruption()
 
-    # ---------- 产物 ----------
+    # 产物
 
     def selected_row(self):
-        """当前选中行号；没选中就用第一条（复制命令/打开目录都要有个落点）
-
-        不带下划线：编码页也要调它来预览命令，是跨页公开接口。
-        """
+        """当前选中行号；没选中就用第一条。不带下划线：编码页也要调它来预览命令，是跨页公开接口。"""
         for i in self.table.selectionModel().selectedRows():
             return i.row()
         return 0 if self._hub.rows else None
@@ -880,10 +830,10 @@ class EnhanceTaskPage(VePage):
         self.append_line(f"$ {cmd}")
 
 
-# ==================== 子页 2：滤镜调参 ====================
+# 子页 2：滤镜调参
 
 class FilterPage(VePage):
-    """滤镜调参：预设 + 去噪 / 锐化 / 放大 / 色彩 / 补帧 + -vf 实时预览"""
+    """滤镜调参：预设 + 去噪 / 锐化 / 放大 / 色彩 / 补帧 + -vf 实时预览。"""
 
     _RATIOS = [(1.5, "1.5x"), (2.0, "2x"), (3.0, "3x"), (4.0, "4x")]
     _INTERP_MODES = [("mci", "mci"), ("blend", "blend"), ("fruc", "GPU 光流")]
@@ -898,7 +848,7 @@ class FilterPage(VePage):
         self.setObjectName("veFilterPage")
         body, lay = self.add_scrolled_body()
 
-        # ---- 预设 ----
+        # 预设
         card, cv, right = _card(body, "预设", "选预设会覆盖下方全部开关与数值；再手动改则自动切到「自定义」")
         self.lbl_preset = CaptionLabel("", card)
         right.addWidget(self.lbl_preset)
@@ -913,14 +863,14 @@ class FilterPage(VePage):
         cv.addLayout(row)
         lay.addWidget(card)
 
-        # ---- 去噪 / 锐化（并排两卡） ----
+        # 去噪 / 锐化
         pair = QHBoxLayout()
         pair.setSpacing(12)
         pair.addWidget(self._build_denoise(body), 1)
         pair.addWidget(self._build_sharpen(body), 1)
         lay.addLayout(pair)
 
-        # ---- 放大 / 色彩 ----
+        # 放大 / 色彩
         pair2 = QHBoxLayout()
         pair2.setSpacing(12)
         pair2.addWidget(self._build_scale(body), 1)
@@ -936,8 +886,7 @@ class FilterPage(VePage):
         self.refresh()
 
     def _on_preset(self, name):
-        """整套覆盖参数：走 hub.apply_preset 而不是逐个 set_param，
-        否则中途会广播出十几份「半套预设」的中间态给预览行"""
+        """整套覆盖参数：走 hub.apply_preset 而不是逐个 set_param，否则中途会广播出十几份「半套预设」的中间态给预览行。"""
         self._hub.apply_preset(name)
         self._hub.info(f"已套用预设：{ve.PRESETS[name]['label']}", "success")
 
@@ -1115,8 +1064,7 @@ class FilterPage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
 
-        # GPU 专属控件单独一行，只在选了 GPU 光流时出现：CPU 模式下摆两个灰控件
-        # 既占地方又让人误以为调了会生效
+        # GPU 专属控件单独一行，只在选了 GPU 光流时出现：CPU 模式下摆两个灰控件既占地方又让人误以为调了会生效
         g = QHBoxLayout()
         g.setSpacing(8)
         self.lbl_perf = BodyLabel("GPU 档位", card)
@@ -1145,7 +1093,7 @@ class FilterPage(VePage):
         return card
 
     def _interp_hint(self, p):
-        """补帧提示随模式与 GPU 探测结果变，返回 (文案, 颜色)"""
+        """补帧提示随模式与 GPU 探测结果变，返回 (文案, 颜色)。"""
         mode = p.get("interp_mode")
         if mode == "fruc":
             test = (self._hub.caps or {}).get("fruc_test")
@@ -1201,7 +1149,7 @@ class FilterPage(VePage):
         self._hub.info("-vf 值已复制到剪贴板", "success")
 
     def _on_preview(self):
-        """抽一帧过链预览：不进队列、不写历史，纯调参辅助"""
+        """抽一帧过链预览：不进队列、不写历史，纯调参辅助。"""
         hub = self._hub
         if hub.worker_running(W_CMP):
             hub.info("质量对比线程正在忙，请稍等", "warning")
@@ -1271,10 +1219,8 @@ class FilterPage(VePage):
             w.setEnabled(gpu_on)
         text, color = self._interp_hint(p)
         _paint(self.lbl_interp_hint, text, color)
-        # 三种算法各有生效字段：cas 只看 sharpen_amount，unsharp 只看 usm_*，
-        # unsharp+cas 两组都生效。判定必须由两个标志位组合出来——只按
-        # 「字符串里有没有 cas」判，两级算法会被说成只有 cas 生效，
-        # 用户拖 usm 滑块时界面上没有任何东西解释它为什么在动。
+        # 三种算法各有生效字段：cas 只看 sharpen_amount，unsharp 只看 usm_*，unsharp+cas 两组都生效
+        # 判定必须由两个标志位组合出来——只按「字符串里有没有 cas」判，两级算法会被说成只有 cas 生效，用户拖 usm 滑块时界面上没有任何东西解释它为什么在动
         algo = str(p.get("sharpen_algo") or "cas")
         has_usm, has_cas = "unsharp" in algo, "cas" in algo
         live = ([f"unsharp 的 usm_amount 与 {p.get('usm_lx')}×{p.get('usm_ly')} 矩阵"]
@@ -1316,10 +1262,10 @@ class FilterPage(VePage):
         self.btn_frame.setEnabled(self._hub.ready() and bool(src))
 
 
-# ==================== 子页 3：编码输出 ====================
+# 子页 3：编码输出
 
 class EncodePage(VePage):
-    """编码输出：编码器 / 码率模式 / 音频容器 / 输出命名 + 完整命令预览"""
+    """编码输出：编码器 / 码率模式 / 音频容器 / 输出命名 + 完整命令预览。"""
 
     _PIX_FMTS = [("yuv420p", "yuv420p"),
                  ("yuv422p", "yuv422p"),
@@ -1384,8 +1330,7 @@ class EncodePage(VePage):
         return card
 
     def _on_encoder(self, _i):
-        """换编码器要重建 preset 列表：x264 是 ultrafast…veryslow，nvenc 是 p1…p7，
-        传错名字 ffmpeg 直接拒绝启动"""
+        """换编码器要重建 preset 列表：x264 是 ultrafast…veryslow，nvenc 是 p1…p7，传错名字 ffmpeg 直接拒绝启动。"""
         name = _combo_val(self.cmb_encoder, "libx264")
         spec = ve.ENCODERS.get(name, {})
         cur = self.cmb_preset.currentData()
@@ -1556,9 +1501,7 @@ class EncodePage(VePage):
                 bad = name in tested and not tested[name][0]
                 text = spec["label"] + ("（不可用）" if bad else "")
                 self.cmb_encoder.addItem(text, userData=name)
-                # qfw 的 ComboBox 是 QPushButton 不是 QComboBox，没有 view()/model()，
-                # 置灰只能走它自己的 setItemEnabled；原因文案没有单项 tooltip 可挂，
-                # 统一在下面 lbl_enc_state 里报当前选中项的失败原因
+                # qfw 的 ComboBox 是 QPushButton 不是 QComboBox，没有 view()/model()，置灰只能走它自己的 setItemEnabled
                 self.cmb_encoder.setItemEnabled(self.cmb_encoder.count() - 1, not bad)
             _combo_set(self.cmb_encoder, p.get("encoder"))
             self._rebuild_presets(p)
@@ -1627,10 +1570,10 @@ class EncodePage(VePage):
                    else str(p.get("codec_preset") or ""))
 
 
-# ==================== 子页 4：环境检测 ====================
+# 子页 4：环境检测
 
 class EnvPage(VePage):
-    """环境检测：ffmpeg / ffprobe 定位（设置项 + PATH 兜底）与能力探测"""
+    """环境检测：ffmpeg / ffprobe 定位与能力探测。"""
 
     def __init__(self, hub, parent=None):
         super().__init__(hub, "环境检测",
@@ -1710,11 +1653,7 @@ class EnvPage(VePage):
         self._hub.info("已写入 config/paths.json；留空表示走 PATH 探测", "success")
 
     def _on_redetect(self):
-        """改路径 → 重新定位 → 后台跑一次能力探测
-
-        探测全程 < 1.5s，但仍在后台线程跑：ffmpeg -encoders / -filters 的输出
-        有几千行，放主线程会看到界面顿一下。
-        """
+        """改路径 → 重新定位 → 后台跑一次能力探测。探测全程 < 1.5s，但仍在后台线程跑：ffmpeg -encoders / -filters 的输出有几千行，放主线程会看到界面顿一下。"""
         hub = self._hub
         ff = self.ffmpeg_edit.text().strip()
         fp = self.ffprobe_edit.text().strip()
@@ -1884,10 +1823,10 @@ class EnvPage(VePage):
         self.btn_redetect.setEnabled(not hub.worker_running(W_ENV))
 
 
-# ==================== 子页 5：质量对比 ====================
+# 子页 5：质量对比
 
 class ComparePage(VePage):
-    """质量对比：VMAF / PSNR / SSIM 客观评分 + 抽帧左右并排 + 历史留档"""
+    """质量对比：VMAF / PSNR / SSIM 客观评分 + 抽帧左右并排 + 历史留档。"""
 
     HIST_COLS = ("时间", "源 → 输出", "参数摘要", "VMAF", "体积", "耗时")
 
@@ -1938,7 +1877,7 @@ class ComparePage(VePage):
             r.addWidget(c)
         r.addStretch(1)
         cv.addLayout(r)
-        # _hint 是纯 CaptionLabel，不解析 markdown，强调只能靠措辞不能靠 **
+        # _hint 是纯 CaptionLabel，不解析 markdown，强调只能靠措辞不能靠
         cv.addWidget(_hint(card, "锐化类滤镜会降低 VMAF / PSNR —— 它们改变了像素、"
                                  "偏离了参考源，而这类指标衡量的是「与源的接近程度」，"
                                  "不是「好不好看」。所以本页把客观分与主观抽帧并排展示，"
@@ -2102,7 +2041,7 @@ class ComparePage(VePage):
         }, [("frames_ready", self.set_frames)])
 
     def set_frames(self, result):
-        """两张 PNG 落地 → 并排显示（滤镜页的「抽一帧预览」也走这里）"""
+        """两张 PNG 落地 → 并排显示。"""
         hub = self._hub
         hub.release(W_CMP)
         r = result or {}
@@ -2125,7 +2064,7 @@ class ComparePage(VePage):
             self.log_view.append("… 正在停止评测…")
             w.requestInterruption()
 
-    # ---------- 历史 ----------
+    # 历史
 
     def reload_history(self):
         history = self._hub.history()
@@ -2184,15 +2123,10 @@ class ComparePage(VePage):
         self.btn_stop.setEnabled(busy)
 
 
-# ==================== Hub 容器 ====================
+# Hub 容器
 
 class VideoEnhanceHub(PivotPage):
-    """画质提升面板：五子页 Pivot 容器（objectName=videoEnhanceHub）
-
-    本类是五子页之间唯一的中介：参数字典、探测缓存、任务队列、ffmpeg 定位与
-    worker 生命周期都在这里，子页之间不互相持引用（任务页要读滤镜页的参数、
-    滤镜页的预览要写对比页的图，全部经本类转发）。
-    """
+    """画质提升面板：五子页 Pivot 容器。本类是五子页之间唯一的中介：参数字典、探测缓存、任务队列、ffmpeg 定位与 worker 生命周期都在这里，子页之间不互相持引用。"""
 
     paramsChanged = Signal()      # params 里任何一键变了
     stateChanged = Signal()       # ffmpeg 定位 / 能力探测 / 任务队列变了
@@ -2201,8 +2135,8 @@ class VideoEnhanceHub(PivotPage):
         super().__init__(parent)
         self.setObjectName("videoEnhanceHub")
         self._win = win if win is not None else parent
-        self.rows = []            # 任务队列（唯一真源，表格是它的视图）
-        self.caps = {}            # 环境检测结果缓存（刻意不落 settings）
+        self.rows = []            # 任务队列
+        self.caps = {}            # 环境检测结果缓存
         self.params = ve.default_params()
         self.last_dir = ""
         self._file_dlg = None     # 非模态选择器引用，出作用域会被 GC 掉窗口
@@ -2220,8 +2154,7 @@ class VideoEnhanceHub(PivotPage):
         self._save_timer.setInterval(1200)
         self._save_timer.timeout.connect(self._save_params)
 
-        # 内层 Pivot 行尾放弹出按钮（稿 387：不浮动到最右，避免与外层 ToolHub
-        # 那颗重叠）。沿用基类那一颗 btn_popout，只是把它从浮动改成进布局。
+        # 内层 Pivot 行尾放弹出按钮。沿用基类那一颗 btn_popout，只是把它从浮动改成进布局
         self._inline_popout()
 
         self.task_page = EnhanceTaskPage(self, self)
@@ -2230,9 +2163,7 @@ class VideoEnhanceHub(PivotPage):
         self.env_page = EnvPage(self, self)
         self.compare_page = ComparePage(self, self)
 
-        # 注册顺序即页签顺序（稿 389-394，不可调）；文本必须与
-        # main_window.open_hub_popout 里 nav_icons["videoEnhanceHub"] 的键逐字一致，
-        # 少一个就静默退回「内嵌 Pivot」形态
+        # 注册顺序即页签顺序；文本必须与 main_window.open_hub_popout 里 nav_icons["videoEnhanceHub"] 的键逐字一致，少一个就静默退回「内嵌 Pivot」形态
         self.addPage(self.task_page, "增强任务")
         self.addPage(self.filter_page, "滤镜调参")
         self.addPage(self.encode_page, "编码输出")
@@ -2245,17 +2176,12 @@ class VideoEnhanceHub(PivotPage):
         self.paramsChanged.emit()
         self.stateChanged.emit()
 
-    # ---------- 弹出按钮：浮动 → 内层 Pivot 行尾 ----------
+    # 弹出按钮：浮动 → 内层 Pivot 行尾
 
     def _inline_popout(self):
-        """把基类那颗浮动的弹出按钮改由 Pivot 行布局定位
-
-        外层 ToolHub 的 btn_popout 浮动在页面最右上角（y=10），内层若也浮动，
-        两颗按钮在纵向上只差几像素，窗口一窄就会叠在一起。
-        """
+        """把基类那颗浮动的弹出按钮改由 Pivot 行布局定位。外层 ToolHub 的 btn_popout 浮动在页面最右上角，内层若也浮动，两颗按钮在纵向上只差几像素，窗口一窄就会叠在一起。"""
         row = self.layout().itemAt(0).layout()
-        # 基类给 pivot_row 设了 AlignLeft|AlignTop，那会让整行只占 sizeHint 宽度，
-        # addStretch 顶不出去；清掉对齐后行才铺满，Pivot 自身仍靠左
+        # 基类给 pivot_row 设了 AlignLeft|AlignTop，那会让整行只占 sizeHint 宽度，addStretch 顶不出去；清掉对齐后行才铺满，Pivot 自身仍靠左
         row.setAlignment(Qt.Alignment())
         row.addStretch(1)
         row.addWidget(self.lbl_popout_hint, 0, Qt.AlignVCenter)
@@ -2263,13 +2189,13 @@ class VideoEnhanceHub(PivotPage):
         row.setContentsMargins(24, 10, 16, 0)
 
     def _sync_popout_hint(self):
-        """覆盖基类：按钮由布局定位，这里只让提示文本跟随按钮显隐"""
+        """覆盖基类：按钮由布局定位，这里只让提示文本跟随按钮显隐。"""
         self.lbl_popout_hint.setVisible(self.btn_popout.isVisible())
 
     def _reposition_popout_btn(self):
-        """覆盖基类的 move() 定位：按钮在布局里，手动挪会打架"""
+        """覆盖基类的 move() 定位：按钮在布局里，手动挪会打架。"""
 
-    # ---------- 宿主代理（内嵌时 _win 是主窗口，弹出时是 HubPopoutWindow） ----------
+    # 宿主代理
 
     def settings(self):
         fn = getattr(self._win, "_load_settings", None)
@@ -2294,7 +2220,7 @@ class VideoEnhanceHub(PivotPage):
     def videos_dir(self):
         return getattr(self._win, "videos_dir", "") or ""
 
-    # ---------- 参数 ----------
+    # 参数
 
     def set_param(self, key, value):
         if self.params.get(key) == value:
@@ -2307,7 +2233,7 @@ class VideoEnhanceHub(PivotPage):
         self.paramsChanged.emit()
 
     def apply_preset(self, name):
-        """整套套用预设，只广播一次（逐个 set_param 会吐出十几份半套中间态）"""
+        """整套套用预设，只广播一次。"""
         merged = ve.apply_preset(self.params, name)
         merged.update({k: v for k, v in merged.items()
                        if k not in _PRESET_KEYS})
@@ -2317,11 +2243,7 @@ class VideoEnhanceHub(PivotPage):
         self.paramsChanged.emit()
 
     def _recheck_preset(self):
-        """手动改过任何被预设覆盖的键后，重新判定当前还属于哪个预设
-
-        判定口径是「与某个预设的完整展开逐项相等」，不是「改过就算自定义」：
-        用户把滑块推走又推回来，预设名应该恢复而不是永远停在自定义。
-        """
+        """手动改过任何被预设覆盖的键后，重新判定当前还属于哪个预设。判定口径是「与某个预设的完整展开逐项相等」，不是「改过就算自定义」：用户把滑块推走又推回来，预设名应该恢复而不是永远停在自定义。"""
         for name in ve.PRESETS:
             ref = ve.apply_preset(ve.default_params(), name)
             if all(self.params.get(k) == ref[k] for k in _PRESET_KEYS):
@@ -2334,7 +2256,7 @@ class VideoEnhanceHub(PivotPage):
                    "enhance_last_dir": self.last_dir})
 
     def save_now(self):
-        """立刻落盘（起线程前调）：跑失败了也要保住用户刚调好的一整套参数"""
+        """立刻落盘：跑失败了也要保住用户刚调好的一整套参数。"""
         self._save_timer.stop()
         self._save_params()
 
@@ -2343,7 +2265,7 @@ class VideoEnhanceHub(PivotPage):
         return list(h) if isinstance(h, list) else []
 
     def add_history(self, row):
-        """一条成功的增强 → 一条历史（环形裁剪在引擎里做，这里只管拼记录）"""
+        """一条成功的增强 → 一条历史。"""
         src, dst = row["src"], row.get("dst") or ""
         info = row.get("info") or {}
         entry = {
@@ -2359,7 +2281,7 @@ class VideoEnhanceHub(PivotPage):
         self.compare_page.reload_history()
 
     def merge_scores(self, src, dst, scores):
-        """把评测分补进历史里最近一条同源记录（没有就单独补一条）"""
+        """把评测分补进历史里最近一条同源记录。"""
         scores = scores or {}
         history = self.history()
         for h in history:
@@ -2381,10 +2303,10 @@ class VideoEnhanceHub(PivotPage):
                 entry[k] = v
         self.save({"enhance_history": ve.append_history(history, entry)})
 
-    # ---------- 环境 ----------
+    # 环境
 
     def relocate(self, override=None):
-        """按（可能被临时覆盖的）设置重新定位 ffmpeg / ffprobe"""
+        """按设置重新定位 ffmpeg / ffprobe。"""
         s = self.settings()
         if override:
             s.update(override)
@@ -2398,7 +2320,7 @@ class VideoEnhanceHub(PivotPage):
         return bool(self.ffmpeg and self.ffprobe)
 
     def ffmpeg_reason(self):
-        """给不出 ffmpeg 时的人话原因（「填了但不存在」和「没填」要分开说）"""
+        """给不出 ffmpeg 时的人话原因。"""
         s = self.settings()
         missing = []
         for key, exe, path in (("ffmpeg_path", "ffmpeg", self.ffmpeg),
@@ -2418,14 +2340,12 @@ class VideoEnhanceHub(PivotPage):
             f"[环境] ffmpeg {self.caps.get('version', '')} · "
             f"编码器 {len(self.caps.get('encoders') or [])} 个 · "
             f"libvmaf {'可用' if self.caps.get('has_vmaf') else '不可用'}")
-        # 置灰不等于改选择：用户之前挑的编码器探测失败时，params 里还是它，
-        # 直接开跑会在第一个文件上失败。这里只提示，不替他偷偷换编码器。
+        # 置灰不等于改选择：用户之前挑的编码器探测失败时，params 里还是它，直接开跑会在第一个文件上失败。这里只提示，不替他偷偷换编码器
         t = (self.caps.get("tests") or {}).get(self.params.get("encoder"))
         if t is not None and not t[0]:
             self.info(f"当前编码器 {self.params.get('encoder')} 在这台机器上跑不通，"
                       f"请到「编码输出」换一个；原因：{t[1]}", "warning", duration=6000)
-        # 同理：选了 GPU 光流补帧但实测跑不通时只告警，不替他改回 mci。
-        # 用户可能正打算换显卡或更新 ffmpeg，偷偷换模式会让他以为 GPU 生效了
+        # 同理：选了 GPU 光流补帧但实测跑不通时只告警，不替他改回 mci。用户可能正打算换显卡或更新 ffmpeg，偷偷换模式会让他以为 GPU 生效了
         if self.params.get("interp_on") and self.params.get("interp_mode") == "fruc":
             ft = self.caps.get("fruc_test")
             if ft is not None and not ft[0]:
@@ -2436,10 +2356,10 @@ class VideoEnhanceHub(PivotPage):
         self.caps = {}
         self.stateChanged.emit()
 
-    # ---------- 队列 ----------
+    # 队列
 
     def first_ok_source(self):
-        """第一条探测成功的源；滤镜页的 -vf 预览与编码页的示例输出都要一个真实分辨率"""
+        """第一条探测成功的源；滤镜页的 -vf 预览与编码页的示例输出都要一个真实分辨率。"""
         for r in self.rows:
             if (r.get("info") or {}).get("ok"):
                 return r["src"]
@@ -2452,7 +2372,7 @@ class VideoEnhanceHub(PivotPage):
         return None
 
     def preview_command(self, row_index, multiline=False):
-        """拼一条给人看的完整命令；两遍编码时把两遍都列出来"""
+        """拼一条给人看的完整命令；两遍编码时把两遍都列出来。"""
         if not (0 <= (row_index or 0) < len(self.rows)):
             return ""
         r = self.rows[row_index]
@@ -2473,7 +2393,7 @@ class VideoEnhanceHub(PivotPage):
             out.append(_render_cmd(cmd, multiline))
         return "\n".join(out)
 
-    # ---------- worker ----------
+    # worker
 
     def worker(self, attr):
         return getattr(self._win, attr, None)
@@ -2483,12 +2403,7 @@ class VideoEnhanceHub(PivotPage):
         return w is not None and w.isRunning()
 
     def start(self, attr, stage, params, hooks, row_map=None):
-        """起一个后台 Worker 并挂到窗口属性上做 busy 守卫
-
-        挂窗口而不是挂页面：内嵌视图与弹出窗口是同一个 Hub 类的两个实例，
-        守卫必须共享，否则两边能各起一个 ffmpeg 抢 CPU。
-        row_map 把 worker 信号里的列表下标翻译成表格行号（只跑勾选行时两者不等）。
-        """
+        """起一个后台 Worker 并挂到窗口属性上做 busy 守卫。挂窗口而不是挂页面：内嵌视图与弹出窗口是同一个 Hub 类的两个实例，守卫必须共享，否则两边能各起一个 ffmpeg 抢 CPU。"""
         if self.worker_running(attr):
             return None
         w = VideoEnhanceWorker(stage, params)
@@ -2508,7 +2423,7 @@ class VideoEnhanceHub(PivotPage):
         return w
 
     def row_of(self, attr, i):
-        """worker 信号里的下标 → 表格行号；越界返回 None（队列已被清空）"""
+        """worker 信号里的下标 → 表格行号；越界返回 None。"""
         mapping = self._row_maps.get(attr)
         row = i if mapping is None else (mapping[i] if i < len(mapping) else None)
         if row is None or not (0 <= row < len(self.rows)):
@@ -2516,7 +2431,7 @@ class VideoEnhanceHub(PivotPage):
         return row
 
     def release(self, attr):
-        """摘掉窗口上的引用并回收线程，否则下一次会被旧引用挡住"""
+        """摘掉窗口上的引用并回收线程，否则下一次会被旧引用挡住。"""
         w = self.worker(attr)
         setattr(self._win, attr, None)
         self._row_maps.pop(attr, None)
@@ -2543,11 +2458,7 @@ class VideoEnhanceHub(PivotPage):
         self.info(str(msg).split(chr(10))[0], "error", duration=5000)
 
     def detach_workers(self):
-        """容器关闭时中断所有后台线程（PivotPage.detach_workers / 弹出窗 closeEvent 会调）
-
-        worker 引用挂在窗口上，页面的 *_worker 属性扫描扫不到；不主动中断的话，
-        窗口关闭后 ffmpeg 子进程仍在后台跑满 CPU。
-        """
+        """容器关闭时中断所有后台线程。worker 引用挂在窗口上，页面的 *_worker 属性扫描扫不到；不主动中断的话，窗口关闭后 ffmpeg 子进程仍在后台跑满 CPU。"""
         for attr in WORKER_ATTRS:
             w = self.worker(attr)
             if w is not None:
@@ -2556,10 +2467,10 @@ class VideoEnhanceHub(PivotPage):
                 except RuntimeError:
                     pass
 
-    # ---------- 文件选择（非模态：exec() 会开自己的事件循环冻住整个窗口） ----------
+    # 文件选择
 
     def pick_paths(self, title, on_done, mode="files", filt=""):
-        """弹出非模态选择器，结果统一以 list 回给 on_done"""
+        """弹出非模态选择器，结果统一以 list 回给 on_done。"""
         if self._file_dlg is not None:
             return          # 非模态对话框允许重复点按钮，这里挡掉第二次打开
         modes = {"files": QFileDialog.FileMode.ExistingFiles,
@@ -2584,12 +2495,11 @@ class VideoEnhanceHub(PivotPage):
 
 
 def _render_cmd(cmd, multiline=False):
-    """argv → 可复制的命令行；multiline 按参数分组换行，便于在预览卡里读"""
+    """argv → 可复制的命令行；multiline 按参数分组换行，便于在预览卡里读。"""
     if not multiline:
         return " ".join(_shell_quote(x) for x in cmd)
     lines, cur = [], []
-    # 换行点选在语义边界上（输入 / 滤镜 / 视频编码 / 音频 / 输出），
-    # 按固定宽度折行会把一个参数劈成两半
+    # 换行点选在语义边界上，按固定宽度折行会把一个参数劈成两半
     breaks = {"-i", "-vf", "-c:v", "-c:a", "-movflags", "-pass"}
     for tok in cmd:
         if tok in breaks and cur:
@@ -2602,7 +2512,7 @@ def _render_cmd(cmd, multiline=False):
 
 
 def _shell_quote(tok):
-    """含空格或引号的参数加双引号，其余原样（Windows 命令行口径）"""
+    """含空格或引号的参数加双引号，其余原样。"""
     t = str(tok)
     if t and not any(c in t for c in ' "\t'):
         return t
