@@ -52,14 +52,14 @@ class StatsOpener(QObject):
                            and self._gen_thread.is_alive())
         if self._active or worker_busy or thread_busy:
             return False
-        from workers.aftersale_worker import AftersaleDBWorker
-        # 透传 filters：AftersaleDBWorker 协议是 fn(*args, kwargs)，builder(filters) 接收 dict；filters 为空时不传参兼容旧无参 builder
+        from workers.db_worker import DBWorker
+        # 透传 filters：DBWorker 协议是 fn(*args, kwargs)，builder(filters) 接收 dict；filters 为空时不传参兼容旧无参 builder
         args = (filters,) if filters else ()
         self._cancel_event = threading.Event()
         self._data = None
         self._gen_thread = None
         self._active = True
-        worker = AftersaleDBWorker(self._builder, *args)
+        worker = DBWorker(self._builder, *args)
         self._worker = worker
         worker.result_ready.connect(self._on_loaded)
         worker.error.connect(self._on_error)

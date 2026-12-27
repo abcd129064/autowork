@@ -33,7 +33,7 @@ from workers.table_worker import (
     TableFetchWorker, DevicesFetchWorker, SnookerOmFetchWorker,
     HealthUpdateWorker, get_active_api_source,
 )
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker
 from workers.collect_worker import CollectFilesWorker, resolve_device_dir
 from database import table_db
 
@@ -974,7 +974,7 @@ class HealthPage(QWidget):
         self._btn_sync.setEnabled(True)
         if self._sync_worker is not None and self._sync_worker.isRunning():
             return  # 上一轮同步未完成，跳过
-        self._sync_worker = AftersaleDBWorker(
+        self._sync_worker = DBWorker(
             table_db.sync_health_alerts, rows)
         self._sync_worker.result_ready.connect(self._on_sync_done)
         self._sync_worker.error.connect(self._on_sync_fail)
@@ -1041,7 +1041,7 @@ class HealthPage(QWidget):
         # 按钮文案保持动词，不改成结果词：接口成功到本地标记完成还有一段异步，提前写「已处理」会让人分不清是动作还是状态，也盖掉了按钮语义
         self._btn_resolved.setText("标记已处理并重置")
         if ok_names:
-            self._mark_worker = AftersaleDBWorker(
+            self._mark_worker = DBWorker(
                 table_db.mark_health_alerts_resolved, ok_names)
             self._mark_worker.result_ready.connect(
                 lambda _n: self._finish_health_reset(ok_names, fails))

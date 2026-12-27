@@ -22,7 +22,7 @@ from core.design_tokens import SEMANTIC, UI_V2, ui_qss
 UI = UI_V2  # 本模块内简写，避免每行重复字典下标
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 
 from windows.aftersale.common import *  # noqa: F401,F403
 from windows.aftersale.common import switch_host_to_page

@@ -1040,20 +1040,20 @@ NewLogWorker(target_name)
 
 ---
 
-## workers/aftersale_worker.py 售后数据 Worker
+## workers/db_worker.py 通用后台 DB Worker
 
-#### 类 `AftersaleDBWorker`
+#### 类 `DBWorker`
 
-通用后台 DB 操作 Worker：把任意同步 DB 函数（`aftersale_db` / `ledger_db` / `table_db` 等）移到工作线程，避免阻塞 GUI。类名带 aftersale 前缀是历史遗留，实际售后、跑视频、运维面板均在使用。
+通用后台 DB 操作 Worker：把任意同步 DB 函数（`aftersale_db` / `ledger_db` / `table_db` 等）移到工作线程，避免阻塞 GUI。售后、跑视频、运维、远程会话与统计图表等模块共用，新代码统一从本模块导入。
 
 ```python
-AftersaleDBWorker(func, *args, _cooperative=False, **kwargs)
+DBWorker(func, *args, _cooperative=False, **kwargs)
 ```
 
 **信号**：`result_ready` Signal(object)——查询/保存结果（**不能命名为 finished，会遮蔽 Qt 原生 finished**）；`error` Signal(str)——异常信息 `类型名: 描述`；`progress` Signal(int, int)——协作任务的进度；`cancelled` Signal()——已请求中断且未产生结果。
 
-- **默认模式**保持原样：调用 `func(*args, **kwargs)`，开跑前已中断则直接退出；运行中被中断则丢弃结果、不触发 `error`。
-- **协作模式**需显式传 `_cooperative=True`：向 `func` 注入 `progress(done, total)` 与 `is_cancelled()`；取消后不再发进度，返回 `None` 表示未提交即取消并发 `cancelled`。返回非 `None` 表示文件或事务已提交，此后才到的取消不会把成功改判为取消。
+- **默认模式**保持原样：调用 func(*args, **kwargs)，开跑前已中断则直接退出；运行中被中断则丢弃结果、不触发 `error`。
+- **协作模式**需显式传 `_cooperative=True`：向 `func` 注入 progress(done, total) 与 is_cancelled()；取消后不再发进度，返回 `None` 表示未提交即取消并发 `cancelled`。返回非 `None` 表示文件或事务已提交，此后才到的取消不会把成功改判为取消。
 - **保活与清理机制**（防频繁刷新时旧 worker 被 GC 销毁导致 `QThread: Destroyed while thread is still running` 崩溃）：
 - 模块级 `_running` 集合强引用，线程退出前不被 GC
 - 用 Qt **原生** `finished` 信号挂 `_release`（run() 返回后由 Qt 发射，线程已标记结束，销毁安全）
@@ -1063,9 +1063,15 @@ AftersaleDBWorker(func, *args, _cooperative=False, **kwargs)
 
 ---
 
+## workers/aftersale_worker.py 旧路径兼容 shim
+
+仅作旧模块路径兼容层：从 `workers.db_worker` re-export 同一个 `DBWorker` 类对象（旧类名 `AftersaleDBWorker` 指向该类）和同一个模块级保活集合 `_running`，不复制实现。历史 import、`inspect.getsource` 源码契约与测试 monkeypatch 继续有效；新代码请从 `workers.db_worker` 导入 `DBWorker`。
+
+---
+
 ## workers/worklog_worker.py 工作留痕 Worker
 
-不另写一份 QThread 封装：复用 `workers/aftersale_worker.py` 的通用 `AftersaleDBWorker`（别名 `WorklogDBWorker`）。本模块的增量只有 `spawn()`——把 `result_ready` 与 `error` 做成两个**必填位置参数**，让「漏接 error」在调用点就写不出来；只接 result 的 worker 一旦抛异常就静默失败，界面停在旧数据上不报错。
+不另写一份 QThread 封装：复用 `workers/db_worker.py` 的通用 `DBWorker`（本模块以别名 `WorklogDBWorker` 导出）。本模块的增量只有 `spawn()`——把 `result_ready` 与 `error` 做成两个**必填位置参数**，让「漏接 error」在调用点就写不出来；只接 result 的 worker 一旦抛异常就静默失败，界面停在旧数据上不报错。
 
 ```python
 spawn(func, on_result, on_error, *args, **kwargs) -> WorklogDBWorker
@@ -2068,7 +2074,7 @@ ManagementPanelWindow(parent=None)
 
 #### 类 `AftersalePanelWindow`
 
-售后面板宿主（qfluentwidgets `FluentWindow` + 左侧导航，风格仿运维管理面板）。由主窗口 `_on_open_aftersale`（单例复用，**内置窗口**，不拉起外部进程）或运维面板入口打开，支持 `python -m windows.aftersale_panel` 独立调试。数据层 `database/aftersale_db.py`，所有 DB 读写经 `AftersaleDBWorker` 后台线程，UI 零阻塞。窗口类本身负责导航装配与联动：`_on_cycle_saved`（周期设置保存 → 记录页刷新）、`open_records_for_table(table_no)`（球桌右键跳转记录页预筛选）、`_on_rank_jump_records`（Web 排行页联动入口）、`_on_nav_changed`（页面切换联动）。
+售后面板宿主（qfluentwidgets `FluentWindow` + 左侧导航，风格仿运维管理面板）。由主窗口 `_on_open_aftersale`（单例复用，**内置窗口**，不拉起外部进程）或运维面板入口打开，支持 `python -m windows.aftersale_panel` 独立调试。数据层 `database/aftersale_db.py`，所有 DB 读写经 `DBWorker` 后台线程，UI 零阻塞。窗口类本身负责导航装配与联动：`_on_cycle_saved`（周期设置保存 → 记录页刷新）、`open_records_for_table(table_no)`（球桌右键跳转记录页预筛选）、`_on_rank_jump_records`（Web 排行页联动入口）、`_on_nav_changed`（页面切换联动）。
 
 **独立打包（单文件）**：`AfterSale.spec` 用 PyInstaller onefile 模式打包为 `dist/aftersale.exe`，内置全部依赖、独立分发。单文件模式下 `sys._MEIPASS` 为临时解压目录，入口文件顶部会把 `table_db` 的 DB 路径重定向到 exe 旁 `database/tables.db`（首启从 `_MEIPASS` 复制种子库），保证数据持久化；与完整版 AutoWork 的数据相互独立、互不关联。
 

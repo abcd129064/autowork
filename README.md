@@ -196,10 +196,11 @@ autowork/
 │   └── windows_api.py         #   显示设置/窗口嵌入/进程挂起恢复
 │
 ├── workers/                   # 后台线程 Worker 层
-│   ├── aftersale_worker.py    #   通用 DB 后台 Worker（售后/跑视频/运维共用，fn 封装）
+│   ├── aftersale_worker.py    #   旧路径兼容 shim（re-export DBWorker / 旧类名 / 同一保活集合）
 │   ├── backup_worker.py       #   周备份 Worker（MySQL → SQLite 兜底基线刷新）
 │   ├── cleanup_worker.py      #   数据保留清理 Worker（过期分区 + 按大小清理）
 │   ├── collect_worker.py      #   视频/日志收集与打包上传 Worker
+│   ├── db_worker.py           #   通用 DB 后台 Worker（DBWorker，售后/跑视频/运维等共用）
 │   ├── frame_extract_worker.py #  多视频批量切帧 Worker（训练集：粗抽+去重，按视频名分目录）
 │   ├── merge_back_worker.py   #   兜底增量合并回写 Worker（MySQL 恢复后 LWW）
 │   ├── mysql_sync_worker.py   #   MySQL 连接测试 Worker

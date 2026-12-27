@@ -24,7 +24,7 @@ from core.perf import is_acrylic_enabled
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 from windows.mysql_sync_card import MysqlSyncCard
 
 # 包内共享符号：页面/对话框模块用星号导入引入。星号导入默认跳过下划线名，所以 _SectionCard、_row_btn 这类内部辅助必须显式列进 __all__，否则会 NameError

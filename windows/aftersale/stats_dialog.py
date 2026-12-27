@@ -18,7 +18,7 @@ from core.design_tokens import SEMANTIC, darken
 from core.perf import apply_table_smooth_mode
 from core.theme_qss import apply_window_qss, current_accent_hex
 from database import aftersale_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 
 # 主题取色辅助 QSS 能写主题变量，但 QPainter 取色必须落到具体色值，故统一收口在这里
 def _text_color() -> str:

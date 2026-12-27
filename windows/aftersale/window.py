@@ -24,7 +24,7 @@ from core.perf import is_acrylic_enabled
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 from windows.mysql_sync_card import MysqlSyncCard
 
 from windows.aftersale.common import *  # noqa: F401,F403

@@ -11,7 +11,7 @@ from core.perf import (get_table_smooth, set_table_smooth, get_animation,
 from core.spin_fit_patch import FittedSpinBox
 from core.utils import show_info_bar
 from database import aftersale_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 from windows.mysql_sync_card import MysqlSyncCard
 
 # 周期设置页

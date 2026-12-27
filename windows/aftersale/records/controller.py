@@ -4,7 +4,7 @@
 from PySide6.QtCore import QObject, Signal
 
 from database import aftersale_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 
 
 class RecordsController(QObject):

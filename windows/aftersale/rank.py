@@ -23,7 +23,7 @@ from core.perf import (apply_table_smooth_mode, get_table_smooth,
 from core.theme_qss import current_accent_hex, set_transparent_bg
 from core.utils import show_info_bar
 from database import aftersale_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker as AftersaleDBWorker
 
 from windows.aftersale.common import (  # noqa: F401
     _FIXED_ROW_HEIGHT, YesNoSegment, make_overview_card,
