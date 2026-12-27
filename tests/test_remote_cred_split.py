@@ -228,8 +228,16 @@ def test_do_open_falls_back_to_settings_when_creds_absent(mgr, monkeypatch):
 def test_open_direct_session_forwards_explicit_credentials(mgr, monkeypatch):
     monkeypatch.setattr(fr, "PARAMIKO_AVAILABLE", True)
     seen = {}
-    monkeypatch.setattr(mgr, "_do_open",
-                        lambda *a, **kw: seen.update(kw, args=a))
+    # mgr 是 QObject：patch 类方法按实例过滤（实例 monkeypatch delattr 会损坏 shiboken 字典）
+    orig_do_open = type(mgr)._do_open
+
+    def _spy_do_open(self_, *a, **kw):
+        if self_ is mgr:
+            seen.update(kw, args=a)
+            return None
+        return orig_do_open(self_, *a, **kw)
+
+    monkeypatch.setattr(type(mgr), "_do_open", _spy_do_open)
     mgr.open_direct_session("ssh", "203.0.113.9", 22, name="srv",
                             username="root", password="srvpw")
     assert seen["args"][0] == "ssh"
@@ -241,8 +249,15 @@ def test_open_direct_session_defaults_creds_to_none(mgr, monkeypatch):
     """未传凭据（frps 代理页直连设备端口）→ 显式 None，由 _do_open 回退"""
     monkeypatch.setattr(fr, "PARAMIKO_AVAILABLE", True)
     seen = {}
-    monkeypatch.setattr(mgr, "_do_open",
-                        lambda *a, **kw: seen.update(kw, args=a))
+    orig_do_open = type(mgr)._do_open
+
+    def _spy_do_open(self_, *a, **kw):
+        if self_ is mgr:
+            seen.update(kw, args=a)
+            return None
+        return orig_do_open(self_, *a, **kw)
+
+    monkeypatch.setattr(type(mgr), "_do_open", _spy_do_open)
     mgr.open_direct_session("ssh", "203.0.113.9", 6000)
     assert seen["username"] is None and seen["password"] is None
 

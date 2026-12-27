@@ -171,7 +171,8 @@ def main() -> int:
     check("&nbsp;" not in joined, "屏幕文本里没有字面 &nbsp;（光标方块旧 bug）")
     html = widget.toHtml()
     check("&amp;nbsp;" not in html, "HTML 里没有被二次转义的 &amp;nbsp;")
-    check("background-color:#00ff00" in html, "光标方块已渲染")
+    check(widget._cursor_overlay_rect() is not None, "Overlay 光标位置已计算")
+    check("background-color:#00ff00" not in html, "光标不再作为 span 混进文档 HTML")
     check(len(rows) == 40, f"渲染行数 = 网格行数 40（实际 {len(rows)}）")
     widget.grab().save(os.path.join(OUT_DIR, "smoke_ansi_nano.png"))
 

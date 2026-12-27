@@ -57,6 +57,9 @@ class RemoteSessionWindow(FramelessWindow):
         # closeEvent 置位：WA_DeleteOnClose 下 close 到 C++ 真正析构有延迟，
         # 外部会话中心凭此标志避免把待销毁窗口重新 show() 复活
         self._closing = False
+        # 终端沉浸模式（F11）：隐藏标题栏与标签栏并全屏窗口
+        self._terminal_immersive = False
+        self._immersive_prev_maximized = False
 
     def showEvent(self, event):
         """每次显示都复位标题栏按钮状态。
@@ -181,6 +184,45 @@ class RemoteSessionWindow(FramelessWindow):
                 pass
         self._panels.clear()
 
+    def set_terminal_immersive(self, enabled: bool) -> None:
+        """切换终端沉浸模式（隐藏标题栏/标签栏 + 真全屏，Esc 或 F11 退出）。
+
+        隐藏标签栏时不动标签数量，退出后所有会话标签原样保留；切到全屏前记录
+        最大化状态，退出时恢复原窗口形态而不是一律退回小窗。
+        """
+        enabled = bool(enabled)
+        if enabled == self._terminal_immersive:
+            return
+        self._terminal_immersive = enabled
+        if enabled:
+            self._immersive_prev_maximized = self.isMaximized()
+            self.titleBar.hide()
+            self._tab_widget.tabBar.hide()
+            self.layout().setContentsMargins(0, 0, 0, 0)
+            self.showFullScreen()
+        else:
+            self.titleBar.show()
+            self._tab_widget.tabBar.show()
+            self.layout().setContentsMargins(0, 32, 0, 0)
+            if self._immersive_prev_maximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
+
+    def keyPressEvent(self, event):
+        """Ctrl+Tab / Ctrl+Shift+Tab 在会话标签间循环切换（与主流终端一致）。"""
+        if (event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)
+                and (event.modifiers() & Qt.KeyboardModifier.ControlModifier)):
+            n = self._tab_widget.stackedWidget.count()
+            if n > 1:
+                step = -1 if (event.key() == Qt.Key.Key_Backtab
+                              or event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1
+                cur = self._tab_widget.stackedWidget.currentIndex()
+                self._tab_widget.setCurrentIndex((cur + step) % n)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     # ------------------------------------------------------------------ 内部逻辑
 
     def _on_tab_close_requested(self, index: int):
@@ -253,5 +295,10 @@ class RemoteSessionWindow(FramelessWindow):
     def closeEvent(self, event):
         """窗口关闭时释放所有会话"""
         self._closing = True
+        if self._terminal_immersive:
+            self.titleBar.show()
+            self._tab_widget.tabBar.show()
+            self.layout().setContentsMargins(0, 32, 0, 0)
+            self._terminal_immersive = False
         self.shutdown_all()
         super().closeEvent(event)

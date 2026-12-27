@@ -25,14 +25,16 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
+import weakref
 
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QWidget, QFrame,
                               QLabel, QListWidget)
 from PySide6.QtGui import QAction
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QTimer, Qt, Signal, QEvent
 from qfluentwidgets import (PushButton, PrimaryPushButton, DropDownPushButton,
                             TransparentToolButton, LineEdit, FluentIcon, MessageBox,
-                            RoundMenu, BodyLabel)
+                            RoundMenu, BodyLabel, ComboBox, CheckBox)
 
 from core.app_paths import get_app_dir
 from core.conn_logger import conn_logger
@@ -50,6 +52,16 @@ from windows.remote_session.session_log import (
 
 # 模块级强引用集合：防止运行中的 QThread Python 包装被 GC 触发 qFatal abort
 _pending_workers: set = set()
+# 活着的 SSH 面板弱引用集合：供「多会话广播」查找其它可写会话，弱引用不阻碍析构
+_LIVE_SSH_PANELS = weakref.WeakSet()
+
+# 终端字符编码下拉项 (显示名, Python codec 名)，默认 UTF-8
+_ENCODING_OPTIONS = [
+    ("UTF-8", "utf-8"), ("GBK", "gbk"), ("GB2312", "gb2312"), ("Big5", "big5"),
+    ("Shift-JIS", "shift_jis"), ("EUC-KR", "euc_kr"), ("Latin-1", "iso8859-1"),
+]
+# 自动重连退避秒数（指数递增封顶 30s，最多尝试次数即元组长度），默认关闭
+_AUTO_RECONNECT_DELAYS = (3, 6, 12, 24, 30, 30, 30, 30)
 
 
 def _safe_release_worker(w):
@@ -158,7 +170,25 @@ class SSHTerminalPanel(QWidget):
         self._forensic_mode = "取证中"
         self._last_health_color = 'gray'
 
+        # Xshell 手感增强：编码、快捷命令栏、广播、自动重连、全屏与本地偏好
+        st_cfg = _load_settings()
+        self._encoding_label = 'UTF-8'
+        self._encoding_codec = 'utf-8'
+        self._auto_reconnect = bool(st_cfg.get('ssh_auto_reconnect', False))
+        self._auto_reconnect_attempts = 0
+        self._auto_reconnect_at = 0.0
+        self._quick_bar_visible = bool(st_cfg.get('ssh_quick_bar_visible', True))
+        saved_hist = st_cfg.get('ssh_quick_cmd_history', [])
+        self._quick_cmd_history = ([str(c) for c in saved_hist if isinstance(c, str)][-50:]
+                                   if isinstance(saved_hist, list) else [])
+        self._quick_cmd_history_pos = len(self._quick_cmd_history)
+        self._fullscreen_active = False
+        self._auto_reconnect_timer = QTimer(self)
+        self._auto_reconnect_timer.setInterval(500)
+        self._auto_reconnect_timer.timeout.connect(self._auto_reconnect_tick)
+
         self._init_ui()
+        _LIVE_SSH_PANELS.add(self)
         self._refresh_cwd_label()
         self._output_signal.connect(self._on_shell_output)
         self._link_lost_signal.connect(self._on_link_lost)
@@ -281,6 +311,56 @@ class SSHTerminalPanel(QWidget):
         self._terminal.grid_resized.connect(self._on_grid_resized)
         self._terminal.cwd_changed.connect(self._on_cwd_changed)
         layout.addWidget(self._terminal, stretch=1)
+        self._apply_initial_term_prefs()
+
+        # 底部区域独立成容器：全屏时整体隐藏，快捷命令栏叠在原按钮行上方不挤压原按钮
+        self._bottom_bar_widget = QWidget(self)
+        bottom_lay = QVBoxLayout(self._bottom_bar_widget)
+        bottom_lay.setContentsMargins(0, 0, 0, 0)
+        bottom_lay.setSpacing(4)
+
+        self._quick_cmd_bar = QFrame(self._bottom_bar_widget)
+        qbar_lay = QHBoxLayout(self._quick_cmd_bar)
+        qbar_lay.setContentsMargins(2, 0, 2, 0)
+        qbar_lay.setSpacing(6)
+
+        self._quick_cmd_edit = LineEdit(self._quick_cmd_bar)
+        self._quick_cmd_edit.setPlaceholderText('输入命令')
+        self._quick_cmd_edit.setToolTip('回车执行，Shift+Enter 上屏')
+        self._quick_cmd_edit.setClearButtonEnabled(True)
+        # 键盘统一走 eventFilter，避免同时接 returnPressed 导致回车执行两次
+        self._quick_cmd_edit.installEventFilter(self)
+        qbar_lay.addWidget(self._quick_cmd_edit, stretch=1)
+
+        self._broadcast_check = CheckBox('多会话广播', self._quick_cmd_bar)
+        self._broadcast_check.setToolTip('命令同步发到其它会话')
+        self._broadcast_check.setFocusPolicy(Qt.NoFocus)
+        qbar_lay.addWidget(self._broadcast_check)
+
+        self._encoding_combo = ComboBox(self._quick_cmd_bar)
+        self._encoding_combo.setToolTip('终端字符编码')
+        self._encoding_combo.setFixedWidth(96)
+        self._encoding_combo.setFocusPolicy(Qt.NoFocus)
+        self._encoding_combo.addItems([label for label, _ in _ENCODING_OPTIONS])
+        self._encoding_combo.currentIndexChanged.connect(self._on_encoding_combo_changed)
+        # 下拉框 NoFocus 时 Qt 仍响应悬停滚轮，必须拦截防止滚终端视野误切编码
+        self._encoding_combo.installEventFilter(self)
+        qbar_lay.addWidget(self._encoding_combo)
+
+        self._quick_cmd_btn = PrimaryPushButton('发送', self._quick_cmd_bar)
+        self._quick_cmd_btn.setFixedWidth(56)
+        self._quick_cmd_btn.setFocusPolicy(Qt.NoFocus)
+        self._quick_cmd_btn.clicked.connect(
+            lambda checked=False: self._send_quick_command())
+        qbar_lay.addWidget(self._quick_cmd_btn)
+        bottom_lay.addWidget(self._quick_cmd_bar)
+
+        # 初始编码在 connect 信号之后应用，用 notify=False 确保启动不写配置不刷提示
+        initial_enc = _load_settings().get('ssh_terminal_encoding', 'utf-8')
+        init_label = next((lab for lab, codec in _ENCODING_OPTIONS
+                           if codec == str(initial_enc).lower()), 'UTF-8')
+        self._apply_encoding(init_label, notify=False)
+        self._quick_cmd_bar.setVisible(self._quick_bar_visible)
 
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(4)
@@ -358,7 +438,8 @@ class SSHTerminalPanel(QWidget):
         self._health_timer.timeout.connect(self._on_health_tick)
         self._health_timer.start()
 
-        layout.addLayout(btn_layout)
+        bottom_lay.addLayout(btn_layout)
+        layout.addWidget(self._bottom_bar_widget)
         self._rebuild_cmd_menu()
 
     # ─── 连接与重连编排（GUI 线程只做编排，网络握手/开 PTY 全部在 worker） ────
@@ -426,6 +507,7 @@ class SSHTerminalPanel(QWidget):
             channel,
             on_ready=lambda g=gen: self._shell_ready.emit(g),
             on_closed=lambda reason, g=gen: self._shell_closed.emit(g, reason),
+            encoding=self._encoding_codec,
         )
         self._shell_session = session
         session.start()
@@ -435,6 +517,8 @@ class SSHTerminalPanel(QWidget):
             self._terminal.setFocus()
         self._disconnected = False
         self._reconnecting = False
+        self._auto_reconnect_timer.stop()
+        self._auto_reconnect_attempts = 0
         self._cmd_tracker.reset()
         self._reconnect_btn.setEnabled(True)
         self._reconnect_btn.setText("重新连接")
@@ -481,9 +565,16 @@ class SSHTerminalPanel(QWidget):
         self._reconnect_btn.setText("重新连接")
         self._reconnect_bar.show()
         self._set_health('red', '连接失败')
+        self._schedule_auto_reconnect()
 
     def _reconnect_clicked(self):
-        """手动重连：先拆旧会话再复用首次建连流程，_reconnecting 做连点闸门。"""
+        """手动重连入口：取消待触发的自动重连倒计时并重置退避次数。"""
+        self._auto_reconnect_timer.stop()
+        self._auto_reconnect_attempts = 0
+        self._begin_reconnect()
+
+    def _begin_reconnect(self):
+        """执行一次重连：先拆旧会话再复用首次建连流程，_reconnecting 做连点闸门。"""
         if self._reconnecting or self._closing:
             return
         self._reconnecting = True
@@ -516,6 +607,7 @@ class SSHTerminalPanel(QWidget):
         self._reconnect_bar.show()
         self._log(f"[SSH] 连接已断开: {self._target_desc()}")
         self._set_health('red', '连接已断开')
+        self._schedule_auto_reconnect()
 
     def _cleanup_connect_worker(self):
         """非阻塞释放 connect worker：先断信号与 abort，再按运行状态保活/销毁。"""
@@ -927,6 +1019,283 @@ class SSHTerminalPanel(QWidget):
         except Exception as e:
             self._log(f"[SSH] 启动 Xshell 失败: {e}")
 
+    # ─── 快捷命令栏 / 广播 / 编码切换 ──────────────────────────────────────
+
+    def _can_send_input(self) -> bool:
+        """当前是否有可写会话（后台会话或兜底 channel）且未断开/关闭。"""
+        if self._closing or self._disconnected:
+            return False
+        if self._shell_session is not None:
+            return True
+        ch = self._channel
+        return ch is not None and not ch.closed
+
+    def eventFilter(self, obj, event):
+        """快捷命令输入框按键（回车/上下键）与编码下拉框悬停滚轮拦截。"""
+        if (obj is getattr(self, '_encoding_combo', None)
+                and event.type() == QEvent.Type.Wheel):
+            event.ignore()
+            return True
+        edit = getattr(self, '_quick_cmd_edit', None)
+        if edit is not None and obj is edit and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                execute = not bool(event.modifiers() & Qt.ShiftModifier)
+                self._send_quick_command(execute=execute)
+                return True
+            if key == Qt.Key_Up:
+                self._quick_history_step(-1)
+                return True
+            if key == Qt.Key_Down:
+                self._quick_history_step(1)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _quick_history_step(self, delta: int):
+        if not self._quick_cmd_history:
+            return
+        pos = self._quick_cmd_history_pos + delta
+        pos = max(0, min(len(self._quick_cmd_history), pos))
+        self._quick_cmd_history_pos = pos
+        if pos == len(self._quick_cmd_history):
+            self._quick_cmd_edit.clear()
+        else:
+            self._quick_cmd_edit.setText(self._quick_cmd_history[pos])
+
+    def _send_quick_command(self, text: str | None = None, *, execute: bool = True) -> bool:
+        """把快捷命令栏文本发往远端（默认追加回车执行），勾选广播时同步发其它会话。
+
+        走 ``_on_key_input`` 与手敲键盘同一条路径，因此命令行录像、字符编码、
+        会话队列背压等行为完全一致。返回是否成功投递。
+        """
+        if text is None:
+            text = self._quick_cmd_edit.text()
+        text = str(text).rstrip('\r\n')
+        if not text and not execute:
+            return False
+        if not self._can_send_input():
+            self._terminal.write_output("[提示] 未连接，无法发送命令\r\n")
+            return False
+
+        if text:
+            if not self._quick_cmd_history or self._quick_cmd_history[-1] != text:
+                self._quick_cmd_history.append(text)
+                self._quick_cmd_history = self._quick_cmd_history[-50:]
+                _save_settings({'ssh_quick_cmd_history': list(self._quick_cmd_history)})
+            self._quick_cmd_history_pos = len(self._quick_cmd_history)
+
+        payload = text + ('\r' if execute else '')
+        self._on_key_input(payload)
+
+        if self._broadcast_check.isChecked():
+            targets = [p for p in list(_LIVE_SSH_PANELS)
+                       if p is not self and not p._closing and p.is_connected]
+            for p in targets:
+                try:
+                    p._on_key_input(payload)
+                except RuntimeError:
+                    continue
+            if targets:
+                self._log(f"[SSH] 广播命令到 {len(targets)} 个其它会话: {text[:60]}")
+
+        self._quick_cmd_edit.clear()
+        self._quick_cmd_history_pos = len(self._quick_cmd_history)
+        self._terminal.setFocus()
+        return True
+
+    def _on_encoding_combo_changed(self, index: int):
+        self._apply_encoding(int(index), notify=True)
+
+    def _apply_encoding(self, index_or_label, *, notify: bool = True):
+        """切换会话上下行字符编码（UTF-8 / GBK 等），重建会话增量解码器。"""
+        label = None
+        codec = None
+        if isinstance(index_or_label, int):
+            if 0 <= index_or_label < len(_ENCODING_OPTIONS):
+                label, codec = _ENCODING_OPTIONS[index_or_label]
+        else:
+            s = str(index_or_label)
+            for lab, c in _ENCODING_OPTIONS:
+                if s == lab or s.lower() == c:
+                    label, codec = lab, c
+                    break
+        if label is None:
+            label, codec = 'UTF-8', 'utf-8'
+        self._encoding_label = label
+        self._encoding_codec = codec
+
+        for i, (lab, _) in enumerate(_ENCODING_OPTIONS):
+            if lab == label:
+                self._encoding_combo.blockSignals(True)
+                self._encoding_combo.setCurrentIndex(i)
+                self._encoding_combo.blockSignals(False)
+                break
+
+        session = self._shell_session
+        if session is not None:
+            try:
+                session.set_encoding(codec)
+            except Exception as e:
+                conn_logger.error('SSH', f'切换终端编码失败: {e}',
+                                  host=self._host, port=self._port)
+        if notify:
+            _save_settings({'ssh_terminal_encoding': codec})
+            if session is not None:
+                # 只写本地终端提示，不写 _session_log，避免伪造远端输出污染会话日志
+                self._terminal.write_output(f"\r\n[编码已切换为 {label}]\r\n")
+
+    # ─── 偏好持久化、右键扩展与全屏 ───────────────────────────────────────
+
+    def _apply_initial_term_prefs(self):
+        """启动时静默恢复字体/配色/鼠标偏好并接持久化信号（emit=False 不写盘）。"""
+        s = _load_settings()
+        t = self._terminal
+        try:
+            pt = int(s.get('ssh_terminal_font_size', 10))
+        except (TypeError, ValueError):
+            pt = 10
+        fam = str(s.get('ssh_terminal_font_family', '') or '')
+        t.set_font_config(fam, pt, emit=False)
+        t.set_palette(str(s.get('ssh_terminal_palette', '') or '深色经典'), emit=False)
+        t.copy_on_select = bool(s.get('ssh_copy_on_select', False))
+        t.right_click_paste = bool(s.get('ssh_right_click_paste', False))
+        t.set_blink_enabled(bool(s.get('ssh_cursor_blink', True)))
+
+        self._prefs_save_timer = QTimer(self)
+        self._prefs_save_timer.setSingleShot(True)
+        self._prefs_save_timer.setInterval(300)
+        self._font_prefs_pending = None
+        self._prefs_save_timer.timeout.connect(self._flush_font_prefs)
+
+        t.font_prefs_changed.connect(self._on_font_prefs_changed)
+        t.palette_changed.connect(self._on_palette_changed)
+        t.term_prefs_changed.connect(self._on_term_prefs_changed)
+        t.fullscreen_requested.connect(self._toggle_fullscreen)
+        t.context_menu_populate.connect(self._extend_terminal_menu)
+
+    def _on_font_prefs_changed(self, family: str, pt: int):
+        # Ctrl+滚轮一次滚动会连发多档缩放，合并 300ms 只写一次配置避免刷盘卡顿
+        self._font_prefs_pending = (family, int(pt))
+        self._prefs_save_timer.start()
+
+    def _flush_font_prefs(self):
+        if self._font_prefs_pending is None:
+            return
+        family, pt = self._font_prefs_pending
+        self._font_prefs_pending = None
+        _save_settings({'ssh_terminal_font_family': family,
+                        'ssh_terminal_font_size': int(pt)})
+
+    def _on_palette_changed(self, name: str):
+        _save_settings({'ssh_terminal_palette': name})
+
+    def _on_term_prefs_changed(self, d: dict):
+        _save_settings({
+            'ssh_copy_on_select': bool(d.get('copy_on_select', False)),
+            'ssh_right_click_paste': bool(d.get('right_click_paste', False)),
+            'ssh_cursor_blink': bool(d.get('cursor_blink', True)),
+        })
+
+    def _extend_terminal_menu(self, menu):
+        """给终端右键菜单追加会话级入口（SFTP 跳转、自动重连、快捷命令栏显隐）。"""
+        menu.addSeparator()
+        act_sftp = menu.addAction('SFTP 打开目录')
+        act_sftp.setEnabled(bool(self.remote_path))
+        act_sftp.triggered.connect(lambda checked=False: self._open_sftp_here())
+
+        act_auto = menu.addAction('断线自动重连')
+        act_auto.setCheckable(True)
+        act_auto.setChecked(self._auto_reconnect)
+        act_auto.toggled.connect(self._on_auto_reconnect_toggled)
+
+        act_qbar = menu.addAction('快捷命令栏')
+        act_qbar.setCheckable(True)
+        act_qbar.setChecked(self._quick_bar_visible)
+        act_qbar.toggled.connect(self._on_quick_bar_toggled)
+
+    def _on_auto_reconnect_toggled(self, on: bool):
+        self._auto_reconnect = bool(on)
+        _save_settings({'ssh_auto_reconnect': self._auto_reconnect})
+        if not self._auto_reconnect:
+            self._auto_reconnect_timer.stop()
+            self._auto_reconnect_attempts = 0
+            if self._disconnected and not self._reconnecting:
+                self._reconnect_label.setText('连接已断开')
+        elif self._disconnected and not self._closing:
+            self._reconnect_bar.show()
+            self._schedule_auto_reconnect()
+
+    def _on_quick_bar_toggled(self, on: bool):
+        self._quick_bar_visible = bool(on)
+        _save_settings({'ssh_quick_bar_visible': self._quick_bar_visible})
+        self._quick_cmd_bar.setVisible(self._quick_bar_visible and not self._fullscreen_active)
+
+    def _toggle_fullscreen(self):
+        self._set_fullscreen(not self._fullscreen_active)
+
+    def _set_fullscreen(self, active: bool):
+        """面板级全屏：隐藏底部工具栏与快捷栏；在会话窗口内联动隐藏标签栏并全屏。"""
+        active = bool(active)
+        if active == self._fullscreen_active:
+            return
+        self._fullscreen_active = active
+        self._terminal.set_fullscreen_state(active)
+        self._bottom_bar_widget.setVisible(not active)
+        self._quick_cmd_bar.setVisible(self._quick_bar_visible and not active)
+        try:
+            win = self.window()
+            if win is not None and hasattr(win, 'set_terminal_immersive'):
+                win.set_terminal_immersive(active)
+            elif isinstance(win, SSHTerminalWindow):
+                if active:
+                    win.showFullScreen()
+                else:
+                    win.showNormal()
+        except RuntimeError:
+            pass
+        self._terminal.setFocus()
+        self._terminal._update_cursor_overlay()
+
+    # ─── 断线自动重连（指数退避，默认关闭） ────────────────────────────────
+
+    def _schedule_auto_reconnect(self):
+        if self._closing or not self._auto_reconnect or not self._disconnected:
+            return
+        max_n = len(_AUTO_RECONNECT_DELAYS)
+        if self._auto_reconnect_attempts >= max_n:
+            self._auto_reconnect_timer.stop()
+            self._reconnect_label.setText('多次重连未成功，请手动重连')
+            return
+        delay = _AUTO_RECONNECT_DELAYS[self._auto_reconnect_attempts]
+        self._auto_reconnect_attempts += 1
+        self._auto_reconnect_at = time.monotonic() + delay
+        self._update_auto_reconnect_label()
+        self._auto_reconnect_timer.start()
+
+    def _update_auto_reconnect_label(self):
+        rem = max(0, int(round(self._auto_reconnect_at - time.monotonic())))
+        self._reconnect_label.setText(
+            f'连接已断开，{rem} 秒后自动重连，第 {self._auto_reconnect_attempts} 次')
+
+    def _auto_reconnect_tick(self):
+        if self._closing or not self._auto_reconnect or not self._disconnected:
+            self._auto_reconnect_timer.stop()
+            return
+        if time.monotonic() >= self._auto_reconnect_at:
+            self._auto_reconnect_fire()
+        else:
+            self._update_auto_reconnect_label()
+
+    def _auto_reconnect_fire(self):
+        """倒计时到期触发一次自动重连；不在倒计时状态时调用为安全空操作。"""
+        if self._closing or not self._auto_reconnect:
+            self._auto_reconnect_timer.stop()
+            return
+        self._auto_reconnect_timer.stop()
+        if not self._disconnected or self._reconnecting:
+            return
+        self._begin_reconnect()
+
     # ─── 生命周期 ─────────────────────────────────────────────────────────
 
     def shutdown(self):
@@ -939,6 +1308,11 @@ class SSHTerminalPanel(QWidget):
             return
         self._closing = True
         self._conn_seq += 1
+        self._auto_reconnect_timer.stop()
+        if hasattr(self, '_prefs_save_timer'):
+            self._prefs_save_timer.stop()
+            self._flush_font_prefs()
+        _LIVE_SSH_PANELS.discard(self)
         self._pty_timer.stop()
         self._health_timer.stop()
         self._pending_pty_size = None

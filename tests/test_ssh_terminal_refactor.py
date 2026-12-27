@@ -266,11 +266,12 @@ class TestIncrementalRender:
             assert w.textCursor().selectedText() == "needle"
             assert sum(times) < 1.5, f"增量帧耗时过高: {sum(times):.3f}s"
 
-            # 关闭输入立即调度渲染定时器，光标方块在无需新输出的情况下消失
-            assert 'background-color:#00ff00' in w.toHtml()
+            # 关闭输入立即刷新 Overlay，光标方块在无需新输出的情况下消失
+            assert w._cursor_overlay_rect() is not None
+            assert 'background-color:#00ff00' not in w.toHtml()  # 光标不再混入 HTML
             w.set_input_enabled(False)
             _pump(qapp, 40)
-            assert 'background-color:#00ff00' not in w.toHtml()
+            assert w._cursor_overlay_rect() is None
         finally:
             w.close()
 
@@ -485,12 +486,19 @@ class TestSSHTerminalPanelLifecycle:
         assert '#F44336' in p._lbl_health.styleSheet()
 
         # 隐藏页签的 5s 定时 tick 跳过刷新，可见时才执行
+        # 注意：不要对 QObject 实例做 monkeypatch.setattr（实例属性 delattr 会损坏
+        # shiboken 包装字典，GC 析构时 C++ 段错误），统一 patch 到类方法上按实例过滤。
         calls = []
-        monkeypatch.setattr(p, '_update_conn_health', lambda: calls.append(1))
+
+        def _spy(self_):
+            if self_ is p:
+                calls.append(1)
+
+        monkeypatch.setattr(st.SSHTerminalPanel, '_update_conn_health', _spy)
         p.hide()
         p._on_health_tick()
         assert calls == []
-        p.show()  # showEvent 自己会调用一次健康刷新（走上面 monkeypatch 的实例 spy）
+        p.show()  # showEvent 自己会调用一次健康刷新（走上面类方法的 spy）
         calls.clear()
         p._on_health_tick()
         assert calls == [1]
@@ -503,8 +511,10 @@ def _make_real_manager(monkeypatch, store):
     monkeypatch.setattr(fr.RemoteSessionManager, '_load_registry', lambda self: None)
     monkeypatch.setattr(fr.RemoteSessionManager, '_pick_admin_port', staticmethod(lambda: 17999))
     monkeypatch.setattr(fr, '_load_settings', lambda: dict(store))
+    # RemoteSessionManager 是 QObject：不可 monkeypatch 实例属性（会破坏 shiboken
+    # 包装字典，GC 时触发 0xc0000374 堆损坏），统一 patch 到类方法上。
+    monkeypatch.setattr(fr.RemoteSessionManager, '_stop_frpc', lambda self: None)
     mgr = fr.RemoteSessionManager()
-    monkeypatch.setattr(mgr, '_stop_frpc', lambda: None)
     mgr.set_session_ui(SessionUi())
     return mgr
 
@@ -592,6 +602,13 @@ class TestUnifiedSessionWindow:
         finally:
             mgr.shutdown()
             _pump(qapp, 50)
+            # 显式拆开假宿主与已销毁窗口包装器的循环引用：_MixinHost 的 bound-method
+            # 挂在 host.__dict__ 与 win.destroyed 信号上，关窗 C++ 析构后若不手工断开，
+            # 后续 gc.collect() 会以不确定顺序析构悬空 QWidget 包装器触发 0xc0000374
+            host._hooked_session_win = None
+            host._remote_session_window = None
+            host._session_mgr = None
+            del w1, w2
 
     def test_resolve_sftp_local_dir_rules(self, tmp_path):
         vdir = str(tmp_path)

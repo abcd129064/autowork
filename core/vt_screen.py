@@ -92,12 +92,14 @@ class VTScreen:
     ANSI 的 1 基参数在解析层换算掉，避免两种基准在调用链里混用。
     """
 
-    def __init__(self, cols=80, rows=24, max_scrollback=2000):
+    def __init__(self, cols=80, rows=24, max_scrollback=2000, palette=None):
         # 尺寸下限夹到 1：个别 SSH 服务端在窗口最小化后会上报 0 列，
         # 不夹住会让后续所有按下标取格的地方直接崩
         self._cols = max(1, int(cols))
         self._rows = max(1, int(rows))
         self._max_scrollback = max(0, int(max_scrollback))
+        # 实例级 16 色调色板：默认引用模块 COLORS 不改默认行为；多终端可各自选配色互不串色
+        self._colors = (list(palette) if palette and len(palette) >= 16 else list(COLORS))
         self._revision = 0            # 任何影响渲染的变化都 +1
         self._structure_revision = 0  # 硬结构变化（改尺寸/清屏/切屏）：渲染侧需全量重建
         self._dirty_rows = set()      # 屏幕内变脏的行号（屏幕坐标，不含回滚偏移）
@@ -178,6 +180,39 @@ class VTScreen:
         改尺寸后必须重算：旧制表位可能已经落在新列宽之外。
         """
         return set(range(_TAB_WIDTH, self._cols, _TAB_WIDTH))
+
+    def set_palette(self, colors=None) -> None:
+        """更换实例的 16 基色调色板并标脏全屏（None 恢复模块默认 COLORS）。
+
+        SGR 在解析时就把基色落成 hex 存进格子；切配色时同步把旧 16 色 hex 映射到
+        新 16 色，当前屏幕与回滚才能立即换肤，不必等远端重绘（与 Xshell 换主题一致）。
+        """
+        new_colors = (list(colors) if colors and len(colors) >= 16
+                      else list(COLORS))
+        remap = {self._colors[i]: new_colors[i] for i in range(16)
+                 if self._colors[i] != new_colors[i]}
+        self._colors = new_colors
+        if remap:
+            def _ra(attrs):
+                fg = remap.get(attrs[0])
+                bg = remap.get(attrs[1])
+                if fg is None and bg is None:
+                    return attrs
+                return (fg or attrs[0], bg or attrs[1],
+                        attrs[2], attrs[3], attrs[4])
+
+            # 回滚存的是 (文本, (起, 止, attrs) 区间)，直接改区间里的颜色无需 thaw/freeze
+            self._scrollback = deque(
+                (text, tuple((s, e, _ra(a)) for s, e, a in runs))
+                for text, runs in self._scrollback)
+            # 活动屏行是可变列表，须原地改元素而不是把行换成 tuple
+            for row in self._screen:
+                for i, (ch, attrs) in enumerate(row):
+                    na = _ra(attrs)
+                    if na is not attrs:
+                        row[i] = (ch, na)
+        self._mark_all_rows()
+        self._revision += 1
 
     def reset(self):
         """RIS：整屏复位（保留尺寸）。
@@ -1442,7 +1477,7 @@ class VTScreen:
             elif p == 27:
                 reverse = False
             elif 30 <= p <= 37:
-                fg = COLORS[p - 30]
+                fg = self._colors[p - 30]
             elif p == 38:
                 if i + 1 < len(params) and params[i + 1] == 5 and i + 2 < len(params):
                     fg = self._color_256(params[i + 2])
@@ -1454,7 +1489,7 @@ class VTScreen:
             elif p == 39:
                 fg = DEFAULT_FG
             elif 40 <= p <= 47:
-                bg = COLORS[p - 40]
+                bg = self._colors[p - 40]
             elif p == 48:
                 if i + 1 < len(params) and params[i + 1] == 5 and i + 2 < len(params):
                     bg = self._color_256(params[i + 2])
@@ -1466,22 +1501,20 @@ class VTScreen:
             elif p == 49:
                 bg = DEFAULT_BG
             elif 90 <= p <= 97:
-                fg = COLORS[p - 90 + 8]
+                fg = self._colors[p - 90 + 8]
             elif 100 <= p <= 107:
-                bg = COLORS[p - 100 + 8]
+                bg = self._colors[p - 100 + 8]
             i += 1
         self._attrs = (fg, bg, bold, underline, reverse)
 
-    @staticmethod
-    def _color_256(n):
-        """256 色索引 → hex：16 基色 + 6×6×6 色立方 + 24 级灰阶三段。
+    def _color_256(self, n):
+        """256 色索引 → hex：实例前 16 色（随配色方案变）+ 6×6×6 色立方 + 24 级灰阶。
 
-        三个区间公式不同，混用会让 vim 的 256 色主题整体偏色；
-        立方段每通道只有 6 档，步长固定 51。
+        色立方步长固定 51，灰阶起点 8 步长 10；只有 0-15 基色随配色方案改变。
         """
         n = max(0, min(255, int(n)))
         if n < 16:
-            return COLORS[n]
+            return self._colors[n]
         if n < 232:
             n -= 16
             b = (n % 6) * 51

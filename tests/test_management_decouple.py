@@ -72,7 +72,15 @@ def _prepare_jump(panel, tmp_path, monkeypatch):
     monkeypatch.setattr(dp, "_load_settings", lambda: {"videos_dir": str(tmp_path)})
     monkeypatch.setattr(dp, "resolve_device_dir",
                         lambda videos_dir, candidates: ("dev", "", "exact"))
-    monkeypatch.setattr(panel, "_info_raise", lambda: 0)
+    # panel 是 QWidget：patch 类方法并按实例过滤，避免实例 delattr 损坏 shiboken 字典
+    orig_info_raise = type(panel)._info_raise
+
+    def _fake_info_raise(self_):
+        if self_ is panel:
+            return 0
+        return orig_info_raise(self_)
+
+    monkeypatch.setattr(type(panel), "_info_raise", _fake_info_raise)
     panel._row = {"table_id": "t1", "device_code": "c1"}
     return fname, base, date_str
 

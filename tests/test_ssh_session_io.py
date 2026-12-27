@@ -423,6 +423,147 @@ class TestSSHShellSession:
 # ─── exec_command_capture ─────────────────────────────────────────────────
 
 
+class _BlockingPipeChannel:
+    """复刻 paramiko BufferedPipe 阻塞语义的 channel：空管 recv 等到 timeout 才抛超时。
+
+    与 _FakeShellChannel 的区别就在空管时调用 cv.wait(timeout) 而不是立即抛
+    socket.timeout——只有真实阻塞语义才能暴露「recv 批量循环对空管连读阻塞 0.5s」
+    导致的键盘上行被饿死问题。
+    """
+
+    def __init__(self, echo=True):
+        self._cv = threading.Condition()
+        self._buf = bytearray()
+        self.timeout = 0.5
+        self.sent = bytearray()
+        self.echo = echo
+        self.closed = False
+        self.eof_received = False
+        self._closed = False
+
+    def settimeout(self, t):
+        self.timeout = float(t)
+
+    def feed(self, data: bytes):
+        with self._cv:
+            self._buf.extend(data)
+            self._cv.notify_all()
+
+    def recv_ready(self):
+        with self._cv:
+            return bool(self._buf)
+
+    def recv(self, n):
+        with self._cv:
+            deadline = time.monotonic() + max(0.0, self.timeout or 0.0)
+            while not self._buf and not self._closed:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise socket.timeout('empty pipe timeout')
+                self._cv.wait(rem)
+            if not self._buf:
+                return b''
+            out = bytes(self._buf[:n])
+            del self._buf[:n]
+            return out
+
+    def send(self, data):
+        raw = bytes(data)
+        with self._cv:
+            if self._closed:
+                raise OSError(9, 'closed')
+            self.sent.extend(raw)
+            if self.echo:
+                self._buf.extend(raw)
+            self._cv.notify_all()
+        return len(raw)
+
+    def resize_pty(self, width=80, height=24):
+        pass
+
+    def close(self):
+        with self._cv:
+            self._closed = True
+            self.closed = True
+            self._cv.notify_all()
+
+
+class TestSSHInteractiveTypingLatency:
+    """交互敲键低延迟回归（防 0.5–1s 打字延迟复发）。"""
+
+    def test_rapid_ll_each_key_echoes_without_halfsecond_stall(self):
+        ch = _BlockingPipeChannel(echo=True)
+        session = SSHShellSession(ch, idle_wait_s=0.01)
+        session.start()
+        try:
+            # 预热：第一键回显已经消费完，管道处于已读空状态（最容易触发空管阻塞）
+            session.send('l')
+            got = ''
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 2.0 and 'l' not in got:
+                got += session.take_output()
+                time.sleep(0.002)
+            assert 'l' in got
+
+            lats = []
+            for _ in range(5):
+                got = ''
+                t0 = time.monotonic()
+                session.send('l')
+                while time.monotonic() - t0 < 2.0 and 'l' not in got:
+                    got += session.take_output()
+                    time.sleep(0.002)
+                lats.append(time.monotonic() - t0)
+                time.sleep(0.03)
+            lats_s = sorted(lats)
+            assert lats_s[len(lats_s) // 2] < 0.05, f"中位敲键回显延迟过高: {lats_s}"
+            assert max(lats) < 0.15, (
+                f"出现空管阻塞导致的半秒级敲键延迟（应 <150ms）: {[round(x, 3) for x in lats]}")
+        finally:
+            session.stop()
+
+    def test_trickle_remote_output_does_not_starve_keystroke_send(self):
+        ch = _BlockingPipeChannel(echo=False)
+        session = SSHShellSession(ch, idle_wait_s=0.01)
+        session.start()
+        stop_flag = threading.Event()
+
+        def trickle():
+            # 模拟远端每 120ms 吐一两个提示/心跳字节（每次收完即把管道读空）
+            while not stop_flag.wait(0.12):
+                ch.feed(b'.')
+            return
+
+        def drain_loop():
+            while not stop_flag.is_set():
+                session.take_output()
+                time.sleep(0.005)
+
+        t1 = threading.Thread(target=trickle, daemon=True)
+        t2 = threading.Thread(target=drain_loop, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            time.sleep(0.06)
+            lats = []
+            for i in range(4):
+                marker = f'K{i}'.encode()
+                t0 = time.monotonic()
+                session.send(marker)
+                deadline = t0 + 2.0
+                while time.monotonic() < deadline and marker not in bytes(ch.sent):
+                    time.sleep(0.002)
+                lats.append(time.monotonic() - t0)
+                time.sleep(0.07)
+            assert max(lats) < 0.15, (
+                f"远端零星输出让键盘发送被拖住（应 <150ms）: {[round(x, 3) for x in lats]}")
+        finally:
+            stop_flag.set()
+            t1.join(timeout=1.0)
+            t2.join(timeout=1.0)
+            session.stop()
+
+
 class TestExecCommandCapture:
     def test_drains_both_streams_and_closes_channel(self):
         chan = _FakeExecChannel(

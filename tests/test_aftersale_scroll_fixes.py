@@ -303,7 +303,11 @@ def test_p1d_fingerprint_deferred_while_scrolling(qapp, monkeypatch):
     page = RecordsPage()
     page._auto_timer.stop()
     loads = []
-    monkeypatch.setattr(page, "_load", lambda: loads.append(1))
+    # page 是 QWidget：patch 类方法并按实例过滤，避免 monkeypatch 实例 delattr 损坏 shiboken 字典
+    def _fake_load(self_):
+        if self_ is page:
+            loads.append(1)
+    monkeypatch.setattr(RecordsPage, "_load", _fake_load)
     try:
         page._last_fingerprint = (1,)
         page._last_wheel_ts = time.monotonic()  # 模拟刚滚轮操作

@@ -583,9 +583,11 @@ def test_stop_kill_direct_when_admin_unreachable(mgr):
 
 def test_public_stop_api(mgr, monkeypatch):
     calls = []
-    monkeypatch.setattr(mgr, "_stop_frpc", lambda: calls.append(1)) \
-        if False else None
-    mgr._stop_frpc = lambda: calls.append(1)
+    # mgr 是 QObject（RemoteSessionManager）：统一 patch 到类方法按实例过滤
+    def _fake_stop_frpc(self_):
+        if self_ is mgr:
+            calls.append(1)
+    monkeypatch.setattr(type(mgr), "_stop_frpc", _fake_stop_frpc)
     mgr.stop_frpc()
     assert calls == [1]
     assert mgr.admin_port == 18888

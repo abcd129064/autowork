@@ -38,7 +38,7 @@ class SSHShellSession:
 
     def __init__(self, channel, on_ready=None, on_closed=None, *,
                  max_pending_chars: int = 512 * 1024, idle_wait_s: float = 0.01,
-                 recv_chunk: int = 65536):
+                 recv_chunk: int = 65536, encoding: str = 'utf-8'):
         self._channel = channel
         self._on_ready = on_ready
         self._on_closed = on_closed
@@ -59,7 +59,37 @@ class SSHShellSession:
         self._closed_reported = False
         self._started = False
         self._thread: threading.Thread | None = None
-        self._decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        self._encoding = self._normalize_encoding(encoding)
+        self._decoder = codecs.getincrementaldecoder(self._encoding)('replace')
+
+    @staticmethod
+    def _normalize_encoding(encoding) -> str:
+        """把用户传入的编码名规范为 Python codec 名；未知编码回退 utf-8。"""
+        try:
+            return codecs.lookup(str(encoding or 'utf-8')).name
+        except LookupError:
+            return 'utf-8'
+
+    @property
+    def encoding(self) -> str:
+        """当前会话字符编码（codec 规范名，如 utf-8 / gbk）。"""
+        return self._encoding
+
+    def set_encoding(self, encoding: str) -> str:
+        """动态切换字符编码（输入与输出同时生效），返回实际生效编码名。
+
+        编码思路与 xshell-like 的会话级编码配置一致（MIT，weixin_53700778）：
+        用 codecs 增量解码器承接跨包多字节字符；切编码时重建解码器以丢弃旧编码
+        未凑齐的半截字节，避免半个 UTF-8 字符接到 GBK 流上连环产生乱码。未在
+        I/O 线程锁内替换是因为 CPython 引用赋值原子，单轮 decode 取局部引用即可。
+        """
+        norm = self._normalize_encoding(encoding)
+        new_dec = codecs.getincrementaldecoder(norm)('replace')
+        # 与 _run 的 decode 共用同一把锁：避免换解码器瞬间有半个多字节字符落在旧实例里
+        with self._cond:
+            self._encoding = norm
+            self._decoder = new_dec
+        return norm
 
     @property
     def channel(self):
@@ -84,10 +114,12 @@ class SSHShellSession:
         t.start()
 
     def send(self, data) -> None:
-        """投递键盘/命令输入（str 按 UTF-8 编码）；停止后投递静默忽略。"""
+        """投递键盘/命令输入（str 按会话当前编码编码）；停止后投递静默忽略。"""
         if not data or self._stop_event.is_set():
             return
-        raw = data.encode('utf-8') if isinstance(data, str) else bytes(data)
+        # 按当前会话编码编码上行字符：切到 GBK 后中文输入也必须按 GBK 发给远端
+        enc = self._encoding
+        raw = data.encode(enc, errors='replace') if isinstance(data, str) else bytes(data)
         with self._cond:
             if self._closed or self._stop_event.is_set():
                 return
@@ -228,8 +260,10 @@ class SSHShellSession:
         """后台主循环：先发输入与尺寸，再有界收包，空闲时在条件变量上短睡。
 
         输入优先于收包：cat 大文件或跑 yes 时用户按 Ctrl+C，也必须先送出去。
-        channel.settimeout(0.5) 作用于 send 的窗口等待；recv 只在 recv_ready()
-        为真时调用，BufferedPipe 有数据即立即返回，不会空等填满缓冲。
+        channel.settimeout(0.5) 只给 send 窗口等待与兜底 EOF 读取用；正常路径的
+        每次 recv 前都必须重新确认 recv_ready()——BufferedPipe 非空才立即返回，
+        一旦在第 2..4 轮循环对空管道调 recv 就会按 timeout 阻塞 0.5s，把键盘发送
+        队列饿死半秒（表现为打字回显延迟 0.5–1s，该延时还能把唤醒信号挡在门外）。
         """
         try:
             self._channel.settimeout(0.5)
@@ -255,9 +289,10 @@ class SSHShellSession:
                     return
 
                 if rx_space and self._safe_recv_ready():
-                    # 每轮最多读 4 个块（约 256KB）就回头检查输入与停止标志
+                    # 每轮最多读 4 个块（约 256KB）就回头检查输入与停止标志；
+                    # 每次读前复查 recv_ready：空管上 recv 会阻塞满 0.5s 超时并饿死键盘输入
                     for _ in range(4):
-                        if self._stop_event.is_set():
+                        if self._stop_event.is_set() or not self._safe_recv_ready():
                             break
                         with self._cond:
                             if self._rx_chars >= self._max_pending_chars:
@@ -272,12 +307,14 @@ class SSHShellSession:
                         if not data:
                             self._notify_closed('eof')
                             return
-                        text = self._decoder.decode(data)
-                        if text:
-                            with self._cond:
+                        with self._cond:
+                            text = self._decoder.decode(data)
+                            if text:
                                 need_notify = self._push_rx_locked(text)
-                            if need_notify:
-                                self._emit_ready()
+                            else:
+                                need_notify = False
+                        if need_notify:
+                            self._emit_ready()
                     continue
 
                 # 对端 EOF 已到达且读缓冲已排空时，即使读缓冲为空也应立刻判关闭

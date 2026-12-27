@@ -107,7 +107,10 @@ def test_no_double_escaped_nbsp_in_html(env):
     env.widget._render()
     html = env.widget.toHtml()
     assert "&amp;nbsp;" not in html, "光标方块又把 &nbsp; 当文本渲染了"
-    assert "background-color:#00ff00" in html, "光标方块没渲染出来"
+    rect = env.widget._cursor_overlay_rect()
+    assert rect is not None, "Overlay 光标没有算出来"
+    cw = env.widget._metrics()[0]
+    assert abs(rect.width() - cw) <= 2, f"单格光标宽度异常: {rect.width()} vs {cw}"
 
 
 def test_no_leaked_charset_designator(env):
@@ -134,9 +137,33 @@ def test_wide_char_cursor_block_not_overwide(env):
     env.widget.write_output("台球俱乐部\x1b[7G")   # CHA 到第7列(1基)=0基col6=乐
     env.widget._render()
     html = env.widget.toHtml()
-    assert html.count("background-color:#00ff00") == 1, "宽字符光标多画了一格方块"
     assert html.count("乐") == 1
+    assert "台球俱乐部" in html, "文档文本不应被光标 span 拆断"
+    rect = env.widget._cursor_overlay_rect()
+    assert rect is not None
+    cw = env.widget._metrics()[0]
+    assert abs(rect.width() - 2 * cw) <= 2, f"宽字符光标宽度应为两格: {rect.width()} vs {2*cw}"
+    # 画光标的 paintEvent 不应改动文档文本或选区
+    before = env.widget.toPlainText()
+    env.widget.repaint()
+    assert env.widget.toPlainText() == before
     assert env.widget.screen_text()[0] == "台球俱乐部"
+
+
+def test_clear_after_incremental_leaves_no_stale_text(env):
+    """增量改动文档后再清屏回全空：文档里不得残留旧字符（_cached_html 过期陷阱回归）。"""
+    env.widget.write_output("first\r\n")
+    env.widget._render()
+    # 纯增量改写文档内容，使文档偏离最近一次 setHtml 缓存的 _cached_html
+    env.widget.write_output("stale-line-2\r\nstale-line-3\r\n")
+    env.widget._render()
+    assert "stale-line-2" in env.widget.toPlainText()
+
+    env.widget.write_output("\x1b[2J\x1b[H")  # 清屏回全空（HTML 与初始全空缓存一致）
+    env.widget._render()
+    assert all(r == "" for r in env.widget.screen_text())
+    assert env.widget.toPlainText().strip() == "", \
+        f"清屏后文档仍有残留字符: {env.widget.toPlainText()!r}"
 
 
 # ── 3. 选区 / 滚动位置要保持 ────────────────────────────────────────────

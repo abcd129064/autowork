@@ -158,8 +158,9 @@ def test_do_open_keeps_direct_host(mgr, monkeypatch):
     monkeypatch.setitem(sys.modules, "windows.remote_session.ssh_terminal",
                         fake_mod)
     # add_session 替身与真实容器签名对齐（P0-4 起带 icon 关键字参数）
-    monkeypatch.setattr(mgr, "ensure_session_window",
-                        lambda: SimpleNamespace(
+    # mgr 是 QObject：patch 类方法（实例 monkeypatch delattr 会损坏 shiboken 字典）
+    monkeypatch.setattr(type(mgr), "ensure_session_window",
+                        lambda self_: SimpleNamespace(
                             add_session=lambda p, icon=None: None))
     monkeypatch.setattr(fr, "_load_settings", lambda: {"ssh_user": "u",
                                                        "ssh_pass": "p"})
@@ -179,8 +180,8 @@ def test_do_open_defaults_localhost(mgr, monkeypatch):
     fake_mod.SSHTerminalPanel = FakePanel
     monkeypatch.setitem(sys.modules, "windows.remote_session.ssh_terminal",
                         fake_mod)
-    monkeypatch.setattr(mgr, "ensure_session_window",
-                        lambda: SimpleNamespace(
+    monkeypatch.setattr(type(mgr), "ensure_session_window",
+                        lambda self_: SimpleNamespace(
                             add_session=lambda p, icon=None: None))
     monkeypatch.setattr(fr, "_load_settings", lambda: {})
     mgr._do_open("ssh", "snk_01", "T1", 37991)
