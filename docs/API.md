@@ -1168,7 +1168,7 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 |------|------|
 | `parse_snk_code(remark)` | 从 remark 正则提取 snk 标识（如 `snk_001`），无则返回空串 |
 | `save_all(rows)` | 全量覆盖写入球桌表，返回条数（自动解析 snk_code；remark 无 snk 时保留旧库手动值） |
-| `query_page(page_no, page_size, keyword="", include_test=True, include_manual=True, include_tuidan=True, online_status="", version_kw="", version_mode="contains", version_invert=False, order_by="", desc=False, *, unpaged=False)` | 分页查询，返回 `(total, rows)`；`include_test` 排除内部测试球房（`TEST_ROOM_NAMES`=公司测试/公司球房测试/办公室测试/外借测试）、`include_manual` 排除手动版本设备（`tableType='2'`，2026-12 起取代旧 `@s` 名称规则）、`include_tuidan` 排除退单设备（status=2）、`online_status` 按在线状态等值筛选（运行中/空闲/下线，空串不筛选）、`version_kw`/`version_mode`/`version_invert` 为版本号筛选（见下）；`order_by` 为 `TABLE_SORTABLE_COLUMNS` 白名单排序字段（直列下推 `ORDER BY col ASC/DESC, id DESC`，`todesk_id`/`sunflower_id` 全量富集后 Python 稳定排序再分页，空/非法回退既有默认 `id DESC`） |
+| `query_page(page_no, page_size, keyword="", include_test=True, include_manual=True, include_tuidan=True, online_status="", version_kw="", version_mode="contains", version_invert=False, order_by="", desc=False, *, unpaged=False)` | 分页查询，返回 `(total, rows)`；`include_test` 排除内部测试球房（`TEST_ROOM_NAMES`=公司测试/公司球房测试/办公室测试/外借测试）、`include_manual` 排除手动版本设备（`tableType='2'`，2026-12 起取代旧 `@s` 名称规则）、`include_tuidan` 排除退单设备（status=2）、`online_status` 按在线状态等值筛选（运行中/空闲/下线，空串不筛选）、`version_kw`/`version_mode`/`version_invert` 为版本号筛选（见下）；`order_by` 为 `TABLE_SORTABLE_COLUMNS` 白名单排序字段（直列下推 `ORDER BY col ASC/DESC, id DESC`，`name` 按桌号自然序——数字段按数值比较，全量取数 Python 稳定排序再分页；`todesk_id`/`sunflower_id` 全量富集后 Python 稳定排序再分页，空/非法回退既有默认 `id DESC`） |
 | `parse_version_filter(text, mode="contains")` | 版本号条件文本 → `(op, values)`；空输入返回 `None`，非法输入抛 `ValueError`。文本自带运算符（`<200072` / `>=200078` / `!=200072`）时覆盖 `mode`；全角 `＜＞≤≥` 与全角数字自动归一；区间写作 `200070~200078`（也认 `..` 与逗号，含两端、自动升序） |
 | `build_version_cond(text, mode="contains", invert=False)` | 版本号条件 → `(SQL 片段, 参数)`，空输入返回 `None`。`contains` 走 `deviceVersion` 子串 LIKE；其余按主版本号数值比较（`CAST(IFNULL(deviceVersion,'') AS DECIMAL)` 取首段，MySQL/SQLite 同方言），仅固件格式（含 `-` 分段）且首段 >0 的行参与——无版本号/非数字/人工 placeholder 版本（如 `123456`）不参与数值比较；`invert` 取反整个条件（这些行会被括回来） |
 | `insert_one(record)` | 手动插入一条记录（API 失效时的兜底入口） |
@@ -1181,7 +1181,9 @@ SQLite3 本地数据层（`database/tables.db`），线程内共享连接。
 
 **版本号筛选 UI（2026-11-14）**：`windows/management/table_page.py` 工具栏「在线状态」右侧为版本号搜索框 + 比较口径下拉（包含/低于/不高于/高于/不低于/等于/区间）+ 常驻「反选」开关。三者经 `_version_args()` 统一取值后透传 `_query_tables_page_with_stats` → `query_page`，导出 Excel（xlsx）复用同一份口径；非法条件不抛错，按不筛选处理并在状态栏标注「版本号条件无效，已忽略」+ InfoBar 提示。回归见 `tests/test_table_version_filter.py`。
 
-**表头排序（2026-12-22）**：球桌管理表格改用 `_SortableTableWidget` 并直连表头 `sectionClicked` → `_on_header_clicked`，交互与设备状态页一致（同列再点翻转升/降序、换列默认升序、`setSortIndicator` 更新箭头、排序变化回第一页并重查，条件未变不重复查库）。排序下推查询层 `ORDER BY`（跨页正确，恒补 `id DESC` 并列键）；`todesk_id`/`sunflower_id` 派生列走全量富集排序后分页，`frps_online` 实时列由 `_query_tables_page_with_stats` 取全量按 `_sort_rows_by_frps` 排序后本地分页；操作列不参与排序。导出 Excel 透传当前排序。回归见 `tests/test_table_sort.py`。
+**表头排序（2026-12-22；2026-12-27 改三态）**：球桌管理表格改用 `_SortableTableWidget` 并直连表头 `sectionClicked` → `_on_header_clicked`，交互与设备状态页一致：**三态循环（2026-12-27 起）同列依次 升序 → 降序 → 还原默认排序**，换列一律从升序开始；还原时 `_sort_key` 置空、`_sort_desc=False` 并隐藏排序箭头（`setSortIndicatorShown(False)`），查询层回默认序（球桌管理 `id DESC`、设备状态 `id ASC`），导出也随之回默认序；排序状态变化回第一页并重查。排序下推查询层 `ORDER BY`（跨页正确，恒补 `id DESC` 并列键）；`todesk_id`/`sunflower_id` 派生列走全量富集排序后分页，`frps_online` 实时列由 `_query_tables_page_with_stats` 取全量按 `_sort_rows_by_frps` 排序后本地分页；操作列不参与排序。导出 Excel 透传当前排序。回归见 `tests/test_table_sort.py`。
+
+**桌号自然排序（2026-12-26）**：`name`（球桌管理）与 `table_id`（设备状态 xqzg/kd）按 `natural_sort_key` 自然序——数字段转数值比较、文本段小写比较（`2-v4 < 05-3 < 12-29 < 99 < 111-2`），修字典序把 `05-3` 排到 `2-v4` 前、`111-2` 排到 `12-29` 前、`99` 降序霸榜的用户实报问题。SQL 无跨方言自然序函数，两列均取全部命中（初序 `id DESC` 即并列键）Python 稳定排序再切片分页，跨页/导出全量通道同序；`query_tables_by_room` 候选同口径（全量命中再排再截断，避免 SQL LIMIT 先按字典序截掉真正最小桌号）。安装清单排序复刻人工样例口径不变。回归见 `tests/test_natural_sort.py`。
 
 #### 安装清单视图（createTime 视角，2026-10-11）
 
@@ -1234,7 +1236,7 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | 函数 | 说明 |
 |------|------|
 | `parse_city(item)` | 从接口记录解析城市（字段 `roomCity`，容错大小写/别名），售后面板球房带出地区用 |
-| `query_tables_by_room(room_kw, limit=30)` | 按球房名模糊查询球桌列表（售后面板：输入球房带出桌号/SNK/地区候选） |
+| `query_tables_by_room(room_kw, limit=30)` | 按球房名模糊查询球桌列表（售后面板：输入球房带出桌号/SNK/地区候选），桌号自然升序（`natural_sort_key`），全量命中排序后再截断 limit |
 | `get_table_name_by_snk(snk)` | 按 snk 标识反查球桌号（隧道面板「关联球桌」展示用） |
 | `get_table_info_by_snk_or_host(snk="", host_hint="")` | 按 snk 或 host 反查球桌信息 dict（取证报告「关联球桌」用；双后端安全 API） |
 | `get_meta()` | 返回球桌表 `(总条数, 最后同步时间字符串)`，无数据时 `(0, "")` |
