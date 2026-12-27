@@ -33,6 +33,8 @@ design/
 | [video_enhance_tool.html](video_enhance_tool.html) | 工具页「画质提升」工作区设计稿 v1（**纯 ffmpeg 滤镜链**，不接 Real-ESRGAN：去噪→放大→锐化→色彩→补帧→编码；内嵌页签 + 弹出工作台双形态、5 子页〔增强任务/滤镜调参/编码输出/环境检测/质量对比〕、ffmpeg 路径设置项+PATH 兜底、VMAF/PSNR/SSIM 客观评分、**8 处注册点清单**与滤镜预设表。**已落地并按实现回填**：五张画布保留原样，画布与实现的差异写在紧邻的黄色 note 与文末「已识别的风险 / 本次明确不做」里） | `windows/tools/video_enhance.py`（引擎）+ `windows/tools/video_enhance_hub.py`（5 子页 UI）+ `workers/video_enhance_worker.py`（6 stage 线程）+ `main_window/tool_hub.py` 注册（工具页第 6 项）；单测 `tests/test_video_enhance.py`、冒烟 `tools/smoke/smoke_video_enhance_hub.py` |
 | [worklog_hub_v1.html](worklog_hub_v1.html) | 工作留痕面板 · 设计稿 v1（五页签：记录量化/时间轴/思维导图/统计汇总/成员与分类，多成员量化，SP 概念映射 + 控件映射总表，**Pivot 页签可点击切换预览**） | **已实施**：`windows/worklog/`（hub + 五页签 + common/controller/delegate/dialogs）+ `database/worklog_db.py` + `workers/worklog_worker.py`；主窗口四处集成见 `docs/API.md` 的 windows.worklog 段；冒烟 `tools/smoke/smoke_worklog_hub.py`、单测 `tests/test_worklog_db.py` |
 
+| [autowork_qingchuan_style_v1.html](autowork_qingchuan_style_v1.html) | AutoWork 整体界面视觉方案 · 清川视觉方案高保真样机 v1（纯中性灰表面配青蓝品牌点睛、亮暗双主题、内嵌/弹出双宿主与经典四列工作台、弹窗与四态预览，单文件自包含可直接浏览器打开） | 设计提案·待用户拍板（规范与取舍见 `docs/AutoWork新界面视觉风格提案2026-12-28.md`） |
+
 同一页面的多个版本**全部保留**，用于回溯设计演进；判断当前生效版本看上表最后一列。
 
 跑视频面板重构评审稿（待用户拍板后才进入实施，当前生效实现仍以旧版代码为准）：
