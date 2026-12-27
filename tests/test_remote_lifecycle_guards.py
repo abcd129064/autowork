@@ -410,3 +410,177 @@ class TestParamikoBannerNoiseAndAbort:
 
         del w1, w2, w3
         gc.collect()
+
+
+# ═══════════════════ 5. SFTP 手动重连与断线入口 ═══════════════════
+
+
+class TestSFTPManualReconnect:
+    def test_worker_max_retries_param_controls_attempts(self, monkeypatch):
+        import paramiko
+        import workers.network_workers as nw
+
+        # 绝不写真实 logs/：把 worker 模块里的日志对象换成内存空实现
+        fake_log = SimpleNamespace(info=lambda *a, **k: None,
+                                   error=lambda *a, **k: None,
+                                   exception=lambda *a, **k: None)
+        monkeypatch.setattr(nw, 'conn_logger', fake_log)
+        attempts = []
+
+        def fail_connect(self):
+            attempts.append(time.monotonic())
+            raise paramiko.SSHException('Error reading SSH protocol banner')
+
+        monkeypatch.setattr(nw.SFTPConnectWorker, '_do_connect', fail_connect)
+        monkeypatch.setattr(nw, 'RETRY_DELAY', 0)  # 退避置 0 保证测试毫秒级完成
+
+        # 手动单次：只尝试 1 次，文案不带「已重试N次」
+        w1 = nw.SFTPConnectWorker('127.0.0.1', 22, 'u', 'p', max_retries=1)
+        errs = []
+        w1.error.connect(errs.append)
+        w1.run()
+        assert len(attempts) == 1 and len(errs) == 1 and '已重试' not in errs[0]
+
+        # 默认自动路径保持原全局 RETRY_MAX（默认 5 次）不变
+        attempts.clear()
+        errs.clear()
+        w_default = nw.SFTPConnectWorker('127.0.0.1', 22, 'u', 'p')
+        w_default.error.connect(errs.append)
+        w_default.run()
+        assert w_default._max_retries == core_utils.RETRY_MAX
+        assert len(attempts) == core_utils.RETRY_MAX
+        assert len(errs) == 1 and f'已重试{core_utils.RETRY_MAX}次' in errs[0]
+
+        for w in (w1, w_default):
+            w.deleteLater()
+
+    def test_health_tick_on_drop_shows_reconnect_bar_but_not_before_first_connect(
+            self, qapp, isolated_remote_panels):
+        _, make_sftp = isolated_remote_panels
+        p = make_sftp()
+        # 开标签 100ms 延迟内还没发起首次连接：不应误弹「连接已断开」
+        p._transport = None
+        p._ever_connect_started = False
+        p._check_connection_health()
+        assert p._reconnect_bar.isHidden() is True
+
+        # 连接后掉线：自动亮出重连条并复位按钮可点
+        class _DeadTransport:
+            def is_active(self):
+                return False
+
+            def close(self):
+                pass
+
+        p._ever_connect_started = True
+        p._transport = _DeadTransport()
+        p._reconnect_btn.setEnabled(False)
+        p._reconnect_btn.setText('重连中...')
+        p._check_connection_health()
+        assert p._reconnect_bar.isHidden() is False
+        assert p._reconnect_btn.isEnabled() is True
+        assert p._reconnect_btn.text() == '重新连接'
+        assert '断开' in p._lbl_status.text()
+
+        # 已有连接 worker 正在跑时：健康轮询不得把「重连中...」改回可点
+        class _SlowThread(QThread):
+            def run(self):
+                self.msleep(300)
+
+        slow = _SlowThread()
+        slow.start()
+        p._connect_worker = slow
+        p._reconnect_btn.setEnabled(False)
+        p._reconnect_btn.setText('重连中...')
+        p._check_connection_health()
+        assert p._reconnect_btn.isEnabled() is False
+        assert p._reconnect_btn.text() == '重连中...'
+        slow.wait(1000)
+        p._connect_worker = None
+
+    def test_health_probe_failure_shows_reconnect_bar_without_infobar(
+            self, isolated_remote_panels, monkeypatch):
+        _, make_sftp = isolated_remote_panels
+        p = make_sftp()
+        popped = []
+        monkeypatch.setattr(sw, 'show_info_bar', lambda *a, **k: popped.append(1))
+        p._on_health_check_result(-1)
+        assert p._reconnect_bar.isHidden() is False
+        assert '重连' in p._reconnect_label.text()
+        assert popped == []
+
+    def test_bottom_manual_reconnect_always_clickable_and_single_attempt(
+            self, qapp, isolated_remote_panels, monkeypatch):
+        _, make_sftp = isolated_remote_panels
+        p = make_sftp()
+        assert p._btn_reconnect.text() == '手动重连'
+        assert p._btn_reconnect.isEnabled() is True
+
+        # 即便顶部按钮处在禁用态（模拟后台正在自动重试 5 次），底部按钮仍一键发起单次连接
+        p._reconnect_btn.setEnabled(False)
+        p._reconnect_btn.setText('重连中...')
+
+        calls = []
+        monkeypatch.setattr(sw.SFTPPanel, '_connect_and_list',
+                            lambda self_, *, single_attempt=False: calls.append(single_attempt))
+        p._btn_reconnect.click()
+        p._btn_reconnect.click()  # 连点两次也可正常触发（每次内部都会 abort 上一次再连）
+        assert calls == [True, True], f"底部手动重连未传 single_attempt=True: {calls}"
+
+        # 确认 _connect_and_list 传给 worker 的 max_retries 值
+        made_workers = []
+
+        class _FakeWorker:
+            def __init__(self, *args, **kwargs):
+                self.kwargs = kwargs
+                self.connected = SimpleNamespace(connect=lambda fn: None)
+                self.error = SimpleNamespace(connect=lambda fn: None)
+                made_workers.append(self)
+
+            def start(self):
+                self.started = True
+
+            def isRunning(self):
+                return False
+
+            def deleteLater(self):
+                pass
+
+        monkeypatch.setattr(sw, 'SFTPConnectWorker', _FakeWorker)
+        monkeypatch.setattr(sw.SFTPPanel, '_list_local', lambda self_, path: None)
+        # 恢复类级 _connect_and_list 原方法（上一个 monkeypatch 在本测试内覆盖了它，直接取原函数）
+        real_connect = TestSFTPManualReconnect._ORIG_CONNECT_AND_LIST
+        monkeypatch.setattr(sw.SFTPPanel, '_connect_and_list', real_connect)
+
+        p._connect_and_list(single_attempt=True)
+        p._connect_and_list()
+        assert made_workers[0].kwargs['max_retries'] == 1 and made_workers[0].started
+        assert made_workers[1].kwargs['max_retries'] is None
+
+    _ORIG_CONNECT_AND_LIST = sw.SFTPPanel._connect_and_list
+
+    def test_manual_reconnect_button_geometry_no_overlap(self, qapp, isolated_remote_panels):
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        _, make_sftp = isolated_remote_panels
+        holder = QWidget()
+        holder.resize(1100, 700)
+        lay = QVBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        # 把面板挂进固定容器显示以验证真实布局尺寸（结束先摘下再关容器，交由 fixture 统一关闭）
+        p = make_sftp()
+        lay.addWidget(p)
+        holder.show()
+        qapp.processEvents()
+        try:
+            b = p._btn_reconnect
+            xftp = p._btn_xftp
+            assert b.isVisible()
+            assert b.geometry().left() >= xftp.geometry().right(), (
+                f"手动重连按钮与 Xftp 重叠: btn={b.geometry()} xftp={xftp.geometry()}")
+            assert b.width() >= 70 and b.height() >= 24
+        finally:
+            lay.removeWidget(p)
+            p.setParent(None)
+            holder.close()
+            holder.deleteLater()
+            qapp.processEvents()

@@ -76,6 +76,8 @@ class RemoteSessionWindow(FramelessWindow):
                 if idx is not None:
                     self._tab_widget.setCurrentIndex(idx)
                 self._bring_to_front()
+                # 复用旧标签时把目标目录同步过去，不然只切回旧标签、目录还停在原地
+                self._sync_dir_on_reuse(existing, panel)
                 # 丢弃新面板
                 self._shutdown_panel(panel)
                 panel.deleteLater()
@@ -85,6 +87,27 @@ class RemoteSessionWindow(FramelessWindow):
         self._tab_widget.setCurrentIndex(idx)
         # 新会话添加后延迟一帧置顶：标签页插入/重绘完成后窗口回到最前。覆盖异步打开等时序下窗口被主窗口压住的场景
         QTimer.singleShot(0, self._bring_to_front)
+
+    @staticmethod
+    def _sync_dir_on_reuse(existing, panel):
+        """复用已有标签时把目标目录同步给旧面板。"""
+        try:
+            ch_dir = getattr(existing, "change_directory", None)
+            if callable(ch_dir):
+                # SSH 的 remote_path 含缓存值，不能拿它判断 shell 已在该目录；目标非空就发 cd
+                target = str(getattr(panel, "_start_dir", "") or "").strip()
+                if target:
+                    ch_dir(target)
+                return
+            ch_remote = getattr(existing, "change_remote_directory", None)
+            if callable(ch_remote):
+                target = str(getattr(panel, "_remote_path", "") or "").strip()
+                cur = str(getattr(existing, "_remote_path", "") or "").rstrip("/")
+                if target and target.rstrip("/") != cur:
+                    ch_remote(target)
+        except RuntimeError:
+            # 面板 C++ 对象已销毁时跳过目录同步，不影响标签切换与窗口置前
+            pass
 
     @staticmethod
     def _session_key(panel):

@@ -72,7 +72,7 @@ _frm.get_app_dir = lambda: APP_DIR          # TOML/侧车写入隔离
 from core.frp_remote import get_session_manager
 from core.frps_admin import get_frps_client
 from windows.remote_session.remote_hub import (SessionWork, VisitorWork,
-                                               QualityWork, FrpsProxiesWork)
+                                               FrpsProxiesWork, OPS_COL)
 
 app = QApplication.instance() or QApplication([])
 
@@ -138,19 +138,17 @@ def main():
 
     sess = SessionWork(win, hub)
     vis = VisitorWork(win, hub)
-    qua = QualityWork(win, hub)
     pro = FrpsProxiesWork(win, hub)
-    for w in (sess, vis, qua, pro):
+    for w in (sess, vis, pro):
         w.show()
     for _ in range(3):
         app.processEvents()
 
-    # ============ A1. 四视图 refresh 全量重建成本 ============
+    # ============ A1. 各列表页 refresh 调用成本 ============
     res_a = {}
     for n in (10, 50):
         inject_visitors(mgr, n)
-        for name, w in (("session", sess), ("visitor", vis),
-                        ("quality", qua), ("proxies", pro)):
+        for name, w in (("session", sess), ("proxies", pro)):
             if name == "proxies":
                 frps.all_proxies = lambda: {"xtcp": [make_fake_proxy(i) for i in range(n)],
                                             "tcp": [make_fake_proxy(i) for i in range(n)]}
@@ -190,7 +188,7 @@ def main():
             ("SSH", "primary", "ssh"), ("SFTP", "primary", "sftp"),
             ("RDP", "primary", "rdp"), ("断开", "danger", "disconnect"),
             ("删除", "danger", "delete")))
-        table.setItem(r, 8, cell)
+        table.setItem(r, OPS_COL, cell)
         ts.append((time.perf_counter() - t0) * 1000)
     out["A_ops_links_setdata_5links"] = stats_of(ts)
     save(out)
@@ -367,7 +365,7 @@ def main():
     out["static_review"] = {
         "buttons_with_immediate_feedback": [
             "SessionWork._on_probe_now（InfoBar 立即 + refresh_finished 回执）",
-            "QualityWork._on_probe_once（threading.Thread 后台 + InfoBar）",
+            "SessionWork._on_probe_once（threading.Thread 后台 + InfoBar）",
             "TunnelConfWork._on_channel_test（request_refresh + _test_armed 回执）",
             "open_session：受理 InfoBar 即时出现，预检缓存过期改挂起续接（P0-1）",
             "window.py 断开/删除：disconnect/delete_visitor_async 移后台，"

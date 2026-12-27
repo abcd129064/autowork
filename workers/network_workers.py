@@ -573,8 +573,11 @@ class _BaseConnectWorker(QThread):
     connected = Signal(object)
     error = Signal(str)
 
-    def __init__(self, host, port, username, password):
+    def __init__(self, host, port, username, password, *, max_retries=None):
         super().__init__()
+        # max_retries=None 保持全局默认 RETRY_MAX；手动点重连时传 1 立即单次尝试不傻等退避
+        self._max_retries = (max(1, int(max_retries)) if max_retries is not None
+                             else RETRY_MAX)
         self.host = host
         self.port = port
         self.username = username
@@ -631,7 +634,8 @@ class _BaseConnectWorker(QThread):
 
     def run(self):
         """重试循环：可重试错误退避重试，确定性错误立即终报，取消即静默退出。"""
-        for attempt in range(1, RETRY_MAX + 1):
+        max_retries = self._max_retries
+        for attempt in range(1, max_retries + 1):
             if self._abort:
                 conn_logger.info(self._log_name, '连接已中止（用户取消）',
                                  host=self.host, port=self.port, user=self.username)
@@ -654,9 +658,9 @@ class _BaseConnectWorker(QThread):
                 err_msg = str(e)
                 friendly = classify_conn_error(e)
                 # 只对超时/抖动类错误退避重试；认证失败等确定性错误重试无意义
-                if any(kw in err_msg for kw in RETRYABLE_KEYWORDS) and attempt < RETRY_MAX:
+                if any(kw in err_msg for kw in RETRYABLE_KEYWORDS) and attempt < max_retries:
                     conn_logger.error(self._log_name,
-                                      f'连接失败，将重试 ({attempt}/{RETRY_MAX}): {err_msg}',
+                                      f'连接失败，将重试 ({attempt}/{max_retries}): {err_msg}',
                                       host=self.host, port=self.port, user=self.username,
                                       error_type=type(e).__name__)
                     # Event.wait 可被 abort() 立即唤醒，替代干等 time.sleep(RETRY_DELAY)
@@ -667,7 +671,7 @@ class _BaseConnectWorker(QThread):
                                       f'连接最终失败 (已尝试{attempt}次): {friendly}', exc=e,
                                       host=self.host, port=self.port, user=self.username)
                 if attempt > 1:
-                    self.error.emit(f'连接失败（已重试{RETRY_MAX}次）: {friendly}')
+                    self.error.emit(f'连接失败（已重试{max_retries}次）: {friendly}')
                 else:
                     self.error.emit(friendly)
                 return
@@ -676,8 +680,8 @@ class _BaseConnectWorker(QThread):
 class SFTPConnectWorker(_BaseConnectWorker):
     """异步建立 paramiko.Transport 连接，带自动重试与 30s 保活。连上后 transport 交给调用方共享，本类只负责建立，不负责正常关闭。"""
 
-    def __init__(self, host, port, username, password):
-        super().__init__(host, port, username, password)
+    def __init__(self, host, port, username, password, *, max_retries=None):
+        super().__init__(host, port, username, password, max_retries=max_retries)
         self._transport = None
 
     @property

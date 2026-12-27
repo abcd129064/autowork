@@ -334,6 +334,9 @@ class SFTPPanel(QWidget):
         self._local_entries = []
         self._log = log_callback or (lambda msg: None)
         self._connect_worker = None
+        # 区分「首次自动连接尚未发起」与「连过以后掉线」：
+        # 前者健康检查不能把顶部「连接已断开」重连条闪出来
+        self._ever_connect_started = False
         self._list_worker = None
         # 列目录是短任务且可能被快速连点：代际号用来丢弃迟到的旧结果，互斥只能保证不并发，不能保证结果对应当前路径
         self._list_generation = 0
@@ -827,6 +830,12 @@ class SFTPPanel(QWidget):
         self._btn_xftp = PushButton('Xftp')
         self._btn_xftp.clicked.connect(self._open_in_xftp)
         btn_row.addWidget(self._btn_xftp)
+        # 常驻手动重连入口：断线时不必等顶部重连条，自动重试期间也可点此打断并立即重试
+        self._btn_reconnect = PushButton('手动重连')
+        self._btn_reconnect.setToolTip('立即重连 SFTP')
+        self._btn_reconnect.setFocusPolicy(Qt.NoFocus)
+        self._btn_reconnect.clicked.connect(self._manual_reconnect)
+        btn_row.addWidget(self._btn_reconnect)
         btn_row.addStretch()
         # 删除按钮文案随远程侧选中数变化
         self._tree.itemSelectionChanged.connect(self._update_delete_btn_text)
@@ -864,14 +873,17 @@ class SFTPPanel(QWidget):
             _btn.setAutoDefault(False)
 
     # 连接
-    def _connect_and_list(self):
-        """发起 SFTP 连接：先刷本地填左栏，再后台握手连远端。"""
+    def _connect_and_list(self, *, single_attempt=False):
+        """发起 SFTP 连接：先刷本地填左栏，再后台握手连远端。single_attempt=True 用于手动点重连：单次尝试立即出结果，不默默退避重试 5 次；初次开标签的自动连接仍走默认重试策略吸收隧道刚启动的短暂抖动。"""
         if self._closing:
             return
+        self._ever_connect_started = True
         self._cleanup_connect_worker()
-        self._lbl_status.setText('正在连接...')
+        self._lbl_status.setText('正在重新连接...' if single_attempt else '正在连接...')
+        self._set_health_indicator('orange', '正在连接')
         self._list_local(self._local_path)
-        worker = SFTPConnectWorker(self._host, self._port, self._username, self._password)
+        worker = SFTPConnectWorker(self._host, self._port, self._username, self._password,
+                                   max_retries=(1 if single_attempt else None))
         worker.connected.connect(self._on_sftp_connect_success)
         worker.error.connect(self._on_sftp_connect_error)
         self._connect_worker = worker
@@ -884,6 +896,7 @@ class SFTPPanel(QWidget):
             safe_close_transport(transport, join_timeout=0)
             return
         self._transport = transport
+        self._btn_reconnect.setEnabled(True)
         self._log(f'[SFTP] 已连接到 {self._host}:{self._port}')
         self._lbl_status.setText('已连接')
         self._reconnect_bar.hide()
@@ -919,16 +932,19 @@ class SFTPPanel(QWidget):
         self._reconnect_bar.show()
 
     def _reconnect_clicked(self):
-        """一键重连：清理已失效的 transport，复用现有连接路径重建。"""
+        """顶部重连条按钮：与底部常驻按钮共用同一手动重连逻辑。"""
+        self._manual_reconnect()
+
+    def _manual_reconnect(self):
+        """手动立即重连：打断当前正在进行的重试，清理旧 transport 并单次尝试连接。"""
         if self._closing:
             return
-        # 先禁用再重连：连接失败会立刻回调 _show_reconnect_bar 复位，中间这段时间按钮必须挡住重复点击，否则会并发起多条连接
         self._reconnect_btn.setEnabled(False)
         self._reconnect_btn.setText('重连中...')
         self._lbl_status.setText('正在重新连接...')
-        self._log(f'[SFTP] 正在重新连接 {self._host}:{self._port} ...')
+        self._log(f'[SFTP] 手动重新连接 {self._host}:{self._port} ...')
         self._cleanup_dead_transport()
-        self._connect_and_list()
+        self._connect_and_list(single_attempt=True)
 
     def _cleanup_dead_transport(self):
         """关闭已失效的 transport。"""
@@ -997,11 +1013,22 @@ class SFTPPanel(QWidget):
             self._health_timer.stop()
 
     def _check_connection_health(self):
-        """定时检测连接状态，更新健康指示器。"""
+        """定时检测连接状态：更新指示灯，并在断线/异常时自动给出可见的手动重连入口。"""
         if self._closing:
             return
+        # 建连/重连进行中不弹健康探针，也不复位重连按钮状态，防互相打架
+        if qthread_running(self._connect_worker):
+            return
         if self._transport is None or not self._transport.is_active():
-            self._set_health_indicator('red', '未连接')
+            if self._transport is None and not self._ever_connect_started:
+                self._set_health_indicator('gray', '正在连接')
+                return
+            self._lbl_status.setText('连接已断开')
+            self._set_health_indicator('red', '连接已断开')
+            if self._transport is not None:
+                self._log('[SFTP] Transport 已失效，已显示手动重连入口')
+                self._cleanup_dead_transport()
+            self._show_reconnect_bar('连接已断开')
             return
 
         # deleteLater 已销毁 C++ 对象但属性还留着旧 Python 包装器时，先清引用再判运行态，防止直接 .isRunning() 抛 Internal C++ object already deleted
@@ -1031,6 +1058,9 @@ class SFTPPanel(QWidget):
             return
         if latency_ms < 0:
             self._set_health_indicator('red', '连接异常')
+            self._lbl_status.setText('连接异常')
+            # 半死链路也给可见的手动重连条，只展示入口、不自动关 transport 也不弹 InfoBar
+            self._show_reconnect_bar('连接异常，可手动重连')
         elif latency_ms < 200:
             self._set_health_indicator('green', f'已连接 ({latency_ms}ms)')
         elif latency_ms < 1000:
@@ -1167,6 +1197,11 @@ class SFTPPanel(QWidget):
         self._listing = False
         self._lbl_status.setText(f'列表失败: {error}')
         self._log(f'[SFTP] 列表失败: {error}')
+        # 底层 transport 已死导致浏览失败时，顺手亮出顶部手动重连条
+        if (not qthread_running(self._connect_worker)
+                and (self._transport is None or not self._transport.is_active())):
+            self._set_health_indicator('red', '连接已断开')
+            self._show_reconnect_bar('连接已断开')
         # 保底机制：路径不存在时自动回到根目录
         err_text = str(error)
         # 三种文案都要匹配：paramiko 直译的英文、服务端返回的中文、以及 OSError 的 strerror，命中哪一种取决于服务器实现与版本，只认一种就会漏
@@ -1959,7 +1994,7 @@ class SFTPPanel(QWidget):
         return None
 
     def _transfer_pause_row(self, row):
-        """暂停指定行任务，按状态机判定。"""
+        """暂停指定行任务，按状态机判定是否允许暂停。"""
         tid = self._find_tid_by_row(row)
         if tid is None:
             return
@@ -1995,7 +2030,7 @@ class SFTPPanel(QWidget):
             status_item.setText('传输中')
 
     def _transfer_resume_row(self, row):
-        """恢复指定行任务并重置速度采样基准，按状态机判定。"""
+        """恢复指定行任务并重置速度采样基准，按状态机判定是否允许恢复。"""
         tid = self._find_tid_by_row(row)
         if tid is None:
             return

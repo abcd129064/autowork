@@ -739,8 +739,10 @@ TCPWorker(host: str, port: int, username: str, password: str)
 异步建立 paramiko.Transport 连接（含自动重试）。
 
 ```python
-SFTPConnectWorker(host: str, port: int, username: str, password: str)
+SFTPConnectWorker(host: str, port: int, username: str, password: str, *, max_retries=None)
 ```
+
+`max_retries=None` 时用全局 `RETRY_MAX`（默认 5 次，保持原有自动重试）；显式传 `1` 时单次尝试立即报结果，供手动点重连避免傻等 5 次退避。`abort()` 优先调 `transport.close()`（先停 packetizer 再关 socket，避免裸关底层 sock 触发 WinError 10038 刷屏），异常时才回退 `sock.close()`。
 
 **信号**：`connected` Signal(object)——成功，发射 paramiko.Transport 对象；`error` Signal(str)——最终失败，返回中文错误。
 
@@ -1776,7 +1778,9 @@ SFTPWindow(host, port, username, password,
 
 #### 类 `SFTPPanel`
 
-SFTP 文件管理面板形态（QWidget，可嵌入标签页容器，也可独立使用）；`SFTPWindow` 为其独立对话框包装。
+SFTP 文件管理面板形态（QWidget，可嵌入标签页容器，也可独立使用）；`SFTPWindow` 为其独立对话框包装。工具条「终端」按钮发 `open_terminal_here(当前远端目录)` 打开 SSH；`change_remote_directory(path)` 供复用已有 SFTP 标签时切换到指定远端目录（复用路径框回车跳转逻辑）。
+
+手动重连入口（与 SSH 对齐）：① 底部常驻「手动重连」按钮（`_btn_reconnect`，始终可点），② 顶部「连接已断开 + 重新连接」重连条（`_reconnect_bar`）。健康轮询发现 transport 失效（非建连中）或探测失败、列目录因断线失败时都会自动亮出顶部重连条；手动点重连走 `_manual_reconnect()`（打断当前后台重试 → 清理旧 transport → `_connect_and_list(single_attempt=True)` 单次尝试），不再傻等 worker 内部 5 次退避。
 
 ---
 
@@ -1803,6 +1807,7 @@ SSHTerminalWindow(host, port, username, password,
 - 底部快捷命令栏：回车执行、Shift+Enter 仅上屏、多会话广播勾选、字符编码下拉（UTF-8/GBK/GB2312/Big5/Shift-JIS/EUC-KR/Latin-1）
 - 右键扩展：SFTP 打开目录、断线自动重连（默认关，3/6/12/24/30s 退避最多 8 次）、快捷命令栏显隐、全屏显示（F11 或菜单进入，`RemoteSessionWindow` 联动隐藏标题栏与标签栏沉浸全屏，Esc 退出）
 - 外部客户端打开（CMD / Xshell）
+- 底部常驻「SFTP 打开」按钮：不依赖 OSC 7，有已知远端目录时带目录打开 SFTP、未上报时走配置默认路径；`change_directory(path)` 供复用已有 SSH 标签时向会话发送 `cd` 并同步本地目录缓存。状态栏 cwd 旁的小图标按钮保持原语义（仅在 shell 上报 OSC 7 时可用）。
 
 **Xshell 手感偏好持久化**：沿用 `_load_settings`/`_save_settings` 经 `app_settings` 读写，未登记新键统一落 `misc` 域兜底（不改 `KEY_DOMAIN`）：`ssh_terminal_encoding`、`ssh_terminal_font_family`、`ssh_terminal_font_size`（缩放写盘 300ms 去抖）、`ssh_terminal_palette`、`ssh_copy_on_select`、`ssh_right_click_paste`、`ssh_cursor_blink`、`ssh_quick_bar_visible`、`ssh_quick_cmd_history`（最多 50 条）、`ssh_auto_reconnect`。字体/配色初始恢复均 `emit=False` 不在启动时重复写盘。自动重连仅在非 `_closing` 且开关开启时由断线/连接失败触发，`shutdown()` 停定时器并移出模块级弱引用表 `_LIVE_SSH_PANELS`（广播目标集）。
 
@@ -1965,7 +1970,7 @@ SingleVideoDialog(parent, settings=None)
 
 | 成员 | 说明 |
 |------|------|
-| `add_session(panel, title='', icon=None)` | 加入会话标签（非 Ctrl 时按面板类型+host+port+server_name 去重聚焦已有标签），新标签延迟一帧置顶 |
+| `add_session(panel, title='', icon=None)` | 加入会话标签（非 Ctrl 时按面板类型+host+port+server_name 去重聚焦已有标签；若新面板带目标目录则同步给已有 SSH/SFTP 标签切过去），新标签延迟一帧置顶 |
 | `remove_session(panel)` / `shutdown_all()` | 关闭指定面板标签（调 `panel.shutdown()` 后 `deleteLater`）/ 关闭全部面板；最后一个标签关闭后窗口自动关闭 |
 | `set_terminal_immersive(enabled: bool)` | 终端沉浸模式：开启时隐藏标题栏与标签栏、布局边距归零并 `showFullScreen()`；关闭时恢复标题栏/标签栏/边距并回到进入前的最大化或普通窗口态 |
 | `keyPressEvent` | 支持 `Ctrl+Tab` / `Ctrl+Shift+Tab`（含 `Key_Backtab`）在会话标签间循环切换 |
@@ -2028,7 +2033,9 @@ ManagementPanelWindow(parent=None)
 
 | 页面 | 类 | 说明 |
 |------|------|------|
-| 球桌管理 | `TablePage` | billiard listext 球桌数据：表格/搜索/分页/表头排序（与设备状态页同交互）/列筛选/右键复制/手动添加记录；含 `code`（设备编码）列，默认隐藏可在「筛选」菜单勾选显示（`_hidden_cols = {在线状态, 设备编码}`） |
+| 球桌管理 | `TablePage` | billiard listext 球桌数据：表格/搜索/分页/表头三态排序/列筛选/多选批量操作/右键菜单/手动添加记录；含 `code`（设备编码）列，默认隐藏可在「筛选」菜单勾选显示（`_hidden_cols = {在线状态, 设备编码}`） |
+
+**多选与批量操作（2026-12-27）**：保持 `SelectItems` 单元格选区（不破坏拖选复制），所有批量口径按**选中行去重**（有任一选中单元格的行号集合 `_selected_row_indices()`）。选中后表格下方、分页栏上方浮现批量操作条：「全选本页」三态复选框（未选/半选仅由代码置位，点击规则：未选或半选 → 全选本页；全选 → 清空选择，用 `_batch_chk_prev` 记录前值避免 Qt tristate 循环误触）+ 「已选 k 条」+「复制桌号」「导出选中」（写选中行 dict，复用 `_write_table_xlsx`）「批量打开 ToDesk」（过滤有 ToDesk 号且有设备编码的行、按设备编码去重，单次上限 `_BATCH_TODESK_MAX=10` 台，二次确认后复用 `_start_todesk_worker(quiet=True)` 下发，不逐台刷 InfoBar）「更多复制」下拉（选中单元格/整行/ToDesk 号/SNK 标识，后两者去空去重）「取消选择」。底部计数在选中时追加进既有筛选提示括号：未选中 `共 N 条`、部分选中 `共 N 条（已选 k 条）`、本页全选 `共 N 条（本页全选 k 条）`（有筛选时合并为 `共 N 条（搜索: xx　已选 k 条）`）。同步唯一入口为 `itemSelectionChanged → _sync_selection_ui`；`_populate` 在 `blockSignals` 内显式 `clearSelection`（`setRowCount` 行数不变时不清选区），末尾手动补一次同步。右键菜单规则：点选区内保留多选（多行弹批量菜单，单行弹原整行菜单），点选区外切选到该行（`selectRow`）。回归见 `tests/test_table_batch_select.py`。
 | 设备状态 | `DevicePage` | kd / xqzg 数据源切换（`get_active_api_source`），按日期分区查看；集成图片迁移 |
 | 设备健康度管理 | `HealthPage` | 健康度异常告警：每 30 分钟全量拉取 health（`TableFetchWorker` → `sync_health_alerts` 落库），每 1 小时重载展示；阈值 4000/5000/40 万；支持标记已处理 |
 | 管理设置 | `AdminSettingsPage` | 数据源选择（kd/xqzg）、双接口账号密码、测试连接，合并写入 `settings.json` |
