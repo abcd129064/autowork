@@ -56,6 +56,20 @@ PyInstaller 打包出来的产物不受 GPL 约束）。因此它只出现在开
 | `vendor/echarts.min.js` | Apache-2.0 | 文件头部 ASF 声明 | 管理面板图表 |
 | `web/vue-pure-admin/` | MIT | `web/vue-pure-admin/LICENSE` | Web 管理端脚手架 |
 
+## 三之二、代码片段借鉴来源（MIT，非包依赖）
+
+以下开源终端项目未作为包安装进环境；本仓库仅从它们的源码中参考并适配了部分
+终端交互实现（按键快捷键归属 `ShortcutOverride`、失焦空心光标、双击路径选词
+字符集、全屏滚轮转方向键、终端内搜索高亮与循环回绕、URL 识别与标点剥离、会话
+编码切换与字体缩放），因此不写入 `requirements.txt`，但按 MIT 条款逐字收录其
+许可证原文并在对应源文件头注明出处：
+
+| 项目 | 上游地址 | 许可证 | 本地原文 | 本项目借鉴落点 |
+| --- | --- | --- | --- | --- |
+| Conduit | https://github.com/paulwenzlaff/conduit | MIT（Copyright (c) 2026 Paul Wenzlaff） | `licenses/conduit/conduit.LICENSE` | `windows/remote_session/ansi_terminal.py`（快捷键归属、光标 overlay、双击选词、滚轮与按键编码） |
+| SSLTool | https://github.com/Urtaome0211/SSLTool | MIT（Copyright (c) 2026 Urtaome） | `licenses/ssltool/ssltool.LICENSE` | `windows/remote_session/ansi_terminal.py`（终端内搜索循环/计数与 URL 识别） |
+| xshell-like | https://pypi.org/project/xshell-like/（https://gitcode.com/weixin_53700778/xshell） | MIT（Copyright (c) 2026 weixin_53700778） | `licenses/xshell_like/xshell-like.LICENSE` | `core/ssh_session.py`（编码切换）、`windows/remote_session/ansi_terminal.py`（字体缩放、复制空白规范化） |
+
 ## 四、待补原文
 
 - **trafilatura**：打包环境里没有这个包（AGENTS.md §5.1 记录的解释器分裂现状），

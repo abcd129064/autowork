@@ -65,3 +65,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 以上各项都允许在 GPL 条款下与本程序结合作为一个整体分发；各组件自身的版权
 声明保留在 `licenses/` 对应的原文文件中。
+- 终端交互实现参考并适配自以下 MIT 开源项目（许可证原文见 `licenses/`）：
+  - `Conduit` — MIT，Copyright (c) 2026 Paul Wenzlaff（`licenses/conduit/conduit.LICENSE`）。
+  - `SSLTool` — MIT，Copyright (c) 2026 Urtaome（`licenses/ssltool/ssltool.LICENSE`）。
+  - `xshell-like` — MIT，Copyright (c) 2026 weixin_53700778（`licenses/xshell_like/xshell-like.LICENSE`）。
