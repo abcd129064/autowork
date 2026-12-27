@@ -12,7 +12,7 @@ from windows.management.moyu_widgets import (Game2048Widget, SnakeWidget,
                                              MoyuReaderWidget)
 
 _HINTS = {
-    "reader": "Ctrl+` 老板键　滚轮翻页",
+    "reader": "Ctrl+` 老板键　滚轮翻页　←/→ 翻章　支持 biquge.mom 链接、书号、书名搜索",
     "2048": "方向键 / WASD 移动　Z 撤销　R 重开　支持鼠标滑动",
     "snake": "方向键 / WASD 转向　空格 暂停或继续　R 重开",
     "mines": "左键翻开　右键标记　双击数字展开　R 重开　T 同图重试",
