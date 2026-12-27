@@ -1,29 +1,15 @@
 # -*- coding: utf-8 -*-
-"""表格滚动位块搬移补丁（B1 patch 层第六片）。
-
-从 core/perf.py 下沉：TableBase.__init__ / updateGeometries 后调用
-apply_table_blit；主题切换时清空已标定底色并重新应用。apply_blit 由
-core.perf 注入，保留 apply_table_blit 的 monkeypatch 点。
-
-补丁打在 TableBase 而不是子类上：表格控件早已散落各处，逐个改继承不现实。
-apply_blit 由外部注入也正为此：perf 层留着自己的开关和降级判断，这里只管
-「什么时候调用」。
-"""
+"""表格滚动位块搬移补丁：补丁打在 TableBase 而不是子类上：表格控件早已散落各处，逐个改继承不现实。"""
 
 
 def apply_table_scroll_blit_patch(apply_blit) -> None:
-    """安装表格滚动位块搬移补丁（幂等）。
-
-    重复调用靠 _perf_blit_patched 挡住：包装是叠加式的，多装一次就会让每次
-    updateGeometries 多调一次 apply_blit，滚动性能反而倒退。
-    """
+    """安装表格滚动位块搬移补丁。重复调用靠 _perf_blit_patched 挡住：包装是叠加式的，多装一次就会让每次 updateGeometries 多调一次 apply_blit，滚动性能反而倒退。"""
     try:
         from PySide6.QtGui import QPainter  # noqa: F401
         from PySide6.QtWidgets import QTableView
         from qfluentwidgets.components.widgets.table_view import TableBase
     except Exception:
-        # 缺 qfluentwidgets 或跑在纯逻辑环境时直接放弃：加速是可选增强，
-        # 不能因为它让导入 core.perf 的一方整体失败
+        # 缺 qfluentwidgets 或跑在纯逻辑环境时直接放弃：加速是可选增强，不能因为它让导入 core.perf 的一方整体失败
         return
     if getattr(TableBase, "_perf_blit_patched", False):
         return
@@ -61,6 +47,5 @@ def apply_table_scroll_blit_patch(apply_blit) -> None:
         from qfluentwidgets.common.config import qconfig
         qconfig.themeChangedFinished.connect(_on_theme_changed)
     except Exception:
-        # 主题信号并非所有 qfluentwidgets 版本都有；连不上最多是切主题后
-        # 底色旧到重启，不能让这里抛错把已经装好的补丁一起废掉
+        # 主题信号并非所有 qfluentwidgets 版本都有；连不上最多是切主题后底色旧到重启，不能让这里抛错把已经装好的补丁一起废掉
         pass

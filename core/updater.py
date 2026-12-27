@@ -1,25 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自动更新核心逻辑（纯逻辑层，无 Qt 依赖，可单测）
-
-链路（docs/auto_update_research.md 方案 A）：
-  检查更新 → 下载更新包 → 校验 → 解压 staging → 拉起外部 updater → 主程序退出
-  → updater 替换（等退出/杀 frpc/rename 备份/robocopy）→ 重启 → 回执消费
-
-latest.json 支持两种形态：
-1. channels 形态（推荐）：{"channels": {"autowork": {...}, "aftersale": {...}}}
-2. 扁平形态（兼容）：{"version": ..., "url": ..., "sha256": ...}
-channel 条目结构：
-  {"version": "3.11.280", "released_at": "...", "notes": "...",
-   "min_version": "",                      # 低于此版本禁止增量，必须全量
-   "package": {"mode": "full",             # full=整包 zip；incremental=增量
-               "url": "AutoWork-x.zip", "sha256": "...", "size": 0},
-   "files": [{"path": "_internal/a.dll", "sha256": "...", "size": 0}]}
-
-关键文件名（均在 exe 目录）：
-  version.json       构建期版本落盘（build_exe.py 写入）
-  .update-pending    安装已发起标记（updater 启动前写，重启消费后删）
-  update_result.log  updater 回执（JSON）
-"""
+"""自动更新核心逻辑：链路：检查更新 → 下载更新包 → 校验 → 解压 staging → 拉起外部 updater → 主程序退出→ updater 替换→ 重启 → 回执消费。"""
 
 import hashlib
 import json
@@ -34,36 +14,30 @@ import zipfile
 
 logger = logging.getLogger(__name__)
 
-# 生产默认更新源（nginx 静态目录 /opt/aftersale-web/dist/update/，零 nginx 改动）
+# 生产默认更新源
 DEFAULT_UPDATE_BASE_URL = "http://49.235.34.253/update"
 # 渠道名
 CHANNEL_AUTOWORK = "autowork"
 CHANNEL_AFTERSALE = "aftersale"
 
-# 标记与回执都放在安装目录内：updater 换位时要连同它们搬进新目录，
-# 否则重启后读不到回执，用户会以为更新根本没发生
+# 标记与回执都放在安装目录内：updater 换位时要连同它们搬进新目录，否则重启后读不到回执，用户会以为更新根本没发生
 PENDING_FLAG = ".update-pending"
 RESULT_LOG = "update_result.log"
 # staging 必须与安装目录同卷：bat 靠 move 换位，跨卷会退化成整目录复制
 STAGING_DIRNAME = "_update_staging"
 _BACKUP_SUFFIX = "_old"
 
-# 用户数据目录：更新覆盖时排除（config 分域配置/logs/database 本地库）
+# 用户数据目录：更新覆盖时排除
 EXCLUDE_DIRS = ("config", "logs", "database")
 
 
-# ==================== 版本比较 ====================
+# 版本比较
 
 _VER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
 def parse_version(v: str):
-    """解析 '3.11.273-branch' → (3, 11, 273)；分支后缀不参与比较。
-
-    用 search 而非 match：容忍 'v3.11.273' 这类前缀。若用 match，发布时
-    latest.json 误写成 'v3.11.273' 会被解析成 (0,0,0)，客户端静默判定
-    「远端比自己旧」从而**永不更新**——比抛错更难排查。
-    解析失败返回 (0, 0, 0)（永远旧于任何正常版本）。"""
+    """解析 '3.11.273-branch' → (3, 11, 273)；分支后缀不参与比较。"""
     m = _VER_RE.search(str(v or "").strip())
     if not m:
         return (0, 0, 0)
@@ -71,26 +45,15 @@ def parse_version(v: str):
 
 
 def is_newer(remote: str, local: str) -> bool:
-    """远端版本是否严格新于本地。
-
-    不做「版本倒退」判断：远端被误回滚时不提示更新，也不主动降级。降级
-    只能由人工装包，避免自动把用户带回旧版本。
-    """
+    """远端版本是否严格新于本地。不做「版本倒退」判断：远端被误回滚时不提示更新，也不主动降级。降级只能由人工装包，避免自动把用户带回旧版本。"""
     return parse_version(remote) > parse_version(local)
 
 
-# ==================== latest.json 获取 ====================
+# latest.json 获取
 
 def fetch_latest(base_url: str, channel: str = CHANNEL_AUTOWORK,
                  timeout: float = 8.0) -> dict:
-    """拉取 latest.json 并抽取指定 channel 条目；网络/格式错误抛异常
-
-    兼容 channels 形态与扁平形态；扁平形态视为 autowork 渠道。
-
-    ⚠️ 必须校验响应确实是 JSON：生产 nginx 的 SPA try_files 回退会把
-    index.html 以 **HTTP 200 + text/html** 返回给任何不存在的路径，
-    若不拦截，用户只会看到含糊的「Expecting value: line 1 column 1」。
-    """
+    """拉取 latest.json 并抽取指定 channel 条目；网络/格式错误抛异常。"""
     import requests
     url = base_url.rstrip("/") + "/latest.json"
     resp = requests.get(url, timeout=timeout)
@@ -127,9 +90,7 @@ def fetch_latest(base_url: str, channel: str = CHANNEL_AUTOWORK,
 
 def check_update(base_url: str, local_version: str,
                  channel: str = CHANNEL_AUTOWORK) -> dict | None:
-    """检查更新：有新版本返回 latest 条目，否则 None；网络错误向上抛
-
-    返回条目附加 _resolved_url（package.url 拼 base_url 的绝对地址）。"""
+    """检查更新：有新版本返回 latest 条目，否则 None；网络错误向上抛。返回条目附加 _resolved_url。"""
     entry = fetch_latest(base_url, channel)
     remote = str(entry.get("version") or "")
     if not is_newer(remote, local_version):
@@ -144,14 +105,10 @@ def check_update(base_url: str, local_version: str,
     return entry
 
 
-# ==================== 下载与校验 ====================
+# 下载与校验
 
 def sha256_of_file(path: str, chunk: int = 1024 * 256) -> str:
-    """计算文件的 sha256 十六进制小写串。
-
-    分块读取而非一次读进内存：更新包动辄上百 MB，整读会把 32 位进程的
-    内存顶爆。
-    """
+    """计算文件的 sha256 十六进制小写串。分块读取而非一次读进内存：更新包动辄上百 MB，整读会把 32 位进程的内存顶爆。"""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -165,14 +122,7 @@ def sha256_of_file(path: str, chunk: int = 1024 * 256) -> str:
 def download_file(url: str, dest: str, expect_sha256: str = "",
                   timeout: float = 20.0, progress_cb=None,
                   should_stop=None) -> str:
-    """流式下载到 dest.part，完成后校验 sha256 并原子改名为 dest
-
-    progress_cb(done_bytes, total_bytes)；should_stop() 为 True 时中止
-    （删除 .part 并抛 InterruptedError）。校验失败抛 ValueError。
-
-    ⚠️ 生产 nginx 的 SPA try_files 会把不存在的 .zip 以 200+text/html 返回，
-    若不拦截，用户只会看到误导性的「sha256 校验失败」而查不出是包没传上去。
-    """
+    """流式下载到 dest.part，完成后校验 sha256 并原子改名为 dest。"""
     import requests
     # 先写 .part 再原子改名：中途失败不会留下一个"看着完整"的坏包
     part = dest + ".part"
@@ -182,8 +132,7 @@ def download_file(url: str, dest: str, expect_sha256: str = "",
         with requests.get(url, stream=True, timeout=timeout) as resp:
             resp.raise_for_status()
             ctype = str(resp.headers.get("Content-Type") or "").lower()
-            # 先于 sha256 拦 HTML：nginx 回退成 200+text/html 时若只报
-            # 「校验失败」，用户根本查不出是包没传上去
+            # 先于 sha256 拦 HTML：nginx 回退成 200+text/html 时若只报「校验失败」，用户根本查不出是包没传上去
             if "html" in ctype:
                 raise ValueError(
                     f"更新包下载地址返回 HTML（Content-Type={ctype}），"
@@ -202,7 +151,7 @@ def download_file(url: str, dest: str, expect_sha256: str = "",
                     done += len(chunk)
                     if progress_cb is not None:
                         progress_cb(done, total)
-        # 空 expect 表示调用方自己已比对过（增量文件在 manifest_diff 里比过）
+        # 空 expect 表示调用方自己已比对过
         if expect_sha256:
             actual = sha256_of_file(part)
             if actual.lower() != expect_sha256.lower():
@@ -222,11 +171,7 @@ def download_file(url: str, dest: str, expect_sha256: str = "",
 
 
 def verify_and_extract_zip(zip_path: str, dest_dir: str) -> str:
-    """校验 zip 完整性并解压到 dest_dir，返回解压根目录。
-
-    testzip 会逐条读 CRC，坏包在这一步暴露，不会等 robocopy 复制出一堆半坏
-    文件；解压前还要拦 zip-slip，避免条目路径跳出目标目录。
-    """
+    """校验 zip 完整性并解压到 dest_dir，返回解压根目录。testzip 会逐条读 CRC，坏包在这一步暴露，不会等 robocopy 复制出一堆半坏文件；解压前还要拦 zip-slip，避免条目路径跳出目标目录。"""
     with zipfile.ZipFile(zip_path) as zf:
         bad = zf.testzip()
         if bad is not None:
@@ -243,12 +188,7 @@ def verify_and_extract_zip(zip_path: str, dest_dir: str) -> str:
 
 
 def flatten_extract_root(dest_dir: str, main_exe: str = "") -> str:
-    """返回解压产物的真实安装根目录
-
-    PyInstaller onedir 整包 zip 通常带一层顶级目录（如 AutoWork/），
-    updater 需要「直接包含主 exe 的目录」作为 robocopy 源。检测：
-    dest_dir 下仅一个子目录且无文件 → 若主 exe 在其中（或未指定
-    main_exe），返回该子目录；否则原样返回。"""
+    """返回解压产物的真实安装根目录。"""
     try:
         entries = os.listdir(dest_dir)
     except OSError:
@@ -262,12 +202,10 @@ def flatten_extract_root(dest_dir: str, main_exe: str = "") -> str:
     return dest_dir
 
 
-# ==================== S5 增量模式 ====================
+# 增量模式
 
 def manifest_diff(files: list, local_root: str) -> list:
-    """对比 manifest files[] 与本地文件 sha256，返回需要下载的条目列表
-
-    本地缺失或哈希不一致 → 需下载。files 条目：{path, sha256, size}。"""
+    """对比 manifest files[] 与本地文件 sha256，返回需要下载的条目列表。本地缺失或哈希不一致 → 需下载。files 条目：{path, sha256, size}。"""
     need = []
     for entry in files or []:
         rel = str(entry.get("path") or "")
@@ -284,10 +222,7 @@ def manifest_diff(files: list, local_root: str) -> list:
 
 def download_incremental(base_url: str, files: list, staging_dir: str,
                          progress_cb=None, should_stop=None) -> int:
-    """把 manifest diff 出的文件逐个下载到 staging（保持相对路径），返回数量
-
-    progress_cb 收到的是全局累计进度 (done_bytes, total_bytes)：
-    total 取各条目 size 之和，跨文件累加已完成字节。"""
+    """把 manifest diff 出的文件逐个下载到 staging，返回数量。"""
     base = base_url.rstrip("/") + "/files/"
     total = sum(int(e.get("size") or 0) for e in files or [])
     count = 0
@@ -299,8 +234,7 @@ def download_incremental(base_url: str, files: list, staging_dir: str,
             url = base_url.rstrip("/") + "/" + url.lstrip("/")
         dest = os.path.join(staging_dir, rel)
 
-        # 默认参数把本文件之前的累计字节绑进闭包：循环里直接引用 done_base
-        # 会让所有回调都看到最终值，进度瞬间跳满
+        # 默认参数把本文件之前的累计字节绑进闭包：循环里直接引用 done_base 会让所有回调都看到最终值，进度瞬间跳满
         def _cb(done, _t, _b=done_base):
             if progress_cb is not None:
                 progress_cb(_b + done, total)
@@ -314,17 +248,13 @@ def download_incremental(base_url: str, files: list, staging_dir: str,
     return count
 
 
-# ==================== S4 updater 脚本生成与拉起 ====================
-#
-# 设计要点（全部路径在生成期内联进 bat，运行期零参数、零引号风险）：
-#   1. bat 自身放 %TEMP%\autowork_update\，**不放安装目录**——整目录 rename
-#      时不能把 updater 自己卷进去（事故模式：更新器替换自身失败）。
-#   2. full 模式 = 同级目录原子切换：staging → INSTALL_new → 三向 move 换位，
-#      任何一步失败都停在原状，安装目录不会被写坏。
-#   3. 换位前把用户数据 seed 进 NEW_DIR：config 与 database 强校验（失败中止换位，
-#      原目录不动），logs 尽力复制，另回迁根目录 frp 配置与 _internal/database 运行库。
-#      旧目录改名 _old 暂留，主程序下次启动确认配置在位后才清理。
-#   4. 结果一律写 INSTALL_DIR\update_result.log（JSON），主程序重启后消费。
+# updater 脚本生成与拉起
+# 设计要点：
+# 1. bat 自身放 %TEMP%\autowork_update\，不放安装目录——整目录 rename 时不能把 updater 自己卷进去
+# 2. full 模式 = 同级目录原子切换：staging → INSTALL_new → 三向 move 换位，任何一步失败都停在原状，安装目录不会被写坏
+# 3. 换位前把用户数据 seed 进 NEW_DIR：config 与 database 强校验，logs 尽力复制，另回迁根目录 frp 配置与 _internal/database 运行库
+# 旧目录改名 _old 暂留，主程序下次启动确认配置在位后才清理
+# 4. 结果一律写 INSTALL_DIR\update_result.log，主程序重启后消费
 
 _BAT_TEMPLATE = r"""@echo off
 rem AutoWork updater - generated by main app, do not edit
@@ -472,27 +402,22 @@ endlocal
 exit /b
 """
 
-# ⚠️ 不能用 raw 三引号表达 VBScript 的 """" 转义：Python 会把前三个引号
-# 当成字符串结束符，生成的 vbs 缺引号 → 「Microsoft VBScript 编译器错误:
-# 语法错误」，且 wscript 静默失败（updater 根本没跑）。改用 Chr(34) 拼引号。
+# ⚠️ 不能用 raw 三引号表达 VBScript 的 """" 转义：Python 会把前三个引号当成字符串结束符，生成的 vbs 缺引号 → 「Microsoft VBScript 编译器错误:语法错误」，且 wscript 静默失败
+# 改用 Chr(34) 拼引号
 _VBS_TEMPLATE = """' AutoWork updater - hidden launcher (running the bat directly flashes a console)
 Set ws = CreateObject("Wscript.Shell")
 q = Chr(34)
 ws.Run q & WScript.Arguments(0) & q, 0, False
 """
 
-# full 模式换位后需要从旧目录回迁的用户数据目录（与 EXCLUDE_DIRS 一致）
+# full 模式换位后需要从旧目录回迁的用户数据目录
 _BAT_EXCLUDE_DIRS = ("config", "logs", "database")
 
 
 def build_bat(install_dir: str, staging_dir: str, main_exe: str,
               wait_pid: int, mode: str, result_log: str = "",
               new_dir: str = "", bak_dir: str = "") -> str:
-    """渲染 updater bat 内容（所有路径生成期内联，运行期不接收参数）
-
-    new_dir/bak_dir 缺省按 install_dir 同级派生 `<name>_new` / `<name>_old`。
-    返回的字符串由 write_updater_scripts 以 GBK 落盘（cmd 默认代码页非 UTF-8）。
-    """
+    """渲染 updater bat 内容：new_dir/bak_dir 缺省按 install_dir 同级派生 `<name>_new` / `<name>_old`。"""
     # 缺省值在这里统一派生，调用方不必重复拼路径规则
     install_dir = os.path.normpath(install_dir)
     if not result_log:
@@ -519,11 +444,7 @@ def build_bat(install_dir: str, staging_dir: str, main_exe: str,
 
 def write_updater_scripts(work_dir: str, install_dir: str, staging_dir: str,
                           main_exe: str, wait_pid: int, mode: str) -> tuple:
-    """把 update.bat 与 launcher.vbs 写到 work_dir（%TEMP%，安装目录之外）。
-
-    脚本落盘而不是驻留内存，是因为主程序随后就要退出；文件留在 TEMP 里，
-    由 bat 末尾的 del 自删。返回 (bat_path, vbs_path)。
-    """
+    """把 update.bat 与 launcher.vbs 写到 work_dir。"""
     os.makedirs(work_dir, exist_ok=True)
     bat_path = os.path.join(work_dir, "update.bat")
     # GBK 落盘：cmd.exe 默认代码页非 UTF-8，且 BOM 会让首行 @echo off 解析失败
@@ -540,9 +461,8 @@ def write_updater_scripts(work_dir: str, install_dir: str, staging_dir: str,
 
 
 def mark_update_pending(app_dir: str, info: dict):
-    """写安装发起标记（重启后消费；防失败死循环的关键——见 consume）"""
-    # 写失败只告警不中断：标记丢了最坏是这次更新没有回执，
-    # 远比让整个更新流程直接失败好
+    """写安装发起标记。"""
+    # 写失败只告警不中断：标记丢了最坏是这次更新没有回执，远比让整个更新流程直接失败好
     try:
         with open(os.path.join(app_dir, PENDING_FLAG), "w",
                   encoding="utf-8") as f:
@@ -552,14 +472,7 @@ def mark_update_pending(app_dir: str, info: dict):
 
 
 def consume_update_receipt(app_dir: str) -> dict | None:
-    """启动时消费更新回执；返回 {'ok': bool, 'version': str, 'error': str}
-
-    - 无 .update-pending → None（正常启动）
-    - 有 pending + result.log → 读回执，删除两者后返回
-    - 有 pending 但无 result.log（updater 没跑完/被杀）→ 返回失败回执并
-      清理 pending（绝不重试安装，防「每次启动重试失败」死循环——
-      dev.to 复盘的头号事故模式）
-    """
+    """启动时消费更新回执；返回 {'ok': bool, 'version': str, 'error': str}。"""
     pending_path = os.path.join(app_dir, PENDING_FLAG)
     if not os.path.isfile(pending_path):
         return None
@@ -592,7 +505,7 @@ def consume_update_receipt(app_dir: str) -> dict | None:
         os.remove(pending_path)
     except OSError:
         pass
-    # 清理残留 staging（防占盘）
+    # 清理残留 staging
     staging = os.path.join(app_dir, STAGING_DIRNAME)
     if os.path.isdir(staging):
         shutil.rmtree(staging, ignore_errors=True)
@@ -602,12 +515,7 @@ def consume_update_receipt(app_dir: str) -> dict | None:
 
 
 def _settle_bak_dirs(app_dir: str, ok: bool):
-    """结算换位留下的旧目录 <app>_old 与历史备份 <app>_old_prev。
-
-    - ok=False：绝不删备份；
-    - ok=True 但当前 config 缺域文件而 _old/config 有：先从 _old 抢救回来，抢救不成保留 _old；
-    - 配置确认在位后清理旧程序文件（几百 MB），去只读删除失败不抛。
-    """
+    """结算换位留下的旧目录 <app>_old 与历史备份 <app>_old_prev。"""
     app_dir = os.path.normpath(app_dir)
     bak = app_dir + _BACKUP_SUFFIX
     bak_prev = bak + "_prev"
@@ -647,14 +555,9 @@ def _settle_bak_dirs(app_dir: str, ok: bool):
 def launch_updater(app_dir: str, staging_dir: str, main_exe: str,
                    mode: str = "full", pending_info: dict | None = None,
                    pid: int | None = None, work_dir: str = "") -> tuple:
-    """写 pending 标记 → 生成 updater 脚本 → 拉起（vbs 隐藏窗口）
-
-    返回 (bat_path, vbs_path, cmd)；cmd 为实际执行的命令列表。
-    调用方成功后应尽快退出主程序（QApplication.quit / sys.exit）。
-    拉起失败抛 OSError（调用方提示用户并保持运行）。"""
+    """写 pending 标记 → 生成 updater 脚本 → 拉起。返回 (bat_path, vbs_path, cmd)；cmd 为实际执行的命令列表。调用方成功后应尽快退出主程序。拉起失败抛 OSError。"""
     pid = os.getpid() if pid is None else int(pid)
-    # 脚本固定在 %TEMP%\autowork_update：绝不能落进安装目录，否则整目录
-    # rename 时会把正在运行的 updater 自己卷进去
+    # 脚本固定在 %TEMP%\autowork_update：绝不能落进安装目录，否则整目录 rename 时会把正在运行的 updater 自己卷进去
     work_dir = work_dir or os.path.join(tempfile.gettempdir(), "autowork_update")
     bat_path, vbs_path = write_updater_scripts(
         work_dir, app_dir, staging_dir, main_exe, pid, mode)
@@ -673,7 +576,7 @@ def launch_updater(app_dir: str, staging_dir: str, main_exe: str,
     try:
         subprocess.Popen(cmd, creationflags=flags)
     except OSError:
-        # vbs 拉起失败回退：直接跑 bat（会闪黑窗但功能可用）
+        # vbs 拉起失败回退：直接跑 bat
         cmd = ["cmd.exe", "/c", bat_path]
         subprocess.Popen(cmd, creationflags=flags)
     return bat_path, vbs_path, cmd
@@ -681,20 +584,15 @@ def launch_updater(app_dir: str, staging_dir: str, main_exe: str,
 
 def launch_updater_and_exit(app_dir: str, staging_dir: str, main_exe: str,
                             mode: str = "full", pending_info: dict | None = None):
-    """launch_updater 的兼容封装：拉起后返回 True"""
+    """launch_updater 的兼容封装：拉起后返回 True。"""
     # 兼容旧调用点：调用方只关心成败，不需要脚本路径
     launch_updater(app_dir, staging_dir, main_exe, mode, pending_info)
     return True
 
 
 def resolve_mode(entry: dict, local_version: str) -> str:
-    """决定本次更新用 full 还是 incremental
-
-    entry.package.mode 为 incremental 时，若本地版本低于 entry.min_version，
-    说明中间跨了多个版本、增量清单不足以保证一致 → 强制降级为 full。
-    """
-    # 只有显式声明 incremental 才走增量：默认 full 更安全。漏文件的代价是
-    # 程序起不来，多下一个包的代价只是一点流量
+    """决定本次更新用 full 还是 incremental。"""
+    # 只有显式声明 incremental 才走增量：默认 full 更安全。漏文件的代价是程序起不来，多下一个包的代价只是一点流量
     pkg = entry.get("package") or {}
     mode = str(pkg.get("mode") or "full").lower()
     if mode != "incremental":
@@ -706,7 +604,7 @@ def resolve_mode(entry: dict, local_version: str) -> str:
 
 
 def resolve_package_url(base_url: str, entry: dict) -> str:
-    """package.url → 绝对下载地址（相对路径按 base_url 拼接）"""
+    """package.url → 绝对下载地址。"""
     pkg = entry.get("package") or {}
     # 优先用 check_update 已解析好的绝对地址，避免相对路径被拼两次
     url = entry.get("_resolved_url") or pkg.get("url") or ""
@@ -719,12 +617,7 @@ def resolve_package_url(base_url: str, entry: dict) -> str:
 def prepare_update(base_url: str, entry: dict, app_dir: str,
                    main_exe: str = "", progress_cb=None, should_stop=None,
                    local_version: str = ""):
-    """下载 + 校验 + 解压 staging（full/incremental 两种 mode）
-
-    返回 {"mode", "staging_dir", "zip_path", "files_count"}；调用方随后交给
-    launch_updater。zip 包下载到 %TEMP%\\autowork_update\\pkg，staging 解压到
-    安装目录旁的 `_update_staging`（同卷，updater move 才是瞬时的）。
-    异常向上抛（ValueError=校验失败/清单为空，InterruptedError=用户取消）。"""
+    """下载 + 校验 + 解压 staging。"""
     pkg = entry.get("package") or {}
     mode = resolve_mode(entry, local_version)
     url = resolve_package_url(base_url, entry)
@@ -775,18 +668,17 @@ def prepare_update(base_url: str, entry: dict, app_dir: str,
             shutil.copytree(real_root, staging_dir, dirs_exist_ok=True)
             files_count = sum(len(f) for _, _, f in os.walk(staging_dir))
     except BaseException:
-        # 校验失败/坏包/用户取消：绝不留脏 staging（否则 consume 时才发现，
-        # 且占盘）。zip 包保留以便重试复用（下次下载会覆盖）。
+        # 校验失败/坏包/用户取消：绝不留脏 staging。zip 包保留以便重试复用
         _cleanup_on_fail()
         raise
     return {"mode": mode, "staging_dir": staging_dir, "zip_path": zip_path,
             "files_count": files_count}
 
 
-# ==================== 环境信息 ====================
+# 环境信息
 
 def get_install_info() -> dict:
-    """当前安装环境信息：{app_dir, main_exe, frozen, local_version}"""
+    """当前安装环境信息：{app_dir, main_exe, frozen, local_version}。"""
     from core.app_paths import get_app_dir
     from core.version import get_app_version
     app_dir = get_app_dir()
@@ -798,7 +690,7 @@ def get_install_info() -> dict:
 
 
 def get_update_base_url(settings_get=None) -> str:
-    """更新源地址：settings.update_base_url 优先，默认生产地址"""
+    """更新源地址：settings.update_base_url 优先，默认生产地址。"""
     url = ""
     try:
         if settings_get is not None:

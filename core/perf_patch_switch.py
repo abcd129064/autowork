@@ -1,26 +1,13 @@
 # -*- coding: utf-8 -*-
-"""页面切换过渡补丁（B1 patch 层第四片，2026-12-24 升级为统一过渡引擎）。
+"""页面切换过渡补丁：从 core/perf.py 下沉：PopUpAniStackedWidget.setCurrentIndex 统一交给 core.nav_transition.PageStackTransition 处理。"""
 
-从 core/perf.py 下沉：PopUpAniStackedWidget.setCurrentIndex 统一交给
-core.nav_transition.PageStackTransition 处理。单实例平滑滑入 / 快切合并直切，
-同时保留大屏超阈值降级直切与动画开关语义。控制器挂 stack 实例属性，随栈销毁释放。
-"""
-
-# 挂实例属性而不放全局 WeakKeyDictionary：字典 value 若强引用 stack 会反向续命 key，
-# 关窗后留下一批指向已销毁 C++ 对象的死条目；实例属性随 QObject 析构自然回收。
+# 挂实例属性而不放全局 WeakKeyDictionary：字典 value 若强引用 stack 会反向续命 key，关窗后留下一批指向已销毁 C++ 对象的死条目；实例属性随 QObject 析构自然回收
 # 模块顶层不 import PySide6 / qfluentwidgets：未装 qfw 的解释器也要能 import core.perf
 _CTRL_ATTR = "_page_stack_transition_ctrl"
 
 
 def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
-    """安装统一页面切换过渡补丁（幂等）。
-
-    Args:
-        over_degrade: 判定回调 over_degrade(widget) -> bool，True 时强制直切；
-            保留 core.perf._over_dpi_degrade 的 monkeypatch 点（传入模块内 lambda）。
-        anim_enabled: 动画总开关回调 anim_enabled(panel) -> bool，缺省在
-            core.perf.patch_switch_animation 中传入 get_animation。
-    """
+    """安装统一页面切换过渡补丁。"""
     try:
         from qfluentwidgets.components.widgets.stacked_widget import (
             PopUpAniStackedWidget,
@@ -41,8 +28,7 @@ def apply_switch_animation_patch(over_degrade, anim_enabled=None) -> None:
 
     def _setCurrentIndex(self, index, needPopOut=False, showNextWidgetDirectly=True,
                          duration=150, easingCurve=None):
-        # index 越界交给引擎抛错（与 qfw 原生非法索引抛异常一致）；
-        # index == currentIndex 时引擎内部直接返回，不重复切页。
+        # index 越界交给引擎抛错；index == currentIndex 时引擎内部直接返回，不重复切页
         if index < 0 or index >= self.count():
             raise ValueError(f"The index `{index}` is illegal")
         controller = getattr(self, _CTRL_ATTR, None)

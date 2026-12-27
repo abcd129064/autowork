@@ -1,23 +1,5 @@
 # -*- coding: utf-8 -*-
-"""掉电截断 mp4 的无损修复后端，服务工具页「视频修复」工作区
-
-设计稿：design/video_repair_tool.html
-
-录制端写 mp4 时把 mdat 的 size 字段留成 0，意为一直吃到文件尾，索引盒 moov 留到
-最后落盘。中途掉电就永远等不到 moov，播放器一律报 moov atom not found，但 mdat
-里的媒体字节本身完好，那就是一条 MPEG-4 Part 2 裸码流，由 00 00 01 B6 帧起始码
-与 00 00 01 B3 GOP 起始码分隔。修复思路是补回配置头后重新封装，不做任何转码：
-
-  1. 从同机录制的正常文件里剥出 VOL 头，即 moov→stsd→esds 的 DecoderSpecificInfo。
-     MPEG-4 短头码流内部不带 VOL，分辨率与量化参数只存在于这份配置里，没有它
-     ffmpeg 连帧尺寸都无从得知。
-  2. 按 GOP 边界裁掉尾部残帧：最后一个 VOP 只写了一部分，切在它上面会留下悬空
-     GOP 头，解码器改报 header damaged，等于把坏帧换成整段报错。
-  3. ffmpeg -c:v copy 重封装成 mp4，媒体字节原样搬运。
-
-约束：只处理「无 moov + mdat 尾扩展 + MPEG-4 Part 2 视频轨」这一类文件。已含 moov
-的、H.264/H.265 的、带音轨的一律在体检阶段明确拒绝，不做猜测性修复。
-"""
+"""掉电截断 mp4 的无损修复后端，服务工具页「视频修复」工作区。"""
 import hashlib
 import json
 import mmap
@@ -39,44 +21,37 @@ _DISCOVER_LIMIT = 20
 
 
 class RepairError(Exception):
-    """可展示给用户的修复失败原因，终端与 InfoBar 直接用这条文案"""
+    """可展示给用户的修复失败原因，终端与 InfoBar 直接用这条文案。"""
 
 
 class RepairCancelled(Exception):
-    """用户取消：调用方据此清理半成品，不当作错误上报"""
+    """用户取消：调用方据此清理半成品，不当作错误上报。"""
 
 
-# ==================== 环境 ====================
+# 环境
 
 def find_ffmpeg():
-    """返回 (ffmpeg, ffprobe) 可执行路径，缺失时为 (None, None)
-
-    与仓库根 video_ai_enhance.py 同口径依赖系统 PATH：自带 ffmpeg 二进制会让
-    安装包多出上百 MB，而这只是个低频救急工具，不值得为它扩包。
-    """
+    """返回 (ffmpeg, ffprobe) 可执行路径，缺失时为 (None, None)。"""
     return shutil.which("ffmpeg"), shutil.which("ffprobe")
 
 
 def _no_window_flags():
-    """打包版没有控制台，起子进程不能弹出黑框"""
+    """打包版没有控制台，起子进程不能弹出黑框。"""
     return getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _run_capture(cmd):
-    """跑完再取全部输出，给 ffprobe 这类秒级命令用"""
+    """跑完再取全部输出，给 ffprobe 这类秒级命令用。"""
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        encoding="utf-8", errors="replace",
                        creationflags=_no_window_flags())
     return p.returncode, (p.stdout or "")
 
 
-# ==================== mp4 盒结构 ====================
+# mp4 盒结构
 
 def scan_boxes(path):
-    """顺序走顶层盒，返回结构体检结果；走 mmap，不把整个文件读进内存
-
-    录像动辄几百 MB，read() 全量载入会直接吃掉同量级内存并把 UI 进程顶到换页。
-    """
+    """顺序走顶层盒，返回结构体检结果；走 mmap，不把整个文件读进内存。录像动辄几百 MB，read() 全量载入会直接吃掉同量级内存并把 UI 进程顶到换页。"""
     size = os.path.getsize(path)
     boxes = []
     mdat = None
@@ -140,11 +115,7 @@ def scan_boxes(path):
 
 
 def scan_frames(path, off, size, head_scan=1 << 20):
-    """在 mdat 负载上扫起始码，返回相对负载起点的帧/GOP 偏移与末帧残量
-
-    顺带看一眼前 head_scan 字节里有没有 H.264 的 SPS：短头 MPEG-4 与 H.264 的
-    修复路径完全不同，认错了会产出一个满屏马赛克的「成功」文件。
-    """
+    """在 mdat 负载上扫起始码，返回相对负载起点的帧/GOP 偏移与末帧残量。"""
     vops, gops = [], []
     is_h264 = False
     end = off + size
@@ -172,21 +143,16 @@ def scan_frames(path, off, size, head_scan=1 << 20):
         "gop_count": len(gops),
         "median_frame": median,
         "last_vop_tail": tail,
-        # 启发式：末帧明显短于中位帧大概率是断电时写了一半。反过来「不短」不等于
-        # 写完——末帧后面不再有起始码，流本身无法自证，auto 档照样会把它裁掉
+        # 启发式：末帧明显短于中位帧大概率是断电时写了一半。反过来「不短」不等于写完——末帧后面不再有起始码，流本身无法自证，auto 档照样会把它裁掉
         "last_frame_incomplete": bool(vops) and tail < max(median // 2, 1),
         "is_h264": is_h264,
     }
 
 
-# ==================== 参考文件 ====================
+# 参考文件
 
 def parse_esds(buf):
-    """从 esds 盒负载里剥出 DecoderSpecificInfo，即 VOL 配置头
-
-    描述符链 0x03 ES_Descriptor → 0x04 DecoderConfigDescriptor → 0x05
-    DecoderSpecificInfo，每层长度是可变字节数的 7bit 编码。
-    """
+    """从 esds 盒负载里剥出 DecoderSpecificInfo，即 VOL 配置头。"""
     def read_len(j):
         n = 0
         for _ in range(4):
@@ -219,7 +185,7 @@ def parse_esds(buf):
 
 
 def read_vol(path):
-    """从正常 mp4 的 esds 里读出 VOL 头原始字节，读不到返回 None"""
+    """从正常 mp4 的 esds 里读出 VOL 头原始字节，读不到返回 None。"""
     size = os.path.getsize(path)
     if size == 0:
         # mmap 不接受空文件，这里先挡掉，否则抛的是 ValueError 而不是 None
@@ -230,8 +196,7 @@ def read_vol(path):
             at = mm.find(b"esds")
             if at < 0:
                 return None
-            # find 命中的是盒的类型字段，描述符从 +8 处开始，前 4B 是版本与标志
-            # 只取 64KB：esds 之后紧跟的就是 stsd 里的其他内容，够用且不必全量拷贝
+            # find 命中的是盒的类型字段，描述符从 +8 处开始，前 4B 是版本与标志只取 64KB：esds 之后紧跟的就是 stsd 里的其他内容，够用且不必全量拷贝
             chunk = bytes(mm[at + 8: min(size, at + 8 + 65536)])
         finally:
             mm.close()
@@ -239,7 +204,7 @@ def read_vol(path):
 
 
 def probe_reference(path, ffprobe=None):
-    """ffprobe 读参考文件的编码参数，供界面核对与体检判定"""
+    """ffprobe 读参考文件的编码参数，供界面核对与体检判定。"""
     if ffprobe is None:
         _ff, ffprobe = find_ffmpeg()
     if not ffprobe:
@@ -281,12 +246,7 @@ def probe_reference(path, ffprobe=None):
 
 
 def discover_reference(broken_path, ffprobe=None, limit=_DISCOVER_LIMIT):
-    """在损坏文件同目录里自动找一个可当参考的正常 mp4，找不到返回 None
-
-    规则：按修改时间倒序取前 limit 个 mp4，排除损坏文件自身与已生成的
-    *_repaired.mp4，要求含 moov 且编码为 mpeg4。同一台录制机的参数是固定的，
-    同目录邻居比用户手挑更可靠，也省掉每次重选。
-    """
+    """在损坏文件同目录里自动找一个可当参考的正常 mp4，找不到返回 None。"""
     folder = os.path.dirname(os.path.abspath(broken_path))
     broken_abs = os.path.abspath(broken_path)
     try:
@@ -315,14 +275,10 @@ def discover_reference(broken_path, ffprobe=None, limit=_DISCOVER_LIMIT):
     return None
 
 
-# ==================== 体检 ====================
+# 体检
 
 def probe_broken(path, ffprobe=None):
-    """对损坏文件做完整体检，返回 {ok, reason, ...统计}
-
-    ok 为真才允许修复；为假时 reason 就是给用户看的那句话，必须说清是哪一条
-    前提不满足，不能只回一个「失败」。
-    """
+    """对损坏文件做完整体检，返回 {ok, reason, ...统计}。ok 为真才允许修复；为假时 reason 就是给用户看的那句话，必须说清是哪一条前提不满足，不能只回一个「失败」。"""
     if not os.path.isfile(path):
         return {"ok": False, "reason": "文件不存在", "path": path}
     boxes = scan_boxes(path)
@@ -357,12 +313,7 @@ def probe_broken(path, ffprobe=None):
 
 
 def pick_cut(vops, gops, mode="auto"):
-    """决定裸流裁到哪里
-
-    auto 是默认档，取「小于最后一个 VOP 偏移的最大 GOP 偏移」，把残帧连同它所属的
-    GOP 头一起丢掉。vop 档直接切在最后一个 VOP 起点上，会把 GOP 头留在流尾变成
-    悬空半头——实测解码器因此从「末帧损坏」升级成「header damaged」整段报错。
-    """
+    """决定裸流裁到哪里：auto 是默认档，取「小于最后一个 VOP 偏移的最大 GOP 偏移」，把残帧连同它所属的 GOP 头一起丢掉。"""
     if not vops:
         raise RepairError("没有可用的帧起始码，无法确定裁剪点")
     if mode == "vop":
@@ -375,10 +326,10 @@ def pick_cut(vops, gops, mode="auto"):
     return vops[0]
 
 
-# ==================== 校验辅助 ====================
+# 校验辅助
 
 def sha_range(path, off, size):
-    """分块计算文件 [off, off+size) 区间的 SHA-256"""
+    """分块计算文件 [off, off+size) 区间的 SHA-256。"""
     h = hashlib.sha256()
     left = size
     with open(path, "rb") as f:
@@ -393,7 +344,7 @@ def sha_range(path, off, size):
 
 
 def probe_output(path, ffprobe):
-    """ffprobe 数输出文件的真实帧数：-count_frames 逐帧解，nb_read_frames 才可信"""
+    """ffprobe 数输出文件的真实帧数：-count_frames 逐帧解，nb_read_frames 才可信。"""
     rc, out = _run_capture([
         ffprobe, "-v", "error", "-count_frames", "-select_streams", "v:0",
         "-show_entries",
@@ -429,11 +380,7 @@ def probe_output(path, ffprobe):
 
 
 def count_decode_errors(path, ffmpeg):
-    """完整解码一遍数错误行数，返回 (错误数, 前几条错误)
-
-    帧数对得上不代表能播：参考文件分辨率不匹配时 ffmpeg 照样封装成功，只有真的
-    解一遍才看得出满屏花屏。这一步是本工具「敢说无损」的底气。
-    """
+    """完整解码一遍数错误行数，返回 (错误数, 前几条错误)。帧数对得上不代表能播：参考文件分辨率不匹配时 ffmpeg 照样封装成功，只有真的解一遍才看得出满屏花屏。这一步是本工具「敢说无损」的底气。"""
     cmd = [ffmpeg, "-v", "error", "-i", path, "-f", "null", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          encoding="utf-8", errors="replace", bufsize=1,
@@ -450,14 +397,10 @@ def count_decode_errors(path, ffmpeg):
     return len(lines), lines[:5]
 
 
-# ==================== 修复主流程 ====================
+# 修复主流程
 
 def _run_ffmpeg(cmd, on_line=None, should_stop=None):
-    """跑 ffmpeg 并逐行转发输出，支持中途取消
-
-    用 -progress pipe:1 拿机器可读进度，并把 stderr 并进 stdout：两个管道分别读
-    需要额外线程，而 stderr 写满 64KB 缓冲区时 ffmpeg 会阻塞，单管道读才不会卡死。
-    """
+    """跑 ffmpeg 并逐行转发输出，支持中途取消。"""
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          encoding="utf-8", errors="replace", bufsize=1,
                          creationflags=_no_window_flags())
@@ -500,11 +443,7 @@ def _run_ffmpeg(cmd, on_line=None, should_stop=None):
 
 def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
            on_line=None, should_stop=None, ffmpeg=None, ffprobe=None):
-    """修复一个掉电截断的 mp4，返回校验报告 dict
-
-    失败抛 RepairError，文案可直接展示；用户取消抛 RepairCancelled。
-    原文件全程只读，输出路径与输入相同时直接拒绝。
-    """
+    """修复一个掉电截断的 mp4，返回校验报告 dict。失败抛 RepairError，文案可直接展示；用户取消抛 RepairCancelled。原文件全程只读，输出路径与输入相同时直接拒绝。"""
     def say(msg):
         if on_line:
             on_line(msg)
@@ -578,8 +517,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
         say(f"      裸流已拼接 → {mpg} · {os.path.getsize(mpg):,} B")
 
         say("[3/4] ffmpeg 流拷贝重封装，不转码…")
-        # -c:v mpeg4 必须显式指定：裸流里没有 mpeg1 序列头，自动探测会误判成
-        # mpeg1video 并报 "aspect ratio has forbidden 0 value"
+        # -c:v mpeg4 必须显式指定：裸流里没有 mpeg1 序列头，自动探测会误判成 mpeg1video 并报 "aspect ratio has forbidden 0 value"
         cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                "-progress", "pipe:1", "-f", "mpegvideo", "-framerate", str(fps),
                "-c:v", "mpeg4", "-i", mpg, "-c:v", "copy",
@@ -607,8 +545,7 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
             f"{'与原件负载前缀一致，无损' if sha_ok else '与原件不一致，请人工核对'}")
 
         decode_errors, decode_lines = (0, [])
-        # 重封装已成功，此时取消不该扔掉成品：Worker 的取消路径会删 out，
-        # 所以这里只跳过校验、照常返回报告
+        # 重封装已成功，此时取消不该扔掉成品：Worker 的取消路径会删 out，所以这里只跳过校验、照常返回报告
         if stopped():
             say("      已请求取消，跳过校验，输出文件保留")
             verify_decode = False

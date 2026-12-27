@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""性能选项纯解析（B1 第一步）。
-
-从 core/perf.py 下沉：把 app_settings 返回的 perf 域 dict 解析为运行时开关，
-以及面板级覆盖的生效值选择。不 import Qt / qfluentwidgets / core.perf；
-core.perf 负责读取配置与维护缓存，本模块只做纯函数，便于直接单测。
-"""
+"""性能选项纯解析。"""
 
 # 默认值：亚克力/动画开启，表格平滑滚动关闭，轻量 delegate 开启
 _DEFAULTS = {
@@ -21,13 +16,7 @@ def default_global_settings() -> dict:
 
 
 def resolve_global_settings(data) -> dict:
-    """把 perf 域配置 dict 解析为全局开关（含旧 performance_mode 迁移）。
-
-    与旧 _load_perf_settings 行为一致：
-    - 新键存在时按 bool 解析；
-    - 否则旧 performance_mode=True/'true' 表示关闭亚克力与动画；
-    - perf_lean_delegate 缺省 True，非 bool 时按字符串 != 'false' 解析。
-    """
+    """把 perf 域配置 dict 解析为全局开关。"""
     data = data if isinstance(data, dict) else {}
     acrylic, animation, table_smooth = True, True, False
     legacy_off = data.get("performance_mode") in (True, "true")

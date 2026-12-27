@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""通用工具函数：网络异常分类、自然排序、Transport 安全关闭、日志目录闭环清理"""
+"""通用工具函数：网络异常分类、自然排序、Transport 安全关闭、日志目录闭环清理。"""
 
 import importlib.util
 import logging
@@ -10,8 +10,8 @@ import subprocess
 import threading
 import time
 
-# paramiko 导入链约 0.4s（transport→invoke→mock），启动期不付：
-# 可用性用 find_spec 探测（不执行模块），实际导入推迟到异常分类时。
+# paramiko 导入链约 0.4s，启动期不付：
+# 可用性用 find_spec 探测，实际导入推迟到异常分类时
 PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
 
@@ -20,13 +20,12 @@ RETRYABLE_KEYWORDS = ('Error reading SSH protocol banner', 'Server connection dr
 RETRY_MAX = 5
 RETRY_DELAY = 2  # 秒
 
-# 按业务 key 复用的 InfoBar：一次异步操作的多个阶段只保留一条可见提示。
-# 值由 bar.closedSignal 自行摘除，不会长期持有已关闭控件。
+# 按业务 key 复用的 InfoBar：一次异步操作的多个阶段只保留一条可见提示。值由 bar.closedSignal 自行摘除，不会长期持有已关闭控件
 _keyed_bars = {}
 
 
 def classify_conn_error(e):
-    """将网络异常转换为用户可读的中文提示（不含敏感信息）"""
+    """将网络异常转换为用户可读的中文提示。"""
     msg = str(e)
     if isinstance(e, socket.timeout) or 'timed out' in msg or 'timeout' in msg.lower():
         return '连接超时，请检查目标地址/端口是否可达'
@@ -57,22 +56,20 @@ def classify_conn_error(e):
 
 
 def natural_sort_key(s):
-    """自然排序 key：将字符串中的连续数字段按数值比较，非数字段按字符串比较。
-    例如 "23-10" 排在 "193" 前面（23 < 193），而非字典序的 "193" < "23-10"。"""
+    """自然排序 key：将字符串中的连续数字段按数值比较，非数字段按字符串比较。例如 "23-10" 排在 "193" 前面，而非字典序的 "193" < "23-10"。"""
     return [int(part) if part.isdigit() else part
             for part in re.split(r'(\d+)', s)]
 
 
-# join 超时后仍在运行的 Transport 线程在这里保活：Transport.close() 会立即把
-# active 置 False，但后台线程可能尚未退出；若此时释放引用并析构 socket，Windows
-# 上容易触发 0xC0000409。判活必须看线程 is_alive()，不能看 close 后恒为 False 的 is_active()。
+# join 超时后仍在运行的 Transport 线程在这里保活：Transport.close() 会立即把 active 置 False，但后台线程可能尚未退出；若此时释放引用并析构 socket，Windows 上容易触发 0xC0000409
+# 判活必须看线程 is_alive()，不能看 close 后恒为 False 的 is_active()
 _retired_transports = set()
 _retired_lock = threading.Lock()
 _RETIRED_MAX = 32
 
 
 def _transport_thread_alive(transport) -> bool:
-    """Transport 后台线程是否还在跑（测试替身非 Thread 时回退 is_active()）。"""
+    """Transport 后台线程是否还在跑。"""
     try:
         if isinstance(transport, threading.Thread):
             return transport.is_alive()
@@ -90,12 +87,7 @@ def _reap_retired_transports():
 
 
 def safe_close_transport(transport, join_timeout=3):
-    """安全关闭 paramiko Transport：close → 有限 join → 未退出线程保活回收。
-
-    close() 只是通知后台线程停止，join 超时说明线程尚未退出，需要靠
-    _retired_transports 持有强引用直到线程真正结束。GUI 线程调用请传
-    join_timeout=0（不在事件循环里干等网络线程），由保活机制兜底清理。
-    """
+    """安全关闭 paramiko Transport：close → 有限 join → 未退出线程保活回收。"""
     _reap_retired_transports()
     if transport is None:
         return
@@ -112,7 +104,7 @@ def safe_close_transport(transport, join_timeout=3):
         if not _transport_thread_alive(transport):
             return
         with _retired_lock:
-            # 集合无序，达到上限仅作异常洪泛下的兜底淘汰；常规路径下一轮即被回收。
+            # 集合无序，达到上限仅作异常洪泛下的兜底淘汰；常规路径下一轮即被回收
             while len(_retired_transports) >= _RETIRED_MAX:
                 _retired_transports.pop()
             _retired_transports.add(transport)
@@ -121,11 +113,7 @@ def safe_close_transport(transport, join_timeout=3):
 
 
 def close_ssh_client(client, join_timeout=0) -> None:
-    """幂等关闭 paramiko.SSHClient 及其 Transport，统一两处 close 调用。
-
-    顺序与 safe_close_transport 对齐：先关 Transport 并做有界 join（或仅保活），
-    再调 client.close()（内部对已关闭 Transport 是空操作）。任何异常都不外抛。
-    """
+    """幂等关闭 paramiko.SSHClient 及其 Transport，统一两处 close 调用。"""
     if client is None:
         return
     try:
@@ -140,13 +128,7 @@ def close_ssh_client(client, join_timeout=0) -> None:
 
 
 def release_qthread(worker, pending_set) -> None:
-    """把运行中的 QThread 挂进 pending_set 强引用保活，结束后摘除并 deleteLater。
-
-    finished 是一次性信号：调用时线程若已结束，后连的回调永远不会触发，
-    因此先按 isFinished() 分流、连接后再复核一次，消除「检查后立刻结束」
-    竞态导致的永久滞留或提前析构（QThread: Destroyed while running → 0xC0000409）。
-    纯鸭子类型实现，不在本模块引入 Qt 依赖。
-    """
+    """把运行中的 QThread 挂进 pending_set 强引用保活，结束后摘除并 deleteLater。"""
     if worker is None:
         return
     if worker.isFinished():
@@ -168,11 +150,7 @@ def release_qthread(worker, pending_set) -> None:
 
 
 def qobject_alive(obj) -> bool:
-    """判断 PySide6 包装对象对应的 C++ 对象是否仍存活（deleteLater 后安全返回 False）。
-
-    顶层不 import Qt：shiboken6 惰性导入；纯 Python 测试替身没有 shiboken 包装时返回 True，
-    交回调用方自身的异常保护处理，避免 Mock 测试误判为已销毁。
-    """
+    """判断 PySide6 包装对象对应的 C++ 对象是否仍存活。"""
     if obj is None:
         return False
     try:
@@ -196,13 +174,7 @@ def qthread_running(w) -> bool:
 
 
 class _ParamikoQuietBannerHandler(logging.Handler):
-    """接管 paramiko.transport 的 stderr 输出，只压住 banner 断连的多行 traceback。
-
-    paramiko 把每次 banner 读取失败（含取消/关闭 socket 的 WinError 10038、远端未发
-    banner 直接断 TCP 的 EOF）拆成多行 record 打 ERROR，无人接管时走 Python lastResort
-    刷屏。真实的连接结果已由 worker 捕获后经 conn_logger 和 InfoBar 反馈给用户，
-    因此这里只抑制 banner 异常行及紧随其后的堆栈行，其余日志原样输出。
-    """
+    """接管 paramiko.transport 的 stderr 输出，只压住 banner 断连的多行 traceback。"""
 
     def __init__(self):
         super().__init__(level=logging.WARNING)
@@ -230,7 +202,7 @@ class _ParamikoQuietBannerHandler(logging.Handler):
 
 
 def install_paramiko_console_filter() -> bool:
-    """给 paramiko.transport 挂安静 Handler（纯 stdlib logging 操作，不触发 paramiko 导入）。"""
+    """给 paramiko.transport 挂安静 Handler。"""
     logger = logging.getLogger('paramiko.transport')
     for h in logger.handlers:
         if isinstance(h, _ParamikoQuietBannerHandler):
@@ -241,13 +213,7 @@ def install_paramiko_console_filter() -> bool:
 
 
 def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
-    """日志目录闭环清理，防止无限增长占满磁盘：
-    1) 删除修改时间超过 max_age_days 天的文件（<=0 时不按龄清理）
-    2) 剩余文件数仍超过 max_files 时，从最旧开始删除直到不超限（<=0 时不限数量）
-
-    仅处理指定后缀的普通文件；任何失败静默降级，绝不影响主流程。
-    返回实际删除的文件数。
-    """
+    """1) 删除修改时间超过 max_age_days 天的文件。"""
     if not dir_path or not os.path.isdir(dir_path):
         return 0
     removed = 0
@@ -278,7 +244,7 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
                         pass
                 kept.append((mtime, path))
             entries = kept
-        # 2) 超量清理（按修改时间新→旧排序，保留最新的 max_files 个）
+        # 2) 超量清理
         if max_files and max_files > 0 and len(entries) > max_files:
             entries.sort(reverse=True)
             for _, path in entries[max_files:]:
@@ -292,30 +258,46 @@ def cleanup_log_dir(dir_path, max_files=500, max_age_days=30, suffix='.log'):
     return removed
 
 
+def parse_upload_conn_settings(settings: dict) -> tuple:
+    """从设置字典解析上传目标 (host, port, remote_dir, username, password)；端口非法回退 22。"""
+    settings = settings or {}
+    host = str(settings.get("upload_host") or "49.235.34.253").strip()
+    try:
+        port = int(settings.get("upload_port") or 22)
+    except (TypeError, ValueError):
+        port = 22
+    remote_dir = str(settings.get("upload_remote_dir") or "/lhcos-data/videos").strip()
+    username = str(settings.get("upload_user") or "root").strip()
+    password = str(settings.get("upload_pass") or "")
+    return host, port, remote_dir, username, password
+
+
+def clip_base_name(fname: str) -> str:
+    """截取文件名 'kd' 之前的部分作为基础名，找不到 kd 时去掉扩展名。"""
+    fname = str(fname or "").strip()
+    idx = fname.find("kd")
+    if idx > 0:
+        return fname[:idx]
+    return os.path.splitext(fname)[0]
+
+
+def validate_form_required(form, parent=None, show_fn=None) -> bool:
+    """校验表单必填项；缺失时弹提示并聚焦首个缺失控件，返回是否通过。"""
+    missing = form.validate()
+    if not missing:
+        return True
+    fn = show_fn if show_fn is not None else show_info_bar
+    fn(f"请先填写必填项: {'、'.join(missing)}", "warning",
+       title="无法保存", parent=parent, duration=3000)
+    first_error = getattr(form, "first_error", None)
+    if first_error is not None:
+        first_error.setFocus()
+    return False
+
+
 def show_info_bar(message, message_type="info", title=None, duration=2500,
                   parent=None, bottom_offset=0, key=None, action=None):
-    """统一 InfoBar 提示：位置固定 BOTTOM_RIGHT，标题按类型自动映射。
-
-    参数与主窗口 _show_info_bar 一致（message/message_type/title/duration），
-    额外提供 parent（默认取当前活动窗口兜底）；返回 InfoBar 实例，
-    便于调用方追加 Action/Widget（如「打开文件夹」按钮）。
-
-    action：可选 (文案, 回调)，在提示条右侧挂一个可点按钮（如「撤销」）。
-    点击后先执行回调再关闭提示条；只在新建提示条时生效。
-
-    key：同一次业务操作的多个阶段（受理 → 成功/失败）传同一个 key，后续
-    调用会**就地更新已有那一条**而不是再叠一条。异步链路常常连续发好几条
-    状态，不合并就会在右下角堆成一串重复提示。复用时沿用首次调用的
-    duration（InfoBar 的自动关闭定时器在 showEvent 里一次性排定，无法重置），
-    所以进度类提示的首条要给足覆盖整个等待期的时长。
-
-    bottom_offset：在默认贴底位置基础上再向上抬升的像素数（2026-09-23 需求：
-    设备状态页文件面板底部有迁移按钮行，贴底提示会遮挡按钮）。做法是给该条
-    InfoBar 打 bottomOffset 动态属性 + 对 BottomRightInfoBarManager._pos 装一次
-    识别该属性的补丁——manager 的滑入/重排/resize 定位全部经 _pos 计算，因此
-    提示从屏幕右缘直接滑到抬升后的坐标，全程不经过贴底位置，无遮挡闪现；
-    未设属性的其他 InfoBar 不受影响（manager 为子类级单例，补丁只改算法）。
-    """
+    """统一 InfoBar 提示：位置固定 BOTTOM_RIGHT，标题按类型自动映射。"""
     # 延迟导入：core 层不硬依赖 UI 库，worker 等非 GUI 上下文也可安全引用
     from PySide6.QtCore import Qt
     from qfluentwidgets import InfoBar, InfoBarPosition
@@ -334,14 +316,12 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
         bar = _keyed_bars.get(key)
         if bar is not None:
             try:
-                # _adjustText 会拿 self.title/self.content 重设标签，只改
-                # QLabel 会被它覆盖回去，所以属性与标签要一起更新。
+                # _adjustText 会拿 self.title/self.content 重设标签，只改 QLabel 会被它覆盖回去，所以属性与标签要一起更新
                 bar.title = title
                 bar.content = message
                 bar.titleLabel.setText(title)
                 bar.contentLabel.setText(message)
-                # 按当前宽度重新换行；宽度未算出时可能抛算术异常，
-                # 此时保留上面的直接 setText，不能让提示更新打断业务。
+                # 按当前宽度重新换行；宽度未算出时可能抛算术异常，此时保留上面的直接 setText，不能让提示更新打断业务
                 try:
                     bar._adjustText()
                 except Exception:
@@ -352,8 +332,7 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
                 _keyed_bars.pop(key, None)
     if bottom_offset:
         _patch_bottom_right_offset()
-    # 不能用 InfoBar.success 等 classmethod：其内部创建后立即 show()，滑入动画
-    # 终值已按贴底坐标定死——必须先建对象、打上 bottomOffset，再 show()
+    # 不能用 InfoBar.success 等 classmethod：其内部创建后立即 show()，滑入动画终值已按贴底坐标定死——必须先建对象、打上 bottomOffset，再 show()
     bar = InfoBar(icon, title, message, orient=Qt.Horizontal,
                   isClosable=True, duration=duration,
                   position=InfoBarPosition.BOTTOM_RIGHT, parent=parent)
@@ -363,8 +342,7 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
         _keyed_bars[key] = bar
         bar.closedSignal.connect(lambda: _keyed_bars.pop(key, None))
     if action:
-        # 撤销/定位这类后续动作挂在提示条上：用户看到提示的几秒内可直接点，
-        # 不必再去别处找入口；点击后关闭提示条避免残留可重复触发的按钮
+        # 撤销/定位这类后续动作挂在提示条上：用户看到提示的几秒内可直接点，不必再去别处找入口；点击后关闭提示条避免残留可重复触发的按钮
         from qfluentwidgets import PushButton
         act_text, callback = action
         btn = PushButton(str(act_text), bar)
@@ -387,12 +365,7 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
 
 
 def _patch_bottom_right_offset():
-    """让 BottomRightInfoBarManager._pos 识别 InfoBar 的 bottomOffset 属性（幂等）
-
-    manager 的滑入动画（_slideStartPos/_createSlideAni 终值）、多条重排
-    （_updateDropAni）、父容器 resize 复位（eventFilter）都以 _pos 为唯一
-    坐标来源，补丁一处即全链路生效；仅对带属性的条生效，零副作用。
-    """
+    """让 BottomRightInfoBarManager._pos 识别 InfoBar 的 bottomOffset 属性。"""
     from qfluentwidgets.components.widgets.info_bar import \
         BottomRightInfoBarManager as BRM
 
@@ -411,24 +384,14 @@ def _patch_bottom_right_offset():
     BRM._pos = _pos
 
 
-# ==================== 打包版兄弟程序拉起 ====================
+# 打包版兄弟程序拉起
 
-# 各独立打包应用的产物目录名（与 spec 的 COLLECT name 对应），
-# 主程序/管理面板拉起兄弟 exe 时按此查找同级发布目录
+# 各独立打包应用的产物目录名，主程序/管理面板拉起兄弟 exe 时按此查找同级发布目录
 _SIBLING_DIRS = {"aftersale.exe": "AfterSale", "management.exe": "Management"}
 
 
 def launch_sibling_app(exe_name: str, args: list = None) -> bool:
-    """拉起同包分发的独立 exe（如 aftersale.exe / management.exe）
-
-    查找顺序（仅打包环境）：
-    1. 当前 exe 同目录（用户把兄弟程序放在一起时）
-    2. 同级发布目录（dist/AutoWork 旁 dist/AfterSale、dist/Management）
-    3. 当前 exe 所在目录的父目录直接放同名 exe
-
-    找到则异步启动并返回 True；开发环境或未找到返回 False，
-    调用方应回退为内嵌打开，保证两种形态（独立进程/内嵌）都可用。
-    """
+    """拉起同包分发的独立 exe：当前 exe 同目录。"""
     import sys
     if not getattr(sys, "frozen", False):
         return False

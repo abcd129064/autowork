@@ -1,21 +1,9 @@
 # -*- coding: utf-8 -*-
-"""表格 hover 条带重绘补丁（B1 patch 层第三片）。
-
-从 core/perf.py 下沉：拦截 qfluentwidgets TableBase._setHoverRow，只重绘
-hover 新旧两行条带，避免整视口重绘。不依赖 core.perf / 配置。
-
-之所以在类属性上打补丁而不是子类化：业务表控件在补丁安装之前就已实例化，
-换基类只能影响之后新建的对象，已经存在的表拿不到这层加速。
-"""
+"""表格 hover 条带重绘补丁：从 core/perf.py 下沉：拦截 qfluentwidgets TableBase._setHoverRow，只重绘 hover 新旧两行条带，避免整视口重绘。"""
 
 
 def apply_table_hover_patch() -> None:
-    """安装 TableBase hover 条带重绘补丁（幂等）。
-
-    qfluentwidgets 原实现在 hover 行变化时会 update() 整个 viewport，
-    大表（数千行）上每次鼠标划过都是一次全视口重绘，掉帧明显。
-    这里把重绘范围收缩到「旧行 + 新行」两个水平条带。
-    """
+    """安装 TableBase hover 条带重绘补丁。"""
     try:
         from qfluentwidgets.components.widgets.table_view import TableBase
     except Exception:
@@ -35,7 +23,7 @@ def apply_table_hover_patch() -> None:
         # 句柄与行数各取一次：下面几次都是同一次重绘内的跨 C++ 边界调用，重取纯属白开销
         vp = self.viewport()
         total = self.model().rowCount()
-        # 只刷两行条带：行高可能为 0（自动行高未算出），此时没有可见区域可更新
+        # 只刷两行条带：行高可能为 0，此时没有可见区域可更新
         for r in (old, row):
             # model 可能在 hover 期间被清空或收缩，行号越界时 rowHeight 的结果没有意义
             if r is None or not 0 <= r < total:

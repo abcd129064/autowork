@@ -1,21 +1,9 @@
 # -*- coding: utf-8 -*-
-"""亚克力模糊降采样补丁（B1 patch 层第二片）。
-
-从 core/perf.py 下沉：AcrylicBrush.blurPicSize 未显式设置时 clamp 到
-(450,450)，避免主线程全分辨率高斯模糊。不依赖 core.perf / 配置。
-
-只改采样尺寸不改模糊算法：模糊结果最终由 Qt 缩放回控件大小，450 已接近
-视觉饱和，再往上加像素只是把成本线性堆在主线程上。
-"""
+"""亚克力模糊降采样补丁：从 core/perf.py 下沉：AcrylicBrush.blurPicSize 未显式设置时 clamp 到(450,450)，避免主线程全分辨率高斯模糊。"""
 
 
 def apply_acrylic_downsample_patch() -> None:
-    """安装 AcrylicBrush.setImage 降采样补丁（幂等）。
-
-    亚克力背景模糊走的是主线程高斯模糊，成本随像素数平方增长。
-    原实 blurPicSize 为 None 时按原图分辨率计算，一张 4K 截图就足以
-    卡住界面；这里强制降到 450x450 再模糊，视觉上仍是柔化背景。
-    """
+    """安装 AcrylicBrush.setImage 降采样补丁。"""
     try:
         from qfluentwidgets.components.widgets.acrylic_label import AcrylicBrush
     except Exception:

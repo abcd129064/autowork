@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""单杆视频 json 生成与视频渲染（从 single_json 项目收编）
-
-原 CLI 交互（tkinter 选文件 / input 参数）已由 GUI 对话框替代，
-保留核心纯函数 generate_json / extract_break 供 SingleVideoWorker 调用。
-"""
+"""单杆视频 json 生成与视频渲染。原 CLI 交互已由 GUI 对话框替代，保留核心纯函数 generate_json / extract_break 供 SingleVideoWorker 调用。"""
 import os
 import re
 import json
@@ -18,18 +14,10 @@ LOG_PATTERN = re.compile(r"frame_id:(\d+)\s+选手(\d+)\s+进(\d+)球")
 
 
 def extract_break(log_text, start_frame, end_frame, player):
-    """解析日志中的单杆得分区间
-
-    单杆总分只取决于「区间内实际进球的那位选手」，与界面选中的选手无关：
-    - 先扫描 start~end 帧窗口内的全部进球，统计各选手进球数；
-    - 进球最多的那位即本杆打杆者（single break 通常只有一人击球得分）；
-    - 用该打杆者累加总分并填充对应甲/乙槽位，其余选手进球视为对手回合不混入；
-    - 窗口内无进球时兜底返回传入的 player（0 分）。
-    返回 (total, scores, actual_player)，actual_player 供渲染方向与文件名使用。
-    """
+    """解析日志中的单杆得分区间：窗口内无进球时兜底返回传入的 player。"""
     from collections import Counter
 
-    # 先收集区间内的进球事件（frame_id, 选手, 进球数）
+    # 先收集区间内的进球事件
     events = []
     for line in log_text.splitlines():
         m = LOG_PATTERN.search(line)
@@ -40,13 +28,12 @@ def extract_break(log_text, start_frame, end_frame, player):
         p = int(m.group(2))
         s = int(m.group(3))
 
-        # 帧窗口过滤：只统计本杆区间内的进球，区间外的帧属于其他回合，
-        # 不滤掉会把别人的分混进本杆总分
+        # 帧窗口过滤：只统计本杆区间内的进球，区间外的帧属于其他回合，不滤掉会把别人的分混进本杆总分
         if not (start_frame <= frame_id <= end_frame):
             continue
         events.append((frame_id, p, s))
 
-    # 本杆真实打杆者：区间内进球最多的选手（并列时 most_common 按首现顺序稳定返回）
+    # 本杆真实打杆者：区间内进球最多的选手
     actual_player = player
     if events:
         actual_player = Counter(e[1] for e in events).most_common(1)[0][0]
@@ -67,8 +54,7 @@ def extract_break(log_text, start_frame, end_frame, player):
 
         total += s
 
-        # score_0/score_1 对应甲/乙两个槽位：只在打杆者一侧填累计分，
-        # 对手侧保持 0，比分条才能按左右位置对齐渲染
+        # score_0/score_1 对应甲/乙两个槽位：只在打杆者一侧填累计分，对手侧保持 0，比分条才能按左右位置对齐渲染
         scores.append({
             "score_0": 0 if actual_player == 1 else total,
             "score_1": total if actual_player == 1 else 0,
@@ -97,10 +83,7 @@ def generate_json(
         pending_root="D:\\pending",
         videos_root="D:\\videos"
 ):
-    """生成单杆 json 并调用 single_shot_video 生成视频
-
-    返回 (True, 视频路径, 视频文件名) 或 False（失败时日志已输出）。
-    """
+    """生成单杆 json 并调用 single_shot_video 生成视频。返回 (True, 视频路径, 视频文件名) 或 False。"""
     logger.info("生成单杆 json 并直接调用 single_shot_video 源码生成视频")
 
     # 查找视频
@@ -126,16 +109,14 @@ def generate_json(
 
     # 计算生成的视频文件名和路径
     generated_video_name = f"player{actual_player}_single{total}.mp4"
-    # 从session_code中提取前10位作为日期目录名（例如：20260322230533_HF75QY2CNPE10097102W1 -> 2026032223）
-    # 这两条切分规则必须与 single_shot_video.single_shot_video 里的输出目录保持一致，
-    # 否则实际生成的视频落不到下面的预期路径，后续上传会找不到文件
+    # 从 session_code 中提取前 10 位作为日期目录名这两条切分规则必须与 single_shot_video.single_shot_video 里的输出目录保持一致，否则实际生成的视频落不到下面的预期路径，后续上传会找不到文件
     video_dir_date = session_code[:10] if len(session_code) >= 10 else session_date
-    # session_code去掉最后2位作为子目录名（例如：20260322230533_HF75QY2CNPE10097102W1 -> 20260322230533_HF75QY2CNPE10097102）
+    # session_code 去掉最后 2 位作为子目录名
     video_dir_code = session_code[:-2] if len(session_code) > 2 else session_code
     video_output_dir = os.path.join(videos_root, video_dir_date, video_dir_code)
     expected_video_path = os.path.join(video_output_dir, generated_video_name)
 
-    # 生成json
+    # 生成 json
     json_path = os.path.join(target_dir, f"{video_name.split('.')[0]}.json")
 
     video_json = {
@@ -167,7 +148,7 @@ def generate_json(
     logger.info("json 已生成: %s", json_path)
     logger.info("预期视频输出路径: %s", expected_video_path)
 
-    # 直接同步调用源码生成视频（不再依赖 exe）
+    # 直接同步调用源码生成视频
     try:
         logger.info("开始生成单杆视频 ...")
         server = SingleShotVideoServer(

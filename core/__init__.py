@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""core 包：基础工具模块（路径、日志、通用函数）"""
+"""core 包：基础工具模块。"""
 
 from .app_paths import get_app_dir
 from .conn_logger import ConnLogger, conn_logger, qt_message_handler
