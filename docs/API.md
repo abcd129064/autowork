@@ -2014,7 +2014,7 @@ SingleVideoDialog(parent, settings=None)
 
 #### 类 `MoyuReaderWidget`
 
-摸鱼阅读器（`QWidget`），内置文本阅读（TXT/粘贴）、网页正文抓取；与 2048/贪吃蛇/扫雷 小游戏同属摸鱼中心（`GamePage`）。
+摸鱼阅读器（`QWidget`），内置文本阅读（TXT/粘贴）、网页正文抓取；与 2048/贪吃蛇/扫雷/俄罗斯方块小游戏同属摸鱼中心（`GamePage`）。对 `biquge.mom` 走专用接口通道：阅读页/详情页链接或纯书号（如 `525`）直达章节，输入非 URL 书名/作者回车或点「搜书」弹出渐进搜索窗口（`_MomSearchWorker` 并发扫描 `search-docs` 分片）；正文由 `_FetchWorker` 请求 `apibi.cc/api/chapter`（`token` 为 md5('book@token.html') 派生 key/IV 的 AES-128-CBC + Base64，交 `requests` params 编码），目录取自 `apibi.cc/api/booklist` 真实章节名，自动映射 `source_book_id` 并过滤投毒/过短文本，目录弹窗支持关键词筛选；正文用 `_reader_html` 生成网页风富文本（居中 H1 章节标题、居中「书名 · 第 x / y 章」副标题、`line-height` 与段间距留白，段落内联 `font-size` 使 A−/A+ 真实改字号并尽量保持滚动位置），正文聚焦支持 `←`/`→` 翻章。其余小说站仍走原有 HTML XPath / trafilatura 提取链。
 
 #### 类 `Game2048Widget(QWidget)` / `SnakeWidget(QWidget)` / `MinesweeperWidget(QWidget)`
 

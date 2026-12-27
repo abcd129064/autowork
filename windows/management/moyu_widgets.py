@@ -9,10 +9,11 @@ import random
 import re
 from collections import deque
 from datetime import datetime, timedelta
+from html import escape as _html_escape
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont,
                            QFontMetrics, QIntValidator, QKeySequence,
                            QPainter, QPen, QPolygon, QShortcut)
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout,
                                QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox,
                             FluentIcon, LineEdit, MessageBoxBase, PlainTextEdit,
-                            PushButton, TitleLabel, ToolButton)
+                            PushButton, TitleLabel, ToolButton, isDarkTheme)
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
@@ -2170,7 +2171,11 @@ def _decrypt_writeln_text(html: str) -> str:
 
 
 def _chapter_key(url: str) -> str:
-    """章节 URL 归一化：取路径末尾数字段。目录链接常带 _1 分页后缀，直接用整串 URL 比较会匹配不上当前章节；统一取书号段，既用于高亮当前章，也用于上下章推导。"""
+    """章节 URL 归一化：biquge.mom 取书号+章节号，其余站点取路径末尾数字段，供目录高亮与去重使用。"""
+    if _is_mom_url(url):
+        nid, cid = _mom_parse_target(url)
+        if nid > 0:
+            return f"mom:{nid}:{cid}"
     m = re.search(r"/(\d+)(?:_\d+)?\.html?$", url)
     return m.group(1) if m else url
 
@@ -2312,6 +2317,362 @@ def _parse_web_page(html: str, url: str) -> dict:
     return result
 
 
+# biquge.mom 专用通道：阅读页 HTML 只是空壳，正文由浏览器向 apibi.cc 发 AES token 换取明文 JSON
+
+_MOM_SITE = "https://www.biquge.mom"
+_MOM_APIBI = "https://apibi.cc"
+_MOM_MD5_HEX = "394c2c3202da6270a3dc22cf70418a51"
+_MOM_DATA_BASE_FALLBACK = "/d/g20260821"
+_MOM_RETIRED_SITE = "41nr"
+_MOM_POLLUTED_RE = re.compile(
+    r"我今年[0-9０-９]{1,3}岁，是一个大学阿拉伯语专业的学生|"
+    r"今年[0-9０-９]{1,3}岁，是一个大学阿拉伯语专业的学生|"
+    r"老师的臀部扭动|她说她永远属于[我你他她]|从那次以后，.*老师.*驯服|"
+    r"bqgcp|xcshu|bishu8|srsp[.· ]*cc", re.I)
+
+
+def _is_mom_url(url: str) -> bool:
+    """判断 URL 是否属于 biquge.mom 站点。"""
+    host = _norm_host(url)
+    return host == "biquge.mom" or host.endswith(".biquge.mom")
+
+
+def _mom_parse_target(text: str) -> tuple:
+    """从阅读页/详情页链接或纯书号解析 (novel_id, chapter)；解析不出书号返回 (0, 1)。"""
+    s = str(text or "").strip()
+    if re.fullmatch(r"\d{1,9}", s):
+        return int(s), 1
+    candidate = s if "://" in s else "https://" + s
+    p = urlparse(candidate)
+    if p.scheme not in ("http", "https"):
+        return 0, 1
+    q = parse_qs(p.query)
+    raw_id = ((q.get("novelId") or q.get("id") or [""])[0]).strip()
+    raw_ch = (q.get("chapter") or ["1"])[0]
+    if not raw_id.isdigit():
+        m = re.search(r"/book/(\d+)(?:/|$)", p.path)
+        raw_id = m.group(1) if m else ""
+    if not raw_id.isdigit():
+        return 0, 1
+    nid = int(raw_id)
+    ch = int(raw_ch) if str(raw_ch).isdigit() else 1
+    return (nid, max(1, ch)) if nid > 0 else (0, 1)
+
+
+def _mom_reader_url(novel_id: int, chapter: int) -> str:
+    """拼本站规范化阅读页 URL，章节号恒为正整数。"""
+    return f"{_MOM_SITE}/reader?novelId={int(novel_id)}&chapter={max(1, int(chapter))}"
+
+
+def _mom_token(params: dict) -> str:
+    """按官网协议生成 token：md5('book@token.html') 前16位做 IV、后16位做 AES-128-CBC key，输出标准 Base64。
+
+    返回值交给 requests 的 params 参数自动做 URL 编码；Base64 里的 + 若手工拼串不编码会被当成空格导致 403。
+    """
+    from cryptography.hazmat.primitives import padding
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    raw = json.dumps(params, separators=(",", ":")).encode("utf-8")
+    padder = padding.PKCS7(128).padder()
+    padded = padder.update(raw) + padder.finalize()
+    key = _MOM_MD5_HEX[16:32].encode("ascii")
+    iv = _MOM_MD5_HEX[:16].encode("ascii")
+    enc = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    ct = enc.update(padded) + enc.finalize()
+    return base64.b64encode(ct).decode("ascii")
+
+
+def _mom_rows(json_data) -> list:
+    """兼容分片文件为裸数组或带包装字段的字典。"""
+    if isinstance(json_data, list):
+        return json_data
+    if isinstance(json_data, dict):
+        for k in ("items", "docs", "rows", "novels"):
+            if isinstance(json_data.get(k), list):
+                return json_data[k]
+    return []
+
+
+def _mom_keep(doc) -> bool:
+    """过滤已下线书源 41nr。"""
+    site = doc.get("source_site") if doc.get("source_site") is not None else doc.get("s")
+    return str(site or "").strip().lower() != _MOM_RETIRED_SITE
+
+
+def _mom_meta_bucket(novel_id: int, meta: dict):
+    """按详情元数据求分桶编号；id 超界或不在可用桶列表时返回 None。"""
+    if not isinstance(meta, dict):
+        return None
+    size = int(meta.get("bucketSize") or 0)
+    if size <= 0:
+        return None
+    if meta.get("maxId") and novel_id > int(meta["maxId"]):
+        return None
+    bucket = (novel_id - 1) // size
+    buckets = meta.get("buckets")
+    if isinstance(buckets, list) and bucket not in buckets:
+        return None
+    return bucket
+
+
+def _mom_find_doc(novel_id: int, bucket_json) -> dict:
+    """在详情桶分片里按本站书号找书籍原始记录，找不到返回空字典。"""
+    for d in _mom_rows(bucket_json):
+        if isinstance(d, dict) and int(d.get("id") or 0) == novel_id and _mom_keep(d):
+            return d
+    return {}
+
+
+def _mom_apibi_book_id(novel_id: int, doc: dict) -> int:
+    """上游书号优先取 source_book_id，缺失时退回本站 novelId。"""
+    src = str((doc or {}).get("source_book_id") or "").strip()
+    return int(src) if src.isdigit() and int(src) > 0 else int(novel_id)
+
+
+def _mom_parse_chapter(data: dict, chapter_num: int) -> dict:
+    """校验并清洗章节接口返回；正文过短或命中投毒特征时返回 None，绝不返回界面壳文字。"""
+    if not isinstance(data, dict):
+        return None
+    txt = data.get("txt")
+    if not isinstance(txt, str) or len(txt) < 50 or _MOM_POLLUTED_RE.search(txt):
+        return None
+    text = _compress_lines(txt)
+    if len(text) < 50:
+        return None
+    try:
+        total = int(data.get("cs") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    return {
+        "title": str(data.get("chaptername") or f"第{chapter_num}章"),
+        "text": text,
+        "total": max(0, total),
+        "book_title": str(data.get("title") or "").strip(),
+        "author": str(data.get("author") or "").strip(),
+    }
+
+
+def _mom_chapter_entries(novel_id: int, names: list, total: int, current: int) -> list:
+    """生成 (章节标题, 规范化阅读页 URL) 列表，缺章节名时用「第N章」补齐当前章及以内。"""
+    span = max(int(total or 0), len(names or []), int(current or 1))
+    span = min(span, 100000)
+    out = []
+    for i in range(1, span + 1):
+        name = str(names[i - 1]).strip() if i <= len(names or []) else ""
+        out.append((name or f"第{i}章", _mom_reader_url(novel_id, i)))
+    return out
+
+
+def _mom_titles_from_booklist(data) -> list:
+    """提取 booklist 接口的章节名列表。"""
+    if isinstance(data, dict) and isinstance(data.get("list"), list):
+        return [str(s or "").strip() for s in data["list"]]
+    return []
+
+
+def _mom_data_base(fetch_text) -> str:
+    """读取站点 DATA_BASE 前缀，失败回退当前线上值。"""
+    try:
+        text, _ = fetch_text(_MOM_SITE + "/assets/site.js")
+        m = re.search(r'"DATA_BASE"\s*:\s*"([^"]+)"', text or "")
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return _MOM_DATA_BASE_FALLBACK
+
+
+_LIVE_SEARCH_WORKERS = set()
+
+
+class _MomSearchWorker(QThread):
+    """书名/作者渐进搜索 worker：每批 4 个 search-docs 分片并发拉取，命中结果分批回传，最多保留 60 本。"""
+
+    batch = Signal(list, int, int, bool)
+    failed = Signal(str)
+
+    def __init__(self, query, get_text=None, limit=60, parent=None):
+        super().__init__(parent)
+        self._query = str(query or "").strip().lower()
+        self._get_text = get_text
+        self._limit = max(1, min(int(limit), 300))
+
+    def _http_get_text(self, url):
+        import requests
+        resp = requests.get(url, headers={"User-Agent": _FetchWorker._UA},
+                            timeout=10)
+        resp.raise_for_status()
+        return resp.content.decode("utf-8", errors="replace")
+
+    def run(self):
+        """扫描 search-docs 分片；查询为空或被请求中断时直接退出，不抛异常到线程外。"""
+        if not self._query:
+            return
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+
+            get_text = self._get_text or self._http_get_text
+            data_base = _mom_data_base(lambda u: (get_text(u), u))
+            meta = json.loads(get_text(f"{_MOM_SITE}{data_base}/search-meta.json"))
+            chunks = int(meta.get("chunks") or 39)
+            q = self._query
+            items, seen = [], set()
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                for start in range(0, chunks, 4):
+                    if self.isInterruptionRequested() or len(items) >= self._limit:
+                        break
+                    urls = [f"{_MOM_SITE}{data_base}/search-docs-{i}.json"
+                            for i in range(start, min(chunks, start + 4))]
+                    texts = list(pool.map(lambda u: _safe_text(get_text, u), urls))
+                    for raw in texts:
+                        if not raw:
+                            continue
+                        for d in _mom_rows(json.loads(raw)):
+                            if not isinstance(d, dict) or not _mom_keep(d):
+                                continue
+                            did = int(d.get("id") or 0)
+                            if did <= 0 or did in seen:
+                                continue
+                            title = str(d.get("t") or "").strip()
+                            author = str(d.get("a") or "").strip()
+                            if q not in title.lower() and q not in author.lower():
+                                continue
+                            seen.add(did)
+                            items.append({"id": did, "title": title or f"书 {did}",
+                                          "author": author,
+                                          "chapters": int(d.get("ch") or 0)})
+                            if len(items) >= self._limit:
+                                break
+                        if len(items) >= self._limit:
+                            break
+                    scanned = min(chunks, start + 4)
+                    if self.isInterruptionRequested():
+                        return
+                    done = scanned >= chunks or len(items) >= self._limit
+                    self.batch.emit(items[:self._limit], scanned, chunks, done)
+                    if done:
+                        return
+        except Exception as e:
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(e) or e.__class__.__name__)
+
+
+def _safe_text(get_text, url) -> str:
+    """单分片拉取失败返回空串，跳过该片即可。"""
+    try:
+        return get_text(url) or ""
+    except Exception:
+        return ""
+
+
+class _MomSearchDialog(QDialog):
+    """搜书弹窗：边搜边刷新列表，双击或点「打开」从第 1 章开始读选中书籍。"""
+
+    picked = Signal(int, str)
+
+    def __init__(self, query="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("搜索书籍（biquge.mom）")
+        self.resize(640, 520)
+        self._worker = None
+
+        v = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self._edit = LineEdit(self)
+        self._edit.setFixedHeight(32)
+        self._edit.setPlaceholderText("输入书名或作者关键词，如：我的女友是丧尸")
+        self._edit.setText(str(query or ""))
+        self._btn = PushButton("搜索", self)
+        self._btn.setFixedHeight(32)
+        self._btn_close = PushButton("关闭", self)
+        self._btn_close.setFixedHeight(32)
+        row.addWidget(self._edit, 1)
+        row.addWidget(self._btn)
+        row.addWidget(self._btn_close)
+        self._status = CaptionLabel("支持按书名或作者关键词搜索，结果边搜边出", self)
+        self._lst = QListWidget(self)
+        self._btn_open = PushButton("打开选中书籍", self)
+        v.addLayout(row)
+        v.addWidget(self._status)
+        v.addWidget(self._lst, 1)
+        v.addWidget(self._btn_open, 0, Qt.AlignmentFlag.AlignRight)
+
+        self._edit.returnPressed.connect(self._start_from_input)
+        self._btn.clicked.connect(self._start_from_input)
+        self._btn_close.clicked.connect(self.reject)
+        self._btn_open.clicked.connect(self._pick_current)
+        self._lst.itemDoubleClicked.connect(lambda _it: self._pick_current())
+
+        if self._edit.text().strip():
+            self.start_search(self._edit.text().strip())
+
+    def _start_from_input(self):
+        q = self._edit.text().strip()
+        if q:
+            self.start_search(q)
+
+    def start_search(self, query):
+        """启动新搜索；旧 worker 请求中断后放入活跃集合兜底，线程结束自动回收，弹窗先关也不会崩。"""
+        self.stop_worker(wait=False)
+        self._lst.clear()
+        self._status.setText(f"正在搜索「{query}」…")
+        w = _MomSearchWorker(query)
+        _LIVE_SEARCH_WORKERS.add(w)
+        w.finished.connect(lambda w=w: (_LIVE_SEARCH_WORKERS.discard(w), w.deleteLater()))
+        self._worker = w
+        w.batch.connect(lambda items, scanned, total_n, done, w=w:
+                        self._on_batch(w, items, scanned, total_n, done))
+        w.failed.connect(lambda msg, w=w: self._on_failed(w, msg))
+        w.finished.connect(lambda w=w: self._on_thread_finished(w))
+        w.start()
+
+    def _on_batch(self, w, items, scanned, total_n, done):
+        if w is not self._worker:
+            return
+        self._lst.clear()
+        for it in items:
+            text = f"{it['title']}　—　{it['author'] or '佚名'} · {it['chapters']} 章 · 编号 {it['id']}"
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, int(it["id"]))
+            self._lst.addItem(item)
+        if self._lst.count() and self._lst.currentRow() < 0:
+            self._lst.setCurrentRow(0)
+        state = f"搜索完成，共找到 {len(items)} 本" if done else f"搜索中（已扫 {scanned}/{total_n} 分片），已找到 {len(items)} 本"
+        if len(items) and not done and len(items) >= 60:
+            state += "（仅显示前 60 本）"
+        self._status.setText(state + ("，双击或点「打开」开始阅读" if items else ""))
+
+    def _on_failed(self, w, msg):
+        if w is self._worker:
+            self._status.setText(f"搜索失败：{str(msg).splitlines()[0][:100]}（也可直接输入书号打开）")
+
+    def _on_thread_finished(self, w):
+        if w is self._worker:
+            self._worker = None
+
+    def _pick_current(self):
+        item = self._lst.currentItem()
+        if item is None:
+            return
+        nid = int(item.data(Qt.ItemDataRole.UserRole) or 0)
+        if nid > 0:
+            self.accept()
+            self.picked.emit(nid, item.text())
+
+    def stop_worker(self, wait=True):
+        """关闭弹窗前停掉后台搜索线程，避免线程回调落到已销毁的列表控件上。"""
+        w, self._worker = self._worker, None
+        if w is not None and w.isRunning():
+            w.requestInterruption()
+            if wait:
+                w.wait(3000)
+
+    def done(self, result):
+        self.stop_worker(wait=False)
+        super().done(result)
+
+
 class _FetchWorker(QThread):
     """一次性网页抓取 worker：requests 拉取 + 正文/章节导航解析，完成即退。"""
 
@@ -2340,24 +2701,106 @@ class _FetchWorker(QThread):
             "Referer": f"{p.scheme}://{p.netloc}/",
         }
 
-    def _fetch_text(self, url):
-        """requests 拉取页面并规范编码，返回 (html, final_url)。final_url 是重定向后的真实地址，后续上下章推导必须基于它，用请求前的 URL 会对不上章节列表。"""
+    def _fetch_text(self, url, params=None):
+        """requests 拉取页面并规范编码，返回 (text, final_url)；params 交由 requests 做 query 编码。"""
         import requests
-        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
-        resp = requests.get(url, headers=self._headers(),
+        resp = requests.get(url, params=params, headers=self._headers(),
                             timeout=10, allow_redirects=True)
         resp.raise_for_status()
-        # 中文站常把响应头写成 ISO-8859-1，按它解码会整页乱码；apparent_encoding 会嗅探字节内容，失败再退回 UTF-8
         if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
             try:
-                resp.encoding = resp.apparent_encoding
+                resp.encoding = resp.apparent_encoding or "utf-8"
             except Exception:
                 resp.encoding = "utf-8"
         return resp.text, resp.url or url
 
+    def _mom_get_json(self, url, params=None):
+        text, _ = self._fetch_text(url, params=params)
+        return json.loads(text)
+
+    def _mom_fetch_chapter(self, bid, chapter_num):
+        """带退避重试拉取一章正文，3 次失败返回 None。"""
+        url = _MOM_APIBI + "/api/chapter"
+        for attempt in range(1, 4):
+            if self.isInterruptionRequested():
+                return None
+            try:
+                data = self._mom_get_json(
+                    url, params={"token": _mom_token({"id": bid, "chapterid": chapter_num})})
+                ch = _mom_parse_chapter(data, chapter_num)
+                if ch is not None:
+                    return ch
+            except Exception:
+                pass
+            if attempt < 3 and not self.isInterruptionRequested():
+                self.msleep(400 * attempt)
+        return None
+
+    def _run_mom(self, novel_id, chapter):
+        """biquge.mom 专用抓取：apibi 拿正文与目录，静态详情桶拿书名与 source_book_id 映射。"""
+        try:
+            bid = novel_id
+            meta_total = 0
+            try:
+                data_base = _mom_data_base(self._fetch_text)
+                meta = self._mom_get_json(f"{_MOM_SITE}{data_base}/novel-detail-meta.json")
+                bucket = _mom_meta_bucket(novel_id, meta)
+                if bucket is not None:
+                    bucket_json = self._mom_get_json(
+                        f"{_MOM_SITE}{data_base}/novel-details-{bucket}.json")
+                    doc = _mom_find_doc(novel_id, bucket_json)
+                    bid = _mom_apibi_book_id(novel_id, doc)
+                    meta_total = int(doc.get("chapter_count") or 0)
+            except Exception:
+                pass
+
+            ch = self._mom_fetch_chapter(bid, chapter)
+            if ch is None and bid != novel_id and not self.isInterruptionRequested():
+                bid = novel_id
+                ch = self._mom_fetch_chapter(bid, chapter)
+            if self.isInterruptionRequested():
+                return
+            if ch is None:
+                self.failed.emit("这一章暂时读不到：章节源波动或已到最后一章，可稍后重试")
+                return
+
+            names = []
+            try:
+                bl = self._mom_get_json(
+                    _MOM_APIBI + "/api/booklist", params={"token": _mom_token({"id": bid})})
+                names = _mom_titles_from_booklist(bl)
+            except Exception:
+                pass
+
+            total = max(ch["total"], meta_total, len(names))
+            chapters = _mom_chapter_entries(novel_id, names, total, chapter)
+            result = {
+                "url": _mom_reader_url(novel_id, chapter),
+                "title": ch["title"],
+                "book_title": ch["book_title"],
+                "author": ch["author"],
+                "chapter_num": chapter,
+                "total": total,
+                "text": ch["text"],
+                "prev_url": _mom_reader_url(novel_id, chapter - 1) if chapter > 1 else "",
+                "next_url": (_mom_reader_url(novel_id, chapter + 1)
+                             if (not total or chapter < total) else ""),
+                "chapters": chapters,
+                "toc_url": "",
+            }
+            self.ok.emit(result)
+        except Exception as e:
+            self.failed.emit(str(e) or e.__class__.__name__)
+
     def run(self):
-        """拉取页面 → 解析正文/导航；章节不足自动补目录页，上下章缺失按目录推导。所有异常都转成 failed 信号：worker 线程里抛异常只会打印堆栈，界面拿不到任何提示。"""
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+        """拉取正文与导航；biquge.mom 走接口专用通道，其余站点走 HTML 规则解析与目录页补齐。"""
+        if _is_mom_url(self._url):
+            novel_id, chapter = _mom_parse_target(self._url)
+            if novel_id <= 0:
+                self.failed.emit("biquge.mom 链接里没有书号 novelId，请粘贴阅读页链接或直接输入书号")
+                return
+            self._run_mom(novel_id, chapter)
+            return
         try:
             # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
             html, final_url = self._fetch_text(self._url)
@@ -2431,8 +2874,74 @@ def _fake_log_text() -> str:
     return "\n".join(lines)
 
 
+def _reader_palette(paper: bool, dark: bool) -> dict:
+    """阅读配色：纸色沿用米黄纸色，深色对齐 biquge.mom 网页暖黑底，默认用浅米白底。"""
+    if paper:
+        return {"bg": "#f7f1e3", "text": "#3b332b", "title": "#2b241e",
+                "sub": "#8a7d6b", "border": "#e2d8c5"}
+    if dark:
+        return {"bg": "#15120c", "text": "#d8d2c8", "title": "#f2ede4",
+                "sub": "#8e887d", "border": "none"}
+    return {"bg": "#f7f5f0", "text": "#2b2823", "title": "#1f1b16",
+            "sub": "#8a8378", "border": "#e6e1d6"}
+
+
+def _reader_subtitle(book_title: str, ch_num: int, ch_total: int) -> str:
+    """拼网页同款副标题，如「我的女友是丧尸 · 第 1 / 1,395 章」。"""
+    b = str(book_title or "").strip()
+    parts = [b] if b else []
+    if ch_num and int(ch_num) > 0:
+        if ch_total and int(ch_total) > 0:
+            parts.append(f"第 {int(ch_num):,} / {int(ch_total):,} 章")
+        else:
+            parts.append(f"第 {int(ch_num):,} 章")
+    return " · ".join(parts)
+
+
+def _reader_html(text: str, *, ch_title="", book_title="", ch_num=0, ch_total=0,
+                 font_size=16, paper=False, dark=False) -> tuple:
+    """生成网页风阅读 HTML 与样式，返回 (html, default_css, widget_qss)。
+
+    Qt 富文本实测：font-size 支持 pt，margin 与 text-indent 仅支持 px（em/pt 会解析成 0），line-height 用无单位倍数。
+    每段内联 font-size 并按 2 字宽换算 text-indent，不依赖 document.defaultStyleSheet，字号缩放时缩进同步变。
+    """
+    pal = _reader_palette(paper, dark)
+    fs = max(10, int(font_size))
+    lh = 1.9
+    indent_px = int(round(fs * 8 / 3))
+    sub = _reader_subtitle(book_title, ch_num, ch_total)
+    parts = []
+    if ch_title:
+        title_pt = fs + 6
+        h1_gap = 10 if sub else 28
+        parts.append(
+            f'<h1 align="center" style="font-size:{title_pt}pt; font-weight:bold; '
+            f'color:{pal["title"]}; margin-top:0px; margin-bottom:{h1_gap}px; line-height:1.35;">'
+            f'{_html_escape(ch_title)}</h1>')
+        if sub:
+            sub_pt = max(10, fs - 5)
+            parts.append(
+                f'<div align="center" style="font-size:{sub_pt}pt; color:{pal["sub"]}; '
+                f'margin-top:0px; margin-bottom:30px;">{_html_escape(sub)}</div>')
+    para_gap = int(round(fs * 1.35))
+    for line in str(text or "").splitlines():
+        s = line.strip()
+        if s:
+            parts.append(
+                f'<p style="font-size:{fs}pt; line-height:{lh}; color:{pal["text"]}; '
+                f'text-indent:{indent_px}px; margin-top:0px; margin-bottom:{para_gap}px;">'
+                f'{_html_escape(s)}</p>')
+    html_text = "".join(parts) if parts else "<p>&nbsp;</p>"
+    default_css = (f"body {{ background-color: {pal['bg']}; color: {pal['text']}; "
+                   f"font-size: {fs}pt; line-height: {lh}; }}")
+    border = "none" if pal["border"] == "none" else f"1px solid {pal['border']}"
+    widget_qss = (f"QTextBrowser {{ background: {pal['bg']}; color: {pal['text']}; "
+                  f"border: {border}; border-radius: 6px; }}")
+    return html_text, default_css, widget_qss
+
+
 class MoyuReaderWidget(QWidget):
-    """小说阅读器：txt / 粘贴 / 网页抓取 + 字号调节 + 老板键伪装。老板键把正文整块换成深色假日志，用于工位上快速遮掩；阅读进度与字号写进 moyu_state.json，下次打开继续。"""
+    """小说阅读器：txt / 粘贴 / 网页抓取 + 字号调节 + 老板键伪装。正文按网页风居中标题、副标题与分段渲染；阅读进度与字号写进 moyu_state.json。"""
 
     _FONT_MIN, _FONT_MAX = 12, 32
 
@@ -2451,6 +2960,11 @@ class MoyuReaderWidget(QWidget):
         self._prev_url = ""
         self._next_url = ""
         self._chapters = []
+        self._raw_text = ""
+        self._ch_title = ""
+        self._book_title = ""
+        self._ch_num = 0
+        self._ch_total = 0
         self._paper_mode = bool(st.get("reader_paper"))
 
         layout = QVBoxLayout(self)
@@ -2504,12 +3018,17 @@ class MoyuReaderWidget(QWidget):
         self._url_edit = LineEdit(self)
         self._url_edit.setFixedHeight(32)
         self._url_edit.setPlaceholderText(
-            "输入小说章节/目录页 URL，回车或点「抓取」；自动解析上下章与目录")
+            "URL")
         self._url_edit.returnPressed.connect(self._fetch_web)
+        self._btn_search = PushButton("搜书", self)
+        self._btn_search.setFixedHeight(32)
+        self._btn_search.setToolTip("按书名或作者搜索 biquge.mom 书库")
+        self._btn_search.clicked.connect(lambda: self._search_books())
         self._btn_fetch = PushButton("抓取", self)
         self._btn_fetch.setFixedHeight(32)
         self._btn_fetch.clicked.connect(self._fetch_web)
         url_row.addWidget(self._url_edit, 1)
+        url_row.addWidget(self._btn_search)
         url_row.addWidget(self._btn_fetch)
         layout.addLayout(url_row)
 
@@ -2524,9 +3043,11 @@ class MoyuReaderWidget(QWidget):
         # 空面板给操作提示：否则空白视图分不清是没加载还是控件坏了
         self._browser.setPlaceholderText(
             "打开 TXT / 粘贴文本 / 抓取网页开始阅读")
-        # 滚动只登记防抖保存，真正落盘在 _flush_save，避免每滚一格写一次盘
         self._browser.verticalScrollBar().valueChanged.connect(
             self._schedule_save)
+        self._browser.document().setDocumentMargin(28)
+        self._browser.installEventFilter(self)
+        self._browser.viewport().installEventFilter(self)
         self._stack.addWidget(self._browser)
 
         # 连续完成界面控件以及布局和间距，每一步都在为下一句做铺垫
@@ -2572,22 +3093,47 @@ class MoyuReaderWidget(QWidget):
 
     # 字号
 
-    def _apply_font(self):
-        """把字号与纸色模式套到正文样式并同步按钮可用态。setPlainText 会重建 document，载入后必须重套一次。"""
-        if self._paper_mode:
-            # 纸色模式加深色字并放宽行距到 1.8，适合长文阅读
-            self._browser.setStyleSheet(
-                "QTextBrowser { background: #f7f1e3; border: 1px solid #e2d8c5;"
-                " border-radius: 6px; }")
-            body_css = (f"body {{ background-color: #f7f1e3; color: #3b332b; "
-                        f"font-size: {self._font_size}pt; line-height: 1.8; }}")
+    def _apply_font(self, keep_scroll=True):
+        """按当前字号与配色重排 HTML 正文并同步按钮态；keep_scroll=True 时缩放字号保持当前阅读位置。"""
+        old_ratio = self._scroll_ratio() if keep_scroll and self._raw_text else None
+        f = QFont(self._browser.font())
+        f.setPointSize(self._font_size)
+        self._browser.setFont(f)
+        if self._raw_text:
+            html_text, body_css, qss = _reader_html(
+                self._raw_text, ch_title=self._ch_title, book_title=self._book_title,
+                ch_num=self._ch_num, ch_total=self._ch_total,
+                font_size=self._font_size, paper=self._paper_mode, dark=isDarkTheme())
+            self._browser.setHtml(html_text)
         else:
-            self._browser.setStyleSheet("")
-            body_css = f"body {{ font-size: {self._font_size}pt; line-height: 1.6; }}"
+            _html_text, body_css, qss = _reader_html(
+                "", font_size=self._font_size, paper=self._paper_mode, dark=isDarkTheme())
+            self._browser.document().clear()
+        self._browser.setStyleSheet(qss)
         self._browser.document().setDefaultStyleSheet(body_css)
+        self._browser.document().setDocumentMargin(28)
+        if old_ratio is not None and old_ratio > 0:
+            self._restore_scroll(old_ratio)
+        elif self._raw_text:
+            self._browser.verticalScrollBar().setValue(
+                self._browser.verticalScrollBar().minimum())
         self._lbl_font.setText(f"{self._font_size}pt")
         self._btn_font_minus.setEnabled(self._font_size > self._FONT_MIN)
         self._btn_font_plus.setEnabled(self._font_size < self._FONT_MAX)
+
+    def eventFilter(self, watched, event):
+        """正文聚焦时支持键盘左右方向键翻章；抓取线程运行期间吞掉重复方向键请求，不弹一堆提示条。"""
+        if event.type() == QEvent.Type.KeyPress and self._stack.currentIndex() == 0:
+            busy = self._fetch_worker is not None and self._fetch_worker.isRunning()
+            if busy and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                return True
+            if event.key() == Qt.Key.Key_Left and self._prev_url:
+                self._go_prev()
+                return True
+            if event.key() == Qt.Key.Key_Right and self._next_url:
+                self._go_next()
+                return True
+        return super().eventFilter(watched, event)
 
     def _on_paper(self, on):
         self._paper_mode = bool(on)
@@ -2608,10 +3154,10 @@ class MoyuReaderWidget(QWidget):
     # 正文载入
 
     def _set_text(self, text, source):
-        """正文载入浏览器并更新来源标签。setPlainText 会重建 document，字号样式必须紧跟其后重套。"""
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
-        self._browser.setPlainText(text)
-        self._apply_font()  # setPlainText 重建 document 后需重新套用字号
+        """正文载入浏览器并更新来源标签：存原文后走 HTML 排版重套字号样式。"""
+        self._raw_text = str(text or "")
+        self._apply_font(keep_scroll=False)
+        self._lbl_source.setToolTip(source)
         self._lbl_source.setText(QFontMetrics(self._lbl_source.font()).elidedText(
             source, Qt.TextElideMode.ElideMiddle, 200))
         QTimer.singleShot(0, self._update_progress_label)
@@ -2638,7 +3184,8 @@ class MoyuReaderWidget(QWidget):
             show_info_bar(f"{os.path.basename(path)}: {e.strerror or e}", "error",
                           title="打开失败", parent=self, duration=4000)
             return
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
+        self._ch_title = self._book_title = ""
+        self._ch_num = self._ch_total = 0
         self._last_txt = path
         self._set_text(text, f"正在阅读：{os.path.basename(path)}")
         # 只记路径不记内容：txt 原文留在磁盘原位置，状态文件保持轻量
@@ -2682,19 +3229,24 @@ class MoyuReaderWidget(QWidget):
         text = edit.toPlainText().strip()
         if not text:
             return
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._current_ratio = 0.0
+        self._ch_title = self._book_title = ""
+        self._ch_num = self._ch_total = 0
         self._set_text(text, "正在阅读：粘贴内容")
 
     # 网页抓取
 
     def _fetch_web(self):
-        """「抓取」按钮：读取输入框 URL 发起加载。输入框回车与按钮共用一个入口，URL 校验逻辑只保留一份。"""
-        self._load_url(self._url_edit.text().strip())
+        """抓取/回车入口：链接与书号直接读，普通书名关键词直接打开搜书弹窗。"""
+        raw = self._url_edit.text().strip()
+        if raw and not raw.startswith(("http://", "https://")):
+            if _mom_parse_target(raw)[0] <= 0 and not raw.lower().startswith("biquge.mom"):
+                self._search_books(raw)
+                return
+        self._load_url(raw)
 
     def _load_url(self, url, quiet=False):
         """统一加载入口：校验 + 防重复 + 启动 worker。quiet 供启动自动续读使用：失败不弹提示，不打断用户进入页面。"""
-        # 同一时刻只允许一个抓取线程，重复点击直接忽略
         if self._fetch_worker is not None and self._fetch_worker.isRunning():
             if not quiet:
                 show_info_bar("正在抓取中，请稍候", "warning",
@@ -2706,8 +3258,9 @@ class MoyuReaderWidget(QWidget):
                 show_info_bar("请先输入网页 URL", "warning",
                               title="提示", parent=self, duration=2000)
             return
-        # 裸域名补 https：书站基本都已上 HTTPS，补 http 反而多吃一次重定向
-        if not url.startswith(("http://", "https://")):
+        if re.fullmatch(r"\d{1,9}", url):
+            url = _mom_reader_url(int(url), 1)
+        elif not url.startswith(("http://", "https://")):
             url = "https://" + url
         # 抓取期间锁住输入与按钮，防并发 worker；结束后由 _finish_fetch 恢复
         self._url_edit.setText(url)
@@ -2738,17 +3291,32 @@ class MoyuReaderWidget(QWidget):
         w.deleteLater()
 
     def _on_fetch_ok(self, data):
-        """抓取成功：载入正文、更新导航按钮、记最近 URL 并提示字数。"""
-        # 重定向后的真实 URL 优先，它才是章节推导与续读的锚点
+        """抓取成功：回填真实章节 URL、载入正文、更新导航按钮并记录最近阅读位置。"""
         url = data.get("url") or ""
         text = data.get("text") or ""
         self._current_ratio = 0.0
+        if url:
+            self._url_edit.setText(url)
         title = (data.get("title") or "").strip()
-        source = f"{title}　{_norm_host(url)}" if title else f"正在阅读：{url}"
+        book_title = (data.get("book_title") or "").strip()
+        chapters = data.get("chapters") or []
+        ch_num = int(data.get("chapter_num") or 0)
+        ch_total = int(data.get("total") or 0) or len(chapters)
+        if not ch_num and url and chapters:
+            cur_key = _chapter_key(url)
+            idx = next((i for i, (_t, u) in enumerate(chapters)
+                        if _chapter_key(u) == cur_key), -1)
+            if idx >= 0:
+                ch_num = idx + 1
+        self._ch_title = title if (ch_num or book_title) else ""
+        self._book_title = book_title
+        self._ch_num = ch_num
+        self._ch_total = ch_total if ch_num else 0
+        label_title = f"{title} · {book_title}" if book_title and title else title
+        source = f"{label_title}　{_norm_host(url)}" if label_title else f"正在阅读：{url}"
         self._set_text(text, source)
         self._update_nav(data)
         save_moyu_state({"reader_last_url": url})
-        # 字数让用户一眼判断是否抓全，被截断时通常远小于预期
         show_info_bar(f"已提取 {len(text)} 字正文", "success",
                       title="抓取成功", parent=self, duration=2500)
 
@@ -2773,37 +3341,68 @@ class MoyuReaderWidget(QWidget):
             self._load_url(self._next_url)
 
     def _show_toc(self):
-        """章节目录弹窗：双击跳转，当前章节高亮。只展示当前页解析出的章节，不再额外请求目录页——目录页的内容已由 worker 合并进 _chapters。"""
+        """章节目录弹窗：支持关键词筛选、当前章高亮滚动到可见处，双击或点「打开」跳转。"""
         if not self._chapters:
             return
-        # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         dlg = QDialog(self)
         dlg.setWindowTitle("章节目录")
-        dlg.resize(420, 560)
+        dlg.resize(480, 600)
         v = QVBoxLayout(dlg)
+        filt = LineEdit(dlg)
+        filt.setFixedHeight(32)
+        filt.setPlaceholderText("输入章节号或章节名关键词筛选目录")
+        v.addWidget(filt)
         lst = QListWidget(dlg)
         current = self._url_edit.text().strip()
         cur_key = _chapter_key(current)
         for idx, (title, url) in enumerate(self._chapters):
-            # URL 存 UserRole：章节标题可能重复，不能靠文本反查目标
             item = QListWidgetItem(title)
             item.setData(Qt.ItemDataRole.UserRole, url)
             lst.addItem(item)
             if cur_key and _chapter_key(url) == cur_key:
                 lst.setCurrentRow(idx)
-        # 这一段连着处理布局和间距和信号回调，前后顺序接起来看更清楚
+        cur_item = lst.currentItem()
+        if cur_item is not None:
+            lst.scrollToItem(cur_item)
+
+        def _filter(kw):
+            kw = kw.strip().lower()
+            for i in range(lst.count()):
+                it = lst.item(i)
+                it.setHidden(bool(kw) and kw not in it.text().lower())
+
+        filt.textChanged.connect(_filter)
         v.addWidget(lst, 1)
         h = QHBoxLayout()
         h.addStretch(1)
+        btn_open = PushButton("打开选中", dlg)
         btn_close = PushButton("关闭", dlg)
+        h.addWidget(btn_open)
         h.addWidget(btn_close)
         v.addLayout(h)
         btn_close.clicked.connect(dlg.reject)
+        btn_open.clicked.connect(lambda: self._jump_from_toc(lst.currentItem(), dlg))
         lst.itemDoubleClicked.connect(lambda it: self._jump_from_toc(it, dlg))
         dlg.exec()
 
+    def _search_books(self, initial_query=""):
+        """打开搜书弹窗；未显式传关键词时，输入框里的非 URL 文本作为初始搜索词。"""
+        q = initial_query.strip() if initial_query else ""
+        if not q:
+            cur = self._url_edit.text().strip()
+            if cur and not cur.startswith(("http://", "https://")) and _mom_parse_target(cur)[0] <= 0:
+                q = cur
+        dlg = _MomSearchDialog(q, self)
+        dlg.picked.connect(lambda nid, _t: self._load_url(_mom_reader_url(nid, 1)))
+        try:
+            dlg.exec()
+        finally:
+            dlg.stop_worker(wait=True)
+
     def _jump_from_toc(self, item, dlg):
-        """目录双击：先关弹窗再加载，避免模态窗口挡住新章节的提示条。加载仍走 _load_url，防重复与状态锁一并生效。"""
+        """目录跳转：先关弹窗再加载，空选中项直接忽略。"""
+        if item is None:
+            return
         # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         url = item.data(Qt.ItemDataRole.UserRole) or ""
         dlg.accept()
