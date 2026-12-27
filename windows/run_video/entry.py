@@ -1,179 +1,165 @@
 # -*- coding: utf-8 -*-
-"""跑视频面板填写录入页：表单 + 必填进度 + 提交/清空。与售后录入页共用 LedgerForm 与进度条交互，差异只在数据表与文案；页头标题默认隐藏，交给面板外壳统一展示。"""
+"""跑视频填写录入页：表单 + 必填进度 + 固定在滚动区外的提交操作条。"""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLayout
 
-from qfluentwidgets import (ScrollArea, TitleLabel, CaptionLabel,
+from qfluentwidgets import (ScrollArea, CaptionLabel,
                             ProgressBar, PushButton, PrimaryPushButton,
                             FluentIcon)
 
-from core.design_tokens import SEMANTIC
+from core.design_tokens import SEMANTIC, UI_V2
 from core.utils import show_info_bar
 from database import ledger_db
-from workers.aftersale_worker import AftersaleDBWorker
 
-from windows.run_video.common import *  # noqa: F401,F403
+from windows.run_video.common import _hex_rgba
 from windows.run_video.form import LedgerForm
+from windows.run_video.save_controller import FormSaveController
+
+
+def _progress_qss(color_key: str) -> str:
+    c = SEMANTIC[color_key]
+    r = UI_V2["radius"]["control"]  # R4 token 圆角
+    return ("QProgressBar { background: %s; border: none; border-radius: %dpx; }"
+            " QProgressBar::chunk { background: %s; border-radius: %dpx; }" % (
+                _hex_rgba(c, 18), r, c, r))
 
 
 class EntryPage(QWidget):
-    """填写录入页：页头 + 表单 + 随内容操作条。saved 信号在提交成功后发出，由面板转发给记录页触发刷新；本页不直接持有记录页引用，避免两个页面互相引用。"""
+    """填写录入页：表单放在滚动区内自适应，底部进度与提交条固定在滚动区外始终可见。"""
 
     saved = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._save_worker = None
+        self._save_worker = None  # 兼容旧探针的只读视图，真实归属 _save_ctrl
+        self._save_ctrl = FormSaveController(self)
+        self._save_ctrl.succeeded.connect(self._on_saved)
+        self._save_ctrl.failed.connect(self._on_save_error)
+        self._prog_ok_qss = _progress_qss("success")
+        self._prog_warn_qss = _progress_qss("warning")
         self._init_ui()
 
     def _init_ui(self):
-        """搭骨架：页头、可滚表单区、底部进度与按钮条。表单放进 ScrollArea 是为了小窗口下仍能滚到操作条；操作条放在滚动区外，保证提交按钮始终可见。"""
+        s = UI_V2["space"]
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 16, 20, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(s["lg"], s["md"], s["lg"], s["md"])  # 24,16
+        root.setSpacing(s["sm"])  # 12
 
-        # 页头
-        head = QHBoxLayout()
-        head.setSpacing(12)
-        head_l = QVBoxLayout()
-        head_l.setSpacing(4)
-        # head_l.addWidget(TitleLabel("填写录入", self))head_l.addWidget(CaptionLabel("提交后写入数据库，""多人协作刷新可见", self))
-        head.addLayout(head_l)
-        head.addStretch(1)
-        root.addLayout(head)
-
-        # 表单滚动区
         scroll = ScrollArea(self)
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # 窄屏允许横向滚动兜底，正常宽度下表单自适应重排不裁控件
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setStyleSheet(
-            "QScrollArea { background: transparent; border: none; }")
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         view = QWidget()
         view.setStyleSheet("QWidget { background: transparent; }")
         scroll.setWidget(view)
         layout = QVBoxLayout(view)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(12)
+        layout.setContentsMargins(0, s["2xs"], 0, s["2xs"])
+        layout.setSpacing(s["sm"])
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.form = LedgerForm(view)
         layout.addWidget(self.form)
-
-        # 操作条：必填进度 + 清空/提交
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self._prog = ProgressBar(view)
-        self._prog.setRange(0, 3)
-        self._prog.setValue(0)
-        self._prog.setTextVisible(False)
-        self._prog.setFixedWidth(72)
-        bar.addWidget(self._prog)
-        self._prog_text = CaptionLabel("必填项 0/3 已填写", view)
-        bar.addWidget(self._prog_text)
-        bar.addStretch(1)
-        self._btn_clear = PushButton(FluentIcon.DELETE, "清空", view)
-        self._btn_clear.setToolTip("清空表单全部内容")
-        self._btn_clear.setFixedHeight(34)
-        self._btn_clear.clicked.connect(self._on_clear)
-        bar.addWidget(self._btn_clear)
-        self._btn_submit = PrimaryPushButton(FluentIcon.ACCEPT, "提交记录", view)
-        self._btn_submit.setToolTip("校验必填项后写入数据库")
-        self._btn_submit.setFixedHeight(34)
-        self._btn_submit.clicked.connect(self._on_submit)
-        bar.addWidget(self._btn_submit)
-        layout.addLayout(bar)
         layout.addStretch(1)
         root.addWidget(scroll, 1)
         self._scroll = scroll
 
-        # 必填进度联动
-        f = self.form
-        for sig in (f.kind_combo.currentTextChanged,
-                    f.kind_combo.textChanged,
-                    f.room_edit.textChanged):
-            try:
-                sig.connect(self._update_required_progress)
-            except Exception:
-                pass
+        # 固定底部操作条（在 scroll 外，矮窗口下提交按钮也不被推进滚动区底部）
+        bar = QHBoxLayout()
+        bar.setSpacing(s["sm"])
+        self._prog = ProgressBar(self)
+        self._prog.setRange(0, 3)
+        self._prog.setValue(0)
+        self._prog.setTextVisible(False)
+        self._prog.setFixedWidth(int(UI_V2["size"]["progress"]))  # 72
+        bar.addWidget(self._prog)
+        self._prog_text = CaptionLabel("必填项 0/3 已填写", self)
+        bar.addWidget(self._prog_text)
+        bar.addStretch(1)
 
-    # 必填进度
+        h = int(UI_V2["size"]["control"])  # 32
+        min_w = int(UI_V2["size"]["button_min_w"])  # 88
+        self._btn_clear = PushButton(FluentIcon.DELETE, "清空", self)
+        self._btn_clear.setToolTip("清空表单内容")
+        self._btn_clear.setFixedHeight(h)
+        self._btn_clear.setMinimumWidth(min_w)
+        self._btn_clear.clicked.connect(self._on_clear)
+        bar.addWidget(self._btn_clear)
+        self._btn_submit = PrimaryPushButton(FluentIcon.ACCEPT, "提交记录", self)
+        self._btn_submit.setToolTip("写入数据库")
+        self._btn_submit.setFixedHeight(h)
+        self._btn_submit.setMinimumWidth(min_w)
+        self._btn_submit.clicked.connect(self._on_submit)
+        bar.addWidget(self._btn_submit)
+        root.addLayout(bar)
+
+        # currentTextChanged 同时覆盖手输与程序 setText，单信号即可不重算两次
+        f = self.form
+        f.kind_combo.currentTextChanged.connect(self._update_required_progress)
+        f.room_edit.textChanged.connect(self._update_required_progress)
+        f.category_combo.currentTextChanged.connect(self._update_required_progress)
+        self._update_required_progress()
 
     def _update_required_progress(self, *_a):
-        """静默校验三项必填并刷新进度条与文案，不弹红框。用户还在填时就报错会打断输入，所以这里只做提示；真正拦截在提交时，由 _on_submit 统一给出错误项。"""
+        """静默校验必填进度：不标红，填齐转绿、缺项琥珀色逐个点名。"""
         bad = self.form.validate(show_errors=False)
         done = 3 - len(bad)
         self._prog.setValue(done)
-        # chunk 颜色必须整段重设样式表，只改文字颜色不影响填充色
         if not bad:
             self._prog_text.setText("必填项 3/3 已填齐")
             self._prog_text.setStyleSheet("color: %s;" % SEMANTIC["success"])
-            self._prog.setStyleSheet(
-                "QProgressBar { background: %s; border: none;"
-                " border-radius: 2px; } QProgressBar::chunk {"
-                " background: %s; border-radius: 2px; }" % (
-                    _hex_rgba(SEMANTIC["success"], 18),
-                    SEMANTIC["success"]))
+            self._prog.setStyleSheet(self._prog_ok_qss)
         else:
-            self._prog_text.setText("还差 %d 项：%s" % (
-                len(bad), "、".join(bad)))
+            self._prog_text.setText("还差 %d 项：%s" % (len(bad), "、".join(bad)))
             self._prog_text.setStyleSheet("color: %s;" % SEMANTIC["warning"])
-            self._prog.setStyleSheet(
-                "QProgressBar { background: %s; border: none;"
-                " border-radius: 2px; } QProgressBar::chunk {"
-                " background: %s; border-radius: 2px; }" % (
-                    _hex_rgba(SEMANTIC["warning"], 18),
-                    SEMANTIC["warning"]))
+            self._prog.setStyleSheet(self._prog_warn_qss)
 
     def _on_clear(self):
-        """清空表单后立即重算进度。不重算的话进度条会停在上一份数据上，用户以为还有内容没清掉。"""
         self.form.clear_form()
         self._update_required_progress()
 
-    # 提交
-
     def _on_submit(self):
-        """校验必填后后台写库，成功再清表单。校验失败时滚动到首个错误控件并聚焦，长表单里用户才知道该改哪里；写库期间禁用按钮，防止连点产生重复记录。"""
+        """校验通过后后台写库；校验失败聚焦首个错误项并滚动可见。"""
         missing = self.form.validate()
         if missing:
             show_info_bar(f"请先填写必填项: {'、'.join(missing)}", "warning",
                           title="无法提交", parent=self, duration=3000)
             if self.form.first_error is not None:
                 self.form.first_error.setFocus()
-                self._scroll.ensureWidgetVisible(
-                    self.form.first_error, 0, 90)
+                self._scroll.ensureWidgetVisible(self.form.first_error, 0, 90)
             return
-        # 上一笔还在写库时吞掉点击，连点会插两条相同记录
-        if self._save_worker and self._save_worker.isRunning():
-            return
-        self._btn_submit.setEnabled(False)
-        record = self.form.collect()
-        self._save_worker = AftersaleDBWorker(ledger_db.insert_record, record)
-        self._save_worker.result_ready.connect(
-            lambda rid, occ=record.get("occurred_at"): self._on_saved(rid, occ))
-        self._save_worker.error.connect(self._on_save_error)
-        self._save_worker.start()
+        if self._save_ctrl.submit(self.form.collect()):
+            self._save_worker = self._save_ctrl.worker
+            self._btn_submit.setEnabled(False)
+            self._btn_submit.setText("提交中…")
+
+    def _restore_submit_btn(self):
+        self._save_worker = None
+        self._btn_submit.setEnabled(True)
+        self._btn_submit.setText("提交记录")
 
     def _on_saved(self, _new_id, occurred_at=None):
-        """写库成功：恢复按钮、记住本次日期、清表单并通知记录页。日期只在有值时记忆，空值不覆盖上一条，保证连续录入默认沿用最近一次记录的日期。"""
-        self._btn_submit.setEnabled(True)
-        # 记住本次视频日期
+        self._restore_submit_btn()
         if occurred_at:
             ledger_db.save_last_occurred(str(occurred_at))
-        show_info_bar("已提交跑视频记录（列表页刷新可见）", "success",
+        show_info_bar("已提交跑视频记录，记录列表已同步", "success",
                       title="提交成功", parent=self, duration=3000)
         self.form.clear_form()
         self._update_required_progress()
         self.saved.emit()
 
     def _on_save_error(self, msg):
-        """写库失败：恢复提交按钮并保留表单内容。错误详情交给 InfoBar，表单不清是为了让用户直接重试。"""
-        self._btn_submit.setEnabled(True)
+        self._restore_submit_btn()
         show_info_bar(msg, "error", title="提交失败",
                       parent=self, duration=4000)
 
-    # 外部入口
-
     def prefill(self, ctx: dict):
-        """主界面入口调用：预填当前球桌会话上下文。预填后立刻重算进度，否则进度条与实际已填内容不一致。"""
         self.form.prefill(ctx)
         self._update_required_progress()
+
+    def detach_workers(self):
+        """切页/关窗：中断写库与表单候选查询并摘信号，防回调已销毁控件。"""
+        self._save_ctrl.detach()
+        self._save_worker = None
+        if callable(getattr(self.form, "detach_workers", None)):
+            self.form.detach_workers()

@@ -39,7 +39,7 @@ import database.ledger_db as ledger_db
 import database.table_db as table_db
 from core.ops_link_delegate import LINKS_ROLE
 from database import schema
-from PySide6.QtCore import QDate, QEventLoop, QTimer
+from PySide6.QtCore import QDate, QEventLoop, QTimer, Qt
 from PySide6.QtWidgets import QApplication
 
 from windows.run_video.common import (TABLE_COLUMNS, _COL_OPS, _OPS_LINKS,
@@ -265,8 +265,8 @@ def test_records_page_first_load(qapp, db):
 
 def test_records_page_adapter_presentation(qapp, db):
     """呈现规则来自 table_adapter：截断/tooltip、分类徽章色、操作链接。"""
-    desc, repro = "描" * 70, "复" * 40
-    _seed(1, description=desc, repro=repro)
+    desc = "描" * 70
+    _seed(1, description=desc, repro="是")
     page = _open_page(qapp)
     try:
         assert _wait(page, lambda: page._table.rowCount() == 1)
@@ -274,11 +274,12 @@ def test_records_page_adapter_presentation(qapp, db):
         assert cat.text() == "问题"
         assert cat.font().bold()
         assert cat.foreground().color().name() == _category_color("问题").name()
-        assert cat.background().color().alpha() == 26
+        assert cat.data(Qt.ItemDataRole.BackgroundRole) is None  # 纯字色不设单元格底色
+        assert cat.font().weight() == 600
         d = page._table.item(0, _col("description"))
-        assert d.text() == desc[:60] + "…" and d.toolTip() == desc
+        assert d.text() == desc[:60] + "…" and desc in d.toolTip()  # 整行全量 tooltip 含完整描述
         rr = page._table.item(0, _col("repro"))
-        assert rr.text() == repro[:30] + "…" and rr.toolTip() == repro
+        assert rr.text() == "是"
         assert page._table.item(0, _col("frame")).text() == "120"
         ops = page._table.item(0, _COL_OPS)
         assert ops.text() == ""
@@ -442,12 +443,12 @@ def test_records_page_category_filter(qapp, db):
         assert _wait(page, lambda: (
             page._table.rowCount() == 4
             and page._cat_combo.currentText() == "全部分类"))
-        # 「总记录」卡：一键清空筛选（日期档回今天、分类回全部）
+        # 「总记录」卡：一键清空全部筛选（日期档回「全部」、分类回全部）
         page._card_widgets["total"].clicked.emit()
         assert _wait(page, lambda: (
             page._table.rowCount() == 4
             and page._cat_combo.currentText() == "全部分类"
-            and page._date_mode_combo.currentText() == "今天"))
+            and page._date_mode_combo.currentText() == "全部"))
     finally:
         _close_page(page)
 

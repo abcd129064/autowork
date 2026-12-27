@@ -32,11 +32,10 @@ __all__ = list(_ledger_all)
 
 if __name__ == "__main__":
     import sys
-    import json
-    import os
-    import core.acrylic_patch  # noqa: F401
+    import core.acrylic_patch  # noqa: F401  (亚克力副作用补丁，独立调试时需先加载)
     from PySide6.QtWidgets import QApplication
     from qfluentwidgets import setTheme, setThemeColor, Theme
+    from core.design_tokens import ACCENT_FALLBACK
 
     def _debug_theme():
         """读取配置门面主题配置。"""
@@ -44,7 +43,7 @@ if __name__ == "__main__":
             from core import app_settings
             cfg = app_settings.get_merged()
             return (Theme.DARK if cfg.get("dark_theme") else Theme.LIGHT,
-                    cfg.get("theme_color", "#00BCD4"))
+                    cfg.get("theme_color", ACCENT_FALLBACK))
         except Exception:
             return Theme.LIGHT, "#00BCD4"
 

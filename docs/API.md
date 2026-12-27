@@ -1587,7 +1587,9 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 | `query_page(page_no, page_size, keyword="", category="", kind="", signer="", date_from="", date_to="", repro="")` | `-> (total, rows)` | 分页查询；日期范围按视频日期 `occurred_at` 过滤（旧数据回退 `created_at`，COALESCE+substr 取日期前缀比较）；`repro` 是/否精确过滤 |
 | `get_kind_candidates(category)` | `(str) -> list` | 类别候选：模板预置 + 库中历史自由输入合并（去重保序） |
 | `stats_by_signer()` | `() -> list` | 按署名汇总四分类计数（模板「计数」sheet 口径） |
-| `export_xlsx(path, category="")` | `(str, str) -> int` | 按分类分 sheet 导出（表头与在线模板一致，首位附加「日期」），返回条数 |
+| `export_xlsx(path, category="")` | `(str, str) -> int` | 按分类分 sheet 导出全部未删记录（表头与在线模板一致，首位附加「日期」，不随界面筛选过滤），返回条数 |
+| `load_hidden_table_columns()` / `save_hidden_table_columns(keys)` | `() -> list` / `(list) -> None` | 跑视频记录表隐藏列持久化（misc 域独立键 `ledger_hidden_table_columns`，与售后键完全隔离） |
+| `default_hidden_table_columns()` | `() -> list` | 出厂默认隐藏列（当前为 `[]`，日期与备注均默认显示） |
 
 #### 面板设置联动（记住日期 / 自动刷新，misc 域）
 
@@ -2114,7 +2116,10 @@ AftersalePanelWindow(parent=None)
 
 #### 类 `LedgerPanelWindow`
 
-跑视频面板宿主（qfluentwidgets `FluentWindow` + 左侧导航），字段与在线模板.xlsx 数据 sheet 对齐。由主窗口 `_on_open_ledger`（单例复用，预填当前球桌会话）打开，支持 `python -m windows.ledger_panel` 独立调试。数据层 `database/ledger_db.py`，DB 读写经 `AftersaleDBWorker` 后台线程。窗口类公开方法：`open_entry_with_context(ctx)`（主界面「跑视频」入口：切到填写录入页并预填会话上下文）。
+跑视频有两套宿主（2026-12-28 重构对齐现状）：
+
+- **主链路宿主**：`main_window/hub_pages.py` 的 `LedgerHub(PivotPage)`（两页 Pivot：「填写录入」「记录与统计」；内部已连 `entry_page.saved -> records_page.refresh_async`）。主窗口侧边「跑视频」按钮与 `Ctrl+1` 经 `_on_open_ledger` 切到该 Hub 并调 `open_entry_with_context(ctx)` 预填会话；「弹出面板」走通用 `HubPopoutWindow`（左侧两键子导航），内部同样新建 `LedgerHub` 实例。设置项在统一设置页 `SettingsHubPage._group_ledger`（默认署名、记住上次日期、自动刷新）与 `_group_perf`（跑视频表格平滑滚动）。
+- **历史独立窗口宿主（保留导出兼容）**：`LedgerPanelWindow`（qfluentwidgets `FluentWindow` + 左侧三页导航，含独立 `SettingsPage`），主链路不再打开它；支持 `python windows/ledger_panel.py` 独立调试。窗口公开方法 `open_entry_with_context(ctx)`：切到填写录入页并预填会话上下文（非空字段覆盖、空值不清手输、不强制改当前分类）。数据层 `database/ledger_db.py`，DB 后台读写统一经 `workers.db_worker.DBWorker` 后台线程（`AftersaleDBWorker` 仅为旧路径兼容别名）。
 
 ```python
 LedgerPanelWindow(parent=None)
@@ -2124,21 +2129,28 @@ LedgerPanelWindow(parent=None)
 
 | 页面 | 类 | 说明 |
 |------|------|------|
-| 填写录入 | `EntryPage` | 共享表单 `LedgerForm`，提交后写库并通知记录页刷新 |
-| 记录与统计 | `RecordsPage` | 指标卡 + 日期/分类/类别/署名/复现筛选 + 分页 + 编辑/删除 + 署名统计 + 按分类分 sheet 导出 xlsx |
-| 设置 | `SettingsPage` | 默认署名 + 数据库设置（`MysqlSyncCard` sync_scope="ledger"） |
+| 填写录入 | `EntryPage` | 共享表单 `LedgerForm`（自适应 3/2/1 列响应式栅格），提交后写库发 `saved` 通知记录页静默刷新；进度与提交按钮固定在滚动区外 |
+| 记录与统计 | `RecordsPage` | 指标卡（选中态品牌边框+淡底）+ 日期/分类/类别/署名/复现筛选 + 分页 + 列显隐 + 编辑/删除 + 「统计 ▾」（署名统计 / 统计图表）+ 导出 |
+| 设置（仅独立窗口） | `SettingsPage` | 默认署名 + 自动刷新 + 性能开关 + 数据库设置（`MysqlSyncCard` `sync_scope="run_video"`）；信号 `table_smooth_changed(bool)`、`auto_refresh_changed()` 不变 |
 
-**共享表单 `LedgerForm`**（实现于 `windows/run_video/form.py`）：分类（问题/未复现/精度/使用）→ 类别 → 球房 → 视频名 → 帧数 → 日期 → 描述/备注 → 复现 → 新程序 → 署名。分类必填，切换联动类别候选（模板预置 + 库中历史自由输入）；类别为可编辑下拉（`EditableComboBox`，支持手输新类别）；日期为视频日期（`ZhDatePicker`，默认当天可翻历史日期）；复现/新程序用 `YesNoSegment` 是/否开关（默认「否」）；描述与备注并排（70/30）。
+**共享表单 `LedgerForm`**（实现于 `windows/run_video/form.py`）：分类（问题/未复现/精度/使用）→ 类别 → 球房 → 视频名 → 帧数 → 日期 → 描述/备注 → 复现 → 新程序 → 署名。分类必填，切换联动类别候选（模板预置 + 库中历史自由输入）；类别为可编辑下拉（`EditableComboBox`，支持手输新类别）；日期为视频日期（`ZhDatePicker`，宽 240、高 32 锁高，默认当天/记住上次日期，带 32×32 前后步进按钮）；复现/新程序用 `YesNoSegment` 是/否开关（默认「否」，标签在控件上方统一左基线）；描述与备注并排（7:3、高 64）。行内错误提示放在固定 16px 槽位内，显隐不引起下方字段位移；所有样式尺寸走 `UI_V2` token。
 
 | LedgerForm 方法 | 说明 |
 |------|------|
-| prefill(ctx) | 按主界面会话上下文预填球房/视频名/帧数/署名/分类（只填空值） |
+| prefill(ctx) | 按主界面会话上下文预填非空的球房/视频名/帧数/署名（空值不抹手输内容），不强制修改当前分类 |
+| detach_workers() | 中断并摘除类别候选 worker 信号（内部委托 `KindCandidateLoader`，弱引用回调防销毁后 RuntimeError） |
 | set_values(rec) / collect() / validate(show_errors=True) / clear_form() | 编辑回填 / 收集值 / 必填校验（show_errors=False 时静默校验不显示红框，供必填进度用）/ 清空 |
 | _on_category_changed(category) | 分类切换：类别候选异步联动 + 重建补全器 |
 
-**记录与统计**（实现于 `windows/run_video/records/`，视图 `page.py` / 异步编排 `controller.py` / 纯逻辑 `query_state.py` / 呈现 `table_adapter.py` / 弹窗 `dialogs.py`）：指标卡（总记录/问题/未复现/精度/使用）与列表同口径，随日期范围联动。日期筛选模式：全部日期/今天/近7天/近30天/本月/自定义（默认今天，基准日期可翻历史，结束日历仅自定义显示）；`_date_range` 按档计算区间（近7天=基准前推 6 天、近30天=前推 29 天、本月=自然月、自定义起止倒置自动交换），按视频日期 `occurred_at` 过滤（旧数据回退 `created_at`）。首次显示自动加载（showEvent + `_loaded_once`）；自动刷新定时器按指纹比对（`ledger_db.change_fingerprint`）跳过无变化重查。
+**记录与统计**（实现于 `windows/run_video/records/`，按职责拆为 ≤300 行模块：`page.py` 容器装配/呈现/动作分发、`controller.py` 异步编排、`query_flow.py` 加载/分页/四态/自动刷新、`filter_bar.py` 工具栏构建与筛选逻辑、`column_menu.py` + `column_visibility.py` 列显隐、`view_parts.py` 指标卡/页脚/四态面板、`query_state.py` 纯函数（仅 stdlib `calendar`/`datetime`，含 `row_tooltip`）、`table_adapter.py` 呈现描述、`dialogs.py` 弹窗）：
 
-**弹窗**：`EditLedgerDialog`（MessageBoxBase）新增/编辑记录（复用共享表单，`continuous=True` 连续录入模式：保存并继续不关窗）；`SignerStatsDialog`（MessageBoxBase）署名统计（问题/未复现/精度/使用/总和）。
+- **指标卡**：总记录（点击一键清全部筛选：日期回「全部」、基准日归今天、其余回空值，合并为一次查询）与四分类卡（点击切换/恢复分类筛选），随日期范围联动计数；分类计数 SQL 与列表一致过滤 `deleted = 0`（软删墓碑不计入卡片）。
+- **筛选**：日期模式「全部/今天/近7天/近30天/本月/自定义」（默认「今天」，基准日步进，仅「自定义」原位显示结束日历 `_date_to` 并调 `refreshHeight()`），起止倒置自动交换；类别 `EditableComboBox` 下拉选中立即查一次（`currentIndexChanged`）、手输 300ms 防抖查一次（`textEdited`），不重复查询；切分类先把类别归位「全部类别」防止旧类别跨分类必空；整页清空筛选统一由 `_apply_filter_preset` 一次触发。
+- **表格**：13 列（填写时间、分类、类别、球房、视频名、帧数、描述、日期 `occurred_at`、复现、新程序、备注、署名、操作），默认 13 列全显；行高 32、交替底色；分类纯字色加粗（DemiBold 600）不铺底，复现/新程序「是」分别用 success/info 语义色加粗，帧数右对齐；描述列 Stretch、操作列固定宽；非操作单元格挂恒定全字段 `row_tooltip`（隐藏列的值也能在悬停中看到）；操作列「编辑 / 删除」走 `install_ops_links` 委托自绘，行右键菜单「编辑 / 删除」已接线（动画走 `motion.menu_ani_type`，表头右键留给列菜单）。
+- **设置表格显示列（售后同款）**：页脚眼睛图标按钮 `_btn_columns`（点击向上弹）与表头右键两个入口，菜单 `_ColumnSettingsMenu`（`CheckableMenu` 连续勾选不关、最后 1 列防呆禁用、「显示全部列 / 恢复默认显示」可用态与点击后关闭、键盘 Enter/Space、安全区夹取、动画 `NONE` 精确落位）；按钮 tooltip 动态显示「当前隐藏 N 列 / 当前全部显示」。持久化独立键 `ledger_hidden_table_columns`（misc 域），与售后互不影响。
+- **四态与错误兜底**：查询走 `QStackedWidget`（表格 + `RecordsStatePanel`）配合 `TableSkeleton`（150ms 延迟、仅空表显示、不盖旧数据）：加载态骨架/「刷新中…」，空态分「未找到匹配记录」（清除筛选 / 查看全部记录）与「暂无跑视频记录」（填写录入跳转），错误态原位显示错误说明 +「重试」且页脚显示「加载失败」（手动刷新失败额外保留 InfoBar；有旧数据行时始终保留旧表）；导出、署名统计、pygwalker 图表在 controller（`once=True` 在途守卫）与按钮（禁用换可读状态文案）双层防重，后台运行时不遮挡表格浏览。
+
+**弹窗**：`EditLedgerDialog(record, parent=None, continuous=False, on_saved=None)`（`MessageBoxBase`，复用 `LedgerForm`；编辑模式只回传 `collected` 由页面 `controller.update_record` 落库，连续新增 `validate()` 恒 False 由 `_on_yes` 异步落库、保存并继续不关窗；`detach_workers()` 关窗清理）；`SignerStatsDialog(stats, parent=None)`（数字右对齐，空数据显示「暂无署名统计数据」不塞假空行，单个「关闭」按钮）。
 
 ---
 
@@ -2317,7 +2329,7 @@ PortFakeWidget(parent=None)
 
 ### windows.ledger_panel
 
-跑视频面板 **re-export shim**：功能实现于 `windows/run_video/` 包（window / entry / records / form / edit_dialog 等），本模块仅 re-export（`LedgerPanelWindow` 实现于 windows/run_video/window.py）。
+跑视频面板 **re-export shim**：功能实现于 `windows/run_video/` 包（window / entry / form / settings / records / common 等），本模块仅做 re-export（`LedgerPanelWindow` 实现于 `windows/run_video/window.py`），并保留 `python windows/ledger_panel.py` 独立调试入口。
 
 ### windows.management_panel
 

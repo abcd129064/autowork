@@ -1,24 +1,24 @@
 # -*- coding: utf-8 -*-
-"""跑视频记录页的纯查询态逻辑。"""
+"""跑视频记录页的纯查询态逻辑（只依赖标准库 calendar/datetime，便于独立加载测试）。"""
 import calendar
 from datetime import timedelta
 
 __all__ = ["short_dt", "date_range", "current_filters",
-           "pages_of", "clamp_page", "page_text", "total_text"]
+           "pages_of", "clamp_page", "page_text", "total_text", "row_tooltip"]
 
-# 下拉框的「不筛选」占位文案。三层各写各的，归一成空串后下游只认空串，否则会出现「分类=全部分类」这种把占位词当真实值的查询
+# 下拉框的「不筛选」占位文案：归一成空串后再传 SQL，避免把占位词当真实值查询
 _UNSET_CATEGORY = "全部分类"
 _UNSET_KIND = "全部类别"
 _UNSET_SIGNER = "全部署名"
 
 
 def _clean(val) -> str:
-    """任意值 → 去首尾空白的字符串；None 归一为空串而不是 "None"。"""
+    """任意值 → 去首尾空白字符串；None 归一为空串而不是 'None'。"""
     return str(val or "").strip()
 
 
 def _as_int(val) -> int:
-    """宽容取整：None / 空串 / 脏值一律当 0，避免分页计算抛异常。QSpinBox、SQLite COUNT 正常都给 int；这里只是给「表格还没加载时 total 为 None」留个兜底，不做四舍五入。"""
+    """宽容取整：None / 空串 / 脏值一律当 0，避免分页计算抛异常。"""
     try:
         return int(val)
     except (TypeError, ValueError):
@@ -26,13 +26,13 @@ def _as_int(val) -> int:
 
 
 def short_dt(val) -> str:
-    """「 21:14:33」→「08-22 21:14」；长度不足 16 位则原样返回。时间列只有 128px，完整时间戳放不下；只在长度够时才截，避免把「」这类只有日期的值切成空串或半个日期。"""
+    """'2026-08-22 21:14:33' → '08-22 21:14'；长度不足 16 位原样返回，防切出半个日期。"""
     s = _clean(val)
     return s[5:16] if len(s) >= 16 else s
 
 
 def date_range(mode: str, base, end=None) -> tuple:
-    """按日期模式与基准日期算出 (date_from, date_to)，ISO 字符串；空串=不过滤。"""
+    """按日期模式与基准日期算出 (date_from, date_to) ISO 串；空串表示不过滤。"""
     mode = _clean(mode)
     if mode == "全部":
         return "", ""
@@ -46,22 +46,20 @@ def date_range(mode: str, base, end=None) -> tuple:
     if mode == "近30天":
         return (base - timedelta(days=29)).isoformat(), base.isoformat()
     if mode == "本月":
-        # 月末不能用 replace(day=31)：2 月/小月会越界，必须查当月天数
         last_day = calendar.monthrange(base.year, base.month)[1]
         return (base.replace(day=1).isoformat(),
                 base.replace(day=last_day).isoformat())
-    return base.isoformat(), base.isoformat()  # 今天 / 未知模式
+    return base.isoformat(), base.isoformat()  # 今天 / 未知模式回落当天
 
 
 def _label(val, unset: str) -> str:
-    """先 strip 再比占位词：手输补全的下拉可能带尾随空格。"""
     text = _clean(val)
     return "" if text == unset else text
 
 
 def current_filters(category, kind, signer, keyword,
                     date_from, date_to, repro) -> dict:
-    """收拢界面控件的当前值 → 查询参数 dict。三个下拉的「全部 X」占位词归一为空串；其余文本一律 strip。键名与 page.py 原有 dict 一致，直接透传给 worker / 统计弹窗。"""
+    """控件当前值 → 查询参数 dict；三个「全部 X」占位词归一为空串。"""
     return {
         "category": _label(category, _UNSET_CATEGORY),
         "kind": _label(kind, _UNSET_KIND),
@@ -69,12 +67,12 @@ def current_filters(category, kind, signer, keyword,
         "keyword": _clean(keyword),
         "date_from": _clean(date_from),
         "date_to": _clean(date_to),
-        "repro": _clean(repro),  # 全部→"" / 否 / 是
+        "repro": _clean(repro),
     }
 
 
 def pages_of(total, page_size) -> int:
-    """总页数，至少 1。page_size 非正数时返回 1 而不是抛 ZeroDivisionError：分页控件初始化时序上有机会先拿到 0，宁可显示一页也不要整页崩掉。"""
+    """总页数至少 1；page_size 非正数按 1 页兜底，防初始化时序除零。"""
     size = _as_int(page_size)
     if size <= 0:
         return 1
@@ -82,12 +80,12 @@ def pages_of(total, page_size) -> int:
 
 
 def clamp_page(page_no, total, page_size) -> int:
-    """把页码夹进 [1, 总页数]：删记录后停在末页不会变成空表。"""
+    """页码夹进 [1, 总页数]：删记录后停在末页也不会变成非法页码。"""
     return min(max(_as_int(page_no), 1), pages_of(total, page_size))
 
 
 def page_text(page_no, total, page_size) -> str:
-    """页脚页码文案「1/2」；入参页码先夹取，避免显示 5/2。"""
+    """页脚页码文案「1/2」（与跑视频既有测试锁定格式一致）。"""
     return "%d/%d" % (clamp_page(page_no, total, page_size),
                       pages_of(total, page_size))
 
@@ -95,3 +93,28 @@ def page_text(page_no, total, page_size) -> str:
 def total_text(total) -> str:
     """页脚总数文案「共 65 条」。"""
     return "共 %d 条" % _as_int(total)
+
+
+def row_tooltip(rec: dict) -> str:
+    """整行悬停 tooltip：恒定包含全部业务字段。
+
+    被用户在「设置表格显示列」里隐藏的列，其值仍然在这里完整可见；
+    标签与列头逐字一致（AGENTS §9.3 同概念同词），不使用中点或连续斜杠。
+    """
+    r = rec or {}
+    fields = (
+        ("填写时间", r.get("created_at")),
+        ("日期", r.get("occurred_at")),
+        ("分类", r.get("category")),
+        ("类别", r.get("kind")),
+        ("球房", r.get("room_name")),
+        ("视频名", r.get("video_name")),
+        ("帧数", r.get("frame")),
+        ("描述", r.get("description")),
+        ("复现", r.get("repro")),
+        ("新程序", r.get("new_program")),
+        ("备注", r.get("remark")),
+        ("署名", r.get("signer")),
+    )
+    return "\n".join("%s: %s" % (label, "" if v is None else str(v))
+                     for label, v in fields)

@@ -1,0 +1,1692 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>跑视频面板 重构设计稿 v1（qfluentwidgets 1:1 还原标注）</title>
+<style>
+:root {
+  --accent: #00BCD4; --accent-hover: #00ACC1; --accent-press: #00838F; --accent-soft: rgba(0,188,212,0.12);
+  --success: #1a9e6c;
+  --warning: #c98a2d;
+  --danger: #cf4452;
+  --info: #0078d4;
+  --neutral: #5c6675;
+  --shadow-e1: 0 1px 2px rgba(23,23,23,0.06);
+  --shadow-e2: 0 4px 12px rgba(23,23,23,0.10);
+  --shadow-e3: 0 12px 32px rgba(23,23,23,0.16);
+  --dur: 250ms; --ease: cubic-bezier(0, 0, 0.2, 1);
+  --sp-2xs: 4px;
+  --sp-xs: 8px;
+  --sp-sm: 12px;
+  --sp-md: 16px;
+  --sp-lg: 24px;
+  --sp-xl: 32px;
+  --sp-2xl: 48px;
+  --sp-3xl: 64px;
+  --r-dialog: 12px;
+  --r-card: 8px;
+  --r-control: 4px;
+  --r-pill: 9999px;
+  --sz-control: 32px;
+  --sz-chip: 24px;
+  --sz-table_row: 40px;
+  --sz-table_head: 20px;
+  --sz-overview_card: 96px;
+  --sz-button_min_w: 88px;
+  --sz-icon: 32px;
+  --sz-textarea: 64px;
+  --sz-dialog_min_w: 560px;
+  --sz-field_wide: 320px;
+  --sz-field_mid: 160px;
+  --sz-field_narrow: 140px;
+  --sz-date: 240px;
+  --sz-step_btn: 32px;
+  --sz-cand_list: 132px;
+  --sz-progress: 72px;
+  --sz-resolver: 220px;
+  --sz-quick_list: 220px;
+  --sz-window_min_w: 1000px;
+  --sz-window_min_h: 600px;
+}
+:root, .win-shell[data-theme='light'], [data-theme='light'] {
+  --c-page: #FAFAFA;
+  --c-card: #F5F5F5;
+  --c-control: #FFFFFF;
+  --c-hover: #EDEDED;
+  --c-line: #E0E0E0;
+  --c-disabled: #C4C4C4;
+  --c-caption: #9E9E9E;
+  --c-secondary: #737373;
+  --c-body: #575757;
+  --c-title: #3F3F3F;
+  --c-number: #272727;
+  --c-strong: #171717;
+  --sk-base: #EDEDED;
+  --sk-acc: #E0E0E0;
+  --accent-text: #00838f;
+}
+[data-theme='dark'] {
+  --c-page: #171717;
+  --c-card: #272727;
+  --c-control: #3F3F3F;
+  --c-hover: #575757;
+  --c-line: #575757;
+  --c-disabled: #737373;
+  --c-caption: #9E9E9E;
+  --c-secondary: #C4C4C4;
+  --c-body: #E0E0E0;
+  --c-title: #EDEDED;
+  --c-number: #F5F5F5;
+  --c-strong: #FAFAFA;
+  --sk-base: #3F3F3F;
+  --sk-acc: #575757;
+  --accent-text: #26c6da;
+}
+</style>
+<style>
+* { box-sizing: border-box; }
+/* 标注模式（annotate=1）：角标显示 qfw 类与 token，不挡交互 */
+:where(.annot) { position: relative; }
+body.show-annot .annot::after {
+  content: attr(data-annot);
+  position: absolute; top: 0; right: 0; z-index: 30;
+  background: #0078d4; color: #fff; font-size: 11px; line-height: 16px; font-weight: 500;
+  padding: 0 6px; border-radius: 0 7px 0 4px; pointer-events: none; white-space: nowrap; max-width: 64%; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 1px 4px rgba(0,0,0,.2);
+}
+body:not(.show-annot) .annot::after { display: none; }
+
+
+.win-shell table.spec-tbl th { color: var(--c-secondary); border-bottom-color: var(--c-line); }
+.win-shell table.spec-tbl td { border-bottom-color: var(--c-line); }
+
+
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  background: #e6e8ec;
+  color: var(--c-body);
+  font-size: 14px;
+  line-height: 20px;
+  -webkit-font-smoothing: antialiased;
+}
+body.dark-preview { background: #0e0e10; }
+
+/* ================= 评审工具栏（非产品界面） ================= */
+#review-bar {
+  position: sticky; top: 0; z-index: 500;
+  background: #ffffff; border-bottom: 1px solid #d8dce2;
+  padding: 12px 20px; box-shadow: 0 2px 8px rgba(0,0,0,.06);
+  color: #3f3f3f; font-size: 12px; line-height: 16px;
+}
+body.dark-preview #review-bar { background: #242428; color: #e0e0e0; border-bottom-color: #3f3f3f; }
+#review-bar .rb-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+#review-bar .rb-title .tag { background: rgba(0,188,212,.14); color: #00838f; border-radius: 9999px; padding: 2px 8px; font-size: 12px; font-weight: 500; }
+#review-bar .rb-group { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 6px; }
+#review-bar .rb-group:last-child { margin-bottom: 0; }
+#review-bar .rb-lbl { font-weight: 600; color: #575757; min-width: 56px; }
+body.dark-preview #review-bar .rb-lbl { color: #c4c4c4; }
+#review-bar select, #review-bar button.rb-btn {
+  height: 28px; border-radius: 4px; border: 1px solid #c4c4c4; background: #fff; color: #272727;
+  padding: 0 8px; font-size: 12px; cursor: pointer; font-family: inherit;
+}
+body.dark-preview #review-bar select, body.dark-preview #review-bar button.rb-btn { background: #3f3f3f; color: #f5f5f5; border-color: #737373; }
+#review-bar button.rb-btn.on { background: #00bcd4; border-color: #00bcd4; color: #171717; font-weight: 600; }
+#review-bar label.ck { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+#review-bar .q-ref { color: #0078d4; font-weight: 500; }
+
+#stage { padding: 24px; }
+body.bare { background: var(--c-page); }
+body.bare #review-bar { display: none; }
+body.bare #stage { padding: 0; }
+
+/* ================= 文档说明与通用注解 ================= */
+.doc-wrap { max-width: 1400px; margin: 0 auto 20px; }
+.doc-card { background: #fff; border: 1px solid #e0e0e0; border-radius: 8px; padding: 16px 20px; margin-bottom: 16px; color: #3f3f3f; }
+body.dark-preview .doc-card { background: #272727; color: #e0e0e0; border-color: #575757; }
+.doc-card h2 { margin: 0 0 8px; font-size: 16px; line-height: 24px; font-weight: 500; }
+.doc-card h3 { margin: 16px 0 8px; font-size: 14px; line-height: 20px; font-weight: 600; }
+.doc-card p, .doc-card li { font-size: 13px; line-height: 20px; }
+.doc-card ul { margin: 4px 0; padding-left: 20px; }
+.doc-card code { font-family: Consolas, monospace; background: rgba(127,127,127,.12); padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+table.spec-tbl { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+table.spec-tbl th { text-align: left; font-weight: 500; color: #737373; padding: 8px; border-bottom: 1px solid #e0e0e0; line-height: 16px; }
+table.spec-tbl td { padding: 8px; border-bottom: 1px solid #f0f0f0; line-height: 16px; vertical-align: top; }
+body.dark-preview table.spec-tbl th { border-bottom-color: #575757; color: #c4c4c4; }
+body.dark-preview table.spec-tbl td { border-bottom-color: #3f3f3f; }
+
+/* ================= 应用窗口外壳（真实主窗口 / HubPopoutWindow 比例还原） ================= */
+.win-shell {
+  margin: 0 auto;
+  background: var(--surface-page);
+  border-radius: 12px;
+  border: 1px solid #c4c4c4;
+  box-shadow: 0 12px 32px rgba(23,23,23,.16);
+  overflow: hidden;
+  display: flex; flex-direction: column;
+  position: relative;
+  color: var(--c-body);
+}
+.win-shell.w-wide { width: 1440px; max-width: 100%; height: 880px; }
+.win-shell.w-normal { width: 1280px; max-width: 100%; height: 800px; }
+.win-shell.w-narrow { width: 1000px; max-width: 100%; height: 680px; }
+.win-shell.w-narrow .page-body { padding: 12px 16px 0 16px; }
+.win-shell.bare-w { border-radius: 0; border: none; box-shadow: none; }
+.titlebar {
+  height: 40px; flex: none; display: flex; align-items: center; padding-left: 16px;
+  background: var(--c-card); color: var(--c-body); font-size: 12px; line-height: 16px;
+  border-bottom: 1px solid var(--c-line);
+}
+.titlebar .t-ico { width: 16px; height: 16px; border-radius: 4px; background: var(--accent); margin-right: 8px; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-weight: 600; font-size: 12px; }
+.titlebar .t-btns { margin-left: auto; display: flex; height: 40px; }
+.titlebar .t-btns span { width: 44px; display: flex; align-items: center; justify-content: center; color: var(--c-secondary); }
+.win-main { flex: 1; display: flex; min-height: 0; }
+
+/* 主窗口一级导航（DESIGN.md：展开宽 200） */
+.nav-primary { width: 200px; flex: none; background: var(--c-card); border-right: 1px solid var(--c-line); padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.nav-item { height: 36px; padding: 0 12px; border-radius: 4px; display: flex; align-items: center; gap: 12px; color: var(--c-body); font-size: 13px; cursor: default; position: relative; }
+.nav-item.active { background: var(--c-hover); color: var(--c-title); font-weight: 500; }
+.nav-item.active::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+.nav-item .n-ico { width: 16px; height: 16px; display: inline-flex; color: var(--c-secondary); }
+.nav-item.active .n-ico { color: var(--accent); }
+.nav-spacer { flex: 1; }
+
+.nav-primary.nav-collapsed { width: 48px; padding: 8px 4px; }
+.nav-primary.nav-collapsed .nav-item { padding: 0; justify-content: center; }
+.nav-primary.nav-collapsed .nav-item span:not(.n-ico) { display: none; }
+.nav-primary.nav-collapsed .nav-item.active::before { left: -4px; }
+
+/* 弹出窗口左侧子导航（HubPopoutWindow _build_nav_form） */
+.content-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+/* Pivot 壳（PivotPage 现参数：margins 24,10,16,0，item 高 24 / 字号 13，右弹出按钮 38x32） */
+.pivot-bar { flex: none; display: flex; align-items: flex-start; padding: 10px 16px 0 24px; gap: 12px; background: var(--surface-page); }
+.pivot-items { display: flex; gap: 4px; flex: 1; }
+.pivot-item { height: 24px; line-height: 24px; padding: 0 12px; font-size: 13px; color: var(--c-secondary); cursor: pointer; position: relative; border-radius: 4px 4px 0 0; user-select: none; transition: color var(--dur) var(--ease), background var(--dur) var(--ease); }
+.pivot-item:hover { background: var(--c-hover); color: var(--c-title); }
+.pivot-item.active { color: var(--c-title); font-weight: 500; }
+.pivot-item.active::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px; border-radius: 1px; background: var(--accent); }
+.pivot-popout { width: 38px; height: 32px; border-radius: 4px; border: 1px solid var(--c-line); background: var(--c-control); display: flex; align-items: center; justify-content: center; color: var(--c-secondary); cursor: pointer; margin-top: -4px; }
+
+[data-theme='light'] { --surface-page: #F5F5F5; --surface-card: #FFFFFF; --surface-alt: #F5F5F5; }
+[data-theme='dark'] { --surface-page: #171717; --surface-card: #272727; --surface-alt: var(--c-page); }
+
+/* ================= 通用组件（按 UI_V2 token） ================= */
+.btn {
+  height: 32px; min-width: 88px; padding: 0 12px; border-radius: 4px;
+  border: 1px solid var(--c-line); background: var(--c-control); color: var(--c-body);
+  font-size: 14px; font-weight: 400; line-height: 20px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  cursor: pointer; white-space: nowrap; font-family: inherit; flex-shrink: 0;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.btn:hover:not(:disabled) { background: var(--c-hover); border-color: var(--c-disabled); color: var(--c-title); }
+.btn:active:not(:disabled) { background: var(--c-line); }
+.btn:disabled { color: var(--c-disabled); cursor: default; background: var(--c-hover); }
+.btn-busy:disabled, .btn-busy:disabled:hover { color: var(--info); border-color: var(--info); background: var(--c-control); font-weight: 500; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 500; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
+.btn-primary:disabled { background: var(--c-line); border-color: var(--c-line); color: var(--c-caption); }
+.btn-primary.btn-busy:disabled, .btn-primary.btn-busy:disabled:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+.btn-min-w { min-width: 88px; }
+.icon-btn { width: 32px; min-width: 32px; padding: 0; }
+
+.input {
+  height: 32px; width: 100%; border-radius: 4px; border: 1px solid var(--c-line);
+  background: var(--c-control); color: var(--c-body); padding: 0 8px; font-size: 14px; line-height: 20px;
+  font-family: inherit; outline: none;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.input::placeholder { color: var(--c-caption); }
+.input:focus { border-color: var(--accent); }
+.input:disabled { background: var(--c-card); color: var(--c-disabled); }
+.combo { display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; }
+.combo .combo-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combo .combo-caret { width: 16px; height: 16px; flex: none; color: var(--c-secondary); margin-left: 4px; }
+.search-wrap { position: relative; }
+.search-wrap .s-ico { position: absolute; left: 8px; top: 8px; width: 16px; height: 16px; color: var(--c-secondary); pointer-events: none; }
+.search-wrap .input { padding-left: 32px; }
+
+.cal-wrap { display: inline-flex; align-items: center; }
+.cal-input { display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
+.cal-input .cal-ico { width: 16px; height: 16px; color: var(--c-secondary); flex: none; margin-left: 4px; }
+
+/* 分段开关（YesNoSegment：高 32 锁高，内部 item 同高 32） */
+.seg { display: inline-flex; height: 32px; border-radius: 4px; background: var(--c-control); border: 1px solid var(--c-line); padding: 0; overflow: hidden; }
+.seg-item { flex: 1; min-width: 0; height: 32px; padding: 0 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 20px; color: var(--c-body); cursor: pointer; border-right: 1px solid var(--c-line); user-select: none; transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
+.seg-item:last-child { border-right: none; }
+.seg-item:hover:not(.on) { background: var(--c-hover); }
+.seg-item.on { background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
+
+/* 标签与行内错误（预留 16px 槽位，错误显隐 0 位移） */
+.field { display: flex; flex-direction: column; min-width: 0; }
+.f-label { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--c-secondary); margin-bottom: 4px; display: flex; align-items: center; gap: 2px; }
+.f-label .req { color: var(--danger); }
+.f-err { font-size: 12px; line-height: 16px; font-weight: 400; color: var(--danger); height: 16px; margin-top: 4px; visibility: hidden; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.f-err.show { visibility: visible; }
+
+/* 分区卡（_SectionCard：R8，内边距 16，间距 12，标题左侧 4x16 强调竖条 + 16/24/500 标题） */
+.sec-card { background: var(--surface-card); border-radius: 8px; padding: 16px; box-shadow: var(--shadow-e1); border: 1px solid transparent; }
+.sec-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.sec-bar { width: 4px; height: 16px; border-radius: 2px; background: var(--accent); flex: none; }
+.sec-title { font-size: 16px; line-height: 24px; font-weight: 500; color: var(--c-title); }
+
+/* 文本域（PlainTextEdit，高 64 token textarea） */
+.textarea { height: 64px; padding: 6px 8px; resize: none; line-height: 20px; }
+
+/* 录入页布局 */
+.page-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 24px 0 24px; position: relative; background: var(--surface-page); }
+.entry-scroll { flex: 1; min-height: 0; overflow: auto; padding-bottom: 12px; display: flex; flex-direction: column; gap: 12px; }
+.grid-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 16px; row-gap: 8px; }
+.span-2 { grid-column: span 2; }
+.inline-ctl { display: flex; align-items: center; gap: 4px; }
+.inline-ctl .grow { flex: 1; min-width: 0; }
+.desc-grid { display: flex; gap: 12px; align-items: flex-start; }
+.desc-col { flex: 7; min-width: 0; }
+.remark-col { flex: 3; min-width: 0; }
+
+.entry-actionbar {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  height: 56px; border-top: 1px solid var(--c-line); background: var(--surface-page);
+}
+.prog-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.pbar { width: 72px; height: 4px; border-radius: 4px; background: var(--c-line); overflow: hidden; flex: none; }
+.pbar-fill { height: 4px; border-radius: 4px; background: var(--warning); transition: width var(--dur) var(--ease), background var(--dur) var(--ease); }
+.pbar-fill.ok { background: var(--success); }
+.prog-text { font-size: 12px; line-height: 16px; color: var(--warning); }
+.prog-text.ok { color: var(--success); }
+.action-btns { display: flex; align-items: center; gap: 12px; }
+
+/* ================= 记录页布局 ================= */
+.records-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding-bottom: 0; }
+
+/* 指标卡（overview_card 高 96、R8、e1、hover 统一边框/底色、选中态品牌边框+淡底） */
+.stats-row { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.stat-card {
+  height: 96px; background: var(--surface-card); border: 1px solid var(--c-line); border-radius: 8px;
+  box-shadow: var(--shadow-e1); padding: 12px 16px; display: flex; flex-direction: column; justify-content: space-between;
+  cursor: pointer; position: relative;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.stat-card:hover { border-color: var(--c-disabled); box-shadow: var(--shadow-e2); transform: translateY(-2px); }
+.stat-card.selected { border-color: var(--accent); background: var(--accent-soft); box-shadow: none; }
+.stat-title { font-size: 12px; line-height: 16px; color: var(--c-secondary); display: flex; align-items: center; justify-content: space-between; }
+.stat-dot { width: 8px; height: 8px; border-radius: 9999px; display: inline-block; }
+.stat-num { font-size: 28px; line-height: 32px; font-weight: 600; color: var(--c-number); font-variant-numeric: tabular-nums; }
+
+/* 筛选工具栏（FlowLayout 流式换行；控件高 32；组内 4/8、组间 12） */
+.filter-box { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.flow-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; row-gap: 8px; }
+.f-group { display: inline-flex; align-items: center; gap: 4px; }
+.f-cap { font-size: 12px; line-height: 16px; color: var(--c-secondary); white-space: nowrap; margin-right: 4px; }
+.toolbar-sep { width: 1px; height: 20px; background: var(--c-line); margin: 0 4px; }
+.toolbar-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; }
+.chips-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chip-filter {
+  height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px;
+  border-radius: 9999px; background: var(--accent-soft); color: var(--accent-text);
+  font-size: 12px; line-height: 16px; font-weight: 500; cursor: pointer; border: 1px solid transparent;
+}
+.chip-filter:hover { border-color: var(--accent); }
+.chip-filter .x { font-size: 14px; line-height: 16px; }
+
+/* 表格区（R8 外框，表头下 1px 线，行交替底色不画行线，单元格圆角 0） */
+.table-card {
+  flex: 1; min-height: 200px; background: var(--surface-card); border: 1px solid var(--c-line); border-radius: 8px;
+  overflow: hidden; display: flex; flex-direction: column; position: relative;
+}
+.tbl-scroll { flex: 1; min-height: 0; overflow: auto; position: relative; }
+table.rv-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%; min-width: 100%; font-size: 14px; }
+table.rv-table thead th {
+  position: sticky; top: 0; z-index: 5; height: 36px; padding: 0 8px; background: var(--surface-card);
+  color: var(--c-secondary); font-size: 12px; line-height: 20px; font-weight: 500; text-align: left;
+  border-bottom: 1px solid var(--c-line); white-space: nowrap; user-select: none;
+}
+table.rv-table thead th.num, table.rv-table tbody td.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.rv-table thead th.ctr, table.rv-table tbody td.ctr { text-align: center; }
+table.rv-table tbody tr { height: 40px; background: var(--surface-card); }
+table.rv-table tbody tr.alt { background: var(--surface-alt); }
+table.rv-table.rh32 tbody tr { height: 32px; }
+table.rv-table.rh40 tbody tr { height: 40px; }
+table.rv-table tbody td { padding: 0 8px; color: var(--c-body); font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 0; border-bottom: none; }
+table.rv-table tbody tr:hover { background: var(--c-hover); }
+table.rv-table tbody tr.sel-row { background: var(--accent-soft); }
+.ellip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+
+.badge-text { font-weight: 600; }
+.ops-cell { display: flex; align-items: center; justify-content: flex-start; gap: 12px; }
+.ops-link { font-size: 14px; line-height: 20px; cursor: pointer; user-select: none; color: var(--accent-text); font-weight: 500; }
+.ops-link:hover { text-decoration: underline; }
+.ops-link.danger { color: var(--danger); }
+.mono-num { font-variant-numeric: tabular-nums; }
+.stats-tbl th.num, .stats-tbl td.num { padding: 0 16px; }
+
+/* 四态覆盖层（只盖数据区 viewport，表头照常可见；零阴影、零闪烁） */
+.tbl-overlay {
+  position: absolute; left: 0; right: 0; top: 36px; bottom: 0; z-index: 4;
+  background: var(--surface-card); display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 24px; text-align: center;
+}
+.ov-title { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--c-title); }
+.ov-desc { font-size: 12px; line-height: 16px; color: var(--c-secondary); max-width: 420px; }
+.ov-btns { display: flex; gap: 12px; margin-top: 4px; }
+.ov-icon { width: 32px; height: 32px; color: var(--c-caption); margin-bottom: 4px; }
+.ov-icon.err { color: var(--danger); }
+.sk-wrap { position: absolute; left: 0; right: 0; top: 36px; bottom: 0; z-index: 4; background: var(--surface-card); padding: 4px 8px; overflow: hidden; }
+.sk-row { display: flex; gap: 8px; align-items: center; height: 40px; }
+.rh32-box .sk-row { height: 32px; }
+.sk-bar { height: 12px; border-radius: 4px; background: var(--sk-base); }
+.sk-bar.acc { background: var(--sk-acc); }
+
+/* 右键菜单（RoundMenu 模拟） */
+.ctx-menu {
+  position: absolute; z-index: 60; min-width: 132px; padding: 4px;
+  background: var(--c-control); border: 1px solid var(--c-line); border-radius: 8px; box-shadow: var(--shadow-e2);
+}
+.ctx-item { height: 32px; padding: 0 12px; border-radius: 4px; display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--c-body); cursor: pointer; }
+.ctx-item:hover { background: var(--c-hover); color: var(--c-title); }
+.ctx-item.danger { color: var(--danger); }
+
+
+/* 列显示设置菜单（与售后 _ColumnSettingsMenu 同款：CheckableMenu 对勾、行高 32、最小宽 220、无标题头） */
+.col-menu {
+  position: absolute; z-index: 90; width: 232px; padding: 6px 0;
+  background: var(--c-control); border: 1px solid var(--c-line); border-radius: 8px;
+  box-shadow: var(--shadow-e2); color: var(--c-body);
+}
+.col-menu-item {
+  height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 12px;
+  font-size: 14px; line-height: 20px; cursor: pointer; user-select: none; position: relative;
+}
+.col-menu-item:hover:not(.disabled) { background: var(--c-hover); color: var(--c-title); }
+.col-menu-item.disabled { color: var(--c-disabled); cursor: default; }
+.col-menu-item.kb-focus { background: var(--c-hover); }
+.col-check-box {
+  width: 16px; height: 16px; flex: none; margin-left: 2px; border-radius: 3px;
+  border: 1px solid var(--c-disabled); background: transparent;
+  display: flex; align-items: center; justify-content: center;
+}
+.col-check-box.on { border-color: transparent; background: transparent; }
+.col-menu-sep { height: 1px; background: var(--c-line); margin: 4px 8px; }
+.icon-btn.eye-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+
+/* 页脚 */
+.records-footer {
+  flex: none; height: 44px; border-top: 1px solid var(--c-line);
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.ft-left { display: flex; align-items: center; gap: 16px; font-size: 12px; line-height: 16px; color: var(--c-secondary); min-width: 0; }
+.ft-total { color: var(--c-body); }
+.src-dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--success); display: inline-block; margin-right: 4px; vertical-align: middle; }
+.src-label.warn .src-dot { background: var(--warning); }
+.src-label.warn { color: var(--warning); }
+.task-pill { display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 9999px; font-size: 12px; line-height: 16px; background: rgba(0,120,212,.12); color: var(--info); }
+.pager { display: flex; align-items: center; gap: 8px; }
+.page-num { font-size: 12px; line-height: 16px; color: var(--c-body); min-width: 32px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* qfw InfoBar 示意（右下角，R8，e2） */
+.infobar-stack { position: absolute; right: 24px; bottom: 56px; z-index: 120; display: flex; flex-direction: column; gap: 8px; width: 360px; pointer-events: none; }
+.infobar {
+  background: var(--c-control); border: 1px solid var(--c-line); border-radius: 8px; box-shadow: var(--shadow-e2);
+  padding: 12px 16px; display: flex; gap: 12px; align-items: flex-start;
+  border-left: 4px solid var(--info);
+  animation: barIn var(--dur) var(--ease);
+}
+.infobar.success { border-left-color: var(--success); }
+.infobar.error { border-left-color: var(--danger); }
+.infobar.warning { border-left-color: var(--warning); }
+.ib-ico { width: 20px; height: 20px; flex: none; margin-top: 2px; }
+.infobar.success .ib-ico { color: var(--success); }
+.infobar.error .ib-ico { color: var(--danger); }
+.infobar.warning .ib-ico { color: var(--warning); }
+.ib-title { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--c-title); }
+.ib-body { font-size: 12px; line-height: 16px; color: var(--c-body); margin-top: 2px; }
+@keyframes barIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+/* 行 tooltip 示例气泡 */
+.row-tip-demo {
+  position: absolute; z-index: 70; width: 300px; background: var(--c-control); border: 1px solid var(--c-line);
+  border-radius: 8px; box-shadow: var(--shadow-e2); padding: 12px; font-size: 12px; line-height: 20px; color: var(--c-body);
+}
+.row-tip-demo .rt-title { font-weight: 500; color: var(--c-title); margin-bottom: 4px; font-size: 13px; }
+
+/* 弹窗（MessageBoxBase：R12、e3、最小宽档位） */
+.modal-mask { position: absolute; inset: 0; background: rgba(0,0,0,.28); z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.dlg-card { background: var(--surface-card); border-radius: 12px; box-shadow: var(--shadow-e3); border: 1px solid var(--c-line); padding: 24px; display: flex; flex-direction: column; max-height: 100%; overflow: hidden; }
+.dlg-title { font-size: 16px; line-height: 24px; font-weight: 500; color: var(--c-title); margin-bottom: 8px; }
+.dlg-sub { font-size: 12px; line-height: 16px; color: var(--c-secondary); margin-bottom: 12px; }
+.dlg-body { overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.dlg-btns { display: flex; justify-content: flex-end; gap: 12px; margin-top: 16px; flex: none; }
+.dlg-btns .btn { min-width: 88px; }
+
+/* 动效与「减少动态效果」：关闭时所有过渡/动画立即关闭，状态切换只换颜色边框（AGENTS §9.8） */
+body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after {
+  transition: none !important; animation: none !important;
+}
+body.reduce-motion .stat-card:hover { transform: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+  .stat-card:hover { transform: none !important; }
+}
+</style>
+</head>
+<body>
+
+<div id="review-bar">
+  <div class="rb-title">
+    跑视频面板重构设计稿 v1（评审控制条，非产品界面）
+    <span class="tag">token 取自 core/design_tokens.py UI_V2</span>
+    <span class="tag">控件类名与还原映射见「规范与映射」</span>
+    <span style="margin-left:auto;font-weight:400;">当前开关可实时预览，URL 会同步参数可直接分享</span>
+  </div>
+  <div class="rb-group">
+    <span class="rb-lbl">页面</span>
+    <button class="rb-btn" data-tab="entry">填写录入</button>
+    <button class="rb-btn" data-tab="records">记录与统计</button>
+    <button class="rb-btn" data-tab="dialogs">弹窗集合</button>
+    <button class="rb-btn" data-tab="spec">规范与映射</button>
+    <span class="rb-lbl" style="margin-left:8px;">主题</span>
+    <select id="sel-theme"><option value="light">浅色</option><option value="dark">深色</option></select>
+    <span class="rb-lbl">宿主形态</span>
+    <select id="sel-host"><option value="pivot">主窗口内嵌（Pivot 双页签）</option><option value="popout">弹出窗口（左侧两键导航）</option></select>
+    <span class="rb-lbl">可用宽度</span>
+    <select id="sel-width"><option value="wide">宽屏 1440</option><option value="normal">标准 1280</option><option value="narrow">窄屏 1000</option></select>
+  </div>
+  <div class="rb-group" id="state-group">
+    <span class="rb-lbl">界面状态</span>
+    <select id="sel-state"></select>
+    <span class="rb-lbl">InfoBar</span>
+    <select id="sel-bar"><option value="none">不显示</option><option value="success">成功示例</option><option value="warning">警告示例</option><option value="error">失败示例</option></select>
+    <label class="ck"><input type="checkbox" id="ck-annot"> 控件标注模式（显示 qfw 类名与 token）</label>
+    <label class="ck"><input type="checkbox" id="ck-motion" checked> 动效启用（关掉即模拟「减少动态效果 / 面板动画关」）</label>
+    <label class="ck"><input type="checkbox" id="ck-tip"> 展示行 tooltip 示例</label>
+  </div>
+  <div class="rb-group">
+    <span class="rb-lbl" style="color:#00838f;">已选定方案（默认）</span>
+    <label class="ck">列方案 <select id="sel-cols"><option value="b">加「日期」列（已选）</option><option value="a">不加「日期」列</option></select></label>
+    <label class="ck">行高 <select id="sel-rowh"><option value="32">32（售后现状·已选）</option><option value="40">40（UI_V2 表格行）</option></select></label>
+    <label class="ck">统计入口 <select id="sel-statsmenu"><option value="1">合并「统计 ▾」（已选）</option><option value="0">平铺两按钮</option></select></label>
+    <label class="ck">记录页「新增」 <select id="sel-addbtn"><option value="1">保留（主按钮）</option><option value="0">去掉（精简入口）</option></select></label>
+    <label class="ck">分类样式 <select id="sel-badge"><option value="text">纯字色（同售后·已选）</option><option value="cell">语义字色+淡底</option><option value="pill">胶囊徽章</option></select></label>
+    <label class="ck">备注列 <input type="checkbox" id="ck-remarkcol"> 显示为列</label>
+  </div>
+</div>
+
+<div id="stage"></div>
+<script>
+/* ================= 演示数据（纯前端模拟，字段与 ledger_db 一致） ================= */
+const CATEGORIES = ["问题", "未复现", "精度", "使用"];
+const CAT_COLORS = { "问题": "#cf4452", "未复现": "#d97f2f", "精度": "#2f7fd9", "使用": "#2fae63" };
+const KIND_MAP = {
+  "问题": ["颜色识别", "遮挡问题", "撞击识别:目标球", "丢球:袋口", "进袋未识别", "提前切杆:其他"],
+  "未复现": ["颜色识别", "遮挡问题", "丢杆", "丢球:非袋口", "前端问题"],
+  "精度": ["轻贴:不动", "轻贴:有动", "薄边:不动", "同时击中", "白球微动"],
+  "使用": ["让杆/换人", "让分", "开局", "局末", "复位", "贴球", "自由球选错"]
+};
+const SEED_TEMPLATES = [
+  { category:"问题", kind:"撞击识别:目标球", room_name:"星辉台球俱乐部", video_name:"table03_20261228_0941.mp4", frame:"418", description:"白球撞击一号目标球瞬间目标球未立即移动，下一帧才滚动，存在约两帧延迟。", repro:"是", new_program:"是", remark:"原视频与日志已留存备查。", signer:"沈喆" },
+  { category:"精度", kind:"轻贴:不动", room_name:"云台球房", video_name:"cam2_1022.mp4", frame:"256", description:"两球轻贴开球后母球未动，判定为轻贴未分离场景。", repro:"否", new_program:"否", remark:"", signer:"沈喆" },
+  { category:"未复现", kind:"丢杆", room_name:"悦动桌球", video_name:"loss_1226_02.mp4", frame:"512", description:"客户反馈第七局丢杆一次，回看录像该帧球杆轨迹正常，现场未能再次复现。", repro:"否", new_program:"否", remark:"需补充当天完整日志目录。", signer:"李工" },
+  { category:"使用", kind:"自由球选错", room_name:"金爵台球", video_name:"table01_1502.mp4", frame:"300", description:"犯规后系统提示自由球，用户误点后杆位放置到错误位置，非识别问题。", repro:"否", new_program:"是", remark:"已电话告知摆放规则。", signer:"王敏" },
+  { category:"问题", kind:"颜色识别", room_name:"星辉台球俱乐部", video_name:"color_issue_A.mp4", frame:"640", description:"灯光偏黄时橙色球被误识别为红球，连续两杆均出现同一偏差。", repro:"是", new_program:"否", remark:"灯光色温约 3000K。", signer:"沈喆" },
+  { category:"精度", kind:"同时击中", room_name:"云台球房", video_name:"simul_hit_03.mp4", frame:"188", description:"贴库球同时击中目标球与库边，母球分离方向与旧版本不一致。", repro:"否", new_program:"否", remark:"", signer:"赵工" },
+  { category:"问题", kind:"遮挡问题", room_name:"天玺台球", video_name:"occ_03_cam1.mp4", frame:"402", description:"高杆击球瞬间球杆遮挡袋口摄像头局部视野，黑八进袋帧被跳过。", repro:"是", new_program:"是", remark:"已调整补光角度后仍偶发。", signer:"沈喆" },
+  { category:"使用", kind:"让杆/换人", room_name:"乐台球吧", video_name:"rule_1223.mp4", frame:"276", description:"客人让杆后未手动切换击球方，比分累加到原击球方。", repro:"否", new_program:"否", remark:"", signer:"王敏" }
+];
+const INITIAL_ROWS = (() => {
+  const out = [];
+  const rooms = ["星辉台球俱乐部","云台球房","悦动桌球","金爵台球","天玺台球","乐台球吧"];
+  for (let i = 0; i < 64; i++) {
+    const t = SEED_TEMPLATES[i % SEED_TEMPLATES.length];
+    const dayOff = i < 3 ? 0 : (i % 27) + 1;
+    const occDayOff = (i === 1 ? 2 : (i === 2 ? 1 : dayOff)); // 第 1 条补录前天、第 2 条补录昨天，演示填写日与视频日不同
+    const dt = new Date(2026, 11, 28 - dayOff);
+    const isoC = dt.toISOString().slice(0,10);
+    const isoO = new Date(2026, 11, 28 - occDayOff).toISOString().slice(0,10);
+    const hh = String(9 + (i % 11)).padStart(2, "0"), mm = String((i * 7) % 60).padStart(2, "0"), ss = String((i * 13) % 60).padStart(2, "0");
+    const room = i < 8 ? t.room_name : rooms[i % rooms.length];
+    const vname = i < 8 ? t.video_name : ("table0" + ((i % 8) + 1) + "_" + isoO.replace(/-/g,"") + "_" + hh + mm + ".mp4");
+    out.push(Object.assign({}, t, {
+      id: 101 - i, created_at: isoC + " " + hh + ":" + mm + ":" + ss,
+      occurred_at: isoO, room_name: room, video_name: vname
+    }));
+  }
+  return out;
+})();
+
+const S = {
+  colMenu: null, hiddenCols: [],
+  tab: "records", theme: "light", host: "pivot", width: "wide",
+  state: "normal", bar: "none", annot: false, motion: true, tip: false, bare: false, pageNo: 1,
+  cols: "b", rowh: "32", statsmenu: true, addbtn: true, badge: "text", remarkcol: true,
+  dlg: "all",
+  rows: JSON.parse(JSON.stringify(INITIAL_ROWS)),
+  activeCat: "",
+  f: { dateMode: "近30天", cat: "", kind: "", signer: "", repro: "", kw: "" },
+  form: { category: "问题", kind: "撞击识别:目标球", room: "星辉台球俱乐部", video: "table03_20261228_0941.mp4", frame: "418", date: "2026-12-28", desc: "", remark: "", repro: "否", newprog: "否", signer: "沈喆" },
+  formTouched: false, submitting: false, modal: null, ctx: null, statsMenuOpen: false, barOverride: null,
+  statsEmpty: false
+};
+
+const DEFAULT_HIDDEN_COLS = []; // 用户选定日期列与备注列均默认显示，故默认隐藏集为空
+const COL_LABELS = {
+  created_at:"填写时间", category:"分类", kind:"类别", room_name:"球房", video_name:"视频名",
+  frame:"帧数", description:"描述", occurred_at:"日期", repro:"复现", new_program:"新程序",
+  remark:"备注", signer:"署名", ops:"操作"
+};
+function loadHiddenCols() {
+  try {
+    const v = JSON.parse(localStorage.getItem("ledger_hidden_table_columns") || "null");
+    if (Array.isArray(v)) return v.filter(k => k in COL_LABELS);
+  } catch (e) {}
+  return DEFAULT_HIDDEN_COLS.slice();
+}
+function saveHiddenCols(keys) {
+  try { localStorage.setItem("ledger_hidden_table_columns", JSON.stringify(keys)); } catch (e) {}
+}
+S.hiddenCols = loadHiddenCols();
+
+function parseQS() {
+  const q = new URLSearchParams(location.search);
+  const keys = ["tab","theme","host","width","state","bar","cols","rowh","dlg"];
+  for (const k of keys) if (q.get(k)) S[k] = q.get(k);
+  if (q.get("statsmenu") !== null) S.statsmenu = q.get("statsmenu") === "1";
+  if (q.get("addbtn") !== null) S.addbtn = q.get("addbtn") === "1";
+  if (q.get("badge")) S.badge = q.get("badge");
+  if (q.get("remarkcol") !== null) S.remarkcol = q.get("remarkcol") === "1";
+  for (const b of ["annot","motion","tip","bare"]) {
+    if (q.get(b) !== null) S[b] = q.get(b) === "1";
+  }
+  if (q.get("activeCat") !== null) {
+    S.activeCat = q.get("activeCat");
+    S.f.cat = q.get("activeCat");
+  }
+  if (q.get("compact")) S.width = q.get("compact") === "narrow" ? "narrow" : S.width;
+  if (S.tab === "entry") S.state = ["normal","invalid","submitting","success"].includes(S.state) ? S.state : "normal";
+  if (S.tab === "records" && !["normal","loading","empty-filtered","empty-all","error","busy-export","busy-refresh","busy-stats"].includes(S.state)) S.state = "normal";
+  if (S.state === "invalid") { S.form.kind = ""; S.form.room = ""; if (S.bar === "none") S.bar = "warning"; }
+  if (S.state === "empty-filtered") { S.f = { dateMode: "近30天", cat: "精度", kind: "", signer: "", repro: "是", kw: "" }; S.activeCat = "精度"; }
+  if (S.state === "empty-all") { S.f = { dateMode: "全部", cat: "", kind: "", signer: "", repro: "", kw: "" }; S.activeCat = ""; }
+  if (q.get("modal")) S.modal = q.get("modal");
+  if (q.get("hidecols") !== null) {
+    const list = q.get("hidecols").split(",").map(x => x.trim()).filter(k => k in COL_LABELS);
+    S.hiddenCols = list;
+  }
+  if (q.get("colmenu") === "1") S.colMenu = { x: -1, y: -1, fromButton: true };
+  if (q.get("colmenu") === "header") S.colMenu = { x: 292, y: 292, fromButton: false };
+  if (q.get("colmenu") === "header") S.colMenu = { x: 292, y: 292, fromButton: false };
+  if (q.get("annot") === null && S.annot === undefined) S.annot = false;
+}
+function syncQS() {
+  const p = new URLSearchParams();
+  p.set("tab", S.tab); p.set("theme", S.theme); p.set("host", S.host); p.set("width", S.width);
+  p.set("state", S.state);
+  if (S.bar !== "none") p.set("bar", S.bar);
+  if (S.cols !== "b") p.set("cols", S.cols);
+  if (S.rowh !== "40") p.set("rowh", S.rowh);
+  if (S.statsmenu) p.set("statsmenu", "1");
+  if (!S.addbtn) p.set("addbtn", "0");
+  if (S.badge !== "cell") p.set("badge", S.badge);
+  if (S.remarkcol) p.set("remarkcol", "1");
+  for (const b of ["annot","tip","bare"]) if (S[b]) p.set(b, "1");
+  if (!S.motion) p.set("motion", "0");
+  if (S.activeCat) p.set("activeCat", S.activeCat);
+  if (S.dlg !== "all") p.set("dlg", S.dlg);
+  history.replaceState(null, "", location.pathname + "?" + p.toString());
+}
+
+/* ================= SVG 线性图标（模拟 FluentIcon 线宽风格） ================= */
+function ico(name, size=16) {
+  const paths = {
+    edit: '<path d="M4 12l7-7 2 2-7 7H4v-2z"/><path d="M10 6l2-2 2 2-2 2"/>',
+    lib: '<rect x="3" y="3" width="12" height="12" rx="1.5"/><path d="M6 6h6M6 9h6M6 12h4"/>',
+    video: '<rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/><path d="M13.5 6l2-1v6l-2-1z" fill="currentColor" stroke="none"/>',
+    home: '<path d="M2.5 8l5.5-5 5.5 5"/><path d="M4 7v5h8V7"/>',
+    gear: '<circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.3 3.3l1.4 1.4M11.3 11.3l1.4 1.4M12.7 3.3l-1.4 1.4M4.7 11.3l-1.4 1.4"/>',
+    people: '<circle cx="8" cy="5.5" r="2.5"/><path d="M3 13c.5-2.5 2.5-3.5 5-3.5s4.5 1 5 3.5"/>',
+    camera: '<rect x="2" y="4" width="12" height="9" rx="1.5"/><circle cx="8" cy="8.5" r="2.5"/>',
+    tool: '<path d="M10 2.5a3.5 3.5 0 00-3 5L2.5 12a1.5 1.5 0 002 2L9 9a3.5 3.5 0 005-3L11.5 8 10 6.5 12 4a3.5 3.5 0 00-2-1.5z"/>',
+    clock: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/>',
+    info: '<circle cx="8" cy="8" r="6"/><path d="M8 7v4M8 4.8v.5"/>',
+    check: '<circle cx="8" cy="8" r="6"/><path d="M5.5 8l1.8 1.8L10.8 6"/>',
+    warn: '<path d="M8 2.5L14.5 13h-13z"/><path d="M8 6.5v3M8 11v.3"/>',
+    err: '<circle cx="8" cy="8" r="6"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"/>',
+    add: '<path d="M8 3v10M3 8h10"/>',
+    search: '<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>',
+    sync: '<path d="M13 8a5 5 0 10-1.2 3.2"/><path d="M13 4.5V8H9.5"/>',
+    down: '<path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5"/><path d="M3 13.5h10"/>',
+    pie: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5V8h5.5"/>',
+    caret: '<path d="M4.5 6l3.5 3.5L11.5 6"/>',
+    left: '<path d="M9.5 3.5L5 8l4.5 4.5"/>',
+    right: '<path d="M6.5 3.5L11 8l-4.5 4.5"/>',
+    cal: '<rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5 2v3M11 2v3"/>',
+    pop: '<rect x="2.5" y="6.5" width="7" height="7" rx="1"/><path d="M6 3h7.5v7.5M13.5 3L8 8.5"/>',
+    trash: '<path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5L5 13h6l.5-8.5"/>',
+    save: '<path d="M3 3h9l2 2v8H3z"/><path d="M5 3v3h5V3M5 10h6v3H5z"/>',
+    close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+    view: '<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2.2"/>',
+    db: '<ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4"/><path d="M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>'
+  };
+  return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.info}</svg>`;
+}
+function esc(s) { return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+function hexAlpha(hex, a) {
+  const h = hex.replace("#","");
+  const r = parseInt(h.slice(0,2),16), g = parseInt(h.slice(2,4),16), b = parseInt(h.slice(4,6),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+function shortDt(s) { s = String(s || "").trim(); return s.length >= 16 ? s.slice(5,16) : s; }
+
+/* ================= 录入页 ================= */
+function renderEntryInner(formState, mode) {
+  return `<div class="entry-scroll">${renderEntryCards(formState, mode)}</div>` + renderEntryActionBar(formState, mode);
+}
+function renderEntryCards(formState, mode) {
+  const f = formState;
+  const showErr = mode === "invalid" || mode === "live-invalid";
+  const busy = mode === "submitting";
+  return `
+    <div class="sec-card annot" data-annot="_SectionCard（售后 common 工厂） R8, padding 16, gap 12">
+      <div class="sec-head"><span class="sec-bar"></span><span class="sec-title">分类与基础信息</span></div>
+      <div class="grid-fields">
+        <div class="field annot" data-annot="ComboBox 高 32">
+          <label class="f-label">分类<span class="req">*</span></label>
+          <div class="combo input" data-act="cycle-cat"><span class="combo-txt">${esc(f.category)}</span><span class="combo-caret">${ico("caret")}</span></div>
+          <div class="f-err ${showErr && !f.category.trim() ? "show" : ""}">必填项未填写</div>
+        </div>
+        <div class="field annot" data-annot="EditableComboBox + QCompleter 高 32">
+          <label class="f-label">类别<span class="req">*</span></label>
+          <div class="combo input"><input class="kind-inp" data-k="kind" value="${esc(f.kind)}" placeholder="选择或输入" style="border:none;outline:none;background:transparent;width:100%;font:inherit;color:inherit;padding:0;" ${busy?"disabled":""}><span class="combo-caret">${ico("caret")}</span></div>
+          <div class="f-err ${showErr && !f.kind.trim() ? "show" : ""}">必填项未填写</div>
+        </div>
+        <div class="field annot" data-annot="LineEdit 高 32 placeholder ≤8 字">
+          <label class="f-label">球房<span class="req">*</span></label>
+          <input class="input" data-k="room" value="${esc(f.room)}" placeholder="设备代码或球房" ${busy?"disabled":""}>
+          <div class="f-err ${showErr && !f.room.trim() ? "show" : ""}">必填项未填写</div>
+        </div>
+        <div class="field annot" data-annot="LineEdit 高 32 列宽自适应">
+          <label class="f-label">视频名</label>
+          <input class="input" data-k="video" value="${esc(f.video)}" placeholder="视频或日志名" ${busy?"disabled":""}>
+          <div class="f-err"></div>
+        </div>
+        <div class="field annot" data-annot="LineEdit 高 32 文本透传">
+          <label class="f-label">帧数</label>
+          <input class="input" style="max-width:140px;font-variant-numeric:tabular-nums;" data-k="frame" value="${esc(f.frame)}" placeholder="400" ${busy?"disabled":""}>
+          <div class="f-err"></div>
+        </div>
+        <div class="field annot" data-annot="ZhDatePicker 高 32 + ToolButton 32x32">
+          <label class="f-label">日期</label>
+          <div class="cal-wrap">
+            <div class="input cal-input grow" style="min-width:120px;"><span class="mono-num">${esc(f.date)}</span><span class="cal-ico">${ico("cal")}</span></div>
+            <div class="icon-btn btn" style="width:32px;height:32px;" title="前一天">${ico("left")}</div>
+            <div class="icon-btn btn" style="width:32px;height:32px;" title="后一天">${ico("right")}</div>
+          </div>
+          <div class="f-err"></div>
+        </div>
+      </div>
+    </div>
+    <div class="sec-card annot" data-annot="_SectionCard PlainTextEdit 高 64 YesNoSegment 高 32">
+      <div class="sec-head"><span class="sec-bar"></span><span class="sec-title">描述与备注</span></div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <div class="desc-grid">
+          <div class="field desc-col">
+            <label class="f-label">描述</label>
+            <textarea class="input textarea" placeholder="问题现象或场景" ${busy?"disabled":""}>${esc(f.desc)}</textarea>
+            <div class="f-err"></div>
+          </div>
+          <div class="field remark-col">
+            <label class="f-label">备注</label>
+            <textarea class="input textarea" placeholder="补充信息" ${busy?"disabled":""}>${esc(f.remark)}</textarea>
+            <div class="f-err"></div>
+          </div>
+        </div>
+        <div class="grid-fields">
+          <div class="field annot" data-annot="YesNoSegment 宽 140 高 32">
+            <label class="f-label">复现</label>
+            <div class="seg" style="width:140px;">
+              ${["否","是"].map(v=>`<div class="seg-item ${f.repro===v?"on":""}" data-yesno="repro:${v}">${v}</div>`).join("")}
+            </div>
+            <div class="f-err"></div>
+          </div>
+          <div class="field annot" data-annot="YesNoSegment 宽 140 高 32">
+            <label class="f-label">新程序</label>
+            <div class="seg" style="width:140px;">
+              ${["否","是"].map(v=>`<div class="seg-item ${f.newprog===v?"on":""}" data-yesno="newprog:${v}">${v}</div>`).join("")}
+            </div>
+            <div class="f-err"></div>
+          </div>
+          <div class="field annot" data-annot="LineEdit 高 32 默认取配置署名">
+            <label class="f-label">署名</label>
+            <input class="input" style="max-width:160px;" data-k="signer" value="${esc(f.signer)}" placeholder="填写人姓名" ${busy?"disabled":""}>
+            <div class="f-err"></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+function renderEntryActionBar(formState, mode) {
+  const f = formState;
+  const missing = [];
+  if (!f.category.trim()) missing.push("分类");
+  if (!f.kind.trim()) missing.push("类别");
+  if (!f.room.trim()) missing.push("球房");
+  const done = 3 - missing.length;
+  const pct = done * 100 / 3;
+  const busy = mode === "submitting";
+  return `<div class="entry-actionbar annot" data-annot="固定底栏（ScrollArea 外） ProgressBar 宽 72 PrimaryPushButton min_w 88">
+    <div class="prog-left">
+      <div class="pbar"><div class="pbar-fill ${done===3?"ok":""}" style="width:${pct}%"></div></div>
+      <span class="prog-text ${done===3?"ok":""}">${done===3 ? "必填项 3/3 已填齐" : `还差 ${missing.length} 项：${missing.join("、")}`}</span>
+      ${busy ? `<span class="prog-text" style="color:var(--info);">正在写入数据库…</span>` : ""}
+      ${mode === "saved" ? `<span class="prog-text ok">已保存并同步记录列表</span>` : ""}
+    </div>
+    <div class="action-btns">
+      <button class="btn" data-act="clear-form" ${busy?"disabled":""}>${ico("trash")}清空</button>
+      <button class="btn btn-primary ${busy?"btn-busy":""}" data-act="submit" ${busy?"disabled":""}>${ico("check")}${busy ? "提交中…" : "提交记录"}</button>
+    </div>
+  </div>`;
+}
+function dateRangeMatch(row, mode) {
+  // 演示数据按 occurred_at 判断：基准今天 2026-12-28
+  if (mode === "全部") return true;
+  const d = row.occurred_at || row.created_at.slice(0,10);
+  if (mode === "今天") return d === "2026-12-28";
+  if (mode === "近7天") return d >= "2026-12-22" && d <= "2026-12-28";
+  if (mode === "近30天") return d >= "2026-11-29" && d <= "2026-12-28";
+  if (mode === "本月") return d.startsWith("2026-12");
+  return true;
+}
+function filteredRows() {
+  const f = S.f;
+  return S.rows.filter(r => {
+    if (!dateRangeMatch(r, f.dateMode)) return false;
+    if (f.cat && r.category !== f.cat) return false;
+    if (f.kind && r.kind !== f.kind) return false;
+    if (f.signer && r.signer !== f.signer) return false;
+    if (f.repro && r.repro !== f.repro) return false;
+    if (f.kw && !(r.kind + r.room_name + r.video_name + r.description + r.remark + r.signer).includes(f.kw)) return false;
+    return true;
+  });
+}
+function countByCatForDate() {
+  const base = S.rows.filter(r => dateRangeMatch(r, S.f.dateMode));
+  const out = { total: base.length };
+  for (const c of CATEGORIES) out[c] = base.filter(r => r.category === c).length;
+  return out;
+}
+function hasNonDateFilter() {
+  return !!(S.f.cat || S.f.kind || S.f.signer || S.f.repro || S.f.kw);
+}
+function activeChipsHtml() {
+  const chips = [];
+  if (S.f.cat) chips.push(`分类：${S.f.cat}|cat`);
+  if (S.f.kind) chips.push(`类别：${S.f.kind}|kind`);
+  if (S.f.signer) chips.push(`署名：${S.f.signer}|signer`);
+  if (S.f.repro) chips.push(`复现：${S.f.repro}|repro`);
+  if (S.f.kw) chips.push(`搜索：${S.f.kw}|kw`);
+  if (!chips.length) return "";
+  return `<div class="chips-row annot" data-annot="激活筛选 chip 高 size.chip 24（AGENTS §9.7 原位回显）">
+    ${chips.map(c => { const [txt, k] = c.split("|"); return `<span class="chip-filter" data-chip="${k}">${esc(txt)}<span class="x">×</span></span>`; }).join("")}
+    ${chips.length > 1 ? `<span style="font-size:12px;color:var(--c-secondary);">共 ${chips.length} 项筛选</span>` : ""}
+  </div>`;
+}
+
+function renderRecordsBody() {
+  const cnt = countByCatForDate();
+  const filtered = filteredRows();
+  const st = S.state;
+  const isBusyExport = st === "busy-export";
+  const isBusyStats = st === "busy-stats";
+  const isBusyRefresh = st === "busy-refresh";
+
+  let cols = [];
+  cols.push({ k:"created_at", label:"填写时间", w:100, cls:"mono-num" });
+  cols.push({ k:"category", label:"分类", w:68, cls:"ctr" });
+  cols.push({ k:"kind", label:"类别", w:120 });
+  cols.push({ k:"room_name", label:"球房", w:104 });
+  cols.push({ k:"video_name", label:"视频名", w:112 });
+  cols.push({ k:"frame", label:"帧数", w:52, cls:"num" });
+  cols.push({ k:"description", label:"描述", flex:1, w:140 });
+  if (S.cols === "b") cols.push({ k:"occurred_at", label:"日期", w:96, cls:"mono-num" });
+  cols.push({ k:"repro", label:"复现", w:52, cls:"ctr" });
+  cols.push({ k:"new_program", label:"新程序", w:64, cls:"ctr" });
+  if (S.remarkcol) cols.push({ k:"remark", label:"备注", w:140 });
+  cols.push({ k:"signer", label:"署名", w:64, cls:"ctr" });
+  cols.push({ k:"ops", label:"操作", w:100 });
+
+  const allCols = cols.slice();
+  window.__allColDefs = allCols;
+  cols = allCols.filter(c => !S.hiddenCols.includes(c.k));
+  const colgroup = cols.map(c => `<col style="${c.flex ? "" : "width:" + c.w + "px;"}">`).join("");
+  const thead = `<thead><tr>${cols.map(c => `<th class="${c.cls||""}">${c.label}</th>`).join("")}</tr></thead>`;
+  const tableMinW = cols.reduce((a,c)=>a+(c.flex ? 120 : c.w), 0);
+
+  const totalCount = (st === "empty-all") ? 0 : filtered.length;
+  const pageSize = 50;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  if (S.pageNo > totalPages) S.pageNo = totalPages;
+  if (S.pageNo < 1) S.pageNo = 1;
+  const pageRows = filtered.slice((S.pageNo - 1) * pageSize, S.pageNo * pageSize);
+  window.__listLen = pageRows.length;
+  window.__listTotal = totalCount;
+  window.__emptyKind = (hasNonDateFilter() || S.f.dateMode !== "全部") ? "filtered" : "all";
+
+  let bodyRowsHtml = "";
+  if (st === "normal" || isBusyExport || isBusyRefresh || isBusyStats) {
+    bodyRowsHtml = pageRows.map((r, idx) => {
+      const tds = cols.map(c => {
+        if (c.k === "created_at") return `<td class="mono-num">${esc(shortDt(r.created_at))}</td>`;
+        if (c.k === "category") {
+          const col = CAT_COLORS[r.category] || "#737373";
+          if (S.badge === "pill") {
+            return `<td class="ctr"><span style="display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:9999px;font-size:12px;line-height:16px;font-weight:500;color:${col};background:${hexAlpha(col,0.14)};">${esc(r.category)}</span></td>`;
+          }
+          if (S.badge === "text") {
+            return `<td class="ctr"><span class="badge-text" style="color:${col};font-weight:600;">${esc(r.category)}</span></td>`;
+          }
+          return `<td class="ctr"><span style="display:inline-block;min-width:52px;padding:2px 8px;border-radius:4px;font-size:12px;line-height:16px;color:${col};background:${hexAlpha(col,0.12)};font-weight:600;">${esc(r.category)}</span></td>`;
+        }
+        if (c.k === "repro" || c.k === "new_program") {
+          const yes = r[c.k] === "是";
+          const color = yes ? (c.k === "repro" ? "var(--success)" : "var(--info)") : "var(--c-secondary)";
+          return `<td class="ctr"><span style="color:${color};font-weight:${yes ? 600 : 400};">${yes ? "是" : "否"}</span></td>`;
+        }
+        if (c.k === "ops") {
+          return `<td><div class="ops-cell" style="gap:8px;"><span class="ops-link" style="font-size:12px;" data-rowact="edit" data-id="${r.id}">编辑</span><span class="ops-link danger" style="font-size:12px;" data-rowact="del" data-id="${r.id}">删除</span></div></td>`;
+        }
+        const val = String(r[c.k] || "");
+        return `<td class="${c.cls||""}" title="${esc(val)}"><span class="ellip">${esc(val)}</span></td>`;
+      }).join("");
+      return `<tr data-rid="${r.id}" class="${idx % 2 === 1 ? "alt" : ""}" data-rowdbl="${r.id}">${tds}</tr>`;
+    }).join("");
+  }
+
+  let overlayHtml = "";
+  if (st === "loading") {
+    const bars = [0.82, 0.55, 0.68, 0.45, 0.75, 0.60, 0.7, 0.5, 0.65, 0.58, 0.7, 0.5, 0.6];
+    const gtpl = cols.map(c => c.flex ? "minmax(140px,1fr)" : (c.w + "px")).join(" ");
+    let rowsHtml = "";
+    for (let r = 0; r < 10; r++) {
+      rowsHtml += `<div style="display:grid;grid-template-columns:${gtpl};column-gap:0;height:${S.rowh === "32" ? 32 : 40}px;align-items:center;">` + cols.map((c, i) => {
+        const avail = c.w - 16;
+        const bw = Math.max(20, Math.round(avail * 0.78 * bars[(r+i)%bars.length]));
+        const align = c.cls === "num" ? "margin-left:auto;" : (c.cls === "ctr" ? "margin:0 auto;" : "");
+        return `<div style="padding:0 8px;${c.flex?"":"overflow:hidden;"}"><div class="sk-bar ${(r+i)%5===0?"acc":""}" style="width:${Math.min(bw, c.flex ? 96 : avail)}px;${align}"></div></div>`;
+      }).join("") + `</div>`;
+    }
+    overlayHtml = `<div class="sk-wrap annot" style="overflow:hidden;" data-annot="TableSkeleton 延迟 150ms 零 cellWidget">${rowsHtml}</div>`;
+  } else if (st === "error") {
+    overlayHtml = `<div class="tbl-overlay annot" data-annot="错误态覆盖层 挂 table.viewport">
+      <div class="ov-icon err">${ico("err",32)}</div>
+      <div class="ov-title">记录加载失败</div>
+      <div class="ov-desc">数据库连接超时或正被占用。已保留上次筛选条件，可直接重试。</div>
+      <div class="ov-btns"><button class="btn" data-act="retry-load">${ico("sync")}重试</button></div>
+    </div>`;
+  } else if (st === "empty-all" || ((st === "normal") && totalCount === 0 && window.__emptyKind === "all")) {
+    overlayHtml = `<div class="tbl-overlay annot" data-annot="空状态覆盖层（无数据）">
+      <div class="ov-icon">${ico("video",32)}</div>
+      <div class="ov-title">暂无跑视频记录</div>
+      <div class="ov-desc">当前还没有已保存的跑视频台账。</div>
+      <div class="ov-btns"><button class="btn" data-act="goto-entry">填写录入</button></div>
+    </div>`;
+  } else if (st === "empty-filtered" || ((st === "normal") && totalCount === 0)) {
+    overlayHtml = `<div class="tbl-overlay annot" data-annot="空状态覆盖层（筛选无匹配）">
+      <div class="ov-icon">${ico("search",32)}</div>
+      <div class="ov-title">未找到匹配记录</div>
+      <div class="ov-desc">当前日期范围或筛选条件下没有跑视频记录。</div>
+      <div class="ov-btns">
+        <button class="btn" data-act="clear-filters">清除筛选</button>
+        <button class="btn" data-act="view-all">查看全部记录</button>
+      </div>
+    </div>`;
+  }
+
+  const statsBtns = S.statsmenu
+    ? `<div style="position:relative;display:inline-block;">
+         <button class="btn annot" data-act="toggle-statsmenu" data-annot="DropDownPushButton（统计入口合并）">${ico("pie")}<span>统计 <span style="font-size:12px;">▾</span></span></button>
+         ${S.statsMenuOpen ? `<div class="ctx-menu" style="top:36px;left:0;"><div class="ctx-item" data-act="open-stats">署名统计</div><div class="ctx-item" data-act="open-chart">统计图表</div></div>` : ""}
+       </div>`
+    : `<button class="btn ${isBusyStats?"btn-busy":""}" data-act="open-stats" ${isBusyStats?"disabled":""} title="按署名汇总四分类计数">${ico("pie")}${isBusyStats ? "统计中…" : "署名统计"}</button>
+       <button class="btn" data-act="open-chart" title="打开自助分析图表">统计图表</button>`;
+
+  let taskFeedback = "";
+  if (isBusyExport) taskFeedback = `<span class="task-pill annot" data-annot="后台任务静态反馈 无循环动画">正在后台导出 Excel…</span>`;
+  else if (isBusyStats) taskFeedback = `<span class="task-pill">正在汇总署名统计…</span>`;
+
+  let ftTotal = "";
+  if (st === "error") ftTotal = `<span style="color:var(--danger);">加载失败</span>`;
+  else if (st === "loading") ftTotal = `<span class="ft-total">正在加载…</span>`;
+  else ftTotal = `<span class="ft-total annot" data-annot="total_text 格式「共 N 条」">共 ${totalCount} 条</span>`;
+
+  const pgText = (st === "error" || st === "loading") ? "1/1" : (S.pageNo + "/" + totalPages);
+  const prevOk = (st === "normal" || isBusyExport || isBusyStats) && S.pageNo > 1;
+  const nextOk = (st === "normal" || isBusyExport || isBusyStats) && S.pageNo < totalPages;
+
+  return `
+  <div class="stats-row annot" data-annot="5 张概览卡 高 96 R8 number 28/32/600">
+    ${[["total","总记录",null],["问题","问题","#cf4452"],["未复现","未复现","#d97f2f"],["精度","精度","#2f7fd9"],["使用","使用","#2fae63"]].map(([k, label, dot]) => {
+      const sel = k !== "total" && (S.f.cat === k);
+      return `<div class="stat-card ${sel ? "selected" : ""}" data-catcard="${k}" title="${k === "total" ? "全部筛选重置为全部记录" : "该分类计数随日期范围联动"}">
+        <div class="stat-title"><span>${label}</span>${dot ? `<span class="stat-dot" style="background:${dot};"></span>` : ""}</div>
+        <div class="stat-num">${st === "empty-all" ? 0 : cnt[k]}</div>
+      </div>`;
+    }).join("")}
+  </div>
+
+  <div class="filter-box annot" data-annot="make_flow_toolbar is_tight=True max_height=132 gap 8/12 高 32">
+    <div class="flow-toolbar">
+      <div class="f-group">
+        <span class="f-cap">日期</span>
+        <div class="combo input" style="width:104px;" data-act="cycle-datemode"><span class="combo-txt">${esc(S.f.dateMode)}</span><span class="combo-caret">${ico("caret")}</span></div>
+      </div>
+      <div class="f-group annot" data-annot="CalendarPicker 140 + 步进 32">
+        <div class="input cal-input" style="width:140px;"><span class="mono-num">2026-12-28</span><span class="cal-ico">${ico("cal")}</span></div>
+        <div class="icon-btn btn" title="前一天">${ico("left")}</div>
+        <div class="icon-btn btn" title="后一天">${ico("right")}</div>
+      </div>
+      ${S.f.dateMode === "自定义" ? `<div class="f-group"><span class="f-cap">至</span><div class="input cal-input" style="width:140px;"><span class="mono-num">2026-12-28</span><span class="cal-ico">${ico("cal")}</span></div></div>` : ""}
+      <div class="f-group">
+        <span class="f-cap">分类</span>
+        <div class="combo input" style="width:104px;" data-act="cycle-filtercat"><span class="combo-txt">${esc(S.f.cat || "全部分类")}</span><span class="combo-caret">${ico("caret")}</span></div>
+      </div>
+      <div class="f-group">
+        <span class="f-cap">类别</span>
+        <div class="combo input" style="width:140px;" data-act="cycle-kind"><span class="combo-txt">${esc(S.f.kind || "全部类别")}</span><span class="combo-caret">${ico("caret")}</span></div>
+      </div>
+      <div class="f-group">
+        <span class="f-cap">署名</span>
+        <div class="combo input" style="width:104px;" data-act="cycle-signer"><span class="combo-txt">${esc(S.f.signer || "全部署名")}</span><span class="combo-caret">${ico("caret")}</span></div>
+      </div>
+      <div class="f-group annot" data-annot="YesNoSegment include_all 高 32 宽 168">
+        <span class="f-cap">复现</span>
+        <div class="seg" style="width:144px;">
+          ${[["","全部"],["否","否"],["是","是"]].map(([v,t]) => `<div class="seg-item ${S.f.repro===v?"on":""}" data-repro="${v}" style="font-size:12px;">${t}</div>`).join("")}
+        </div>
+      </div>
+      <div class="f-group search-wrap annot" data-annot="SearchLineEdit 宽 160 高 32 防抖 300ms">
+        <span class="s-ico">${ico("search")}</span>
+        <input class="input kw-inp" style="width:140px;" placeholder="搜索" value="${esc(S.f.kw)}">
+      </div>
+      <div class="toolbar-actions">
+        ${S.addbtn ? `<button class="btn btn-primary annot" data-act="open-add" data-annot="PrimaryPushButton 每屏唯一主按钮">${ico("add")}新增</button>` : ""}
+        ${statsBtns}
+        <button class="btn ${isBusyExport?"btn-busy":""}" data-act="export" ${isBusyExport?"disabled":""} title="按分类分 sheet 导出全部记录">${ico("down")}${isBusyExport ? "导出中…" : "导出"}</button>
+        <button class="btn ${isBusyRefresh?"btn-busy":""}" data-act="refresh" ${isBusyRefresh?"disabled":""}>${ico("sync")}${isBusyRefresh ? "刷新中…" : "刷新"}</button>
+      </div>
+    </div>
+    ${activeChipsHtml()}
+  </div>
+
+  <div class="table-card annot ${S.rowh==="32"?"rh32-box":""}" data-annot="QTableWidget + install_ops_links 行高 ${S.rowh} 交替底色无行线">
+    <div class="tbl-scroll">
+      <table class="rv-table ${S.rowh==="32"?"rh32":"rh40"}" style="min-width:${tableMinW}px;">
+        ${colgroup}${thead}
+        <tbody>${bodyRowsHtml}</tbody>
+      </table>
+    </div>
+    ${overlayHtml}
+    ${S.tip ? renderRowTipDemo() : ""}
+    ${S.ctx ? `<div class="ctx-menu" style="left:${S.ctx.x}px;top:${S.ctx.y}px;">
+      <div class="ctx-item" data-rowact="edit" data-id="${S.ctx.id}">${ico("edit")}编辑</div>
+      <div class="ctx-item danger" data-rowact="del" data-id="${S.ctx.id}">${ico("trash")}删除</div>
+    </div>` : ""}
+  </div>
+
+  <div class="records-footer annot" data-annot="页脚 1px 线 左总数+数据源 右翻页 ToolButton 32x32">
+    <div class="ft-left">
+      ${ftTotal}
+      <div class="icon-btn btn annot ${S.colMenu ? "eye-active" : ""}" style="width:32px;height:32px;" data-act="toggle-colmenu" title="${esc(colButtonTip())}" data-annot="_btn_columns ToolButton(VIEW) 32x32">${ico("view",16)}</div>
+      ${taskFeedback}
+      <span class="src-label ${S.state==="error" ? "warn" : ""}" title="数据源连接与降级口径"><span class="src-dot"></span>本地 SQLite</span>
+    </div>
+    <div class="pager">
+      <div class="icon-btn btn" data-page="-1" style="opacity:${prevOk ? 1 : 0.4};cursor:${prevOk ? "pointer" : "default"};" title="上一页">${ico("left")}</div>
+      <span class="page-num">${pgText}</span>
+      <div class="icon-btn btn" data-page="1" style="opacity:${nextOk ? 1 : 0.4};cursor:${nextOk ? "pointer" : "default"};" title="下一页">${ico("right")}</div>
+    </div>
+  </div>`;
+}
+
+function colButtonTip() {
+  const n = S.hiddenCols.length;
+  return n > 0 ? ("设置表格显示列（当前隐藏 " + n + " 列）") : "设置表格显示列（当前全部显示）";
+}
+function renderColumnMenuHtml(containerW) {
+  if (!S.colMenu) return "";
+  const all = [
+    ["created_at","填写时间"],["category","分类"],["kind","类别"],["room_name","球房"],["video_name","视频名"],
+    ["frame","帧数"],["description","描述"],["occurred_at","日期"],["repro","复现"],["new_program","新程序"],
+    ["remark","备注"],["signer","署名"],["ops","操作"]
+  ];
+  const visibleCount = all.filter(([k]) => !S.hiddenCols.includes(k)).length;
+  const hiddenSetEq = S.hiddenCols.slice().sort().join(",") === DEFAULT_HIDDEN_COLS.slice().sort().join(",");
+  const itemsHtml = all.map(([k, label]) => {
+    const checked = !S.hiddenCols.includes(k);
+    const disabled = checked && visibleCount <= 1;
+    return `<div class="col-menu-item ${disabled ? "disabled" : ""}" data-colkey="${k}" title="${label}">
+      <span class="col-check-box ${checked ? "on" : ""}">${checked ? `<svg width="12" height="12" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6" fill="none" stroke="${S.theme === "dark" ? "#00BCD4" : "#007F8C"}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>` : ""}</span>
+      <span>${label}</span>
+    </div>`;
+  }).join("");
+  const anyHidden = S.hiddenCols.length > 0;
+  // compute placement inside win-shell: default bottom button position
+  const shellW = containerW || (S.width === "wide" ? 1440 : (S.width === "normal" ? 1280 : 1000));
+  const menuW = 232;
+  const menuH = Math.min(all.length * 32 + 85, 560);
+  const navW = (S.host === "popout" ? 176 : (S.width === "narrow" ? 48 : 200));
+  const pagePad = S.width === "narrow" ? 16 : 24;
+  let left = navW + pagePad + 74; // align with _btn_columns left
+  let top = -1;
+  if (S.colMenu.fromButton) {
+    // button is near bottom: bottom bar y ~ (windowH - 44 - 32 - 6)
+    const winH = S.width === "narrow" ? 680 : (S.width === "normal" ? 800 : 880);
+    top = winH - 44 - menuH;
+    // clamp inside 8px safe margin
+    top = Math.max(52, Math.min(top, winH - menuH - 8));
+  } else {
+    left = Math.min(S.colMenu.x, shellW - menuW - 16);
+    top = Math.min(S.colMenu.y, 880 - menuH - 12);
+    top = Math.max(44, top);
+  }
+  left = Math.max(16, left);
+  return `<div class="col-menu annot" style="left:${Math.round(left)}px;top:${Math.round(top)}px;max-height:calc(100% - 64px);overflow-y:auto;" data-annot="_ColumnSettingsMenu CheckableMenu 高32 最小宽220">${itemsHtml}
+    <div class="col-menu-sep"></div>
+    <div class="col-menu-item ${anyHidden ? "" : "disabled"}" data-cmd="all">${ico("view",16)}<span>显示全部列</span></div>
+    <div class="col-menu-item ${!hiddenSetEq ? "" : "disabled"}" data-cmd="default">${ico("sync",16)}<span>恢复默认显示</span></div>
+  </div>`;
+}
+
+function renderRowTipDemo() {
+  const r = S.rows[0] || INITIAL_ROWS[0];
+  return `<div class="row-tip-demo annot" data-annot="整行 row_tooltip（含视频日期与备注）" style="left:180px;top:84px;">
+    <div class="rt-title">编号 ${r.id}　${esc(r.category)}，${esc(r.kind)}</div>
+    <div>视频日期：${esc(r.occurred_at)}　　填写时间：${esc(r.created_at)}</div>
+    <div>球房：${esc(r.room_name)}　　视频名：${esc(r.video_name)}</div>
+    <div>帧数：${esc(r.frame)}　　复现：${esc(r.repro)}　　新程序：${esc(r.new_program)}</div>
+    <div>描述：${esc(r.description)}</div>
+    <div>备注：${esc(r.remark || "（空）")}　　署名：${esc(r.signer)}</div>
+  </div>`;
+}
+
+/* ================= 弹窗 ================= */
+function editDialogHtml(isNew) {
+  const f = isNew ? Object.assign({}, S.form, { kind:"", room:"", video:"", frame:"", desc:"", remark:"" }) : (S._editRow ? Object.assign({}, S.form, { category:S._editRow.category, kind:S._editRow.kind, room:S._editRow.room_name, video:S._editRow.video_name, frame:S._editRow.frame, date:S._editRow.occurred_at, desc:S._editRow.description, remark:S._editRow.remark, repro:S._editRow.repro, newprog:S._editRow.new_program, signer:S._editRow.signer }) : S.form);
+  const w = 880;
+  const mode = S.state === "submitting" && S.modal ? "submitting" : "dialog";
+  const inner = `<div style="display:flex;flex-direction:column;gap:12px;">${renderEntryCards(f, mode)}</div>`;
+  return `<div class="dlg-card annot" style="width:${w}px;max-width:100%;" data-annot="EditLedgerDialog(MessageBoxBase) R12">
+    <div class="dlg-title">${isNew ? "新增跑视频记录" : "编辑跑视频记录"}</div>
+    <div class="dlg-body">${inner}</div>
+    <div class="dlg-btns annot" data-annot="MessageBoxBase 按钮槽位 高 32 min_w 88">
+      <button class="btn" data-act="close-modal">${isNew ? "完成" : "取消"}</button>
+      <button class="btn btn-primary" data-act="close-modal">${isNew ? "保存并继续" : "保存"}</button>
+    </div>
+  </div>`;
+}
+function statsDialogHtml(empty=false) {
+  const rows = empty ? [] : [
+    { s:"沈喆", a:24, b:6, c:14, d:8, t:52 },
+    { s:"李工", a:12, b:11, c:5, d:9, t:37 },
+    { s:"王敏", a:5, b:4, c:8, d:26, t:43 },
+    { s:"赵工", a:8, b:2, c:10, d:4, t:24 },
+    { s:"未署名", a:3, b:1, c:0, d:2, t:6 }
+  ];
+  return `<div class="dlg-card annot" style="width:608px;max-width:100%;" data-annot="SignerStatsDialog 宽 608 R12">
+    <div class="dlg-title">署名统计</div>
+    <div class="dlg-sub">各署名的四分类计数与总和，口径同在线模板计数表</div>
+    <table class="rv-table stats-tbl" style="border:1px solid var(--c-line);border-radius:8px;min-width:0;">
+      <thead><tr><th class="ctr">署名</th><th class="num">问题</th><th class="num">未复现</th><th class="num">精度</th><th class="num">使用</th><th class="num">总和</th></tr></thead>
+      <tbody>${empty ? "" : rows.map((r,i)=>`<tr class="${i%2?"alt":""}"><td class="ctr">${esc(r.s)}</td><td class="num">${r.a}</td><td class="num">${r.b}</td><td class="num">${r.c}</td><td class="num">${r.d}</td><td class="num" style="font-weight:600;color:var(--c-title);">${r.t}</td></tr>`).join("")}</tbody>
+    </table>
+    ${empty ? `<div style="height:120px;display:flex;align-items:center;justify-content:center;color:var(--c-secondary);font-size:14px;">暂无署名统计数据</div>` : `<div style="height:4px;"></div>`}
+    <div class="dlg-btns"><button class="btn btn-primary" data-act="close-modal">关闭</button></div>
+  </div>`;
+}
+function deleteDialogHtml(rec) {
+  const r = rec || S.rows[0] || INITIAL_ROWS[0];
+  return `<div class="dlg-card annot" style="width:480px;max-width:100%;" data-annot="MessageBox 二次确认（沿用售后不新增确认层） w 480 档位 S">
+    <div class="dlg-title">删除确认</div>
+    <div style="font-size:14px;line-height:20px;color:var(--c-body);margin-top:4px;">确定删除这条跑视频记录吗？</div>
+    <div style="font-size:12px;line-height:20px;color:var(--c-secondary);margin-top:8px;background:var(--c-control);padding:8px 12px;border-radius:4px;">
+      ${esc(r.category)}　${esc(r.kind)}　${esc(r.room_name)}<br>视频日期 ${esc(r.occurred_at)}　署名 ${esc(r.signer)}
+    </div>
+    <div class="dlg-btns">
+      <button class="btn" data-act="close-modal">取消</button>
+      <button class="btn btn-primary" data-act="confirm-del" style="background:var(--danger);border-color:var(--danger);">${ico("trash")}删除</button>
+    </div>
+  </div>`;
+}
+
+function infoBarsHtml() {
+  let kind = S.barOverride ? S.barOverride.kind : S.bar;
+  let content = null;
+  if (kind === "success") {
+    content = S.tab === "entry"
+      ? { cls:"success", ic:"check", title:"提交成功", body: "已新增跑视频记录（编号 102），记录列表已同步" }
+      : { cls:"success", ic:"check", title: S._lastSuccessTitle || "操作成功", body: S._lastSuccessBody || "已保存修改" };
+    if (S._lastSuccessTitle && S.tab === "entry") { content.title = S._lastSuccessTitle; content.body = S._lastSuccessBody; }
+  } else if (kind === "warning") {
+    content = { cls:"warning", ic:"warn", title:"无法提交", body:"请先填写必填项：类别、球房" };
+  } else if (kind === "error") {
+    content = { cls:"error", ic:"err", title: S.tab === "entry" ? "提交失败" : "刷新失败", body: S.tab === "entry" ? "数据库写入失败：连接超时，表单内容已保留，可直接重试" : "数据库连接超时，请稍后重试" };
+  }
+  if (content && S.modal === "add" && kind === "success") {
+    content = { cls:"success", ic:"check", title:"连续录入", body:"已新增跑视频记录（编号 102），可继续录入" };
+  }
+  if (!content) return "";
+  return `<div class="infobar-stack"><div class="infobar ${content.cls}"><div class="ib-ico">${ico(content.ic,20)}</div><div><div class="ib-title">${esc(content.title)}</div><div class="ib-body">${esc(content.body)}</div></div></div></div>`;
+}
+
+/* ================= 窗口外壳装配 ================= */
+function renderAppWindow() {
+  const isDark = S.theme === "dark";
+  const pageContent = S.tab === "entry" ? renderEntryInner(S.form, S.state === "normal" ? "live" : S.state) : renderRecordsBody();
+  const isPivot = S.host === "pivot";
+
+  let navHtml = "";
+  if (isPivot) {
+    const items = [
+      ["home","工作台",false],["tool","运维管理",false],["info","售后",false],["video","跑视频",true],
+      ["people","远程",false],["camera","相机",false],["tool","工具",false],["clock","工作留痕",false]
+    ];
+    const navCollapsed = (S.width === "narrow");
+    navHtml = `<div class="nav-primary ${navCollapsed ? "nav-collapsed" : ""}">
+      ${items.map(([ic,t,act]) => `<div class="nav-item ${act?"active":""}"><span class="n-ico">${ico(ic)}</span><span>${t}</span></div>`).join("")}
+      <div class="nav-spacer"></div>
+      <div class="nav-item"><span class="n-ico">${ico("gear")}</span><span>设置</span></div>
+      <div class="nav-item"><span class="n-ico">${ico("info")}</span><span>关于</span></div>
+    </div>`;
+  }
+
+  const leftSubNav = !isPivot
+    ? `<div class="nav-primary" style="width:176px;" title="HubPopoutWindow 左侧子导航">
+        <div class="nav-item ${S.tab==="entry"?"active":""}" data-tab="entry"><span class="n-ico">${ico("edit")}</span><span>填写录入</span></div>
+        <div class="nav-item ${S.tab==="records"?"active":""}" data-tab="records"><span class="n-ico">${ico("lib")}</span><span>记录与统计</span></div>
+      </div>`
+    : "";
+
+  const pivotBar = isPivot
+    ? `<div class="pivot-bar">
+        <div class="pivot-items">
+          <div class="pivot-item ${S.tab==="entry"?"active":""}" data-tab="entry">填写录入</div>
+          <div class="pivot-item ${S.tab==="records"?"active":""}" data-tab="records">记录与统计</div>
+        </div>
+        <div class="pivot-popout" data-act="toggle-host" title="弹出面板">${ico("pop")}</div>
+      </div>`
+    : "";
+
+  const wcls = S.width === "wide" ? "w-wide" : (S.width === "normal" ? "w-normal" : "w-narrow");
+  const title = isPivot ? "AutoWork" : "跑视频面板";
+
+  return `<div class="win-shell ${wcls} ${S.bare ? "bare-w" : ""}" data-theme="${S.theme}">
+    <div class="titlebar"><span class="t-ico">A</span><span>${title}</span><div class="t-btns"><span>─</span><span>□</span><span>✕</span></div></div>
+    <div class="win-main">
+      ${navHtml}
+      ${leftSubNav}
+      <div class="content-col">
+        ${pivotBar}
+        <div class="page-body">${pageContent}</div>
+      </div>
+    </div>
+    ${renderColumnMenuHtml(S.width === "wide" ? 1440 : (S.width === "normal" ? 1280 : 1000))}
+    ${S.modal ? `<div class="modal-mask" data-mask="1">${renderModal(S.modal)}</div>` : ""}
+    ${infoBarsHtml()}
+  </div>`;
+}
+
+function renderModal(kind) {
+  if (kind === "edit") return editDialogHtml(false);
+  if (kind === "add") return editDialogHtml(true);
+  if (kind === "stats") return statsDialogHtml(S.statsEmpty);
+  if (kind === "stats-empty") return statsDialogHtml(true);
+  if (kind === "delete") return deleteDialogHtml(S._delRec);
+  return "";
+}
+
+/* ================= 弹窗集合页 / 规范说明页 ================= */
+function renderDialogsCanvas() {
+  if (S.dlg && S.dlg !== "all") {
+    const map = { edit: "edit", add: "add", stats: "stats", del: "delete", stats_empty: "stats-empty" };
+    S.modal = map[S.dlg] || "edit";
+    return renderAppWindow();
+  }
+  const wrap = (label, sub, inner) => `<div style="background:var(--c-page);border:1px solid var(--c-line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;align-items:stretch;">
+    <div style="font-size:14px;line-height:20px;font-weight:500;color:var(--c-title);">${label}</div>
+    <div style="font-size:12px;line-height:16px;color:var(--c-secondary);">${sub}</div>
+    <div style="display:flex;justify-content:center;">${inner}</div>
+  </div>`;
+  return `<div style="max-width:1960px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+    ${wrap("1. 编辑记录弹窗", "EditLedgerDialog(continuous=False)：只回传 collected，由 controller 异步落库", editDialogHtml(false))}
+    ${wrap("2. 连续录入新增弹窗", "EditLedgerDialog(continuous=True)：保存并继续不关窗，回调刷新记录列表", editDialogHtml(true))}
+    ${wrap("3. 署名统计弹窗（含右侧空数据态）", "数字右对齐等宽；空数据显示纯文本提示，不再画一行假空行", `<div style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center;">${statsDialogHtml(false)}${statsDialogHtml(true)}</div>`)}
+    ${wrap("4. 删除二次确认与筛选指标卡交互提示", "MessageBox 沿用售后二次确认范式；主按钮危险色「删除」", `<div style="display:flex;gap:16px;flex-wrap:wrap;justify-content:center;">${deleteDialogHtml()}<div style="width:608px;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:16px;border:1px dashed var(--c-line);border-radius:8px;"><div style="font-size:14px;font-weight:500;color:var(--c-title);">确认文案规范对照（AGENTS §9.1 / §9.2）</div><div style="font-size:12px;line-height:20px;color:var(--c-secondary);">1. 无中点分隔符，同类枚举用顿号；<br>2. 无连续斜杠与破折号串联；<br>3. placeholder 不重复标签且不超过 8 字；<br>4. tooltip 只写口径不写「点击哪里」；<br>5. 每屏只保留一个主按钮。</div></div></div>`)}
+  </div>`;
+}
+function renderSpecPage() {
+  const dark = S.theme === "dark";
+  const tblStyle = `width:100%;border-collapse:collapse;font-size:12px;color:var(--c-body);`;
+  return `<div class="win-shell ${S.width==="wide"?"w-wide":S.width==="normal"?"w-normal":"w-narrow"} ${S.bare?"bare-w":""}" data-theme="${S.theme}" style="height:auto;min-height:760px;padding:24px;background:var(--c-page);">
+    <div style="font-size:16px;line-height:24px;font-weight:500;color:var(--c-title);margin-bottom:12px;">设计令牌与组件还原规范（值实时取自 core/design_tokens.py）</div>
+    <div class="sec-card" style="margin-bottom:16px;border-left:4px solid var(--accent);">
+      <div class="sec-head"><span class="sec-title">用户已选定视觉方案（2026-12-28 拍板，代码实现以此为准）</span></div>
+      <p style="font-size:13px;line-height:20px;margin:0;color:var(--c-body);">
+      ① 表格加「日期（occurred_at）」列；②「备注」列默认显示为列（默认 13 列全显）；③ 表格行高 <b>32</b>（与售后一致）；④「署名统计」与「统计图表」合并为「统计 ▾」下拉按钮（两个功能均保留，菜单项点击仍触发原动作）；⑤ 记录页保留「新增」主按钮（PrimaryPushButton 连续录入弹窗）；⑥ 分类列用<b>售后同款纯字色加粗（DemiBold 600）</b>，不铺底色；⑦ 新增<b>售后同款「设置表格显示列」</b>（页脚图标按钮向上弹 + 表头右键，持久化独立键）。
+      </p>
+      <p style="font-size:12px;line-height:16px;margin:8px 0 0;color:var(--c-secondary);">注：评审控制条的「控件标注模式 / 展示行 tooltip 示例」仅是设计评审辅助开关，不属于产品界面功能；产品内行 tooltip 在鼠标悬停行时由 Qt 原生显示。</p>
+    </div>
+
+    <div class="sec-card" style="margin-bottom:16px;">
+      <div class="sec-head"><span class="sec-bar"></span><span class="sec-title">1. 信息层级与双宿主落位</span></div>
+      <table class="spec-tbl" style="${tblStyle}">
+        <thead><tr><th>层级（AGENTS §9.7 优先级顺序）</th><th>落位区域</th><th>包含组件</th><th>设计原则</th></tr></thead>
+        <tbody>
+          <tr><td>主动作</td><td>录入底栏右侧 / 记录筛选栏右侧</td><td>「提交记录」「新增」（PrimaryPushButton）</td><td>每屏仅 1 个主按钮；其余次要按钮普通样式</td></tr>
+          <tr><td>结论与状态展示</td><td>录入底栏左侧 / 记录页顶部 5 卡</td><td>必填进度条与缺项文案 / 总记录与四分类概览卡</td><td>录入进度固定在滚动区外；指标卡选中态用品牌边框与淡底</td></tr>
+          <tr><td>查询与筛选</td><td>记录页指标卡下方流式工具栏</td><td>日期组、分类、类别、署名、复现、搜索、已激活 chip</td><td>自定义结束日原位条件出现；激活条件回显为 24px 可删 chip</td></tr>
+          <tr><td>结果数据区</td><td>表格卡（R8，内边距 0）</td><td>QTableWidget + 操作链接委托 + 四态覆盖层</td><td>四态覆盖层挂在 viewport 上只盖数据区，表头保留；零 cellWidget</td></tr>
+          <tr><td>页脚与次要反馈</td><td>表格下方 44px 页脚 / 右下角</td><td>共 N 条、数据源状态、后台任务状态文字、翻页、InfoBar</td><td>页脚才画 1px Gray-300 分隔线；行线不画改交替底色</td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:8px;font-size:12px;color:var(--c-secondary);">主链路宿主：主窗口内嵌为 Pivot 两页（填写录入 / 记录与统计）；弹出为 HubPopoutWindow 左侧两键导航（_build_nav_form 形态），两者共用同一套 EntryPage 与 RecordsPage 实例结构，样式与信号完全一致。设置项继续放统一设置（默认署名、记住日期、自动刷新、性能开关），不在主 Hub 另设第三 Tab。</p>
+    </div>
+
+    <div class="sec-card" style="margin-bottom:16px;">
+      <div class="sec-head"><span class="sec-bar"></span><span class="sec-title">2. 四态与任务反馈矩阵</span></div>
+      <table class="spec-tbl" style="${tblStyle}">
+        <thead><tr><th>状态</th><th>触发时机</th><th>表格区 UI</th><th>控件与按钮态</th><th>提示方式</th></tr></thead>
+        <tbody>
+          <tr><td>加载态</td><td>首次进入、空表下切筛选/翻页（超过 150ms）</td><td>TableSkeleton 灰条（仅 rowCount==0 显示，不盖旧数据）</td><td>刷新按钮「刷新中…」置灰</td><td>不弹 InfoBar</td></tr>
+          <tr><td>空状态</td><td>查询成功 total==0</td><td>区分「筛选无匹配」（清除筛选 / 查看全部记录）与「暂无记录」（填写录入按钮）</td><td>翻页禁用、页脚显示「共 0 条」，页码按 page_text 保持「1/1」</td><td>原位展示，不弹 InfoBar</td></tr>
+          <tr><td>错误态</td><td>首载、改筛选、翻页查询失败</td><td>错误说明 + 「重试」按钮（保留筛选条件）</td><td>页脚左侧 danger 文案「加载失败」</td><td>原位为主；手动点「刷新」失败额外弹 error InfoBar（兼容测试）</td></tr>
+          <tr><td>进行中态</td><td>提交 / 连续录入保存 / 编辑 / 删除 / 导出 / 署名统计 / 图表</td><td>导出、统计在后台跑时<b>不遮挡表格</b>，用户仍可浏览翻页</td><td>对应按钮换文案「提交中… / 导出中… / 统计中…」并用 info 色描边+可读文字（禁用最灰字以免进行中任务名看不清），同时禁用点击防重；controller 在途守卫</td><td>页脚静态任务胶囊（无循环动画）+ 终态右下角 InfoBar</td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:8px;font-size:12px;color:var(--c-secondary);">录入页额外状态：默认/预填（静默算进度）、必填错误（行内红字固定 16px 槽位显隐，表单 0 位移 + 聚焦滚动 + warning InfoBar）、提交中（按钮「提交中…」禁用）、提交成功（清表单保留分类署名、记忆日期、发 saved 信号、成功 InfoBar）。</p>
+    </div>
+
+    <div class="sec-card" style="margin-bottom:16px;">
+      <div class="sec-head"><span class="sec-bar"></span><span class="sec-title">3. 动效规格与「减少动态效果」（对应 Q8）</span></div>
+      <p style="font-size:12px;margin:0 0 8px;">统一曲线 <code>cubic-bezier(0, 0, 0.2, 1)</code>（QEasingCurve.OutCubic 等价）与时长 <code>250ms</code>（token UI_V2.motion.duration_ms）。以下演示直接受右上角「动效启用」开关控制：关掉后按钮、页签、指标卡、InfoBar 的过渡与位移动画全部立即关闭，只保留边框与底色状态变化。</p>
+      <table class="spec-tbl" style="${tblStyle}">
+        <thead><tr><th>动效项</th><th>Qt 实现</th><th>参数</th><th>守卫条件（全过才播）</th><th>关闭后</th></tr></thead>
+        <tbody>
+          <tr><td>子页切换</td><td>沿用现有 PageStackTransition（QPropertyAnimation 改 pos）</td><td>沿用全局 150ms OutCubic（不动 core/nav_transition.py 以免影响其它 Hub）</td><td>PivotPage._transition_panel_key → get_animation("video")</td><td>直接切栈</td></tr>
+          <tr><td>指标卡 hover / 选中</td><td>qfw / QSS 边框与底色切换（Qt 布局下不做 move，见 design_tokens.py 注释）</td><td>250ms ease-out；hover 边框 line→disabled、底 card→hover（hover 位移仅在 Web/WinUI3 稿预览）</td><td>motion_enabled()：get_animation("video") + 大屏非降级 + Win 系统动画开</td><td>立即换边框与底色，无位移</td></tr>
+          <tr><td>下拉菜单 / 右键菜单</td><td>MenuAnimationType.DROP_DOWN 或 NONE</td><td>qfw 原生菜单动画</td><td>同上，关闭时返回 NONE 跳过整个动画管线</td><td>立即弹出</td></tr>
+          <tr><td>结果 / 任务反馈</td><td><b>不做 opacity 淡入、不做循环转圈</b></td><td>静态文字切换（如「导出中…」→「已导出 N 条」）</td><td>无需动画</td><td>本来就是零动画</td></tr>
+        </tbody>
+      </table>
+      <p style="margin-top:8px;font-size:12px;color:var(--c-secondary);">注：上表「指标卡 hover 位移」在 HTML 预览里用 CSS transform 演示了 250ms 手感，但落地 Qt 时按 <code>core/design_tokens.py</code> 注释（Qt 布局 resize 会重置 move）用边框与底色状态表达，遵守 AGENTS §9.8 与 design_tokens 注释。</p>
+    </div>
+
+    <div class="sec-card">
+      <div class="sec-head"><span class="sec-bar"></span><span class="sec-title">4. qfluentwidgets 控件 1:1 还原与契约映射表</span></div>
+      <table class="spec-tbl" style="${tblStyle}">
+        <thead><tr><th>区域</th><th>新设计控件（qfw / Qt）</th><th>token 取值（全部为 UI_V2 / NEUTRAL / SEMANTIC）</th><th>相对现状的变化</th><th>对外契约保护</th></tr></thead>
+        <tbody>
+          <tr><td>表单分组卡</td><td>_SectionCard（复用 windows/aftersale/common.py 现成工厂）</td><td>radius.card 8 space.md 16 标题 type.title 16/24/500</td><td>直接复用，不改工厂</td><td>不动售后文件</td></tr>
+          <tr><td>表单字段标签与错误</td><td>_field_label / _inline_error（复用）</td><td>type.caption 12/16/400 secondary / SEMANTIC.danger</td><td>错误槽位固定 16px 高，显隐零位移</td><td>validate(show_errors=True) 不变</td></tr>
+          <tr><td>分类 / 类别 / 球房</td><td>ComboBox / EditableComboBox + QCompleter / LineEdit</td><td>高 size.control 32 宽 size.field_narrow 140 / field_wide 320 / field_mid 160</td><td>废弃非 token 33/34 锁高；类别保留手输补全</td><td>category_combo / kind_combo / room_edit 属性名不变</td></tr>
+          <tr><td>视频名 / 帧数</td><td>LineEdit</td><td>宽 field_wide 320 / field_narrow 140 高 32</td><td>帧数纯文本透传不变</td><td>video_edit / frame_edit 不变</td></tr>
+          <tr><td>表单日期</td><td><b>ZhDatePicker</b>（与售后表单、DESIGN.md §4 一致）+ 2 个 ToolButton</td><td>宽 size.date 240 高 32（showEvent 锁高防 30 反写）· 步进 size.step_btn 32×32</td><td>由 CalendarPicker(min150,h33) 改为与售后同款 ZhDatePicker；修正 API.md 文档错位</td><td><b>date_edit.date（QDate 属性两者都有）不变</b>；落地前你确认此项（视觉已在稿中体现）</td></tr>
+          <tr><td>描述 / 备注</td><td>PlainTextEdit</td><td>高 size.textarea 64 比例 7:3（窄屏纵向堆叠）</td><td>placeholder 合规化（不重复标签、≤8 字、去斜杠）</td><td>desc_edit / remark_edit 不变</td></tr>
+          <tr><td>复现 / 新程序</td><td>YesNoSegment（复用售后）</td><td>高 32（内外锁高）· 宽 field_narrow 140</td><td>标签移到控件上方，与全部字段统一左基线</td><td>repro_seg / new_program_seg 不变</td></tr>
+          <tr><td>署名</td><td>LineEdit</td><td>宽 field_mid 160 默认 _default_creator()</td><td>不变</td><td>signer_edit 不变</td></tr>
+          <tr><td>录入底栏</td><td>ProgressBar + CaptionLabel + PushButton + PrimaryPushButton</td><td>进度宽 size.progress 72 按钮 min size.button_min_w 88 高 32 页脚 1px line</td><td><b>从 ScrollArea 内部移到外部固定</b>，提交始终可见</td><td>_prog / _prog_text / _btn_clear / _btn_submit 属性名不变</td></tr>
+          <tr><td>指标卡</td><td>CardWidget（保留 clicked 信号）+ CaptionLabel + QLabel</td><td>高 overview_card 96 R8 e1 数字 type.number 28/32/600</td><td>内边距改 12/16；新增当前分类选中态；hover 走统一 ui_hover_colors</td><td>_cards / _card_widgets 字典与键不变</td></tr>
+          <tr><td>筛选工具栏</td><td>make_flow_toolbar → FlowLayout(isTight=True)</td><td>max_h 132 控件高 32 日历宽 field_narrow 140 步进 step_btn 32</td><td>替换手搓 FlowToolbarScrollArea（修 isTight=False 空档与漏 refreshHeight）</td><td>_date_mode_combo / _date_from / _date_to / _cat_combo / _kind_combo / _signer_combo / _repro_seg / _search_edit 属性名不变</td></tr>
+          <tr><td>工具栏动作</td><td>PrimaryPushButton(新增) + PushButton / DropDownPushButton</td><td>min_w button_min_w 88 高 32</td><td>每屏一个 Primary；「导出 xlsx」按钮文案收敛为「导出」（如你想保留原字样可一行改回）；统计是否合并由开关预览</td><td>_btn_add / _btn_stats / _btn_export / _btn_refresh / _btn_stats_chart 引用全部保留（合并进菜单时动作对象保留同名属性或转发，弹前说明）</td></tr>
+          <tr><td>记录表格</td><td>TableWidget + install_ops_links + TableSkeleton + 覆盖层</td><td>行高 table_row 40（可切 32）· 交替底色无行线 列宽全 4 倍数</td><td>加「日期」列由开关对比；repro/new_program「是」语义色 600；描述弹性拉伸、操作列固定；字重用 DemiBold(600) 非 700</td><td>_table 不变；CellSpec/cell_for 签名不变（加列需同步列序测试）</td></tr>
+          <tr><td>右键菜单</td><td>RoundMenu + Action（Q3 若选 R1 则接线）</td><td>item 高 32 R8 弹层 e2 aniType 走 motion 守卫</td><td>修复现有 _show_context_menu 未 connect 的断线问题</td><td>_show_context_menu 方法名保留</td></tr>
+          <tr><td>弹窗与确认</td><td>EditLedgerDialog / SignerStatsDialog / MessageBox</td><td>radius.dialog 12 dialog_min_w 560 统计表宽 608（4 倍数）</td><td>编辑弹窗表单改自适应栅格（去 830 写死宽）；统计空数据不画假空行</td><td>构造参数与 collected / validate() / exec() 不变</td></tr>
+          <tr><td>四态覆盖层</td><td>QWidget 覆盖层（挂 table.viewport，透明鼠标穿透仅骨架）+ PushButton</td><td>type.body / type.caption R4 按钮 SEMANTIC.danger</td><td>全新组件（records/view_state.py），零 cellWidget</td><td>不改变对外信号</td></tr>
+          <tr><td><b>列显示设置（新增同款）</b></td><td>页脚 <code>ToolButton(VIEW)</code>（_btn_columns）+ 表头右键 + <code>CheckableMenu</code> 子类</td><td>菜单项高 32、最小宽 220、行内 12px 青色对勾；页脚图标 32×32</td><td>1:1 复刻售后 1804 行附近列显隐：连续勾选不关菜单、最后 1 列防呆、「显示全部列 / 恢复默认显示」命令可用态、菜单向上弹并夹取宿主安全区、按钮 tooltip 动态显示隐藏列数</td><td>配置独立存 misc 域键 <code>ledger_hidden_table_columns</code>（读写函数加在 <code>database/ledger_db.py</code>，<b>绝不写售后键</b>）；<code>_btn_columns</code>、<code>_build_column_menu()</code> 等命名与售后一致；默认 13 列全显含日期与备注</td></tr>
+          <tr><td>隐藏列信息兜底</td><td>整行 <code>row_tooltip</code>（query_state 纯函数）</td><td>12/16 等宽文本</td><td>用户隐藏的列（如备注/视频名/描述）其完整内容仍在行悬停 tooltip 中显示</td><td>与售后 row_tooltip 模式一致</td></tr>
+          <tr><td>后台任务与关闭</td><td>AftersaleDBWorker + 各页 detach_workers()</td><td>不涉及像素</td><td>补 controller 在途守卫、表单候选 worker 代际中断与 detach</td><td>AftersaleDBWorker 原文件不动</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+/* ================= 总渲染 ================= */
+function applyThemeVars() {
+  const root = document.documentElement;
+  // 直接由模板内嵌的两套角色表切换（builder 注入 CSS 到 :root 与 body.dark-preview 下的 .win-shell[data-theme]）
+  document.body.classList.toggle("dark-preview", S.theme === "dark");
+  document.body.classList.toggle("bare", S.bare);
+  document.body.classList.toggle("reduce-motion", !S.motion);
+  document.body.classList.toggle("show-annot", S.annot);
+  // 让窗口壳内部使用选定主题的变量：浅色壳在深色说明页上也能独立显示浅色
+  document.body.classList.toggle("force-light-scope", S.theme === "light");
+}
+
+function renderReviewBarSync() {
+  const bar = document.getElementById("review-bar");
+  document.querySelectorAll("#review-bar [data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+  document.getElementById("sel-theme").value = S.theme;
+  document.getElementById("sel-host").value = S.host;
+  document.getElementById("sel-width").value = S.width;
+  const stSel = document.getElementById("sel-state");
+  const states = S.tab === "entry"
+    ? [["normal","正常 / 输入中"],["invalid","必填错误态"],["submitting","提交进行中态"],["success","提交成功态"]]
+    : S.tab === "records"
+    ? [["normal","正常数据态（含自动空态）"],["loading","加载态（骨架屏）"],["empty-filtered","空状态：筛选无匹配"],["empty-all","空状态：库内无记录"],["error","错误态（查询失败）"],["busy-export","进行中态：后台导出中"],["busy-refresh","进行中态：手动刷新中"],["busy-stats","进行中态：署名统计中"]]
+    : [["normal","默认展示"]];
+  stSel.innerHTML = states.map(([v,t]) => `<option value="${v}">${t}</option>`).join("");
+  stSel.value = states.some(x => x[0] === S.state) ? S.state : "normal";
+  document.getElementById("sel-bar").value = S.bar;
+  document.getElementById("ck-annot").checked = S.annot;
+  document.getElementById("ck-motion").checked = S.motion;
+  document.getElementById("ck-tip").checked = S.tip;
+  document.getElementById("sel-cols").value = S.cols;
+  document.getElementById("sel-rowh").value = S.rowh;
+  document.getElementById("sel-statsmenu").value = S.statsmenu ? "1" : "0";
+  document.getElementById("sel-addbtn").value = S.addbtn ? "1" : "0";
+  document.getElementById("sel-badge").value = S.badge;
+  document.getElementById("ck-remarkcol").checked = S.remarkcol;
+  document.getElementById("state-group").style.display = (S.tab === "spec" || S.tab === "dialogs") ? "none" : "flex";
+  document.getElementById("sel-host").parentElement && (document.getElementById("sel-host").disabled = (S.tab === "spec" || S.tab === "dialogs"));
+}
+
+function render() {
+  applyThemeVars();
+  renderReviewBarSync();
+  const stage = document.getElementById("stage");
+  if (S.tab === "spec") stage.innerHTML = renderSpecPage();
+  else if (S.tab === "dialogs") {
+    if (S.dlg && S.dlg !== "all") {
+      stage.innerHTML = renderAppWindow();
+    } else {
+      stage.innerHTML = `<div class="win-shell" style="width:100%;max-width:1880px;height:auto;min-height:0;padding:16px;background:var(--surface-page);border:none;box-shadow:none;" data-theme="${S.theme}">${renderDialogsCanvas()}</div>`;
+    }
+  }
+  else stage.innerHTML = renderAppWindow();
+  syncQS();
+}
+
+/* ================= 交互事件 ================= */
+document.getElementById("review-bar").addEventListener("click", e => {
+  const b = e.target.closest("[data-tab]");
+  if (b) {
+    const nt = b.dataset.tab;
+    S.tab = nt;
+    S.modal = null; S.ctx = null; S.barOverride = null; S.formTouched = false;
+    S.state = "normal";
+    render();
+  }
+});
+document.getElementById("sel-theme").addEventListener("change", e => { S.theme = e.target.value; render(); });
+document.getElementById("sel-host").addEventListener("change", e => { S.host = e.target.value; render(); });
+document.getElementById("sel-width").addEventListener("change", e => { S.width = e.target.value; render(); });
+document.getElementById("sel-state").addEventListener("change", e => { S.state = e.target.value; S.formTouched = S.state === "invalid"; S.modal = null; render(); });
+document.getElementById("sel-bar").addEventListener("change", e => { S.bar = e.target.value; S.barOverride = null; render(); });
+document.getElementById("ck-annot").addEventListener("change", e => { S.annot = e.target.checked; render(); });
+document.getElementById("ck-motion").addEventListener("change", e => { S.motion = e.target.checked; render(); });
+document.getElementById("ck-tip").addEventListener("change", e => { S.tip = e.target.checked; render(); });
+document.getElementById("sel-cols").addEventListener("change", e => { S.cols = e.target.value; render(); });
+document.getElementById("sel-rowh").addEventListener("change", e => { S.rowh = e.target.value; render(); });
+document.getElementById("sel-statsmenu").addEventListener("change", e => { S.statsmenu = e.target.value === "1"; S.statsMenuOpen = false; render(); });
+document.getElementById("sel-addbtn").addEventListener("change", e => { S.addbtn = e.target.value === "1"; render(); });
+document.getElementById("sel-badge").addEventListener("change", e => { S.badge = e.target.value; render(); });
+document.getElementById("ck-remarkcol").addEventListener("change", e => { S.remarkcol = e.target.checked; render(); });
+
+function showBar(kind, title, body) {
+  S._lastSuccessTitle = title; S._lastSuccessBody = body;
+  if (kind !== "success") { S._lastSuccessTitle = null; S._lastSuccessBody = null; }
+  S.barOverride = { kind };
+  S.bar = kind;
+  render();
+  clearTimeout(window.__barTimer);
+  window.__barTimer = setTimeout(() => {
+    if (S.barOverride) { S.barOverride = null; S.bar = "none"; render(); }
+  }, 3200);
+}
+
+function clearAllFilters(toAll=true) {
+  S.f = { dateMode: toAll ? "全部" : "今天", cat: "", kind: "", signer: "", repro: "", kw: "" };
+  S.activeCat = "";
+}
+function resetEntryForm(keepBasic=true) {
+  const keepCat = S.form.category, keepSig = S.form.signer, keepDate = S.form.date;
+  S.form = { category: keepBasic ? keepCat : "问题", kind:"", room:"", video:"", frame:"", date: keepBasic ? keepDate : "2026-12-28", desc:"", remark:"", repro:"否", newprog:"否", signer: keepBasic ? keepSig : "沈喆" };
+}
+
+document.addEventListener("input", e => {
+  const k = e.target.dataset.k;
+  if (k && S.form[k] !== undefined) {
+    S.form[k] = e.target.value;
+    // 只局部重算进度与错误，不整页 render（避免输入框失焦）
+    const missing = [];
+    if (!S.form.category.trim()) missing.push("分类");
+    if (!S.form.kind.trim()) missing.push("类别");
+    if (!S.form.room.trim()) missing.push("球房");
+    const done = 3 - missing.length;
+    const pf = document.querySelector(".entry-actionbar .pbar-fill");
+    const pt = document.querySelector(".entry-actionbar .prog-text");
+    if (pf) { pf.style.width = (done*100/3)+"%"; pf.classList.toggle("ok", done===3); }
+    if (pt) { pt.textContent = done===3 ? "必填项 3/3 已填齐" : `还差 ${missing.length} 项：${missing.join("、")}`; pt.classList.toggle("ok", done===3); }
+  }
+  if (e.target.classList.contains("kw-inp")) {
+    clearTimeout(window.__kwTimer);
+    window.__kwTimer = setTimeout(() => { S.f.kw = e.target.value.trim(); S.state = "normal"; render(); }, 300);
+  }
+});
+
+document.addEventListener("contextmenu", e => {
+  if (S.tab !== "records") return;
+  const th = e.target.closest("th");
+  if (th) {
+    e.preventDefault();
+    const wr = document.querySelector(".win-shell").getBoundingClientRect();
+    S.colMenu = { x: Math.round(e.clientX - wr.left), y: Math.round(e.clientY - wr.top), fromButton: false };
+    S.ctx = null;
+    render();
+    return;
+  }
+  S.colMenu = null;
+  const tr = e.target.closest("tr[data-rid]");
+  if (!tr) return;
+  e.preventDefault();
+  const id = Number(tr.dataset.rid);
+  const rect = document.querySelector(".table-card").getBoundingClientRect();
+  S.ctx = { id, x: Math.round(e.clientX - rect.left), y: Math.round(e.clientY - rect.top) };
+  S._delRec = S.rows.find(r => r.id === id);
+  render();
+});
+
+document.addEventListener("dblclick", e => {
+  const tr = e.target.closest("tr[data-rid]");
+  if (tr && S.tab === "records") { S.ctx = null; S.modal = "edit"; render(); }
+});
+
+document.addEventListener("click", e => {
+  const stage = document.getElementById("stage");
+  if (!stage.contains(e.target)) return;
+  const t = e.target;
+
+  // 关闭浮层（点外部）
+  if (!t.closest(".col-menu") && !t.closest("[data-act='toggle-colmenu']") && !t.closest(".ctx-menu") && !t.closest("[data-act='toggle-statsmenu']")) {
+    let dirty = false;
+    if (S.colMenu) { S.colMenu = null; dirty = true; }
+    if (S.ctx) { S.ctx = null; dirty = true; }
+    if (S.statsMenuOpen) { S.statsMenuOpen = false; dirty = true; }
+    if (dirty && !t.closest("[data-act]") && !t.closest(".modal-mask")) { render(); return; }
+  }
+
+  // Tab / 内嵌 Pivot 切换
+  const tabEl = t.closest("[data-tab]");
+  if (tabEl) {
+    S.tab = tabEl.dataset.tab; S.modal = null; S.ctx = null; S.barOverride = null; S.state = "normal";
+    render(); return;
+  }
+
+  // 遮罩点击（点空白关闭，模拟点取消）
+  if (t.hasAttribute("data-mask")) { S.modal = null; render(); return; }
+
+  // 是/否分段
+  const yn = t.closest("[data-yesno]");
+  if (yn) {
+    const [k, v] = yn.dataset.yesno.split(":");
+    S.form[k] = v; render(); return;
+  }
+  const rp = t.closest("[data-repro]");
+  if (rp) { S.f.repro = rp.dataset.repro; S.state = "normal"; render(); return; }
+
+  // chip 删除
+  const chip = t.closest("[data-chip]");
+  if (chip) {
+    const k = chip.dataset.chip;
+    S.f[k] = "";
+    if (k === "cat") S.activeCat = "";
+    S.state = "normal"; render(); return;
+  }
+
+  // 指标卡点击
+  const cc = t.closest("[data-catcard]");
+  if (cc) {
+    const k = cc.dataset.catcard;
+    if (k === "total") {
+      clearAllFilters(true);
+      showBar("success", "筛选重置", "已清除全部筛选，显示全部记录");
+    } else {
+      if (S.f.cat === k) { S.f.cat = ""; S.activeCat = ""; }
+      else { S.f.cat = k; S.activeCat = k; }
+      S.state = "normal"; render();
+    }
+    return;
+  }
+
+  // 行操作
+  const ract = t.closest("[data-rowact]");
+  if (ract) {
+    const id = Number(ract.dataset.id);
+    S.ctx = null;
+    if (ract.dataset.rowact === "edit") { S._editRow = S.rows.find(r => r.id === id); S.modal = "edit"; }
+    else { S._delRec = S.rows.find(r => r.id === id); S.modal = "delete"; }
+    render(); return;
+  }
+
+  const pgBtn = t.closest("[data-page]");
+  if (pgBtn) {
+    const d = Number(pgBtn.dataset.page);
+    const totalPages = Math.max(1, Math.ceil(filteredRows().length / 50));
+    const np = Math.min(totalPages, Math.max(1, S.pageNo + d));
+    if (np !== S.pageNo) { S.pageNo = np; render(); }
+    return;
+  }
+
+  // 列设置菜单交互：列开关连续勾选不关菜单；命令项执行后关闭
+  const colItem = t.closest("[data-colkey]");
+  if (colItem && !colItem.classList.contains("disabled")) {
+    const k = colItem.dataset.colkey;
+    if (S.hiddenCols.includes(k)) S.hiddenCols = S.hiddenCols.filter(x => x !== k);
+    else {
+      if (S.hiddenCols.length < Object.keys(COL_LABELS).length - 1) S.hiddenCols.push(k);
+    }
+    saveHiddenCols(S.hiddenCols);
+    render(); return;
+  }
+  const colCmd = t.closest("[data-cmd]");
+  if (colCmd && !colCmd.classList.contains("disabled")) {
+    const cmd = colCmd.dataset.cmd;
+    if (cmd === "all") S.hiddenCols = [];
+    else if (cmd === "default") S.hiddenCols = DEFAULT_HIDDEN_COLS.slice();
+    saveHiddenCols(S.hiddenCols);
+    S.colMenu = null; render(); return;
+  }
+
+  // 动作分发
+  const actEl = t.closest("[data-act]");
+  if (actEl) {
+    const act = actEl.dataset.act;
+    if (act === "toggle-host") { S.host = S.host === "pivot" ? "popout" : "pivot"; render(); return; }
+    if (act === "cycle-cat") {
+      const i = CATEGORIES.indexOf(S.form.category);
+      S.form.category = CATEGORIES[(i + 1) % CATEGORIES.length]; render(); return;
+    }
+    if (act === "cycle-datemode") {
+      const modes = ["全部","今天","近7天","近30天","本月","自定义"];
+      const i = modes.indexOf(S.f.dateMode);
+      S.f.dateMode = modes[(i + 1) % modes.length]; S.state = "normal"; render(); return;
+    }
+    if (act === "cycle-filtercat") {
+      const opts = [""].concat(CATEGORIES);
+      const i = opts.indexOf(S.f.cat);
+      S.f.cat = opts[(i + 1) % opts.length]; S.activeCat = S.f.cat; S.state = "normal"; render(); return;
+    }
+    if (act === "cycle-kind") {
+      const pool = (S.f.cat ? KIND_MAP[S.f.cat] : Object.values(KIND_MAP).flat()) || [];
+      const opts = [""].concat(Array.from(new Set(pool)));
+      const i = opts.indexOf(S.f.kind);
+      S.f.kind = opts[(i + 1) % opts.length]; S.state = "normal"; render(); return;
+    }
+    if (act === "cycle-signer") {
+      const pool = Array.from(new Set(S.rows.map(r => r.signer)));
+      const opts = [""].concat(pool);
+      const i = opts.indexOf(S.f.signer);
+      S.f.signer = opts[(i + 1) % opts.length]; S.state = "normal"; render(); return;
+    }
+    if (act === "clear-form") {
+      if (!S.submitting) { resetEntryForm(true); S.formTouched = false; S.barOverride = null; S.bar = "none"; render(); }
+      return;
+    }
+    if (act === "submit") {
+      if (S.submitting) return;
+      S.formTouched = true;
+      const miss = [];
+      if (!S.form.category.trim()) miss.push("分类");
+      if (!S.form.kind.trim()) miss.push("类别");
+      if (!S.form.room.trim()) miss.push("球房");
+      if (miss.length) { S.state = "invalid"; showBar("error", "无法提交", "请先填写必填项：" + miss.join("、")); render(); return; }
+      S.state = "submitting"; S.submitting = true; render();
+      setTimeout(() => {
+        S.submitting = false; S.state = "normal"; S.formTouched = false;
+        const newId = Math.max(...S.rows.map(r=>r.id)) + 1;
+        S.rows.unshift({ id:newId, created_at:"2026-12-28 12:00:00", occurred_at:S.form.date, category:S.form.category, kind:S.form.kind, room_name:S.form.room, video_name:S.form.video, frame:S.form.frame, description:S.form.desc || "（演示补充描述）", repro:S.form.repro, new_program:S.form.newprog, remark:S.form.remark, signer:S.form.signer });
+        resetEntryForm(true);
+        showBar("success", "提交成功", `已新增跑视频记录（编号 ${newId}），记录列表已同步`);
+      }, 900);
+      return;
+    }
+    if (act === "goto-entry") { S.tab = "entry"; S.state = "normal"; render(); return; }
+    if (act === "clear-filters") { clearAllFilters(false); S.state = "normal"; render(); return; }
+    if (act === "view-all") { clearAllFilters(true); S.state = "normal"; render(); return; }
+    if (act === "retry-load") { S.state = "loading"; render(); setTimeout(() => { S.state = "normal"; render(); }, 700); return; }
+    if (act === "refresh") { S.state = "busy-refresh"; render(); setTimeout(() => { S.state = "normal"; showBar("success", "刷新", `已刷新，共 ${filteredRows().length || S.rows.length} 条记录`); }, 800); return; }
+    if (act === "export") { S.state = "busy-export"; render(); setTimeout(() => { S.state = "normal"; showBar("success", "导出成功", `已导出 ${S.rows.length} 条`); }, 1200); return; }
+    if (act === "open-stats") { S.statsMenuOpen = false; S.modal = "stats"; render(); return; }
+    if (act === "open-add") { S.modal = "add"; render(); return; }
+    if (act === "open-chart") { S.statsMenuOpen = false; showBar("success", "统计图表", "自助分析页面已在浏览器生成并打开（示意）"); return; }
+    if (act === "goto-page") { S.pageNo = Number(actEl.dataset.to) || 1; render(); return; } { S.statsMenuOpen = !S.statsMenuOpen; render(); return; }
+    if (act === "close-modal") { S.modal = null; render(); return; }
+    if (act === "confirm-del") {
+      const id = S._delRec ? S._delRec.id : null;
+      S.rows = S.rows.filter(r => r.id !== id);
+      S.modal = null;
+      showBar("success", "删除", "已删除跑视频记录（软删除，墓碑同步）");
+      return;
+    }
+  }
+});
+
+
+document.addEventListener("keydown", e => {
+  if (!S.colMenu) return;
+  if (e.key === "Escape") { S.colMenu = null; render(); return; }
+  if (e.key !== " " && e.key !== "Enter" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = Array.from(document.querySelectorAll(".col-menu .col-menu-item:not(.disabled)"));
+  if (!items.length) return;
+  e.preventDefault();
+  let idx = items.findIndex(el => el.classList.contains("kb-focus"));
+  if (e.key === "ArrowDown") { idx = idx < items.length - 1 ? idx + 1 : 0; items.forEach(x => x.classList.remove("kb-focus")); items[idx].classList.add("kb-focus"); return; }
+  if (e.key === "ArrowUp") { idx = idx > 0 ? idx - 1 : items.length - 1; items.forEach(x => x.classList.remove("kb-focus")); items[idx].classList.add("kb-focus"); return; }
+  if (idx < 0) { items[0].classList.add("kb-focus"); return; }
+  items[idx].click();
+});
+
+parseQS();
+render();
+</script>
+</body>
+</html>

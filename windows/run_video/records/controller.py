@@ -1,51 +1,40 @@
 # -*- coding: utf-8 -*-
-"""跑视频记录页异步编排层：本页唯一的 QThread 归属地。"""
+"""跑视频记录页异步编排层：统一持有并中断后台 DB 线程，信号签名保持兼容。"""
 
 from PySide6.QtCore import QObject, Signal
 
 from database import ledger_db, table_db
-from workers.aftersale_worker import AftersaleDBWorker
+from workers.db_worker import DBWorker
 
+_DATE_EXPR = "substr(COALESCE(NULLIF(occurred_at, ''), created_at), 1, 10)"
 
-# 模块级数据库操作
 
 def _count_by_category(date_from: str = "", date_to: str = "") -> dict:
-    """分类计数，日期按视频日期 occurred_at 过滤。"""
-    conn = table_db.get_conn()
-    where, params = [], []
+    """分类计数：按视频日期过滤且隔离软删墓碑（与 query_page 同口径）。"""
+    where, params = ["deleted = 0"], []
     if date_from:
-        where.append("substr(COALESCE(NULLIF(occurred_at, ''), created_at),"
-                     " 1, 10) >= ?")
+        where.append(f"{_DATE_EXPR} >= ?")
         params.append(str(date_from).strip())
     if date_to:
-        where.append("substr(COALESCE(NULLIF(occurred_at, ''), created_at),"
-                     " 1, 10) <= ?")
+        where.append(f"{_DATE_EXPR} <= ?")
         params.append(str(date_to).strip())
-    sql = "SELECT category, COUNT(*) FROM ledger_records"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " GROUP BY category"
-    counts = {"total": 0}
-    for c in ledger_db.CATEGORIES:
-        counts[c] = 0
-    for cat, n in conn.execute(sql, params).fetchall():
-        counts[str(cat or "")] = int(n or 0)
+    sql = "SELECT category, COUNT(*) FROM ledger_records WHERE " + " AND ".join(where) + " GROUP BY category"
+    counts = {"total": 0, **{c: 0 for c in ledger_db.CATEGORIES}}
+    for cat, n in table_db.get_conn().execute(sql, params).fetchall():
+        counts[str(cat or "")] = counts.get(str(cat or ""), 0) + int(n or 0)
         counts["total"] += int(n or 0)
     return counts
 
 
 def _fetch_signers() -> list:
-    """库中已有署名，供署名筛选下拉使用。"""
-    conn = table_db.get_conn()
-    return [str(r[0] or "").strip() for r in conn.execute(
-        "SELECT DISTINCT signer FROM ledger_records "
-        "WHERE signer != '' ORDER BY signer").fetchall()]
+    """未删记录里已有的署名候选（与列表口径一致，排除软删墓碑）。"""
+    return [str(r[0] or "").strip() for r in table_db.get_conn().execute(
+        "SELECT DISTINCT signer FROM ledger_records WHERE signer != '' AND deleted = 0 ORDER BY signer").fetchall()]
 
 
 class RecordsController(QObject):
-    """跑视频记录页的后台任务编排器。"""
+    """后台任务编排器：每个任务通道独立 worker 属性，互不顶掉非同类任务。"""
 
-    # 信号名与载荷由 page.py 的 _connect_controller 固定消费，改名即断线
     rows_ready = Signal(object, object)
     load_failed = Signal(str, object)
     stats_ready = Signal(object, object)
@@ -61,131 +50,90 @@ class RecordsController(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # 每个属性只服务一类任务；名字带 _worker 后缀，目录扫描才能兜底中断
-        self._query_worker = None
-        self._count_worker = None
-        self._signers_worker = None
-        self._candidates_worker = None
-        self._auto_worker = None
-        self._mutate_worker = None
-        self._del_worker = None
-        self._export_worker = None
-        self._signer_stats_worker = None
-        # 类别候选代际号：连续切分类时只让最后一次请求的结果落地，防止旧分类的候选晚到后覆盖当前下拉
+        for name in ("_query_worker", "_count_worker", "_signers_worker",
+                     "_candidates_worker", "_auto_worker", "_mutate_worker",
+                     "_del_worker", "_export_worker", "_signer_stats_worker"):
+            setattr(self, name, None)
         self._cand_seq = 0
-
-    # 运行状态 / 生命周期
 
     @staticmethod
     def _running(worker) -> bool:
-        """worker 是否在跑；底层 C++ 对象已销毁时按未运行处理。"""
-        if worker is None:
-            return False
         try:
-            return bool(worker.isRunning())
+            return worker is not None and bool(worker.isRunning())
         except RuntimeError:
             return False
 
     @classmethod
     def _supersede(cls, worker) -> None:
-        """用新任务取代同类旧任务：只 requestInterruption，不 disconnect。"""
-        if not cls._running(worker):
-            return
-        try:
-            worker.requestInterruption()
-        except (RuntimeError, TypeError):
-            pass
-
-    def stop_all(self):
-        """请求中断本页所有后台线程。page.detach_workers()调用；不 wait 沿用主窗口口径：等待 DB 查询收尾会卡住 UI 关闭。扫描 *_worker 后缀而不是硬编码清单，后续新增任务属性无需再改这里。"""
-        for attr in dir(self):
-            if not attr.endswith("_worker"):
-                continue
-            worker = getattr(self, attr, None)
-            if worker is None:
-                continue
+        if cls._running(worker):
             try:
                 worker.requestInterruption()
             except (RuntimeError, TypeError):
                 pass
 
-    def is_running(self, *attrs) -> bool:
-        """给定 worker 属性中是否有仍在运行的。attr 可带或不带前导下划线（"query_worker" 与 "_query_worker"等价）。页面自动刷新节流用它判断本页是否还有任务在跑。"""
-        for attr in attrs:
-            name = str(attr)
-            if not name.startswith("_"):
-                name = "_" + name
-            if self._running(getattr(self, name, None)):
-                return True
-        return False
+    def _launch(self, attr: str, fn, args=(), ok_fn=None, err_fn=None,
+                supersede=True, once=False) -> bool:
+        """统一建线程、连信号、挂属性并启动。once=True 时在途即拒绝（防导出/统计并发）。"""
+        old = getattr(self, attr, None)
+        if once and self._running(old):
+            return False
+        if supersede:
+            self._supersede(old)
+        w = DBWorker(fn, *args)
+        w.result_ready.connect(lambda res: ok_fn(res) if ok_fn else None)
+        w.error.connect(lambda msg: err_fn(msg) if err_fn else None)
+        setattr(self, attr, w)
+        w.start()
+        return True
 
-    # 查询 / 指标卡 / 筛选候选
+    def stop_all(self):
+        """中断全部后台任务；不 wait（沿用主窗口口径，避免关窗卡 UI）。"""
+        for attr in dir(self):
+            if attr.endswith("_worker"):
+                w = getattr(self, attr, None)
+                try:
+                    if w is not None:
+                        w.requestInterruption()
+                except (RuntimeError, TypeError):
+                    pass
+
+    def is_running(self, *attrs) -> bool:
+        return any(self._running(getattr(self, a if str(a).startswith("_") else "_" + str(a), None))
+                   for a in attrs)
 
     def query(self, filters: dict, page_no: int, page_size: int, seq):
-        """分页查询：先中断上一条，再起新的；结果与错误都带回 seq。seq 由页面生成，页面据此丢弃过期帧。筛选字段缺失按空串处理，与 ledger_db.query_page 的默认值一致。"""
-        self._supersede(self._query_worker)
         f = filters or {}
-        worker = AftersaleDBWorker(
-            ledger_db.query_page, page_no, page_size,
-            f.get("keyword", ""), f.get("category", ""),
-            f.get("kind", ""), f.get("signer", ""),
-            f.get("date_from", ""), f.get("date_to", ""),
-            f.get("repro", ""))
-        worker.result_ready.connect(
-            lambda result, _s=seq: self.rows_ready.emit(result, _s))
-        worker.error.connect(
-            lambda msg, _s=seq: self.load_failed.emit(msg, _s))
-        self._query_worker = worker
-        worker.start()
+        args = (page_no, page_size, f.get("keyword", ""), f.get("category", ""),
+                f.get("kind", ""), f.get("signer", ""), f.get("date_from", ""),
+                f.get("date_to", ""), f.get("repro", ""))
+        self._launch("_query_worker", ledger_db.query_page, args,
+                     lambda r, s=seq: self.rows_ready.emit(r, s),
+                     lambda m, s=seq: self.load_failed.emit(m, s))
 
-    def count_by_category(self, date_from: str = "", date_to: str = "",
-                          seq=None):
-        """指标卡计数：独立 _count_worker，与列表查询同口径。原实现与署名候选共用 _stats_worker，刷新一多就被后起任务顶掉；这里单独走一条通道。计数失败保持静默，指标卡继续显示上一次的值，下轮刷新再试。"""
-        self._supersede(self._count_worker)
-        worker = AftersaleDBWorker(_count_by_category, date_from, date_to)
-        worker.result_ready.connect(
-            lambda counts, _s=seq: self.stats_ready.emit(counts, _s))
-        worker.error.connect(lambda _m: None)
-        self._count_worker = worker
-        worker.start()
+    def count_by_category(self, date_from: str = "", date_to: str = "", seq=None):
+        # 计数失败静默保留上次值，下轮刷新再试，不弹窗骚扰
+        self._launch("_count_worker", _count_by_category, (date_from, date_to),
+                     lambda c, s=seq: self.stats_ready.emit(c, s))
 
     def load_signers(self):
-        """刷新署名筛选候选：独立 _signers_worker。失败静默：署名下拉保留旧选项即可，不值得为一次候选查询打断用户；页面拿到 signers_ready 后自行保留当前选中项。"""
-        self._supersede(self._signers_worker)
-        worker = AftersaleDBWorker(_fetch_signers)
-        worker.result_ready.connect(
-            lambda signers: self.signers_ready.emit(signers))
-        worker.error.connect(lambda _m: None)
-        self._signers_worker = worker
-        worker.start()
+        self._launch("_signers_worker", _fetch_signers,
+                     ok_fn=lambda s: self.signers_ready.emit(s))
 
     def load_kind_options(self, category: str):
-        """类别筛选候选：空分类取内置候选，非空分类查库，结果带 category。"""
         cat = (category or "").strip()
         self._cand_seq += 1
         gen = self._cand_seq
-        # 旧候选查询立即中断：即使有代际号兜底，也没必要让过期 SQL 继续跑
         self._supersede(self._candidates_worker)
         if not cat:
             self.candidates_ready.emit(self._flat_kind_candidates(), "")
             return
-        def _on_cands(cands, _c=cat, _g=gen):
-            self._emit_candidates(cands, _c, _g)
-
-        def _on_cands_error(_msg, _c=cat, _g=gen):
-            # 查库失败回退该分类的内置候选，下拉不留空
-            self._emit_candidates(
-                list(ledger_db.KIND_CANDIDATES.get(_c, ())), _c, _g)
-
-        worker = AftersaleDBWorker(ledger_db.get_kind_candidates, cat)
-        worker.result_ready.connect(_on_cands)
-        worker.error.connect(_on_cands_error)
-        self._candidates_worker = worker
-        worker.start()
+        self._launch("_candidates_worker", ledger_db.get_kind_candidates, (cat,),
+                     lambda c, k=cat, g=gen: self._emit_candidates(c, k, g),
+                     lambda _m, k=cat, g=gen: self._emit_candidates(
+                         ledger_db.KIND_CANDIDATES.get(k, ()), k, g))
 
     @staticmethod
     def _flat_kind_candidates() -> list:
-        """内置类别候选扁平化去重：四个分类的候选大量重叠。"""
         out, seen = [], set()
         for values in ledger_db.KIND_CANDIDATES.values():
             for k in values:
@@ -195,66 +143,33 @@ class RecordsController(QObject):
         return out
 
     def _emit_candidates(self, cands, category: str, gen: int):
-        """候选结果的代际守卫：只发最新一次请求的结果。"""
-        if gen != self._cand_seq:
-            return
-        self.candidates_ready.emit(list(cands or ()), category)
-
-    # 自动刷新指纹
+        if gen == self._cand_seq:
+            self.candidates_ready.emit(list(cands or ()), category)
 
     def check_fingerprint(self) -> bool:
-        """自动刷新探针：返回本次是否真的发起了查询。已有探针在跑则返回 False，本周期跳过，避免慢查询叠加。失败静默：探针失败不该弹窗，下个周期再试。查询/写库在跑时的节流属于页面策略，这里不替页面做决定。"""
-        if self._running(self._auto_worker):
-            return False
-        worker = AftersaleDBWorker(ledger_db.change_fingerprint)
-        worker.result_ready.connect(
-            lambda fp: self.fingerprint_ready.emit(fp))
-        worker.error.connect(lambda _m: None)
-        self._auto_worker = worker
-        worker.start()
-        return True
-
-    # 写操作
+        return self._launch("_auto_worker", ledger_db.change_fingerprint,
+                            ok_fn=lambda fp: self.fingerprint_ready.emit(fp), once=True)
 
     def _start_mutation(self, attr: str, tag: str, func, *args):
-        """起一条写任务：成功/失败都带 tag 回主线程。payload 是 database 层的返回值。原页面只关心成功与否，这里保留原始返回值，页面按需取用。写操作各自独立属性，编辑与删除不会互相顶掉，也不会与查询抢通道。"""
-        worker = AftersaleDBWorker(func, *args)
-        worker.result_ready.connect(
-            lambda payload, _t=tag: self.mutation_done.emit(_t, payload))
-        worker.error.connect(
-            lambda msg, _t=tag: self.mutation_failed.emit(_t, msg))
-        setattr(self, attr, worker)
-        worker.start()
+        self._launch(attr, func, args,
+                     lambda p, t=tag: self.mutation_done.emit(t, p),
+                     lambda m, t=tag: self.mutation_failed.emit(t, m))
 
     def update_record(self, rec_id: int, collected: dict):
-        """编辑保存：独立 _mutate_worker。"""
-        self._start_mutation("_mutate_worker", "edit",
-                             ledger_db.update_record, rec_id, collected)
+        self._start_mutation("_mutate_worker", "edit", ledger_db.update_record, rec_id, collected)
 
     def delete_record(self, rec_id: int):
-        """删除：独立 _del_worker。"""
-        self._start_mutation("_del_worker", "delete",
-                             ledger_db.delete_record, rec_id)
-
-    # 导出 / 署名统计
+        self._start_mutation("_del_worker", "delete", ledger_db.delete_record, rec_id)
 
     def export_xlsx(self, path: str):
-        """导出 xlsx：成功回导出行数，失败回错误文案。"""
-        worker = AftersaleDBWorker(ledger_db.export_xlsx, path)
-        worker.result_ready.connect(
-            lambda count: self.export_done.emit(count))
-        worker.error.connect(lambda msg: self.export_failed.emit(msg))
-        self._export_worker = worker
-        worker.start()
+        return self._launch("_export_worker", ledger_db.export_xlsx, (path,),
+                            lambda c: self.export_done.emit(c),
+                            lambda m: self.export_failed.emit(m), once=True)
 
     def signer_stats(self):
-        """署名统计：结果供页面弹统计框。原实现与指标卡计数共用 _stats_worker，统计弹窗与自动刷新同时触发时会互相顶掉；独立后互不影响。"""
-        worker = AftersaleDBWorker(ledger_db.stats_by_signer)
-        worker.result_ready.connect(
-            lambda stats: self.signer_stats_ready.emit(stats))
-        worker.error.connect(lambda msg: self.signer_stats_failed.emit(msg))
-        self._signer_stats_worker = worker
-        worker.start()
+        return self._launch("_signer_stats_worker", ledger_db.stats_by_signer,
+                            ok_fn=lambda s: self.signer_stats_ready.emit(s),
+                            err_fn=lambda m: self.signer_stats_failed.emit(m), once=True)
 
 
 __all__ = ["RecordsController"]

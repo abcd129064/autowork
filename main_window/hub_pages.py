@@ -172,6 +172,8 @@ class LedgerHub(PivotPage):
         self.addPage(self.entry_page, "填写录入", FluentIcon.EDIT)
         self.addPage(self.records_page, "记录与统计", FluentIcon.LIBRARY)
         self.lock_pivot_width()
+        # 提交成功后静默刷新记录页：内嵌 Hub 与弹出 Hub 的宿主都是本类，在 Hub 内连线两处同时生效
+        self.entry_page.saved.connect(self.records_page.refresh_async)
 
     def _apply_table_smooth_all(self):
         """刷新记录页表格滚动模式；与其他 Hub 同名，供主窗口统一回调。主窗口只按方法名广播，同名是这套协议的约定，改名会让该页静默漏刷。"""
@@ -188,7 +190,7 @@ class LedgerHub(PivotPage):
             pass
 
     def open_entry_with_context(self, ctx: dict):
-        """主界面「跑视频」入口：切到填写录入页并预填会话上下文。空 ctx 也要走 prefill：录入页靠这次调用清掉上一条记录的桌面号等残留字段，跳过会在换入口时把旧上下文带进新记录。"""
+        """主界面「跑视频」入口：切到填写录入页并预填会话上下文。预填只覆盖非空会话字段，不改用户当前分类，也不清空用户已手输内容。"""
         self.switchTo(self.entry_page)
         self.entry_page.prefill(ctx or {})
 

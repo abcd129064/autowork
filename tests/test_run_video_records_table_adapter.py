@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 r"""跑视频记录页表格适配层（windows/run_video/records/table_adapter.py）单测。
 
-锁定拆分前 _populate（原 records.py L870-933）的呈现规则：列顺序、分类徽章
-（语义色前景 + alpha=26 同色底 + 加粗居中）、描述 60 字 / 复现 30 字截断与
-tooltip、操作列 links、假值兜底。本层只产出 CellSpec，不建控件，所以只需
+锁定呈现规则：13 列列顺序（含日期与备注）、分类纯字色（语义色前景加粗居中不铺底）、
+描述/备注 60 字截断与 tooltip、复现/新程序「是」语义色、「操作」列 links。本层只产出 CellSpec，所以只需
 QColor（无需 QApplication 窗口），跑法：
 
     $env:QT_QPA_PLATFORM='offscreen'
@@ -29,7 +28,7 @@ from windows.run_video.records.query_state import short_dt  # noqa: E402
 from windows.run_video.records.table_adapter import (  # noqa: E402
     CellSpec, FONT_BOLD, FONT_NORMAL, cell_for, data_cells)
 
-# 一行业务上完整的记录：覆盖 11 列里除 ops 外的全部数据键
+# 一行业务上完整的记录：覆盖 13 列里除 ops 外的全部数据键
 _REC = {
     "created_at": "2026-08-22 21:14:33",
     "category": "问题",
@@ -38,8 +37,10 @@ _REC = {
     "video_name": "20260822.mp4",
     "frame": 120,
     "description": "贴球后识别延迟",
+    "occurred_at": "2026-08-22",
     "repro": "否",
     "new_program": "否",
+    "remark": "现场可复现",
     "signer": "沈喆",
 }
 
@@ -75,10 +76,10 @@ def test_cellspec_keeps_keyword_arguments():
 
 def test_column_order_is_exactly_table_columns():
     assert _KEYS == ["created_at", "category", "kind", "room_name",
-                     "video_name", "frame", "description", "repro",
-                     "new_program", "signer", "ops"]
+                     "video_name", "frame", "description", "occurred_at", "repro",
+                     "new_program", "remark", "signer", "ops"]
     cells = data_cells(_REC)
-    assert len(cells) == 11 == len(TABLE_COLUMNS)
+    assert len(cells) == 13 == len(TABLE_COLUMNS)
     assert all(isinstance(c, CellSpec) for c in cells)
 
 
@@ -92,8 +93,10 @@ def test_full_row_text_follows_original_populate():
         "20260822.mp4",
         "120",                             # frame 数值转文本
         "贴球后识别延迟",
+        "2026-08-22",                        # 日期列 occurred_at
         "否",
         "否",
+        "现场可复现",                        # 备注列
         "沈喆",
         "",                                # ops 空文本
     ]
@@ -101,8 +104,9 @@ def test_full_row_text_follows_original_populate():
 
 def test_only_ops_cell_carries_links():
     cells = data_cells(_REC)
-    assert cells[10].links is _OPS_LINKS
-    assert [c for c in cells[:10] if c.links is not None] == []
+    ops_i = _KEYS.index("ops")
+    assert cells[ops_i].links is _OPS_LINKS
+    assert [c for i, c in enumerate(cells) if i != ops_i and c.links is not None] == []
 
 
 def test_created_at_uses_short_dt_not_raw_timestamp():
@@ -133,31 +137,30 @@ def test_category_badge_uses_semantic_color(category, hex_rgb):
 
 
 @pytest.mark.parametrize("category", ["问题", "未复现", "精度", "使用"])
-def test_category_badge_background_is_same_color_at_alpha_26(category):
+def test_category_plain_text_has_no_background(category):
+    """纯字色定稿：语义色前景加粗居中，不铺单元格底色。"""
     spec = cell_for("category", {"category": category})
-    assert isinstance(spec.bg, QColor)
-    assert spec.bg.name() == spec.fg.name(), "底色取同色，只降透明度"
-    assert spec.bg.alpha() == 26
-    assert spec.bg.alphaF() == pytest.approx(26 / 255.0)
-
-
-def test_category_color_is_copied_so_foreground_stays_opaque():
-    spec = cell_for("category", {"category": "问题"})
-    assert spec.fg is not spec.bg, "底色必须是前景副本，否则改 alpha 会连带改前景"
+    assert spec.bg is None
+    assert spec.font == FONT_BOLD and spec.align_center is True
     assert spec.fg.alpha() == 255
+
+
+def test_category_color_is_fresh_instance_per_call():
+    a = cell_for("category", {"category": "问题"})
+    b = cell_for("category", {"category": "问题"})
+    assert a.fg is not b.fg and a.fg.alpha() == 255 and a.bg is None
 
 
 def test_unknown_category_falls_back_to_neutral_color():
     spec = cell_for("category", {"category": "临时分类"})
     assert spec.fg.name() == _category_color("临时分类").name()
-    assert spec.bg.name() == spec.fg.name()
-    assert spec.bg.alpha() == 26
+    assert spec.bg is None
 
 
 def test_blank_category_renders_empty_text_with_neutral_color():
     spec = cell_for("category", {"category": None})
     assert spec.text == ""
-    assert spec.bg.name() == spec.fg.name()
+    assert spec.bg is None and spec.fg is not None
 
 
 def test_description_over_60_chars_is_clipped_with_tooltip():
@@ -182,27 +185,22 @@ def test_description_keeps_59_chars_untouched():
     assert spec.tooltip == ""
 
 
-def test_repro_over_30_chars_is_clipped_with_tooltip():
+def test_repro_and_new_program_yes_semantic_color():
+    from core.design_tokens import SEMANTIC
+    rep = cell_for("repro", {"repro": "是"})
+    assert rep.text == "是" and rep.font == FONT_BOLD and rep.align_center is True
+    assert rep.fg.name() == SEMANTIC["success"] and rep.bg is None
+    np = cell_for("new_program", {"new_program": "是"})
+    assert np.fg.name() == SEMANTIC["info"] and np.font == FONT_BOLD
+    no = cell_for("repro", {"repro": "否"})
+    assert no.text == "否" and no.fg is None and no.align_center is True
+
+
+def test_repro_dead_30char_limit_removed():
+    """复现已是/否字段，旧版按 30 字截断死逻辑已清除。"""
     full = "复" * 31
     spec = cell_for("repro", {"repro": full})
-    assert spec.text == "复" * 30 + "…"
-    assert len(spec.text) == 31
-    assert spec.tooltip == full
-
-
-def test_repro_exactly_30_chars_is_not_clipped():
-    full = "复" * 30
-    spec = cell_for("repro", {"repro": full})
-    assert spec.text == full
-    assert spec.tooltip == ""
-
-
-def test_description_and_repro_have_independent_limits():
-    rec = {"description": "复" * 31, "repro": "描" * 61}
-    desc = cell_for("description", rec)
-    repro = cell_for("repro", rec)
-    assert desc.text == "复" * 31, "描述 31 字不该截断（阈值 60）"
-    assert repro.text == "描" * 30 + "…", "复现 61 字按 30 字阈值截断"
+    assert spec.text == full and spec.tooltip == ""
 
 
 def test_ops_cell_is_empty_text_plus_links():
@@ -237,7 +235,7 @@ def test_plain_columns_stringify_with_blank_fallback(key, value, expected):
 
 def test_empty_record_yields_blank_cells_for_every_column():
     cells = data_cells({})
-    assert len(cells) == 11
+    assert len(cells) == len(TABLE_COLUMNS)
     assert all(isinstance(c, CellSpec) for c in cells)
     assert [c for c in cells if c.text] == []
     for c in cells:
@@ -257,4 +255,4 @@ def test_data_cells_builds_fresh_specs_each_call():
     assert first is not second
     assert all(a is not b for a, b in zip(first, second))
     # 只有 ops 的 links 是共享的列定义元组，其余单元格互不影响
-    assert first[10].links is second[10].links
+    assert first[_KEYS.index("ops")].links is second[_KEYS.index("ops")].links

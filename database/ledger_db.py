@@ -377,3 +377,29 @@ def query_cursor(page_size: int = 50, last_id=None, keyword: str = "",
         f"{where} ORDER BY id DESC LIMIT ?",
         params + [ps + 1])
     return table_db.page_dict_from_cursor(cur, ps)
+
+
+# 记录表列显隐（独立键，绝不与售后共用隐藏列配置）
+
+_HIDDEN_COLUMNS_KEY = "ledger_hidden_table_columns"
+# 默认紧凑隐藏集为空：日期与备注列均默认展示（2026-12-28 设计定稿拍板）
+_DEFAULT_HIDDEN_TABLE_COLUMNS = ()
+
+
+def default_hidden_table_columns() -> list:
+    """返回出厂默认隐藏列 key 列表。"""
+    return list(_DEFAULT_HIDDEN_TABLE_COLUMNS)
+
+
+def load_hidden_table_columns() -> list:
+    """读用户保存的隐藏列 key 列表；未设置或值非列表时回落默认。"""
+    v = app_settings.get(_HIDDEN_COLUMNS_KEY)
+    if isinstance(v, list):
+        return [str(x) for x in v if str(x).strip()]
+    return list(_DEFAULT_HIDDEN_TABLE_COLUMNS)
+
+
+def save_hidden_table_columns(keys) -> None:
+    """持久化隐藏列 key 列表（去空白键，空列表表示全部显示）。"""
+    clean = [str(k) for k in (keys or []) if str(k).strip()]
+    app_settings.set(_HIDDEN_COLUMNS_KEY, clean)
