@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-大华设备网络 SDK 封装——进程内单例：本层不 import Qt：回调经调用方注入的纯 Python callable 转交，Qt 信号桥由 UI 层负责。
-- LoginWithHighLevelSecurity 的 in/out 结构体必须显式填 dwSize，否则 0ms 秒败；
-- 数据回调必须挂在 realplay 句柄上且 dwFlag=RAW_DATA
-"""
+"""大华 SDK 封装：负责加载 NetSDK、管理全局初始化和设备登录会话。"""
 from __future__ import annotations
 
 import logging
@@ -16,17 +12,15 @@ from typing import Callable, Optional
 logger = logging.getLogger(__name__)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# 三个模块级状态：已初始化标志、初始化互斥锁、模块命名空间缓存。都放在模块上而不是实例上，因为 dhnetsdk 全进程只允许一份初始化
+# 三个模块级状态：已初始化标志、初始化互斥锁、模块命名空间缓存
 _NETSDK_BOOTED = False
 _NETSDK_LOCK = threading.Lock()
 _NETSDK_MOD = None  # import 后的 NetSDK 模块命名空间缓存
 
-# 同一会话上两次配置请求的最小间距。UI 执行层只在两次 submit 之间节流，一次 submit 内部往往是连着好几个请求，隧道下这种背靠背会报 Protocol error
+# 同一会话两次配置请求的最小间隔，一次 submit 里连着多个请求也要节流
 _CFG_MIN_GAP_S = 0.25
 
-# SDK 原文错误串 → (处置建议, 归类)。归类决定调用方怎么处理：
-# rejected=设备拒收这组参数；unsupported=该项对本机不存在；transport=链路问题；illegal=我方入参问题
-# ⚠ "funcntion" 是大华 wheel 里的拼写错误，照抄才能匹配上
+# SDK 原文错误串 → (处置建议, 归类)。归类决定调用方怎么处理：rejected=设备拒收这组参数
 _ERR_HINTS = (
     ("verify returned data",
      "设备拒绝了这组参数（回包校验失败）：该档位或该组合本机不支持",
@@ -58,23 +52,20 @@ def classify_error(raw: str) -> tuple:
 
 
 class DahuaSdkError(Exception):
-    """本层对外的唯一异常类型。SDK 的错误在这里翻成能照做的中文再抛：调用方只需展示，不必理解 vendor 的错误码体系。kind 带上失败归类，让上层能区分「重试一次」和「这档位设备不认」。"""
-
+    """统一异常类型：把 SDK 错误码翻成中文原因再抛给调用方展示。"""
     def __init__(self, message: str, kind: str = "other"):
         super().__init__(message)
         self.kind = kind
 
 
 # 加载
-
-
 def _candidate_dirs() -> list:
-    """按优先级列出可能包含 NetSDK/ 子目录的路径。顺序即优先级：环境变量是排障用的临时覆盖，frozen 下先看解包目录再看 exe 同级，最后才回落仓库的 vendor 目录。"""
+    """按优先级列出 NetSDK 查找路径：环境变量优先，打包后先看解包目录再看 exe 同级。"""
     dirs = []
     env = os.environ.get("DAHUA_NETSDK_PATH")
     if env:
         dirs.append(env)
-    # frozen 时 ROOT 指向 _MEIPASS 的临时目录，重启后路径就变了，所以还得额外试一次 exe 同级的 dahua 目录
+    # frozen 时 ROOT 指向 _MEIPASS 的临时目录，重启后路径就变了
     if getattr(sys, "frozen", False):  # PyInstaller：资源解包目录
         meipass = getattr(sys, "_MEIPASS", "")
         if meipass:
@@ -90,14 +81,14 @@ def bootstrap() -> None:
     with _NETSDK_LOCK:
         if _NETSDK_BOOTED:
             return
-        # 命中第一个完整包含 NetSDK.py 的候选就停：多个副本同时存在时，插进 sys.path 顺序不同会让 import 到不同版本
+        # 命中第一个完整包含 NetSDK.py 的候选就停：多个副本同时存在时
         for base in _candidate_dirs():
             pkg = os.path.join(base, "NetSDK")
             if not os.path.isfile(os.path.join(pkg, "NetSDK.py")):
                 continue
             if base not in sys.path:
                 sys.path.insert(0, base)
-            # 让系统找到 Libs/win64 下的依赖 DLL SDK 自带 libeay32/ssleay32，Python 3.8+ 不再从 PATH 里找依赖 DLL，必须显式登记搜索目录
+            # 让系统找到 Libs/win64 下的依赖 DLLSDK 自带 libeay32/ssleay32
             libs = os.path.join(pkg, "Libs", "win64")
             if os.path.isdir(libs) and hasattr(os, "add_dll_directory"):
                 try:
@@ -120,29 +111,26 @@ def bootstrap() -> None:
 
 
 def sdk():
-    """返回一个已初始化的 NetClient。每次调用都新建实例：SDK 内部按句柄管理会话，复用一个实例会让多路预览的句柄互相覆盖。"""
+    """每次返回新的 NetClient，SDK 按句柄管会话，多路预览不能共用实例。"""
     bootstrap()
     return _NETSDK_MOD.NetClient()
 
 
 def module():
-    """返回 NetSDK 模块命名空间。结构体类型必须与 SDK 是同一份定义，因此不额外缓存到本模块变量，统一从入口取，避免出现两份互不兼容的 ctypes 类型。"""
+    """取 NetSDK 模块入口，结构体统一从这里拿，保证是同一份定义。"""
     bootstrap()
     return _NETSDK_MOD
 
 
 # 会话
-
-
 class DahuaClient:
-    """单台设备的登录会话；UI 层持有实例，离线或换机时 close()。一个实例对应一条 login 句柄，构造即登录，没有单独的 connect 步骤。不保证线程安全：预览与抓图回调都直接比对 self._login_id。"""
-
+    """一台设备的登录会话，构造即登录，close 时登出。"""
     # 配置请求节流状态；真会话在 __init__ 里各自新建锁，这里只作默认值兜底
     _last_cfg = 0.0
     _pace_lock = None
 
     def __init__(self, host: str, port: int, user: str, password: str):
-        """登录设备并读取序列号与通道数；失败直接抛 DahuaSdkError。构造即登录：会话对象存在就代表已登录，调用方不需要判断中间态，也就不存在"登录了但忘了标记"这种半死状态。"""
+        """登录设备并读取序列号与通道数；失败直接抛 DahuaSdkError。"""
         m = module()
         self._m = m
         self._sdk = m.NetClient()
@@ -175,7 +163,7 @@ class DahuaClient:
 
     @staticmethod
     def _decode(info, names):
-        """按候选字段名取字符串，全部缺失时返回空串。序列号在不同固件里叫 sSerialNumber 或 szSerialNumber，逐个试；bytes 尾部用 \x00 补齐，不裁掉会让序列号比较永远不相等。"""
+        """按候选字段名取字符串，取不到给空串，兼容不同固件的序列号字段名。"""
         for n in names:
             v = getattr(info, n, None)
             if v is None:
@@ -185,9 +173,8 @@ class DahuaClient:
         return ""
 
     # 生命周期
-
     def close(self) -> None:
-        """停预览并登出；重复调用无副作用。异常一律吞掉：设备已离线时登出必然失败，此时抛出只会中断调用方的关闭流程，留下更脏的状态。"""
+        """停预览并登出，可重复调用；设备已离线时报错也直接吞掉。"""
         try:
             if self._play_id:
                 self._sdk.StopRealPlayEx(self._play_id)
@@ -205,7 +192,6 @@ class DahuaClient:
         return self._login_id
 
     # 预览
-
     def realplay_start(self, hwnd: int, channel: int = 0, sub_stream: bool = True) -> int:
         """把画面渲染到原生窗口句柄。"""
         # 已有一路预览就复用：同会话开第二路会抢同一个 HWND，表现为画面闪一下随即黑屏
@@ -227,12 +213,11 @@ class DahuaClient:
             self._play_id = 0
 
     # 抓图
-
     def snap_to_file(self, path: str, channel: int = 0) -> str:
-        """抓一张 JPEG 落盘，返回路径。走经典路径 SnapPictureEx + fSnapRev 回调；SnapPictureToFile 在部分 IPC 上报 "User parameter is illegal"。"""
+        """抓一张 JPEG 落盘，返回路径。走经典路径 SnapPictureEx + fSnapRev 回调。"""
         import time as _time
         m = self._m
-        # 回调跑在 SDK 自己的线程里，用 Event + dict 把结果交回当前线程；在回调里直接写文件会与主线程抢 GIL，也无法处理超时
+        # 回调跑在 SDK 自己的线程里，用 Event + dict 把结果交回当前线程
         done = threading.Event()
         holder: dict = {}
 
@@ -260,7 +245,6 @@ class DahuaClient:
         return path
 
     # 云台
-
     def ptz(self, command: str, speed: int = 4, stop: bool = False) -> None:
         """方向/变倍/聚焦/光圈；command 见 PTZ_MAP；方向类按住发 start、松开发 stop。"""
         PTZ = self._m.SDK_PTZ_ControlType
@@ -284,13 +268,12 @@ class DahuaClient:
             raise DahuaSdkError(f"预置点 {action}#{index} 失败：{self._sdk.GetLastErrorMessage()}")
 
     # 预置点列表
-
     _PRESET_MAX = 300
 
     def ptz_presets(self) -> list:
-        """读取相机内预置点列表，返回 [{'index': int, 'name': str}] 按 index 升序。走 QueryDevState(PTZ_PRESET_LIST=0x57)。设备名为空或默认名时回退本地别名。"""
+        """读取相机内预置点列表，返回 [{'index': int, 'name': str}] 按 index 升序。"""
         m = self._m
-        # 结构体数组在 Python 侧分配，再把指针塞进 lst：SDK 只往里填内容，不负责分配内存，所以数组生命周期必须覆盖整个调用
+        # 预置点数组在 Python 侧分配，SDK 只负责填，调用期间数组必须活着
         arr = (m.NET_PTZ_PRESET * self._PRESET_MAX)()
         lst = m.NET_PTZ_PRESET_LIST()
         lst.dwSize = m.sizeof(lst)
@@ -327,7 +310,7 @@ class DahuaClient:
             self.serial, {})
 
     def set_preset_alias(self, index: int, name: str) -> None:
-        """写入本地预置点别名，按设备序列号隔离。存 app_settings 而不是设备：固件没有名称写入接口，真机改名会被拒，本地别名是唯一可行方案。"""
+        """本地保存预置点别名：固件不支持改名，只能按设备序列号存在本地。"""
         from core import app_settings
         all_map = app_settings.get("dahua_preset_alias", {}) or {}
         dev = dict(all_map.get(self.serial, {}))
@@ -336,7 +319,7 @@ class DahuaClient:
         app_settings.set("dahua_preset_alias", all_map)
 
     def ptz_supported(self, channel: int = 0) -> bool:
-        """云台能力探测：⚠ 语义是 fail-open：查询失败/缓冲不够一律按「支持云台」处理。"""
+        """云台能力探测。⚠ 语义是 fail-open：查询失败/缓冲不够一律按「支持云台」处理。"""
         m = self._m
         try:
             state_type = int(m.EM_QUERY_DEV_STATE_TYPE.PTZ_LOCATION)  # 0x0036
@@ -354,13 +337,8 @@ class DahuaClient:
         return True
 
     # 配置请求通道
-
     def _pace(self) -> None:
-        """
-把相邻配置请求的间距补到 _CFG_MIN_GAP_S 以上。
-- 必须在 core 层做而不是指望 UI：一次 UI 任务里连着发好几个请求是常态，UI 的串行队列只在任务之间留间距，任务内部漏不掉
-- 两个状态走类属性默认值：单测用 object.__new__ 绕过登录构造半只客户端，实例属性不存在时这里不能跟着一起崩
-"""
+        """把相邻配置请求的间距补到 _CFG_MIN_GAP_S 以上。"""
         if self._pace_lock is None:
             self._pace_lock = threading.Lock()
         with self._pace_lock:
@@ -370,7 +348,7 @@ class DahuaClient:
             self._last_cfg = time.monotonic()
 
     def _cfg(self, api: str, *args):
-        """GetConfig/SetConfig/GetNewDevConfig/SetNewDevConfig 的统一出口。所有配置流量都从这里走，节流就不会有漏网的调用点；预览、云台、抓图这类非配置请求不归它管。"""
+        """GetConfig/SetConfig/GetNewDevConfig/SetNewDevConfig 的统一出口。"""
         self._pace()
         return getattr(self._sdk, api)(*args)
 
@@ -381,18 +359,17 @@ class DahuaClient:
         return DahuaSdkError(f"{op}失败：{hint}（SDK: {raw}）", kind)
 
     # OSD
-
     _BLEND_MAIN = 1     # EM_A_NET_EM_OSD_BLEND_TYPE.MAIN
     _BLEND_EXTRA1 = 2   # …EXTRA1
     _BLEND_PREVIEW = 6  # …PREVIEW
 
     def _osd_cfg(self, cfg_id: int, channel: int, struct_obj=None, read: bool = False):
-        """读写一条 OSD 配置，按 read 选择 GetConfig / SetConfig。两个分支的入参形态不同，这是官方包装的硬要求，写反了会抛 TypeError 而不是返回错误码。"""
+        """读写一条 OSD 配置，按 read 选择 GetConfig / SetConfig。"""
         m = self._m
 
         def _call():
             if read:
-                # ⚠ GetConfig 的 out 缓冲也要求预填 dwSize，零填充缓冲会报 "dwSize is not initialized"
+                # GetConfig 的输出缓冲也要先填 dwSize，全零缓冲会报未初始化
                 size = m.sizeof(struct_obj)
                 buf = m.create_string_buffer(size)
                 m.memmove(buf, m.byref(struct_obj), size)
@@ -400,7 +377,7 @@ class DahuaClient:
                                  buf, size, 2000, None):
                     raise self._fail(f"读取 OSD 配置({cfg_id})")
                 return struct_obj.__class__.from_buffer_copy(buf)
-            # ⚠ 官方包装 SetConfig 内部已做 byref(szInBuffer)，这里必须传结构体实例，再 byref 会炸 TypeError
+            # ⚠ 官方包装 SetConfig 内部已做 byref(szInBuffer)，这里必须传结构体实例
             if not self._cfg("SetConfig", self._login_id, cfg_id, channel,
                              struct_obj, m.sizeof(struct_obj), 2000, 0, None):
                 raise self._fail(f"写入 OSD 配置({cfg_id})")
@@ -408,7 +385,7 @@ class DahuaClient:
         return self._with_retry(_call)
 
     def _with_retry(self, fn, retries: int = 1, pause: float = 0.4):
-        """隧道下配置请求背靠背会 "Protocol error/timeout"。执行层另有节流，这里兜底重试。只对链路类失败重试：设备拒收和固件不支持是确定性结论，重试只会白等一倍时间，还会把误写风险翻倍。"""
+        """隧道下配置请求背靠背会 "Protocol error/timeout"。执行层另有节流，这里兜底重试。"""
         last: Exception | None = None
         for _ in range(retries + 1):
             try:
@@ -421,7 +398,7 @@ class DahuaClient:
         raise last
 
     def _read_osd(self, cfg_id: int, channel: int, cls):
-        """读 OSD 配置的标准模板：dwSize + emOsdBlendType=MAIN 均为必填读取键，缺 dwSize 报 "dwSize is not initialized"、缺 blendType 报 "User parameter is illegal"。"""
+        """读 OSD 配置的标准模板：dwSize + emOsdBlendType=MAIN 均为必填读取键。"""
         m = self._m
         tpl = cls()
         tpl.dwSize = m.sizeof(tpl)
@@ -437,7 +414,7 @@ class DahuaClient:
 
     def _fill_blend(self, st, blend_on: Optional[bool], rect_xy=None,
                     blends: Optional[list] = None) -> None:
-        """按官方 Demo 语义：每码流一次 SetConfig，主码流+预览两条都写。"""
+        """每码流一次 SetConfig，编码和预览两条叠加都写，参数为 None 就保留现值。"""
         st.dwSize = self._m.sizeof(st)
         for blend in (self._BLEND_MAIN, self._BLEND_EXTRA1):
             st.emOsdBlendType = blend
@@ -456,7 +433,7 @@ class DahuaClient:
                           pos: Optional[tuple] = None,
                           front_rgb: Optional[tuple] = None,
                           blends: Optional[list] = None) -> dict:
-        """通道标题：开关/位置+ 名称文字：⚠ 开关/位置走读-改-写：先取设备现值再只改暴露字段。"""
+        """通道标题：开关/位置+ 名称文字⚠ 开关/位置走读-改-写：先取设备现值再只改暴露字段。"""
         m = self._m
         cfg_id = int(m.NET_EM_CFG_OPERATE_TYPE.CFG_CHANNELTITLE)  # 1000
         if show is not None or pos is not None or front_rgb is not None:
@@ -471,7 +448,7 @@ class DahuaClient:
                 self._set_channel_name(channel, text)
                 name_applied = True
             except DahuaSdkError as e:
-                # 4238 固件实测：SetNewDevConfig 6 种载荷形态+ SetNewDevConfigForWeb 全部拒绝写通道名称 → 降级：保留设备原名称，其余 OSD 照常应用
+                # 4238 固件实测 SetNewDevConfig 各种载荷都写不进通道名
                 logger.warning("通道名称写入被固件拒绝（保留原名称）: %s", e)
                 name_applied = False
         result = self.osd_channel_title_read(channel)
@@ -536,7 +513,6 @@ class DahuaClient:
         self._osd_cfg(1002, channel, st)
 
     # 曝光 / 背光 / 音量
-
     def _cfg_struct(self, cfg_id: int, cls, channel: int = 0, cfg_type: int = 2):
         """通用读：cfg_type=2(NORMAL) 供带 emCfgType 的结构体使用。"""
         m = self._m
@@ -559,26 +535,26 @@ class DahuaClient:
                 "compensation": int(g.nCompensation), "gain": int(g.nGain),
                 "gain_min": int(g.nGainMin), "gain_max": int(g.nGainMax)}
 
+    def _rmw_cfg(self, read_fn, cfg_id, channel: int, updates, label: str) -> None:
+        """RMW 写配置：只改非 None 项，读改写整体放进重试闭包，避免拿过期基线覆盖别人。"""
+        def _apply():
+            g = read_fn()
+            for attr, conv, val in updates:
+                if val is not None:
+                    setattr(g, attr, conv(val))
+            m = self._m
+            if not self._cfg("SetConfig", self._login_id, cfg_id, channel, g,
+                             m.sizeof(g), 2000, 0, None):
+                raise self._fail(label)
+        self._with_retry(_apply)
+
     def set_exposure(self, channel: int = 0, *, mode=None, antiflicker=None,
                      compensation=None, gain=None) -> dict:
-        m = self._m
-        cls = m.NET_VIDEOIN_EXPOSURE_NORMAL_INFO
-
-        def _apply():
-            g = self._cfg_struct(1306, cls, channel)
-            if mode is not None:
-                g.emExposureMode = int(mode)
-            if antiflicker is not None:
-                g.nAntiFlicker = int(antiflicker)
-            if compensation is not None:
-                g.nCompensation = int(compensation)
-            if gain is not None:
-                g.nGain = int(gain)
-            if not self._cfg("SetConfig", self._login_id, 1306, channel, g,
-                             m.sizeof(g), 2000, 0, None):
-                raise self._fail("写入曝光")
-
-        self._with_retry(_apply)
+        cls = self._m.NET_VIDEOIN_EXPOSURE_NORMAL_INFO
+        self._rmw_cfg(lambda: self._cfg_struct(1306, cls, channel), 1306, channel,
+                      [("emExposureMode", int, mode), ("nAntiFlicker", int, antiflicker),
+                       ("nCompensation", int, compensation), ("nGain", int, gain)],
+                      "写入曝光")
         return self.exposure(channel)
 
     def backlight(self, channel: int = 0) -> dict:
@@ -591,22 +567,11 @@ class DahuaClient:
 
     def set_backlight(self, channel: int = 0, *, mode=None,
                       wide_dynamic=None, glare=None) -> dict:
-        m = self._m
-        cls = m.NET_VIDEOIN_BACKLIGHT_INFO
-
-        def _apply():
-            g = self._cfg_struct(1309, cls, channel)
-            if mode is not None:
-                g.emBlackMode = int(mode)
-            if wide_dynamic is not None:
-                g.nWideDynamicRange = int(wide_dynamic)
-            if glare is not None:
-                g.nGlareInhibition = int(glare)
-            if not self._cfg("SetConfig", self._login_id, 1309, channel, g,
-                             m.sizeof(g), 2000, 0, None):
-                raise self._fail("写入背光")
-
-        self._with_retry(_apply)
+        cls = self._m.NET_VIDEOIN_BACKLIGHT_INFO
+        self._rmw_cfg(lambda: self._cfg_struct(1309, cls, channel), 1309, channel,
+                      [("emBlackMode", int, mode),
+                       ("nWideDynamicRange", int, wide_dynamic),
+                       ("nGlareInhibition", int, glare)], "写入背光")
         return self.backlight(channel)
 
     def audio_volume(self, channel: int = 0) -> dict:
@@ -639,7 +604,6 @@ class DahuaClient:
         return self.audio_volume(channel)
 
     # JSON 配置
-
     def json_config(self, name: str, channel: int = 0) -> dict:
         """GetNewDevConfig 取 JSON 配置的 params 段。"""
         m = self._m
@@ -664,7 +628,7 @@ class DahuaClient:
             raise DahuaSdkError(f"{name} 回包不是 JSON：{e}", "illegal") from e
 
     def set_json_config(self, name: str, params: dict, channel: int = 0) -> None:
-        """SetNewDevConfig 写 JSON。"""
+        """SetNewDevConfig 写 JSON。注意部分固件“接受但不落库”，调用方须读回校验。"""
         import json
         m = self._m
         data = json.dumps(params, ensure_ascii=False).encode()
@@ -687,7 +651,7 @@ class DahuaClient:
 
     @staticmethod
     def _active_row(rows: list) -> dict:
-        """取当前生效的那一行色彩时段：VideoColor 按 TimeSection 分时段，首列 1/0 才是启用位。"""
+        """取当前生效的那一行色彩时段。VideoColor 按 TimeSection 分时段，首列 1/0 才是启用位。"""
         for r in rows:
             if str(r.get("TimeSection", "")).strip().startswith("1"):
                 return r
@@ -731,7 +695,7 @@ class DahuaClient:
                 "exposure_mode": int(t.get("ExposureMode", 0))}
 
     def set_video_options(self, channel: int = 0, **kw) -> dict:
-        """改 VideoInOptions：只写显式给出的字段，写后读回。字段名映射以真机回包为准；未列出的字段照原样回写，避免清零。"""
+        """改 VideoInOptions 只写给出的字段，没给的原样回写，写完读回。"""
         m = {"day_night": "DayNightColor", "switch_mode": "SwitchMode",
              "daynight_sensitivity": "DayNightSensitivity",
              "daynight_delay": "DayNightSwitchDelay",
@@ -772,7 +736,6 @@ class DahuaClient:
         return self.lighting(channel)
 
     # 图像属性
-
     _CFG_IMAGE_CTRL = 9601
 
     def _image_ctrl_struct(self, channel: int):
@@ -787,7 +750,7 @@ class DahuaClient:
         return m.NET_EM_CFG_VIDEO_IMAGE_CTRL_INFO.from_buffer_copy(buf)
 
     def image_ctrl(self, channel: int = 0) -> dict:
-        """读镜像/翻转/旋转：nStable 同样是能力位，一并回给上层：真机上这几位常年为 0，页面据此把防抖做成禁用而不是摆一个能点但永远不会生效的控件。"""
+        """读镜像/翻转/旋转，注意 bMirror 是能力位，开关状态在 bHorizontalFlip 等字段。"""
         g = self._with_retry(lambda: self._image_ctrl_struct(channel))
         return {"supports_mirror": bool(g.bMirror),
                 "supports_flip": bool(g.bFlip),
@@ -799,26 +762,14 @@ class DahuaClient:
 
     def set_image_ctrl(self, channel: int = 0, *, mirror=None, flip=None,
                        rotate=None) -> dict:
-        """RMW 写镜像/翻转/旋转：只改给定字段，其余保留设备现值。⚠ 4238 真机实测：bHorizontalFlip/bVerticalFlip 写入被接受但读回原值，nRotate90 直接被拒。调用方必须读回比对再报成败。"""
-        m = self._m
-
-        def _apply():
-            g = self._image_ctrl_struct(channel)
-            if mirror is not None:
-                g.bHorizontalFlip = bool(mirror)
-            if flip is not None:
-                g.bVerticalFlip = bool(flip)
-            if rotate is not None:
-                g.nRotate90 = int(rotate)
-            if not self._cfg("SetConfig", self._login_id, self._CFG_IMAGE_CTRL,
-                             channel, g, m.sizeof(g), 2000, 0, None):
-                raise self._fail("写入图像属性")
-
-        self._with_retry(_apply)
+        """RMW 写镜像/翻转/旋转并返回新读；4238 实测镜像/翻转不落库、旋转被拒，调用方须比对返回值。"""
+        self._rmw_cfg(lambda: self._image_ctrl_struct(channel), self._CFG_IMAGE_CTRL,
+                      channel, [("bHorizontalFlip", bool, mirror),
+                                ("bVerticalFlip", bool, flip),
+                                ("nRotate90", int, rotate)], "写入图像属性")
         return self.image_ctrl(channel)
 
     # 编码配置
-
     STREAM_MAIN = 1    # EM_A_NET_EM_FORMAT_TYPE.EM_FORMAT_MAIN_NORMAL
     STREAM_EXTRA1 = 4  # EM_FORMAT_EXTRA1
 
@@ -828,7 +779,7 @@ class DahuaClient:
         st = m.NET_ENCODE_VIDEO_INFO()
         st.dwSize = m.sizeof(st)
         st.emFormatType = int(stream)
-        # 与 _read_osd 同款：先把填好 dwSize/emFormatType 的结构体拷进缓冲，因为 GetConfig 会校验这两个字段是否已初始化
+        # 与 _read_osd 同款：先把填好 dwSize/emFormatType 的结构体拷进缓冲
         buf = m.create_string_buffer(m.sizeof(st))
         m.memmove(buf, m.byref(st), m.sizeof(st))
         if not self._cfg("GetConfig", self._login_id, 1100, channel, buf,
@@ -837,7 +788,7 @@ class DahuaClient:
         return m.NET_ENCODE_VIDEO_INFO.from_buffer_copy(buf)
 
     def encode_video(self, stream: int = STREAM_MAIN, channel: int = 0) -> dict:
-        """读码流视频参数。stream: 1=主码流, 4=辅码流 1；channel 从 0 起。channel 必带：早先这里把通道写死成 0，多通道设备上切通道下拉毫无作用，读回来的永远是第 1 路。"""
+        """读码流视频参数。stream: 1=主码流, 4=辅码流 1；channel 从 0 起。"""
         # 读取也重试：隧道下背靠背 GET 同样会偶发 Protocol error
         g = self._with_retry(
             lambda: self._encode_video_struct(stream, channel))
@@ -855,41 +806,20 @@ class DahuaClient:
                          bitrate=None, bitrate_control=None, framerate=None,
                          iframe_interval=None, image_quality=None,
                          channel: int = 0) -> dict:
-        """RMW 写码流参数：只改给定字段，其余保留设备现值；写后返回新读。4238 真机逐字段实测结论：辅码流改分辨率会被固件直接拒掉，所以调用方不能假设写一定生效，必须拿本方法的返回值与入参比对。"""
-        m = self._m
-
-        # 把"读-改-写"整体放进重试闭包：只重试写不重读，会拿着过期基线覆盖掉别人刚改的字段
-        def _apply():
-            g = self._encode_video_struct(stream, channel)
-            if enable is not None:
-                g.bVideoEnable = bool(enable)
-            if compression is not None:
-                g.emCompression = int(compression)
-            if width is not None:
-                g.nWidth = int(width)
-            if height is not None:
-                g.nHeight = int(height)
-            if bitrate is not None:
-                g.nBitRate = int(bitrate)
-            if bitrate_control is not None:
-                g.emBitRateControl = int(bitrate_control)
-            if framerate is not None:
-                g.nFrameRate = float(framerate)
-            if iframe_interval is not None:
-                g.nIFrameInterval = int(iframe_interval)
-            if image_quality is not None:
-                g.emImageQuality = int(image_quality)
-            if not self._cfg("SetConfig", self._login_id, 1100, channel, g,
-                             m.sizeof(g), 2000, 0, None):
-                raise self._fail("写入编码配置")
-
-        # 写成功后重新读一次：设备可能拒绝某些组合并静默改回，回显设备真实值比回显入参更可信
-        self._with_retry(_apply)
+        """RMW 写码流参数并返回新读；设备可能拒绝部分组合，调用方须比对返回值。"""
+        self._rmw_cfg(lambda: self._encode_video_struct(stream, channel), 1100, channel,
+                      [("bVideoEnable", bool, enable),
+                       ("emCompression", int, compression),
+                       ("nWidth", int, width), ("nHeight", int, height),
+                       ("nBitRate", int, bitrate),
+                       ("emBitRateControl", int, bitrate_control),
+                       ("nFrameRate", float, framerate),
+                       ("nIFrameInterval", int, iframe_interval),
+                       ("emImageQuality", int, image_quality)], "写入编码配置")
         return self.encode_video(stream, channel)
 
     # 通道名称文字
-    # 首选 GetConfig/SetConfig(ENCODE_CHANNELTITLE=1108, NET_ENCODE_CHANNELTITLE_INFO 的 szChannelName)——4238 固件实测双向可用；NewDevConfig("ChannelTitle") 仅作老固件兜底
-
+    # 优先用 GetConfig/SetConfig 读写通道名，NewDevConfig 只作老固件兜底
     _CFG_ENCODE_CHANNELTITLE = 1108
 
     def _get_channel_name(self, channel: int) -> str:
@@ -908,7 +838,7 @@ class DahuaClient:
         return self._extract_channel_name_field(self._get_channel_name_raw(channel))
 
     def _set_channel_name(self, channel: int, text: str) -> None:
-        """写通道名称：优先 1108 配置项，被拒时回落 NewDevConfig。两条路径都失败才抛异常；上层 osd_channel_title 会接住并把 name_applied 置 False，其余 OSD 设置照常生效。"""
+        """写通道名称：优先 1108 配置项，被拒时回落 NewDevConfig。两条路径都失败才抛异常。"""
         m = self._m
         st = m.NET_ENCODE_CHANNELTITLE_INFO()
         st.dwSize = m.sizeof(st)
@@ -928,7 +858,7 @@ class DahuaClient:
                 self._extract_channel_name_field(raw), text)
             data = payload.encode("gbk")
         err = m.c_int(0)
-        # ⚠ 官方包装 SetNewDevConfig 内部对 szInBuffer 做 pointer()——必须传 ctypes 缓冲，传 Python bytes 会炸 TypeError("_type_ must have storage info")⚠ 长度同样只能取字节数：通道名是中文时字符数远小于字节数，按 len(str) 传会把名称截成半个字
+        # 官方 SetNewDevConfig 包装会对缓冲区取 pointer，必须传 ctypes 缓冲区
         ok = self._cfg("SetNewDevConfig", self._login_id, "ChannelTitle",
                        channel, m.create_string_buffer(data), len(data),
                        err, 0, 2000)
@@ -964,7 +894,7 @@ class DahuaClient:
 
     @staticmethod
     def _build_channel_name_payload(existing: str, text: str) -> str:
-        """拼老固件的 table 格式载荷。已有内容时只发单行赋值：老固件收到整段 SectionCount 载荷会把其他字段重置；完全没有既有内容时才发完整段。"""
+        """拼老固件 table 载荷：已有内容时只发单行，免得整段写入重置其它项。"""
         if existing:
             return f"ChannelName[0].Name={text}"
         return (f"ChannelTitle\r\nSectionCount=1\r\n"
@@ -972,10 +902,8 @@ class DahuaClient:
 
 
 # 便捷入口
-
-
 def connect(host_port: str, user: str, password: str) -> DahuaClient:
-    """把 '49.235.34.253:4238' 或 '192.168.1.108' 解析成已登录会话。"""
+    """把 IP 或 IP:端口解析成已登录会话，纯 IP 默认走 37777。"""
     host, _, port = host_port.rpartition(":")
     if not host:  # 无冒号
         host, port = host_port, 37777

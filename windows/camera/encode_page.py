@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
-"""相机面板 ·「编码设置」页。"""
+"""「编码设置」页：顶栏选通道和读取，左列是预览和码流参数，右列是图像与各组属性。"""
 from __future__ import annotations
 
 import logging
-import os
-from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -15,8 +13,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
 
 from core.theme_qss import set_transparent_bg
 from core.utils import show_info_bar
-from windows.camera.camera_page import (ROOT, _PreviewCanvas,
-                                        _PreviewFullScreen)
+from windows.camera.camera_page import _PreviewCanvas
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +27,8 @@ _C_LINE = "#3a4056"
 _TOP_NOTE = "全部参数按通道生效；能力位不支持的控件置灰"
 _TIP_NA = "设备侧未开放：core/dahua_sdk 暂无该字段的读写接口，按设计稿置灰占位"
 
-# 真机实测出来的两类"写了也没用"，口径分开写：
-# 固件对 SetConfig / SetNewDevConfig 一律回成功，界面事前分辨不了，只能在写后读回比对发现真相时按这两种说法提示，不能让用户以为参数已经改上
+# 固件收写入但不落库时的提示，写后读回比对才发现
 _TIP_RO_FW = "该固件接受写入但不落库（真机读回原值），本项只读"
-_TIP_DENY_FW = "该固件拒绝这组参数（SDK 回包校验失败），本项只读"
 
 # 码流 ENCODE_VIDEO 1100
 _COMPRESSIONS_MAIN = [("H.264", 7), ("H.265", 8), ("MJPG", 5)]
@@ -51,7 +46,7 @@ _IFRAME_MAIN = [50, 25, 100]
 _IFRAME_EXTRA = [50]
 _QUALITY_LABELS = {1: "10%", 2: "30%", 3: "50%", 4: "60%", 5: "80%", 6: "100%"}
 _CUSTOM_RES = "__custom__"
-# set_encode_video 入参 → 设计稿字段名：写后读回不一致时按这个名字报给用户，直接打 width / bitrate_control 这种内部键名现场没人看得懂
+# set_encode_video 入参 → 设计稿字段名：写后读回不一致时按这个名字报给用户
 _STREAM_LABELS = {"compression": "编码模式", "bitrate_control": "码流控制",
                   "framerate": "帧率", "iframe_interval": "I 帧间隔",
                   "image_quality": "图像质量", "bitrate": "码率上限",
@@ -63,18 +58,18 @@ _COLOR_FIELDS = (("brightness", "亮度"), ("contrast", "对比度"),
                  ("saturation", "饱和度"), ("gamma", "Gamma"))
 _TIP_STABLE = ("9601 的 nStable 是防抖能力掩码（1 电子 / 2 光学 / 4 控件，按位或），"
                "读取后按设备实际回报决定置灰")
-# 锐度与降噪分开写口径：VideoInSharpness 两台都读得到，不能再说「字段尚未导出」；但写入本地直接拒收、远程会联动把 Sharpness/Level 清零，所以只做只读展示
+# 锐度与降噪分开写口径：VideoInSharpness 两台都读得到，不能再说「字段尚未导出」
 _TIP_SHARP_RO = ("VideoInSharpness 的 Sharpness / Level / Mode 可读，只读展示设备现值；"
                  "该表写入本地被拒（err 21）、远程不落库且联动清零，不提供写入")
 _TIP_DENOISE = ("3D / 2D 降噪来自 VideoInDenoise（2DEnable / 2DLevel / 3DType / "
                 "3DAutoType.AutoLevel），两台均可读，只做设备现值展示；该表写入未验证")
 
 # P2 组：曝光 1306 / 背光 1309 / 白平衡 / 日夜 / 补光 / 除雾 1312
-# 曝光模式按 SDK 枚举 NET_EM_EXPOSURE_MODE 的真实档位列出：设计稿写的「手动」在 SDK 里分手档区间/手动固定，笼统标「手动」会把别的档位误当手动下发
+# 曝光模式按 SDK 枚举 NET_EM_EXPOSURE_MODE 的真实档位列出
 _EXPOSURE_MODES = [("自动", 0), ("手动区间", 4), ("手动固定", 6),
                    ("光圈优先", 5), ("快门优先", 8), ("增益优先", 7),
                    ("低噪声", 1), ("防拖影", 2), ("闪光灯匹配", 9)]
-# nAntiFlicker：SDK 注释为 0-Outdoor / 1-50Hz / 2-60Hz，设计稿把 0 写作「关闭」
+# nAntiFlicker 对应 0 室外 / 1 50Hz / 2 60Hz，界面把 0 显示成关闭
 _ANTIFLICKERS = [("50Hz", 1), ("60Hz", 2), ("关闭", 0)]
 _TIP_ANTIFLICKER = "SDK nAntiFlicker：0=Outdoor（户外，即不做防闪烁）/ 1=50Hz / 2=60Hz"
 _TIP_SHUTTER = ("快门只读展示：1306 的 dbExposureValue1/2 是毫秒（0.1~80ms），"
@@ -86,17 +81,16 @@ _TIP_BLC_REGION = ("BLC 区域只读展示 VideoInOptions.BacklightRegion 的 4 
                    "（NET_RECT 归一化坐标，0~8191），1309 的 stuBacklightRegion 未开放写入")
 _WB_MODES = [("自动", "Auto"), ("手动", "Manual"),
              ("室内", "Indoor"), ("室外", "Outdoor")]
-# 真机 VideoInOptions 回包里就有 GainRed / GainBlue，键名按回包写，不再按设计稿猜 WhiteBalanceGain；该固件整张表的写入不落库，靠写后读回兜底
+# 真机 VideoInOptions 回包里就有 GainRed / GainBlue，键名按回包写
 _TIP_WB_GAIN = "红 / 蓝增益对应 VideoInOptions 的 GainRed / GainBlue（白平衡手动模式下才有意义）"
 # ⚠ 值必须按 SDK byDayNightColor 枚举：0=总是彩色，1=按亮度自动切换，2=总是黑白
-# 早先按设计稿选项顺序硬配 0/1/2，导致本地 0 显示「自动」、远程 1 显示「彩色」，用户一应用就把「自动」下发成 0——文案与写入口径同时错
 _DAYNIGHT_MODES = [("彩色", 0), ("自动", 1), ("黑白", 2)]
 _TIP_DAYNIGHT_MODE = ("切换模式对应 VideoInOptions.DayNightColor："
                       "0=总是彩色 / 1=按亮度自动 / 2=总是黑白")
 _TIP_DAYNIGHT_TYPE = ("日夜类型只读展示 VideoInDayNight.Type（Electronic / Mechanism）、"
                      "Mode（Color / Brightness）、Sensitivity 与 Delay；"
                      "DAYNIGHT_INFO 未在 core 开放写入")
-# Lighting.Mode 现有实现按 Auto/Off/Manual 下发；设计稿的白光/红外/智能属灯光类型，枚举串未经真机探针确认，不凭猜测写进可选项
+# Lighting.Mode 现有实现按 Auto/Off/Manual 下发
 _LIGHT_MODES = [("自动", "Auto"), ("关闭", "Off"), ("手动", "Manual")]
 _TIP_LIGHT_MODE = "Lighting.Mode 现按 Auto / Off / Manual 下发；白光 / 红外 / 智能待真机探针"
 _TIP_LIGHT_SENS = ("灵敏度只读展示 Lighting_V2 生效档的 Sensitive；"
@@ -110,8 +104,7 @@ _TIP_AUDIO_ENC = ("音频使能 / 编码 / 采样率在固件的 Encode JSON 里
                   "（SDK err 21）；按设计稿 v3「先只读展示设备现值」接线，"
                   "控件保持禁用，不提供写入；降噪字段回包里根本没有")
 
-# 两台真机逐字段实测：VideoInOptions 对写入一律「接受但不落库」，且每次写入都会在设备配置里再堆一层 table.table 扩展键
-# 这类组写入既无效果又有副作用，按机型事实事前判只读，不等用户点一次「应用」才发现，也不再发写请求
+# 两台真机逐字段实测：VideoInOptions 对写入一律「接受但不落库」
 _STATIC_RO_GROUPS = ("白平衡", "日夜模式")
 _TIP_STATIC_RO = ("该固件对 VideoInOptions 接受写入但不落库（两台真机实测）；"
                   "写入还会在设备侧堆积 table.table 扩展键，本组按设备事实只读")
@@ -137,7 +130,7 @@ def _badge(parent, text: str, kind: str = "p1") -> CaptionLabel:
     lb = CaptionLabel(text, parent)
     lb.setStyleSheet(f"color:{color};border:1px solid {border};"
                      f"border-radius:9px;padding:0 9px;font-size:11px;")
-    # Ignored：徽标文字较长，若按 minimumSizeHint 参与布局会把卡片最小宽顶到左列放不下
+    # 徽标文字较长，水平方向设 Ignored 免得把卡片最小宽撑大
     lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     return lb
 
@@ -181,7 +174,7 @@ def _lab(text: str, parent) -> CaptionLabel:
 
 
 def _combo(parent, options, min_w: int = 92) -> ComboBox:
-    """可压缩下拉。qfw 下拉的 minimumSizeHint 很宽，不设 Ignored 会把卡片最小宽顶到 700+，超出左列 520 后内容被裁。"""
+    """下拉框允许横向压缩，不然默认最小宽会把卡片撑破左列。"""
     cmb = ComboBox(parent)
     for text, data in options:
         cmb.addItem(text, userData=data)
@@ -234,7 +227,7 @@ def _ph_check(parent, text: str, tip: str = _TIP_NA,
 
 
 def _ph_checks(parent, texts, tip: str = _TIP_NA) -> QWidget:
-    """同一格里并排多个禁用勾选框。"""
+    """同一格里并排多个禁用勾选框。外层容器用 Ignored 不顶宽卡片、自身锁最小宽保证整行放得下。"""
     row = QWidget(parent)
     row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     row.setMinimumWidth(124 if len(texts) == 2 else 64)
@@ -280,7 +273,6 @@ def _make_scroll(parent) -> QScrollArea:
 
 class SpinBox4(QWidget):
     """宽 / 高小输入组。"""
-
     def __init__(self, parent, lo, hi, width: int = 64):
         super().__init__(parent)
         v = QHBoxLayout(self)
@@ -300,26 +292,23 @@ class SpinBox4(QWidget):
 
 class EncodePage(QWidget):
     """编码设置：预览 + 主 / 辅码流 + 图像属性 + P2 / P3 卡片。"""
-
     def __init__(self, win=None, cam_page=None, parent=None):
         super().__init__(parent)
         self._win = win
         self._cam = cam_page    # DahuaCameraWork：共享登录会话与串行执行器
         self._cards: dict[int, dict] = {}
         self._right_cols = 0
-        self._fs_win = None
-        self._fs_was_playing = False
         # 色彩只有成功读回过才允许回写：否则滑块还是默认值，一把写下去会把亮度/对比度清成 0
         self._color_loaded = False
-        # 同理推广到所有区块：键是 card/group 的标识，只有读回成功才放行「应用」。未读取的滑块停在构造时的默认值上，直接应用等于把默认值写进设备
+        # 同理推广到所有区块：键是 card/group 的标识，只有读回成功才放行「应用」
         self._read_ok: set = set()
         # 写后读回证明"固件收了但不落库"的区块：apply 置灰，避免反复误写
         self._no_land: set = set()
-        # 区块标识 → {"apply": 按钮, "widgets": [受影响的控件]}，由 _wire_group / 各卡片构造器登记，置灰与放行都查这张表
+        # 区块标识 → {"apply": 按钮, "widgets": [受影响的控件]}
         self._sections: dict = {}
         self._rebuilding_ch = False   # 通道下拉重建选项表时挡住换通道信号
         self.setObjectName("encodePage")
-        # 卡片最小宽必须足够小：否则宽窗口切成多列后页面最小宽被撑大，窗口缩回时页面缩不下去 → 列数锁死 + 左列被挤出裁切
+        # 卡片最小宽别设大，不然窗口缩小时列宽卡住会裁掉左列
         self.setMinimumWidth(0)
 
         root = QVBoxLayout(self)
@@ -332,7 +321,7 @@ class EncodePage(QWidget):
         self._cmb_ch = ComboBox(self)
         self._cmb_ch.addItem("1", userData=0)
         self._cmb_ch.setFixedWidth(70)
-        # 换通道=换一整套参数：已读状态作废，各区块必须重新读取才放行「应用」，否则第 2 路会把第 1 路的现值当成本路目标写回去
+        # 换通道后已读状态作废，必须重新读取才能应用，免得把上一路的值写进新通道
         self._cmb_ch.currentIndexChanged.connect(self._on_channel_changed)
         top.addWidget(self._cmb_ch)
         top.addSpacing(8)
@@ -346,7 +335,7 @@ class EncodePage(QWidget):
         root.addLayout(top)
 
         # 两列主体
-        # 套一层外层横向兜底滚动容器：正常最小窗口宽度足够时左右列完整并排、各自内部纵向独立滚动；窗口异常窄时整页横向滑动，右列不会压到左列上
+        # 套一层外层横向兜底滚动容器：正常最小窗口宽度足够时左右列完整并排、各自内部纵向独立滚动
         self._body_scroll = QScrollArea(self)
         self._body_scroll.setWidgetResizable(True)
         self._body_scroll.setFrameShape(QFrame.NoFrame)
@@ -359,7 +348,7 @@ class EncodePage(QWidget):
         body_box = QWidget(self._body_scroll)
         self._body_scroll.setWidget(body_box)
         set_transparent_bg(self._body_scroll.viewport())
-        # 460 高度下限保护左列预览卡不被压扁；最小窗口下视口高大于它，纵向滚动仍由左右列内部各自承担，不引入双纵向滚动条
+        # 高度下限 460 防止预览卡被压扁，纵向滚动交给左右列各自滚动区
         body_box.setMinimumSize(860, 460)
         blocks = QHBoxLayout(body_box)
         blocks.setSpacing(8)
@@ -400,7 +389,7 @@ class EncodePage(QWidget):
         rv = QVBoxLayout(right_box)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(4)
-        rv.addWidget(_sep("右侧　其他卡片（独立滚动）", right_box))
+        rv.addWidget(_sep("右侧　其他卡片", right_box))
         self._right_scroll = _make_scroll(self)
         self._right_host = QWidget(self._right_scroll)
         self._right_grid = QGridLayout(self._right_host)
@@ -480,15 +469,14 @@ class EncodePage(QWidget):
                           if k in ("音频使能", "音频编码", "采样率")}
         for k, w in self._cards[1]["ph_audio"].items():
             self._ro_audio.setdefault(k, []).append(w)
-        # 图像属性是一个按钮管两段，放行与置灰都按整体判：
-        # 只要有一段还能落库，按钮就留着
+        # 图像属性是一个按钮管两段，放行与置灰都按整体判：只要有一段还能落库，按钮就留着
         self._sections["image"] = {
             "apply": self._btn_img_apply,
             "widgets": [self._chk_mirror, self._chk_flip, self._cmb_rotate,
                         *self._clr.values()]}
         self._refresh_gate("image")
 
-        # getter / setter 统一收 (client, channel, values)：通道来自顶栏下拉，早先这些 lambda 不带 channel，切通道后读写的还是第 1 路
+        # getter / setter 统一收 (client, channel, values)：通道来自顶栏下拉
         self._wire_group(self._grp_exposure,
                          lambda c, ch: c.exposure(ch),
                          lambda c, ch, v: c.set_exposure(channel=ch, **v))
@@ -515,9 +503,8 @@ class EncodePage(QWidget):
         self._reflow_right(self.width())
 
     # 预览卡
-
     def _build_preview_card(self) -> QWidget:
-        """设计稿：标题 + 两枚徽标，画布与侧栏并排，侧栏内是「码流 / 帧率 / 编码 / 状态」四行实时信息 + 底部四个按钮。"""
+        """标题 + 徽标，下面整块都是画面；码流/帧率/编码/状态横排放在画布正下方一行。"""
         card = CardWidget(self)
         v = QVBoxLayout(card)
         v.setContentsMargins(12, 10, 12, 10)
@@ -530,72 +517,34 @@ class EncodePage(QWidget):
         head.addStretch(1)
         v.addLayout(head)
 
-        wrap = QHBoxLayout()
-        wrap.setContentsMargins(0, 0, 0, 0)
-        wrap.setSpacing(8)
-        self._pv_wrap = wrap        # 全屏时借出画布，退出时按索引还原
         self._preview = _PreviewCanvas(card)
-        self._preview.setMinimumSize(200, 200)
-        wrap.addWidget(self._preview, 3)
+        self._preview.setMinimumSize(200, 210)
+        v.addWidget(self._preview, 1)
 
-        side = QWidget(card)
-        side.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        side.setMinimumWidth(150)
-        sv = QVBoxLayout(side)
-        sv.setContentsMargins(0, 0, 0, 0)
-        sv.setSpacing(4)
-        info = QGridLayout()
-        info.setHorizontalSpacing(8)
-        info.setVerticalSpacing(4)
-        self._lb_pv_stream = _pv_value(card, "辅码流1　未读取")
-        self._lb_pv_fps = _pv_value(card, "-")
-        self._lb_pv_codec = _pv_value(card, "-")
-        self._lb_pv_state = _pv_value(card, "● 未连接")
-        for r, (name, val) in enumerate((
-                ("码流", self._lb_pv_stream), ("帧率", self._lb_pv_fps),
-                ("编码", self._lb_pv_codec), ("状态", self._lb_pv_state))):
-            info.addWidget(_lab(name, card), r, 0)
-            info.addWidget(val, r, 1)
-        info.setColumnStretch(1, 1)
-        sv.addLayout(info)
-        sv.addStretch(1)            # 设计稿 .pvbar{margin-top:auto}
-        bar = QGridLayout()
-        bar.setHorizontalSpacing(4)
-        bar.setVerticalSpacing(4)
-        self._btn_pv_play = PrimaryPushButton("开始预览", side)
-        self._btn_pv_stop = PushButton("停止", side)
-        self._btn_pv_snap = PushButton("抓图存档", side)
-        self._btn_pv_fs = PushButton("全屏", side)
-        self._btn_pv_stop.setEnabled(False)
-        for i, b in enumerate((self._btn_pv_play, self._btn_pv_stop,
-                               self._btn_pv_snap, self._btn_pv_fs)):
-            b.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            b.setMinimumWidth(76)
-            bar.addWidget(b, i // 2, i % 2)
-        for c in (0, 1):
-            bar.setColumnStretch(c, 1)
-        sv.addLayout(bar)
-        wrap.addWidget(side, 2)
-        v.addLayout(wrap)
-
-        # 画布是 SDK 直渲的原生 HWND，上面盖不住 Qt 子控件，说明文字只能放画布外
-        self._lb_pv_hint = CaptionLabel(
-            "预览画布", card)
-        self._lb_pv_hint.setStyleSheet(f"color:{_C_SUB};font-size:11px;")
-        self._lb_pv_hint.setAlignment(Qt.AlignCenter)
-        self._lb_pv_hint.setWordWrap(True)
-        v.addWidget(self._lb_pv_hint)
-
-        self._btn_pv_play.clicked.connect(lambda _=False: self._start_preview())
-        self._btn_pv_stop.clicked.connect(lambda _=False: self._stop_preview())
-        self._btn_pv_snap.clicked.connect(self._on_snap)
-        self._btn_pv_fs.clicked.connect(self._on_fullscreen)
+        # 画布是 SDK 直渲的原生 HWND，上面盖不住 Qt 子控件，信息只能放在画布外
+        self._pv_fields = {"stream": "未读取", "fps": "-",
+                           "codec": "-", "state": "● 未连接"}
+        self._pv_state_color = _C_SUB
+        self._lb_pv_info = CaptionLabel("", card)
+        self._lb_pv_info.setStyleSheet("color:#e6e9f2;font-size:11.5px;")
+        self._lb_pv_info.setTextFormat(Qt.RichText)
+        self._lb_pv_info.setWordWrap(False)
+        self._render_pv_info()
+        v.addWidget(self._lb_pv_info)
         return card
 
-    # 码流卡
+    def _render_pv_info(self):
+        f = self._pv_fields
+        # 只给状态值上色；字段都是分辨率/帧率/编码枚举等受控内容，无 HTML 特殊字符
+        self._lb_pv_info.setText(
+            f"码流 {f['stream']}&nbsp;&nbsp;&nbsp;帧率 {f['fps']}"
+            f"&nbsp;&nbsp;&nbsp;编码 {f['codec']}"
+            f"&nbsp;&nbsp;&nbsp;<span style='color:{self._pv_state_color};'>"
+            f"{f['state']}</span>")
 
+    # 码流卡
     def _build_stream_card(self, parent_layout, title: str, fmt: int) -> dict:
-        """主码流 / 辅码流 1(emFormatType=4)。两张卡字段集不同：主码流多出码流类型 / 编码策略 / 音频三项，且只有主码流带「自定义…」分辨率手输。"""
+        """主码流 / 辅码流 1(emFormatType=4)。"""
         main = fmt == 1
         card = CardWidget(self)
         v = QVBoxLayout(card)
@@ -628,8 +577,7 @@ class EncodePage(QWidget):
                            "辅码流 720P/D1，能力集掩码本身不可信，故不按掩码裁剪")
         cust = sp_w = sp_h = None
         res_cell = cmb_res
-        # 本机当前/最近一次读到的分辨率。自定义输入框拿它做初值：
-        # SpinBox 的默认值是量程下限 176×144，用户选中「自定义…」却没改数字就点应用，等于把 176×144 写进设备
+        # 本机当前/最近一次读到的分辨率。自定义输入框拿它做初值：SpinBox 的默认值是量程下限 176×144
         res_ref = {"w": 0, "h": 0}
         if main:
             cmb_res.addItem("自定义…", userData=_CUSTOM_RES)
@@ -660,8 +608,7 @@ class EncodePage(QWidget):
             rw.addWidget(cmb_res)
             rw.addWidget(cust)
 
-        # 字段顺序严格按设计稿 .grid2 的 auto-flow：
-        # 码流类型|编码模式 / 编码策略|音频使能 / 码流控制|音频编码 /帧率|采样率 / 分辨率|I 帧间隔 / 图像质量|码率上限
+        # 主码流字段按两列顺序排：码流类型、编码模式、编码策略、音频、码流控制等
         ph_audio = {}
         if main:
             # 音频三项与主码流卡共用 Encode JSON 的 MainFormat[0]，读取时一起回填
@@ -686,7 +633,7 @@ class EncodePage(QWidget):
                 ("码率上限", cmb_bitrate),
             ]
         else:
-            # 辅码流 1：码流控制|编码模式 / 帧率|I 帧间隔 /分辨率|码率上限 / 图像质量
+            # 辅码流字段：码流控制、编码模式、帧率、I 帧间隔、分辨率、码率上限、图像质量
             cells = [("码流控制", cmb_brc), ("编码模式", cmb_comp),
                      ("帧率", fps_cell), ("I 帧间隔", cmb_iframe),
                      ("分辨率", res_cell), ("码率上限", cmb_bitrate),
@@ -715,9 +662,8 @@ class EncodePage(QWidget):
                 "res_ref": res_ref, "ph_audio": ph_audio, "apply": btn_apply}
 
     # 图像属性卡
-
     def _build_image_card(self) -> QWidget:
-        """设计稿三个子分组：镜像/旋转/翻转/防抖、色彩、清晰度/降噪。已接线：镜像/翻转/旋转、亮度/对比度/饱和度/Gamma；防抖、锐度、3D/2D 降噪后端未开放 → 禁用占位。"""
+        """图像属性分镜像旋转、色彩、清晰度降噪三组，没接口的项只读占位。"""
         card = CardWidget(self)
         card.setMinimumWidth(0)
         v = QVBoxLayout(card)
@@ -748,7 +694,7 @@ class EncodePage(QWidget):
             ("防抖", self._ph_stable), ("防抖灵敏度", self._ph_stable_sens)])
         v.addLayout(g1)
 
-        # 色彩 VideoColor JSON，读写分开排队，见 _on_read_image
+        # 色彩
         v.addWidget(_subhead("色彩", card))
         self._clr: dict[str, dict] = {}
         cells = []
@@ -800,10 +746,9 @@ class EncodePage(QWidget):
         return card
 
     # 通用分组卡
-
     def _build_group_card(self, title: str, badge_text: str, specs: list,
                           wired: bool = True) -> dict:
-        """specs 每项：("combo", 名称, key|None, [(text, data)…])("slider", 名称, key|None, lo, hi)("check", 名称, key|None, 文本)("checks", 名称, (文本…), tip)     —— 一格内并排多个勾选框，恒为占位key=None 即禁用占位：不进 widgets，读取 / 应用都不会碰它；每项可在末尾追加一个 tooltip 字符串说明缺口。"""
+        """specs 项格式：combo 给选项表，slider 给上下限，checks 给一组勾选。"""
         card = CardWidget(self)
         card.setMinimumWidth(0)
         v = QVBoxLayout(card)
@@ -876,7 +821,7 @@ class EncodePage(QWidget):
 
     def _wire_group(self, grp: dict, getter, setter):
         key = grp["key"]
-        # getter 一并存着：顶栏「读取全部」要按组遍历，靠这里记住的口径才和单卡「读取」用的是同一个函数，不会两处各写一份漂移掉
+        # getter 存在卡表里，让读取全部和单卡读取走同一个函数
         grp["getter"], grp["setter"] = getter, setter
         grp["read"].clicked.connect(
             lambda _=False: self._read_group(grp, getter))
@@ -921,18 +866,14 @@ class EncodePage(QWidget):
 
     def _read_group(self, grp: dict, getter, quiet: bool = False,
                     on_done=None):
-        c = self._client()
+        c = self._client_or_abort(quiet, on_done)
         if not c:
-            if not quiet:
-                _toast(self, "请先在「相机工具」页连接设备", duration=3000)
-            if on_done:
-                on_done(False)
             return
         ch = self._channel()
 
         def done(info):
             self._fill_group(grp, info)
-            # 记下读到的设备现值：判"这组写入是不是空转"要和读时基线比，不能只比"请求值 vs 回值"——用户没动的字段本来就相等，全表比会把只改了一个滑块的情况误判成"大部分生效"
+            # 记下读到的设备基线，后面判断写入有没有生效跟它比，而不是跟请求值比
             grp["baseline"] = {k: info[k] for k in grp["widgets"]
                                if k in info}
             self._read_ok.add(grp["key"])
@@ -953,10 +894,9 @@ class EncodePage(QWidget):
         self._submit(lambda: getter(c, ch), done, fail)
 
     def _apply_group(self, grp: dict, setter):
-        """写后读回校验：固件“接受但不落库”的组会明确提示未生效。core 的各 set_* 已经带回读，这里直接用它的返回值，不再额外发一次 GET——隧道下每个多余请求都是协议超时的机会。"""
-        c = self._client()
+        """写后读回校验：core 的 set_* 已经带回读，直接用返回值判断有没有落地。"""
+        c = self._require_client()
         if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
             return
         if grp["key"] not in self._read_ok:
             _toast(self, "请先「读取」拿到设备现值再应用", duration=3000)
@@ -998,19 +938,14 @@ class EncodePage(QWidget):
         self._submit(lambda: setter(c, ch, vals), done, fail)
 
     # 只读展示组
-
     _RO_CONFIGS = ("Encode", "VideoInSharpness", "VideoInDefog",
                    "VideoInOptions", "VideoInDenoise", "VideoInDayNight",
                    "Lighting_V2")
 
     def _read_readonly(self, quiet: bool = False, on_done=None):
         """读设计稿里「先只读展示设备现值」、但两台固件都不让写的字段。"""
-        c = self._client()
+        c = self._client_or_abort(quiet, on_done)
         if not c:
-            if not quiet:
-                _toast(self, "请先在「相机工具」页连接设备", duration=3000)
-            if on_done:
-                on_done(False)
             return
         ch = self._channel()
 
@@ -1088,7 +1023,7 @@ class EncodePage(QWidget):
                 self._show_ro(w, values.get(label), _TIP_AUDIO_ENC,
                               "Encode JSON 读取失败，无法展示设备现值")
 
-        # 锐度：两台 VideoInSharpness 的 table[0] 都是生效行；Mode 的中文语义没有头文件依据，按设备原值展示并在 tooltip 里说明，不猜枚举
+        # 锐度：两台 VideoInSharpness 的 table[0] 都是生效行
         table = params("VideoInSharpness")
         row = table[0] if isinstance(table, list) and table else {}
         tip_mode = (_TIP_SHARP_RO
@@ -1108,7 +1043,7 @@ class EncodePage(QWidget):
         self._show_ro(self._grp_defog["placeholders"].get("强度"),
                       row.get("Intensity"), _TIP_DEFOG, _TIP_DEFOG_NA)
 
-        # 快门：dbExposureValue1 毫秒，按 1000/N 换算成设计稿 1/N 秒档；设备回 0 是自动曝光区间下限，不是固定快门，不展示成 1/N
+        # 快门：dbExposureValue1 毫秒，按 1000/N 换算成设计稿 1/N 秒档
         table = params("VideoInOptions")
         ms = table.get("ExposureValue1") if isinstance(table, dict) else None
         shutter = (f"1/{int(round(1000.0 / ms))}" if ms and ms > 0
@@ -1117,7 +1052,7 @@ class EncodePage(QWidget):
                       shutter, _TIP_SHUTTER_RO,
                       "VideoInOptions 读取失败，快门未展示")
 
-        # 5) 降噪：VideoInDenoise 生效行，两台都可读；等级按设备原值展示，不把 3 / 50 硬翻译成「低/中/高」
+        # 降噪等级按设备原值展示，不把数字硬翻成低中高
         table = params("VideoInDenoise")
         row = table[0] if isinstance(table, list) and table else {}
         auto = row.get("3DAutoType") or {}
@@ -1132,7 +1067,7 @@ class EncodePage(QWidget):
         self._show_ro(self._denoise_ph["2D 等级"], row.get("2DLevel"),
                       _TIP_DENOISE, "VideoInDenoise 读取失败，2D 等级未展示")
 
-        # 6) 日夜类型：VideoInDayNight.Type 的 Electronic / Mechanism 对应设计稿「电子 / 机械」两个勾选框，一格内并排
+        # 日夜类型里 Electronic 是电子、Mechanism 是机械
         table = params("VideoInDayNight")
         row = table[0] if isinstance(table, list) and table else {}
         kind = {"Electronic": "电子", "Mechanism": "机械"}.get(row.get("Type"), "")
@@ -1142,14 +1077,14 @@ class EncodePage(QWidget):
                       f"Sensitivity={row.get('Sensitivity')}，Delay={row.get('Delay')}）",
                       "VideoInDayNight 读取失败，日夜类型未展示")
 
-        # 7) BLC 区域是 4 元归一化坐标数组，不做中文方位猜测
+        # 背光区域是 4 个归一化坐标，不猜中文方位
         vopts = params("VideoInOptions")
         coords = vopts.get("BacklightRegion") if isinstance(vopts, dict) else None
         self._show_ro(self._grp_backlight["placeholders"].get("BLC 区域"),
                       ",".join(str(x) for x in coords) if coords else None,
                       _TIP_BLC_REGION, "VideoInOptions 读取失败，BLC 区域未展示")
 
-        # 8) 补光灵敏度 + 生效档灯光类型
+        # 补光灵敏度和当前生效的灯光类型
         v2 = params("Lighting_V2")
         lamps = (v2[0] if isinstance(v2, list) and v2
                  and isinstance(v2[0], list) else [])
@@ -1164,7 +1099,6 @@ class EncodePage(QWidget):
                 _TIP_LIGHT_MODE + f"；生效档灯光类型：{'/'.join(types)}")
 
     # 聚焦信息
-
     def _build_focus_card(self) -> QWidget:
         card = CardWidget(self)
         card.setMinimumWidth(0)
@@ -1195,9 +1129,8 @@ class EncodePage(QWidget):
         return card
 
     def _read_focus(self):
-        c = self._client()
+        c = self._require_client()
         if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
             return
         ch = self._channel()
         self._submit(lambda: c.video_options(ch),
@@ -1208,14 +1141,13 @@ class EncodePage(QWidget):
                                f"（焦距/变倍需 PTZ 能力位，后续接入）")
 
     # 布局重排
-
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
-        # 这里只做列数重排：分组按钮的信号连接必须只在 __init__ 里做一次，曾在 resizeEvent 里重复 _wire_group，每缩放一次就多挂一份连接，点一次「读取」会打出 N 次设备请求
+        # 这里只做列数重排：分组按钮的信号连接必须只在 __init__ 里做一次
         self._reflow_right(self.width())
 
     def _reflow_right(self, width: int):
-        """右侧卡片列数：<1300 单列 / ≥1300 两列 / ≥1850 三列。左列固定约 520px，多余宽度都交给右列，所以右列必须自己分档，不然 1400~2000 宽时单列卡片会被拉成大片空白。"""
+        """右侧卡片列数：<1300 单列 / ≥1300 两列 / ≥1850 三列。"""
         if width >= _COLS_3_MIN:
             cols = 3
         elif width >= _COLS_2_MIN:
@@ -1237,12 +1169,28 @@ class EncodePage(QWidget):
         self._right_grid.setRowStretch(rows, 1)
 
     # 会话
+    def _require_client(self):
+        """拿当前登录会话，没连接时提示并返回 None。"""
+        c = self._client()
+        if not c:
+            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
+        return c
+
+    def _client_or_abort(self, quiet: bool, on_done):
+        """批量读取场景拿会话：没连接时按 quiet 决定提不提示，并回传 on_done(False)。"""
+        c = self._client()
+        if not c:
+            if not quiet:
+                _toast(self, "请先在「相机工具」页连接设备", duration=3000)
+            if on_done:
+                on_done(False)
+        return c
 
     def _client(self):
         return self._cam._client if self._cam else None
 
     def _channel(self) -> int:
-        """顶栏「通道」选中的设备通道号。所有读写都带上它：早先 core 把通道写死成 0，多通道设备上切下拉毫无作用，读回来的永远是第 1 路，用户以为改的是第 2 路实际写的是第 1 路。"""
+        """顶栏选中的通道号，所有读写都要带上，不能写死成第 1 路。"""
         data = self._cmb_ch.currentData()
         return int(data) if isinstance(data, int) else 0
 
@@ -1257,7 +1205,7 @@ class EncodePage(QWidget):
             self._refresh_gate(key)
 
     def _set_land_state(self, key: str, landed: bool, reason: str = ""):
-        """按"这组写入是否落库"翻整栏控件与「应用」的可用态。判成空转时不只灰按钮：控件一起置灰 + tooltip 写依据，用户才知道不是自己操作错了。重新读到设备现值=换了一次判断依据，放行要还回去。"""
+        """按这组参数能不能落库来置灰控件和应用按钮，并在悬停提示里说明原因。"""
         sec = self._sections.get(key) or {}
         btn = sec.get("apply")
         targets = list(sec.get("widgets") or []) + ([btn] if btn else [])
@@ -1304,8 +1252,7 @@ class EncodePage(QWidget):
     def _toast_err(self, msg):
         _toast(self, msg, True, 3500)
 
-    # 预览 / 抓图 / 全屏
-
+    # 预览自动起停
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self._sync_pv_state()
@@ -1315,20 +1262,15 @@ class EncodePage(QWidget):
 
     def hideEvent(self, event):  # noqa: N802
         super().hideEvent(event)
-        if self._fs_win is not None:
-            self._fs_win.close()      # 全屏中切页：先收回画布，避免孤儿窗口
         if self._preview.playing:
             self._preview.set_playing(False)  # 先铺暗底，防切回闪旧帧
             self._stop_preview()
 
     def _set_pv_state(self, text: str, color: str = _C_SUB):
-        """侧栏「状态」行 + 起停按钮互斥 + 画布说明文字隐显。"""
-        self._lb_pv_state.setText(text)
-        self._lb_pv_state.setStyleSheet(f"color:{color};font-size:11.5px;")
-        playing = self._preview.playing
-        self._btn_pv_play.setEnabled(not playing)
-        self._btn_pv_stop.setEnabled(playing)
-        self._lb_pv_hint.setVisible(not playing)
+        """刷新信息行的状态字段。"""
+        self._pv_fields["state"] = text
+        self._pv_state_color = color
+        self._render_pv_info()
 
     def _sync_pv_state(self):
         if not self._client():
@@ -1341,13 +1283,11 @@ class EncodePage(QWidget):
     def _start_preview(self):
         c = self._client()
         if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
             return
         # SDK 需要 HWND 直渲染：强制原生窗口
         self._preview.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
         self._preview.setAttribute(Qt.WA_NativeWindow, True)
         hwnd = int(self._preview.winId())
-        self._btn_pv_play.setEnabled(False)
         ch = self._channel()   # 串行线程里不能再读 Qt 控件，入队前取好
 
         def work():
@@ -1370,68 +1310,11 @@ class EncodePage(QWidget):
                      lambda _m: (self._preview.set_playing(False),
                                  self._set_pv_state("● 已停止")))
 
-    def _on_snap(self):
-        """抓图存档：与「相机工具」页同一落盘目录 logs/snap。"""
-        c = self._client()
-        if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
-            return
-        snap_dir = os.path.join(ROOT, "logs", "snap")
-        os.makedirs(snap_dir, exist_ok=True)
-        path = os.path.join(
-            snap_dir,
-            f"dahua_{c.serial or 'cam'}_{datetime.now():%Y%m%d_%H%M%S}.jpg")
-        self._btn_pv_snap.setEnabled(False)
-
-        def done(p):
-            self._btn_pv_snap.setEnabled(True)
-            logger.info("编码页抓图已存档：%s", p)
-            _toast(self, "抓图已存档", duration=2000)
-
-        def err(m):
-            self._btn_pv_snap.setEnabled(True)
-            _toast(self, m, error=True, duration=3500)
-
-        self._submit(lambda: c.snap_to_file(path), done, err)
-
-    def _on_fullscreen(self):
-        """进入全屏：停流 → 画布借进全屏窗 → 对新 HWND 重起流。SDK 只认 HWND 直渲，全屏不是「复制画面」而是搬同一块画布。"""
-        if not self._client():
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
-            return
-        if self._fs_win is not None:
-            return
-        was_playing = self._preview.playing
-        if was_playing:
-            self._stop_preview()
-        self._fs_was_playing = was_playing
-        self._pv_wrap.removeWidget(self._preview)
-        win = _PreviewFullScreen(self._preview)
-        win.closed.connect(self._exit_fullscreen)
-        self._fs_win = win
-        win.showFullScreen()
-        win.setFocus()
-        self._start_preview()     # stop 已排在前，串行队列保证先后
-
-    def _exit_fullscreen(self):
-        """退出全屏：停流 → 画布放回原位 → 恢复进入前的播放态。"""
-        was = self._fs_was_playing
-        if self._preview.playing:
-            self._stop_preview()
-        self._fs_win = None
-        self._pv_wrap.insertWidget(0, self._preview, 3)
-        self._preview.set_playing(False)
-        self._set_pv_state("● 已停止")
-        if was and self._client() and self.isVisible():
-            self._start_preview()
-
     # 码流读写
-
     def _on_read(self, fmt: int | None = None):
-        """fmt=None 读整页，否则只读卡上那一路。"""
-        c = self._client()
+        """fmt 为空读整页，否则只读那一路码流；读取全部会连带图像和各属性组一起读。"""
+        c = self._require_client()
         if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
             return
         if fmt is not None:
             # 通道在入队前取好：work 跑在串行线程上，那里不能再读 Qt 控件
@@ -1449,7 +1332,7 @@ class EncodePage(QWidget):
     def _read_all(self, c):
         """整页读取：两路码流一批，图像属性/色彩一批，其余分组各一批。"""
         ch = self._channel()
-        # 一批 = 一次排队：两路码流一批、图像属性+色彩一批、只读展示一批、其余分组各一批。只读展示也计入，否则「读取全部」会少刷几张卡
+        # 按批排队读取：码流、图像色彩、只读展示、其余各组各一批，少一批就会漏刷卡片
         pending = {"n": 3 + len(self._group_list()), "bad": 0}
 
         def tally(ok):
@@ -1489,7 +1372,7 @@ class EncodePage(QWidget):
         # 先按设备通道数重建下拉，再回填：反过来会让回填用上的通道号与界面显示对不上，多通道设备第一次读取尤其明显
         chan = int(getattr(self._client(), "chan_num", 1) or 1)
         if self._cmb_ch.count() != chan:
-            # 重建选项期间屏蔽换通道信号：clear/addItem 都会触发索引变化，不挡住的话刚攒下的已读态会被自己清掉，各卡「应用」立刻又被压灰
+            # 重建选项期间屏蔽换通道信号：clear/addItem 都会触发索引变化，不挡住的话刚攒下的已读态会被自己清掉
             self._rebuilding_ch = True
             try:
                 self._cmb_ch.clear()
@@ -1501,7 +1384,7 @@ class EncodePage(QWidget):
         self._fill_card(self._cards[4], pair[1])
 
     def _fill_card(self, card: dict, info: dict):
-        """按设备回值回填一路码流卡；缺键一律跳过，不拿默认值冒充现值。「已读」状态在这里落：只有真正回填过设备现值的那一路才放行「应用」，判定和回填在同一处，不会出现状态说读过了、控件还停在默认值。"""
+        """按设备回值回填一路码流卡；缺键一律跳过，不拿默认值冒充现值。"""
         key = f"stream{card['fmt']}"
         self._read_ok.add(key)
         self._clear_no_land(key)
@@ -1542,21 +1425,20 @@ class EncodePage(QWidget):
                               names={(w, h): f"{w}×{h}（自定义）"})
 
     def _update_pv_info(self, info: dict):
-        """预览侧栏实时信息：预览走的就是辅码流 1，所以取这一路的回值。"""
-        self._lb_pv_stream.setText(
-            f"辅码流1　{int(info['width'])}×{int(info['height'])}")
-        self._lb_pv_fps.setText(f"{int(round(info['framerate']))} fps")
+        """预览信息行实时信息：预览走辅码流 1，所以码流值只写分辨率。"""
+        self._pv_fields["stream"] = f"{int(info['width'])}×{int(info['height'])}"
+        self._pv_fields["fps"] = f"{int(round(info['framerate']))} fps"
         comp = _COMPRESSION_NAMES.get(int(info["compression"]),
                                       str(info["compression"]))
         brc = _BRC_NAMES.get(int(info["bitrate_control"]),
                              str(info["bitrate_control"]))
-        self._lb_pv_codec.setText(f"{comp} / {brc}")
+        self._pv_fields["codec"] = f"{comp} / {brc}"
+        self._render_pv_info()
 
     def _on_apply(self, fmt: int | None = None):
         """fmt=None 写主+辅，否则只写该路。"""
-        c = self._client()
+        c = self._require_client()
         if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
             return
         fmts = (1, 4) if fmt is None else (fmt,)
         for f in fmts:
@@ -1567,7 +1449,7 @@ class EncodePage(QWidget):
         params = {f: _card_params(self._cards[f]) for f in fmts}
 
         def work():
-            """逐路「写→读回」；被设备拒写时也要把真实值读回来。辅码流改分辨率在 4238 上会被固件直接拒掉。写失败后如果不管卡片，界面就停在用户刚选的那个设备根本不认的档位上，看起来像是已经改上了。"""
+            """逐路「写→读回」；被设备拒写时也要把真实值读回来。辅码流改分辨率在 4238 上会被固件直接拒掉。"""
             out = {}
             for f in fmts:
                 err = None
@@ -1603,15 +1485,10 @@ class EncodePage(QWidget):
         self._submit(work, done, self._toast_err)
 
     # 图像属性读写
-
     def _read_image(self, quiet: bool = False, on_done=None):
         """9601 与 VideoColor 一批读：一次排队，任一失败不拖累另一个。"""
-        c = self._client()
+        c = self._client_or_abort(quiet, on_done)
         if not c:
-            if not quiet:
-                _toast(self, "请先在「相机工具」页连接设备", duration=3000)
-            if on_done:
-                on_done(False)
             return
         ch = self._channel()
 
@@ -1631,7 +1508,7 @@ class EncodePage(QWidget):
                 self._toast_err(msg)
             ok = res.get("ctrl") is not None
             if ok:
-                # 先放开控件再回填：_clear_no_land 会把镜像/翻转一并 enable，反过来就让能力位不支持的勾选框又被点亮了
+                # 先 _clear_no_land 放开控件再回填，顺序反了会让不支持的项被重新点亮
                 self._clear_no_land("image")
                 self._fill_image(res["ctrl"], quiet=True)
             if res.get("color") is not None:
@@ -1685,10 +1562,9 @@ class EncodePage(QWidget):
             _toast(self, "色彩已读取", duration=1500)
 
     def _on_apply_image(self):
-        """一次排队写两段再合并判定。拆成两次排队时错误会各弹一条、而且色彩那段不看图像那段的结论；合并成一个任务后能给出「这一整卡都没落库」这种可操作的判断。"""
-        c = self._client()
+        """图像两段一起排队写，合并结果统一提示，避免分开报错。"""
+        c = self._require_client()
         if not c:
-            _toast(self, "请先在「相机工具」页连接设备", duration=3000)
             return
         if "image" not in self._read_ok:
             _toast(self, "请先「读取图像属性」拿到设备现值再应用", duration=3000)
@@ -1769,7 +1645,6 @@ class EncodePage(QWidget):
 
 
 # 模块级助手
-
 _STREAM_NAMES = {1: "主码流", 4: "辅码流1"}
 # 逐字段比对时的报出顺序
 _STREAM_ORDER = ("enable", "compression", "bitrate_control", "framerate",
@@ -1777,7 +1652,7 @@ _STREAM_ORDER = ("enable", "compression", "bitrate_control", "framerate",
 
 
 def _same_value(got, want) -> bool:
-    """设备回值与请求值算不算同一档位。不能直接 str() 比：nFrameRate 是 c_float，写 20 回来 20.0，按字符串判就成了"没生效"的假阴性。bool 与数字也要分开判：能力位回 1 不等于开关处于 True。"""
+    """判断回值和请求是不是同一档，帧率按浮点比，避免 20 和 20.0 误判不同。"""
     if got is None or want is None:
         return got is None and want is None
     if isinstance(got, bool) or isinstance(want, bool):
@@ -1789,7 +1664,7 @@ def _same_value(got, want) -> bool:
 
 
 def _diff_stream(request: dict, info: dict) -> list:
-    """请求值 vs 设备回值逐字段比，返回没落地的设计稿字段名。宽/高合成一条「分辨率」：设备只认成对写入，分开报只会重复刷同一件事。"""
+    """逐字段比对请求和回值，返回没生效的项；宽高合成一条分辨率。"""
     bad, seen = [], set()
     for key in _STREAM_ORDER:
         want = request.get(key)
@@ -1800,14 +1675,6 @@ def _diff_stream(request: dict, info: dict) -> list:
             seen.add(label)
             bad.append(label)
     return bad
-
-
-def _pv_value(parent, text: str) -> CaptionLabel:
-    """预览侧栏的值标签。"""
-    lb = CaptionLabel(text, parent)
-    lb.setStyleSheet("color:#e6e9f2;font-size:11.5px;")
-    lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-    return lb
 
 
 def _card_params(card: dict) -> dict:
@@ -1839,7 +1706,7 @@ def _select(combo: ComboBox, data):
 
 
 def _select_or_insert(combo: ComboBox, value, suffix: str = "", names=None):
-    """选中设备回值；列表里没有就按 names / 原值插一项。不能默认落到 index 0：那样用户点「应用」就把设备现值改成了首项。"""
+    """选中设备回值，列表没有就插一项；别默认落首项，免得误改设备现值。"""
     for i in range(combo.count()):
         if combo.itemData(i) == value:
             combo.setCurrentIndex(i)

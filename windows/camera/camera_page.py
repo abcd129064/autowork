@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""工具页 ·「相机工具」子页：大华相机登录 / 预览 / 云台 / OSD 叠加。"""
+"""工具页 ·「相机工具」子页：大华相机登录 / 预览 / 云台 / OSD 叠加设计稿。"""
 from __future__ import annotations
 
 import logging
@@ -35,11 +35,8 @@ def _toast(widget: QWidget, msg: str, error: bool = False, duration: int = 2500)
 
 
 # 线程助手
-
-
 class _SerialCaller(QThread):
-    """设备 SDK 调用专用单线程串行执行器：⚠ 同一登录会话上的配置请求并发会串协议：隧道下表现为 "Protocol error it may result from network timeout"。"""
-
+    """设备 SDK 调用专用单线程串行执行器。⚠ 同一登录会话上的配置请求并发会串协议。"""
     _done = Signal(object)
     PACING_S = 0.25  # 相邻设备调用最小间距
 
@@ -89,11 +86,8 @@ class _SerialCaller(QThread):
 
 
 # 页面
-
-
 class _PreviewCanvas(QWidget):
     """SDK 直渲 HWND 的画布：播放时 Qt 零绘制，非播放时主动填暗底。"""
-
     BG = "#10141c"
 
     def __init__(self, parent=None):
@@ -118,7 +112,6 @@ class _PreviewCanvas(QWidget):
         p.end()
 
 
-
 _DIR_KEYS = [  # 九宫格 → SDK_PTZ_ControlType 命令名
     ("LEFTTOP", "↖"), ("UP_CONTROL", "↑"), ("RIGHTTOP", "↗"),
     ("LEFT_CONTROL", "←"), ("", "·"), ("RIGHT_CONTROL", "→"),
@@ -126,13 +119,13 @@ _DIR_KEYS = [  # 九宫格 → SDK_PTZ_ControlType 命令名
 ]
 
 # frps 相机隧道
-# ⚠ 匹配规则是「包含 _cam」而非后缀：真机名单有 147_cam1 / apex_cam01 /ly_cam15_sdk / jp_cam2_rtsp 等形态
+# 匹配规则是包含 _cam 而不是后缀，现场隧道名有 147_cam1、apex_cam01 这类
 _CAM_MARK = "_cam"
 _CAM_STATUS = {"online": ("在线", "#70d49c"), "offline": ("离线", "#e05555")}
 
 
 def collect_cam_proxies(all_proxies: dict) -> list:
-    """从 frps all_proxies() {type: [proxy,…]} 提取名称含 _cam 的相机隧道，按名称排序。proxy 字段见 core/frps_admin._parse_proxy_list。"""
+    """从 frps 隧道列表里挑出名字含 _cam 的相机隧道，按名字排序。"""
     out = []
     for proxies in (all_proxies or {}).values():
         for p in proxies or []:
@@ -149,7 +142,6 @@ def collect_cam_proxies(all_proxies: dict) -> list:
 
 class _PreviewFullScreen(QWidget):
     """预览全屏窗：把 _PreviewCanvas 借进独立无边框窗口，Esc / 双击退出。"""
-
     closed = Signal()
 
     def __init__(self, canvas: QWidget):
@@ -176,7 +168,6 @@ class _PreviewFullScreen(QWidget):
 
 class DahuaCameraWork(QWidget):
     """相机工具：登录 → 预览 → 云台 → OSD 叠加。"""
-
     def __init__(self, win=None, parent=None):
         super().__init__(parent)
         self._win = win
@@ -184,7 +175,7 @@ class DahuaCameraWork(QWidget):
         self._serial = _SerialCaller(self)
         self.setObjectName("dahuaCameraWork")
 
-        # 整页套双向滚动容器并隔离最小尺寸上传：相机三列内容最小高接近 470、最小宽接近 930，若直接挂在 Hub 栈里，窄窗口会被硬压重叠，同时 700+的 minimumSizeHint 沿 stack 顶高主窗口最小高度，造成高度跳变缩不回
+        # 整页套滚动容器，不然三列内容的最小宽高会把窗口顶大
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -291,7 +282,7 @@ class DahuaCameraWork(QWidget):
         pv = QVBoxLayout(preview_card)
         pv.setContentsMargins(12, 10, 12, 12)
         self._preview = _PreviewCanvas(preview_card)
-        # 最小宽从 560 降到 380：三列最小总宽压到约 980，配合整页横/纵滚动在最小窗口下保持各卡完整尺寸不重叠；宽屏时画布仍自由放大
+        # 最小宽从 560 降到 380：三列最小总宽压到约 980，配合整页横/纵滚动在最小窗口下保持各卡完整尺寸不重叠
         self._preview.setMinimumSize(380, 214)
         pv.addWidget(self._preview, 1)
         self._pv_layout = pv  # 全屏时借出画布，退出时按索引还原
@@ -448,9 +439,7 @@ class DahuaCameraWork(QWidget):
         self._resume_timer.setSingleShot(True)
         self._resume_timer.setInterval(1000)
         self._resume_timer.timeout.connect(self._resume_preview)
-        # 清理时机双保险：
-        # 1) aboutToQuit 必须经 weakref 挂接——直接 connect(self._teardown) 会让全局 QApplication 强引用 bound method 把 self 永久钉活，页面无法释放且每次重建泄漏线程
-        # 2) destroyed 信号在 Qt ~QObject() 里先于子对象删除发射，而 _serial 正是本页子 QThread，在 destroyed 里先 stop 能保证子线程退出后 ~QThread 才执行，杜绝 0xC0000409 fastfail
+        # 退出清理由 aboutToQuit 触发，并用 weakref 引用页面，免得闭包把页面一直留在内存里
         self._torn_down = False
         self._app_wref = None
         self._quit_slot = None
@@ -469,7 +458,6 @@ class DahuaCameraWork(QWidget):
         self.destroyed.connect(self._on_destroyed_teardown)
 
     # OSD 卡构建
-
     def _build_osd_card(self, row: QHBoxLayout, key: str, title: str,
                         text_hint: str | None, has_pos: bool,
                         has_week: bool = False,
@@ -484,7 +472,7 @@ class DahuaCameraWork(QWidget):
             ed.setPlaceholderText(text_hint)
             v.addWidget(ed)
             edits["text"] = ed
-        # 勾选框用两列网格排布：原先 3 个长文案勾选框挤在一行，卡片窄时文字互相重叠；网格折成两行后每格宽度足够，且不依赖 wordWrap 高度反算
+        # 勾选框用两列网格排布：原先 3 个长文案勾选框挤在一行，卡片窄时文字互相重叠
         chk_row = QGridLayout()
         chk_row.setContentsMargins(0, 0, 0, 0)
         chk_row.setHorizontalSpacing(8)
@@ -544,7 +532,6 @@ class DahuaCameraWork(QWidget):
             yield meta["set"]
 
     # 连接 / 断开
-
     def _connect(self):
         addr = self._ed_addr.text().strip()
         user = self._ed_user.text().strip() or "admin"
@@ -591,9 +578,8 @@ class DahuaCameraWork(QWidget):
         self._ed_pwd.setFocus()
 
     # frps 相机隧道
-
     def _frps_rebuild(self):
-        """按当前搜索词重建隧道列表。行=隧道；离线/无端口的项置 NoItemFlags 只展示不可选；空态用一条不可选提示行，与售后候选列表的空态写法一致。"""
+        """按搜索词刷新隧道列表，离线或没端口的置灰不可选，空结果给一行提示。"""
         lst = self._frps_list
         lst.clear()
         proxies = collect_cam_proxies(get_frps_client().all_proxies())
@@ -678,7 +664,6 @@ class DahuaCameraWork(QWidget):
         self._preset_panel.setVisible(on)
 
     # 预置点列表
-
     def _refresh_presets(self):
         if not self._client:
             return
@@ -772,7 +757,6 @@ class DahuaCameraWork(QWidget):
         self._on_preset_add_cancel()
 
     # 预览 / 抓图
-
     def _start_preview(self, silent: bool = False):
         if not self._client:
             return
@@ -812,15 +796,14 @@ class DahuaCameraWork(QWidget):
         self._lb_pv_hint.show()
 
     # 页面显隐
-
     def hideEvent(self, event):  # noqa: N802
-        """切走页面：停流并记下待恢复。留最后一帧没意义：原生 HWND 再次显示时会被窗口系统重合成黑场/半帧，用户看到的 0.5s 闪烁就来自这段时间差。"""
+        """切走时停流并记下待恢复，留着最后一帧反而会在切回时闪一下。"""
         super().hideEvent(event)
         if getattr(self, "_fs_win", None) is not None:
             self._fs_win.close()  # 全屏中切页：先收回画布，避免孤儿窗口
         if self._preview.playing:
             self._resume_pending = True
-            # 立刻转暗底再异步停流：串行队列有 250ms 节流，等回调才变 playing=False 会留出空绘制窗口，正是切回闪烁的来源
+            # 先铺暗底再异步停流，别等停流回调才清画面，不然切回时容易闪一帧
             self._preview.set_playing(False)
             self._stop_preview()
 
@@ -837,9 +820,8 @@ class DahuaCameraWork(QWidget):
             self._start_preview(silent=True)
 
     # 全屏
-
     def _on_fullscreen(self):
-        """进入全屏：停流 → 画布借进全屏窗 → 对新 HWND 重起流。串行队列保证 stop 先于 start 执行；非播放态进入时不自动起流，用户在全屏里点「开始预览」同样可用。"""
+        """进入全屏：停流 → 画布借进全屏窗 → 对新 HWND 重起流。串行队列保证 stop 先于 start 执行。"""
         if not self._client:
             _toast(self, "请先连接设备", duration=3000)
             return
@@ -895,7 +877,6 @@ class DahuaCameraWork(QWidget):
         _toast(self, "抓图成功")
 
     # 云台 / 预置点
-
     def _ptz_cmd(self, command: str, stop: bool):
         if not self._client or not command:
             return
@@ -910,7 +891,6 @@ class DahuaCameraWork(QWidget):
                        lambda m: logger.info("PTZ %s: %s", command, m))
 
     # OSD 读写
-
     def _osd_get(self, key: str):
         if not self._client:
             return
@@ -992,7 +972,6 @@ class DahuaCameraWork(QWidget):
                        lambda m: _toast(self, m, error=True, duration=3500))
 
     # 收尾
-
     def _on_destroyed_teardown(self, *_args):
         self._teardown()
 
