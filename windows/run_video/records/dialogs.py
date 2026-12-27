@@ -19,6 +19,7 @@ from database import ledger_db
 from workers.aftersale_worker import AftersaleDBWorker
 
 from windows.run_video.form import LedgerForm
+from windows.hub_widgets import wrap_dialog_form_in_scroll
 
 __all__ = ["EditLedgerDialog", "SignerStatsDialog"]
 
@@ -51,7 +52,8 @@ class EditLedgerDialog(MessageBoxBase):
         self.form = LedgerForm(self)
         # record 缺字段没关系，set_values 按 key 取值，缺的留空交给 validate 拦。
         self.form.set_values(record)
-        self.viewLayout.addWidget(self.form)
+        # 与售后弹窗同款：表单放滚动区，矮窗口不压扁描述与分段行，底部按钮固定可见
+        wrap_dialog_form_in_scroll(self, self.form, min_view_w=830)
         # MessageBoxBase 无系统标题栏，顶部自建 TitleLabel 标明用途（售后同款）
         ttl = TitleLabel(title, self)
         self.viewLayout.insertWidget(0, ttl)

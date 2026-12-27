@@ -32,6 +32,7 @@ from workers.aftersale_worker import AftersaleDBWorker
 
 from windows.aftersale.common import *  # noqa: F401,F403
 from windows.aftersale.form import AftersaleForm
+from windows.hub_widgets import wrap_dialog_form_in_scroll
 
 # ==================== 编辑弹窗 ====================
 
@@ -63,7 +64,8 @@ class EditRecordDialog(MessageBoxBase):
         self.form.set_values(record)
         # 打开时的基线快照：取消/完成关窗时据此判断是否有未保存改动
         self._initial_snapshot = self.form.collect(remember_people=False)
-        self.viewLayout.addWidget(self.form)
+        # 表单套滚动区：矮窗口下内容走纵向滚动，不被压缩重叠，底部按钮常驻
+        wrap_dialog_form_in_scroll(self, self.form, min_view_w=850)
         # MessageBoxBase 无系统标题栏，顶部自建 TitleLabel 标明用途（编辑/新增）
         ttl = TitleLabel(title, self)
         ttl.setStyleSheet(ui_qss("title"))

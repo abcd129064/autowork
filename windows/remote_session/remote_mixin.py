@@ -35,6 +35,7 @@ from core import credentials as cred
 from core.frp_remote import (
     get_session_manager, resolve_sftp_local_dir, SOURCE_MANUAL, SOURCE_TABLE,
 )
+from windows.hub_widgets import wrap_panel_in_scroll
 
 # 面板/窗口类只在真正开面板时经 SessionUi 延迟构造；本模块顶层不再 import
 # sftp_window / ssh_terminal / rdp_window，避免主窗口 import 阶段就把四个重面板拉起。
@@ -260,6 +261,12 @@ class RemoteMixin:
         # 显隐与按钮态最后统一刷一次：上面的注册可能改动了 visitor 列表与 frpc 状态
         self._update_p2p_visibility()
         self._update_p2p_buttons()
+        # 面板行多、最小内容高远超矮窗口，外套纵向滚动防 serverName/端口/密码行互相压叠；
+        # 外层宽 308 预留了滚动条位置，面板 290px 内容宽不被吃掉。
+        # 所有布局重排与「当前隧道」插入完成后才包，内部 layout 与 setVisible 接口不变。
+        wrap_panel_in_scroll(self.ui.p2p_panel,
+                             self.ui.p2p_panel.parentWidget().layout(),
+                             host_width=308)
 
     def _frp_autostart(self):
         """开机静默预连：自动拉起 frpc 并预热打洞（启动 6s 后延迟触发）
@@ -432,6 +439,10 @@ class RemoteMixin:
         把面板当抽屉用的前提。
         """
         self.ui.p2p_panel.setVisible(checked)
+        # 面板外层还套了一层纵向滚动容器，两者一起显隐才不会留下空占位或藏起面板
+        scroll = getattr(self.ui.p2p_panel, "_panel_scroll_area", None)
+        if scroll is not None:
+            scroll.setVisible(checked)
 
     def _on_p2p_add(self):
         """添加按钮：XTCP 模式添加 visitor，TCP 模式保存当前服务器(ip:port)
