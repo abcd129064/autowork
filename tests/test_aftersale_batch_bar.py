@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""批量操作条 offscreen 回归测试：表格几何、窄宽降级、底部预留、全选三态与确认框默认取消。"""
+"""批量操作条 offscreen 回归测试：表格几何、窄宽降级、纯悬浮不遮底部、全选三态与确认框默认取消。"""
 import gc
 import os
 import shutil
@@ -232,38 +232,39 @@ def test_batch_bar_narrow_no_child_overlap(qapp, db, stack_w):
         _close_page(page)
 
 
-def test_batch_viewport_reserve_padding_and_restore(qapp, db):
-    """勾选后注入底部 padding 让视口变矮，清空后精确恢复原样式。"""
-    page = _open_page(qapp, n_rows=4)
+def test_batch_float_overlay_no_viewport_padding(qapp, db):
+    """批量条纯悬浮：勾选不注入底部 padding、不压低视口、不改表格样式"""
+    page = _open_page(qapp, n_rows=6)
     try:
         table = page._table
         orig_ss = table.styleSheet()
-        cs = CustomStyleSheet(table)
-        orig_light, orig_dark = cs.lightStyleSheet(), cs.darkStyleSheet()
+        cs0 = CustomStyleSheet(table)
+        orig_light, orig_dark = cs0.lightStyleSheet(), cs0.darkStyleSheet()
         vp_h0 = table.viewport().height()
         geo0 = table.geometry()
 
         _check_row(page, 0)
+        assert page._batch_bar.isVisible() is True
         cs = CustomStyleSheet(table)
-        assert "padding-bottom" in (cs.lightStyleSheet() or "")
-        assert "padding-bottom" in (cs.darkStyleSheet() or "")
-        assert table.viewport().height() < vp_h0
+        # 不能再注入底部 padding，否则 Qt 会画出一整条透明白底挡住下方
+        assert "padding-bottom" not in (cs.lightStyleSheet() or "")
+        assert "padding-bottom" not in (cs.darkStyleSheet() or "")
+        # 视口高度保持不变，只有批量条自身那一块矩形浮在上面
+        assert table.viewport().height() == vp_h0
         assert table.geometry() == geo0
-        # 连续勾选多行幂等，不重复叠加片段
+        # 批量条在表格栈内且被抬到最上层
+        assert page._batch_bar.parentWidget() is page._table_stack
+
+        # 多勾几行也不改变视口高度
         _check_row(page, 1)
-        assert (CustomStyleSheet(table).lightStyleSheet() or "").count(
-            "padding-bottom:64px") == 1
+        assert table.viewport().height() == vp_h0
 
         page._on_clear_selection()
         assert page._batch_bar.isVisible() is False
-        cs = CustomStyleSheet(table)
-        assert "padding-bottom" not in (cs.lightStyleSheet() or "")
-        assert "padding-bottom" not in (cs.darkStyleSheet() or "")
-        assert cs.lightStyleSheet() == orig_light
-        assert cs.darkStyleSheet() == orig_dark
-        # qfw 拼接 QSS 后首尾换行略有差异，比较去首尾空白内容
-        assert table.styleSheet().strip() == orig_ss.strip()
         assert table.viewport().height() == vp_h0
+        assert (CustomStyleSheet(table).lightStyleSheet() or "") == orig_light
+        assert (CustomStyleSheet(table).darkStyleSheet() or "") == orig_dark
+        assert table.styleSheet().strip() == orig_ss.strip()
         assert table.geometry() == geo0
     finally:
         _close_page(page)

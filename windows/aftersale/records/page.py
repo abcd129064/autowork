@@ -26,7 +26,6 @@ from qfluentwidgets import (
 )
 from qfluentwidgets.components.widgets.menu import (
     CheckableMenu, CheckIndicatorMenuItemDelegate, MenuIndicatorType)
-from qfluentwidgets.common.style_sheet import CustomStyleSheet
 
 import json
 
@@ -61,10 +60,6 @@ _RO_FLAGS = None
 
 # 线上售后面板兜底地址
 _WEB_FALLBACK_URL = "http://49.235.34.253/"
-
-# 批量条悬浮时的表格底部预留片段：通过 qfw setCustomStyleSheet 注入，
-# 主题切换时随 StyleSheetManager 自动重放，不会被整表重算 QSS 冲掉
-_BATCH_PAD_QSS = "\nQTableView{padding-bottom:64px}\n"
 
 
 def _web_entry_url():
@@ -1692,31 +1687,6 @@ class RecordsPage(QWidget):
         y = max(0, stack.height() - h - 12)
         bar.setGeometry(x, y, w, h)
 
-    def _set_batch_viewport_reserve(self, on: bool):
-        """用表格底部 padding 给浮条让位，走 setCustomStyleSheet 防主题切换覆盖。"""
-        table = getattr(self, "_table", None)
-        if table is None:
-            return
-        cs = CustomStyleSheet(table)
-        light_qss = cs.lightStyleSheet() or ""
-        dark_qss = cs.darkStyleSheet() or ""
-        has_pad = ("QTableView{padding-bottom:64px}" in light_qss
-                   or "QTableView{padding-bottom:64px}" in dark_qss)
-        # 已是目标状态直接返回，避免重复重算样式表
-        if on == has_pad:
-            return
-        strip_pad = lambda s: (s or "").replace(_BATCH_PAD_QSS, "").replace("QTableView{padding-bottom:64px}", "")
-        light_qss, dark_qss = strip_pad(light_qss), strip_pad(dark_qss)
-        sb = table.verticalScrollBar()
-        v = sb.value() if (sb is not None and on) else 0
-        if on:
-            light_qss += _BATCH_PAD_QSS
-            dark_qss += _BATCH_PAD_QSS
-        setCustomStyleSheet(table, light_qss, dark_qss)
-        if on and sb is not None:
-            # 夹回滚动值防开启预留瞬间跳动
-            sb.setValue(min(v, sb.maximum()))
-
     def eventFilter(self, obj, event):
         """表格区尺寸变化时贴齐悬浮批量条；记录滚轮时间供静默刷新避让。"""
         if obj is self._table.viewport() and event.type() == QEvent.Type.Wheel:
@@ -1727,7 +1697,7 @@ class RecordsPage(QWidget):
         return super().eventFilter(obj, event)
 
     def _sync_batch_bar(self):
-        """同步批量条显隐、计数、底部预留与全选三态。"""
+        """同步批量条显隐、计数与全选三态。纯悬浮在表格上，不改视口尺寸。"""
         n = len(self._checked_ids())
         total_rows = self._table.rowCount()
         self._lbl_selected.setText(f"已选 {n} 项")
@@ -1746,13 +1716,11 @@ class RecordsPage(QWidget):
             self._chk_all.blockSignals(False)
         if n > 0:
             self._refresh_batch_bar_style(self._batch_bar)
-            self._set_batch_viewport_reserve(True)
             self._batch_bar.setVisible(True)
             self._position_batch_bar()
             self._batch_bar.raise_()
         else:
             self._batch_bar.setVisible(False)
-            self._set_batch_viewport_reserve(False)
 
     def _on_toggle_all(self, state):
         """全选/取消全选本页。"""
