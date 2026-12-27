@@ -312,6 +312,64 @@ def test_game_page_no_outer_scrollarea_and_buttons_visible_at_narrow(qapp):
         qapp.processEvents()
 
 
+# ==================== 工具栏垂直居中对齐 ====================
+
+def test_toolbar_rows_share_uniform_height_and_centerline(qapp, mem_state):
+    from core.flow_widgets import FlowToolbarScrollArea
+
+    w = GamePage()
+    w.ensure_built()
+    w.resize(1180, 620)
+    w.show()
+    qapp.processEvents()
+    games = (
+        ("reader", w.reader),
+        ("2048", w.game_2048),
+        ("snake", w.game_snake),
+        ("mines", w.game_mines),
+        ("tetris", w.game_tetris),
+    )
+    try:
+        for key, game in games:
+            w.switch_game(key)
+            qapp.processEvents()
+            sa = game.findChildren(FlowToolbarScrollArea)[0]
+            lay = sa.widget().layout()
+            rows = {}
+            for i in range(lay.count()):
+                wd = lay.itemAt(i).widget()
+                if wd is not None and wd.isVisible():
+                    g = wd.geometry()
+                    rows.setdefault(g.y(), set()).add(g.height())
+                    if isinstance(wd, (mw.BodyLabel, mw.CaptionLabel)):
+                        assert wd.alignment() & Qt.AlignmentFlag.AlignVCenter
+            assert rows and all(hs == {32} for hs in rows.values()), (key, rows)
+
+        # 窄宽折行时阅读器工具栏变高，URL 行必须排在工具栏底部之下不重叠
+        w.switch_game("reader")
+        w.reader._lbl_source.setText("第1章 末世前一天 ... biquge.mom")
+        w.resize(860, 600)
+        qapp.processEvents()
+        sa = w.reader.findChildren(FlowToolbarScrollArea)[0]
+        lay = sa.widget().layout()
+        ys = sorted({lay.itemAt(i).widget().y() for i in range(lay.count())
+                     if lay.itemAt(i).widget() is not None and lay.itemAt(i).widget().isVisible()})
+        assert len(ys) >= 2, f"860px 下阅读器工具栏应折成两行: {ys}"
+        for y in ys:
+            hs = {lay.itemAt(i).widget().height() for i in range(lay.count())
+                  if lay.itemAt(i).widget() is not None
+                  and lay.itemAt(i).widget().isVisible()
+                  and lay.itemAt(i).widget().y() == y}
+            assert hs == {32}, (y, hs)
+        url_top = w.reader._url_edit.y()
+        assert url_top >= sa.geometry().bottom() + 1, (
+            "URL 行与工具栏重叠", url_top, sa.geometry())
+    finally:
+        w.close()
+        w.deleteLater()
+        qapp.processEvents()
+
+
 # ==================== 阅读器纸色与百分比 ====================
 
 def test_reader_paper_mode_and_progress_label(qapp, mem_state):

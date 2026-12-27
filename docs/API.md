@@ -2024,6 +2024,7 @@ SingleVideoDialog(parent, settings=None)
 |------|------|
 | `load_moyu_state()` | 读摸鱼状态，文件缺失/损坏返回空字典 |
 | `save_moyu_state(patch)` | 读-改-写合并落盘，失败静默（摸鱼状态丢失不影响主业务） |
+| `polish_game_toolbar(scroll, flow, row_h)` | 摸鱼工具栏收尾对齐：把工具栏流式布局内各项统一锁高 32px（标签垂直居中，CheckBox 经外层透明等高容器包裹），再立即重算滚动容器高度，消除 qfw FlowLayout 顶排不同高子项导致的文字中心线错位 |
 
 ---
 

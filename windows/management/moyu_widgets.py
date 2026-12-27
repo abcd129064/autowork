@@ -121,6 +121,39 @@ def _load_custom_mines() -> tuple:
     return (cols, rows, mines)
 
 
+def _vcenter_item(w, row_h=32, parent=None):
+    """给 sizeHint 高度写死的控件包一层 32px 透明居中容器，供 FlowLayout 等高排布。"""
+    from PySide6.QtWidgets import QWidget
+    wrap = QWidget(parent)
+    wrap.setFixedHeight(row_h)
+    lay = QHBoxLayout(wrap)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    lay.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+    return wrap
+
+
+def polish_game_toolbar(scroll, flow, row_h=32):
+    """把工具栏内所有子项锁成同一固定高度并让标签垂直居中，消除标签与按钮错位。
+
+    qfw FlowLayout 按 sizeHint 把子项摆在行左上角且不看 item 对齐标志，
+    不统一高度时 14px 标签和 32px 按钮中心线会错开。固定高度同样取 32 才符合栅格规范。
+    """
+    for i in range(flow.count()):
+        item = flow.itemAt(i)
+        w = item.widget() if item is not None else None
+        if w is None:
+            continue
+        w.setFixedHeight(row_h)
+        if isinstance(w, (BodyLabel, CaptionLabel)):
+            w.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+    flow.invalidate()
+    if scroll is not None:
+        if scroll.widget() is not None and scroll.widget().layout() is not None:
+            scroll.widget().layout().activate()
+        scroll.refreshHeight()
+
+
 def _grid_geom(avail_w, avail_h, cols, rows, cell_min, cell_max, margin=6):
     """按可用宽高求格子边长与棋盘左上角，返回 (cell, x0, y0, w, h)。"""
     # 先压到 cell_max 再抬到 cell_min：空间不足时宁可让棋盘顶出可用区，也不缩到点不准的尺寸
@@ -532,6 +565,7 @@ class Game2048Widget(QWidget):
         bar.addWidget(self._btn_undo)
         bar.addWidget(self._btn_restart)
         layout.addWidget(bar_scroll, 0)
+        polish_game_toolbar(bar_scroll, bar)
 
         self._board = _Board2048(self, size=self._size)
         self._board.score_changed.connect(self._on_score)
@@ -1052,10 +1086,11 @@ class SnakeWidget(QWidget):
         self._btn_toggle.clicked.connect(self._toggle)
         self._btn_restart = PushButton("重开", bar_host)
         self._btn_restart.clicked.connect(self._restart)
-        bar.addWidget(self._chk_wrap)
+        bar.addWidget(_vcenter_item(self._chk_wrap, parent=bar_host))
         bar.addWidget(self._btn_toggle)
         bar.addWidget(self._btn_restart)
         layout.addWidget(bar_scroll, 0)
+        polish_game_toolbar(bar_scroll, bar)
 
         self._board = _SnakeBoard(self, level=self._level)
         self._board.set_wrap(self._wrap)
@@ -1803,11 +1838,12 @@ class MinesweeperWidget(QWidget):
         self._btn_auto.clicked.connect(self._smart_step)
         self._btn_restart = PushButton("重开", bar_host)
         self._btn_restart.clicked.connect(self._restart)
-        bar.addWidget(self._chk_question)
+        bar.addWidget(_vcenter_item(self._chk_question, parent=bar_host))
         bar.addWidget(self._btn_toggle)
         bar.addWidget(self._btn_auto)
         bar.addWidget(self._btn_restart)
         layout.addWidget(bar_scroll, 0)
+        polish_game_toolbar(bar_scroll, bar)
 
         self._board = _MinesBoard(self, level=self._level)
         self._board.set_question_mode(self._question_mode)
@@ -2997,6 +3033,7 @@ class MoyuReaderWidget(QWidget):
         self._btn_font_plus.setToolTip("放大字号")
         self._btn_font_plus.clicked.connect(lambda: self._adjust_font(1))
         self._lbl_font = BodyLabel(f"{self._font_size}pt", bar_host)
+        self._lbl_font.setFixedWidth(40)
         self._lbl_source = CaptionLabel("", bar_host)
         self._lbl_source.setMaximumWidth(200)
         self._lbl_progress = CaptionLabel("0%", bar_host)
@@ -3009,10 +3046,13 @@ class MoyuReaderWidget(QWidget):
         self._btn_boss.clicked.connect(self.toggle_boss)
         for w in (self._btn_open, self._btn_paste, self._btn_prev, self._btn_next,
                   self._btn_toc, self._btn_font_minus, self._lbl_font,
-                  self._btn_font_plus, self._lbl_source, self._lbl_progress,
-                  self._chk_paper, self._btn_boss):
+                  self._btn_font_plus, self._lbl_source, self._lbl_progress):
             bar.addWidget(w)
+        bar.addWidget(_vcenter_item(self._chk_paper, parent=bar_host))
+        bar.addWidget(self._btn_boss)
         layout.addWidget(bar_scroll, 0)
+        polish_game_toolbar(bar_scroll, bar)
+        self._lbl_font.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
 
         url_row = QHBoxLayout()
         self._url_edit = LineEdit(self)

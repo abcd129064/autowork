@@ -33,7 +33,8 @@ from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, PushButton
 
 from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
-from windows.management.moyu_widgets import load_moyu_state, save_moyu_state
+from windows.management.moyu_widgets import (load_moyu_state, polish_game_toolbar,
+                                             save_moyu_state)
 
 # 逐字取自上游 mino.py 的 tetrimino.mino_map，MIT License Copyright (c) 2017 INJE
 _MINO_MAP = [   [   [   [0, 0, 0, 0],
@@ -739,6 +740,7 @@ class TetrisWidget(QWidget):
         bar.addWidget(self._btn_toggle)
         bar.addWidget(self._btn_restart)
         layout.addWidget(bar_scroll, 0)
+        polish_game_toolbar(bar_scroll, bar)
 
         body_row = QHBoxLayout()
         body_row.setContentsMargins(0, 0, 0, 0)
