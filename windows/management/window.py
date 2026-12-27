@@ -57,12 +57,11 @@ from windows.management.device_page import FileListPanel, DevicePage
 from windows.management.settings_page import AdminSettingsPage
 from windows.management.health_page import TrendPage, HealthPage
 from windows.management.moyu_page import GamePage
-from windows.management.widget_page import TestPage
 
 # 主窗口
 
 class ManagementPanelWindow(FluentWindow):
-    """运维管理面板：FluentWindow + 左侧导航 + 七个功能页面。"""
+    """运维管理面板：FluentWindow + 左侧导航 + 六个功能页面。"""
 
     def __init__(self, parent=None):
         # 这组调用配合完成一段连贯处理，结果留给后面接着用
@@ -89,8 +88,6 @@ class ManagementPanelWindow(FluentWindow):
         self.game_page.setObjectName("gamePage")
         self.settings_page = AdminSettingsPage(self)
         self.settings_page.setObjectName("adminSettingsPage")
-        self.test_page = TestPage(self)
-        self.test_page.setObjectName("testPage")
 
         # 注册导航
         self.addSubInterface(self.table_page, FluentIcon.LIBRARY, "球桌管理")
@@ -99,7 +96,6 @@ class ManagementPanelWindow(FluentWindow):
         # 隐藏「健康趋势」页导航入口，恢复时取消下行注释即可 self.addSubInterface(self.trend_page, FluentIcon.CHECKBOX, "健康趋势")
         self.addSubInterface(self.health_page, FluentIcon.PIE_SINGLE, "设备健康度管理")
         self.addSubInterface(self.settings_page, FluentIcon.SETTING, "管理设置")
-        self.addSubInterface(self.test_page, FluentIcon.VIEW, "组件测试")
         self.addSubInterface(self.game_page, FluentIcon.GAME, "小游戏")
 
         # 导航亚克力与「性能选项」联动：关闭 perf_acrylic 后不再强制开启，避免关闭菜单亚克力后导航栏仍有额外核显消耗

@@ -263,7 +263,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             pass
 
     def _build_hub_pages(self):
-        """⌂ 工作台 │ ▤ 运维管理 │ ☺ 售后 │ ▶ 跑视频 │ 远程 │ 相机 │ 工具 │ 工作留痕底部：⚙ 设置 │ ⓘ 关于。"""
+        """注册一级导航：工作台、运维管理、组件画廊、售后、跑视频、远程、相机、工具、工作留痕；底部为设置与关于。"""
         from core.frp_remote import get_session_manager
         from qfluentwidgets import NavigationItemPosition
         from main_window.hub_pages import AboutPage
@@ -289,6 +289,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
         specs = [
             ("managementHub", FluentIcon.LIBRARY, "运维管理"),
+            ("componentGalleryHub", FluentIcon.PALETTE, "组件画廊"),
             ("aftersaleHub", FluentIcon.PEOPLE, "售后"),
             ("ledgerHub", FluentIcon.VIDEO, "跑视频"),
             # 二期：远程会话中心，qfw 1.11.x 无 REMOTE 用 LINK
@@ -331,6 +332,10 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     @property
     def management_hub(self):
         return self._ensure_hub("managementHub")
+
+    @property
+    def component_gallery_hub(self):
+        return self._ensure_hub("componentGalleryHub")
 
     @property
     def aftersale_hub(self):
@@ -390,6 +395,9 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if key == "managementHub":
             from main_window.hub_pages import ManagementHub
             return ManagementHub(parent)
+        if key == "componentGalleryHub":
+            from windows.component_gallery import ComponentGalleryHub
+            return ComponentGalleryHub(parent)
         if key == "aftersaleHub":
             from main_window.hub_pages import AftersaleHub
             return AftersaleHub(parent)
@@ -448,7 +456,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             "windows.management.device_page",
             "windows.management.health_page",
             "windows.management.moyu_page",
-            "windows.management.widget_page",
+            "windows.component_gallery.hub",
             "windows.aftersale.entry",
             "windows.aftersale.records",
             "windows.aftersale.rank",
@@ -605,6 +613,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                      "videoEnhanceHub": "画质提升工作台",
                      "worklogHub": "工作留痕面板",
                      "managementHub": "运维管理面板",
+                     "componentGalleryHub": "组件画廊",
                      "aftersaleHub": "售后面板",
                      "ledgerHub": "跑视频面板"}.get(key, "面板")
             # 远程/工具面板：
@@ -615,8 +624,12 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                                   "安装清单": FluentIcon.CALENDAR,
                                   "设备状态": FluentIcon.IOT,
                                   "设备健康度": FluentIcon.PIE_SINGLE,
-                                  "组件测试": FluentIcon.VIEW,
                                   "小游戏": FluentIcon.GAME},
+                # 四键与 ComponentGalleryHub 的 addPage 文本逐字一致，弹窗走左侧子导航
+                "componentGalleryHub": {"样式与令牌": FluentIcon.PALETTE,
+                                        "图标库": FluentIcon.BRUSH,
+                                        "qfw 组件": FluentIcon.VIEW,
+                                        "自定义控件": FluentIcon.DEVELOPER_TOOLS},
                 "aftersaleHub": {"填写录入": FluentIcon.EDIT,
                                  "记录与统计": FluentIcon.LIBRARY,
                                  "售后排行": FluentIcon.CERTIFICATE},

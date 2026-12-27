@@ -11,8 +11,9 @@
 ## 1. 设计语言
 
 - **Fluent Design**（微软风格），基于 `qfluentwidgets`（PySide6-Fluent-Widgets）控件库。
-- 主窗口 = FluentWindow 单窗口结构：左侧导航（工作台 / 运维管理 / 售后 / 跑视频 /
+- 主窗口 = FluentWindow 单窗口结构：左侧导航（工作台 / 运维管理 / 组件画廊 / 售后 / 跑视频 /
   远程 / 工具，底部 设置 / 关于），业务大页为「**Pivot 二级导航 + 工作区**」容器页。
+  查组件与设计令牌优先看一级页「组件画廊」（`windows/component_gallery/`）。
 - 三种主题模式：深色 / 浅色 / 跟随系统；强调色可设置（`qconfig.themeColor`）。
 - 材质：Mica（窗口云母）+ 亚克力（导航/弹层）；低性能模式可一键关闭（`config/perf.json`）。
 
@@ -117,5 +118,5 @@
 - **logo 定稿 v4**（三层矩形共享全局色相场 + Fluent 接触阴影 + 缘光），已替换根目录
   `app_icon.ico` / `app_icon.png`；完整规范、色板、构图理由、各版本设计意图见
   [design/logo/spec.md](../design/logo/spec.md)。**不要重新挑选版本**。
-- 界面图标库 = qfw `FluentIcon`（控件测试页可搜索复制枚举名）；无对应枚举时用近似替代
+- 界面图标库 = qfw `FluentIcon`（「组件画廊」的「图标库」页可搜索复制枚举名）；无对应枚举时用近似替代
   （先例：远程页用 `LINK` 代替缺失的 REMOTE）。

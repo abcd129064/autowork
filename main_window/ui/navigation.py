@@ -25,6 +25,14 @@ def open_table_panel(host):
     _switch_hub(host, hub, "table_page")
 
 
+def open_component_gallery(host):
+    """打开组件画廊：主窗口内切到一级「组件画廊」页。"""
+    hub = getattr(host, "component_gallery_hub", None)
+    if hub is None:
+        return
+    host.switchTo(hub)
+
+
 def open_aftersale(host):
     """打开售后：主窗口内切到「售后」Hub 的填写录入子页。"""
     hub = getattr(host, "aftersale_hub", None)
@@ -69,6 +77,10 @@ class NavigationMixin:
     def _on_open_table_panel(self):
         """打开球桌管理。"""
         return open_table_panel(self)
+
+    def _on_open_component_gallery(self):
+        """打开一级页面「组件画廊」。"""
+        return open_component_gallery(self)
 
     def _on_open_aftersale(self):
         """打开售后面板。"""

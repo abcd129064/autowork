@@ -19,7 +19,7 @@ from main_window.ui.about_view import AboutView
 # 运维管理
 
 class ManagementHub(PivotPage):
-    """运维管理 Hub：球桌、安装清单、设备、健康度、组件测试、小游戏六个子页。设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。"""
+    """运维管理 Hub：球桌、安装清单、设备、健康度、小游戏五个子页。设置统一放在设置页，主窗口把平滑滚动开关转发到这里刷新各表；「健康趋势」与原面板一样隐藏不挂；安装清单在弹出的独立面板里也会另建一套实例。原「组件测试」已独立为一级页「组件画廊」。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -31,7 +31,6 @@ class ManagementHub(PivotPage):
         from windows.management.device_page import DevicePage
         from windows.management.health_page import HealthPage
         from windows.management.moyu_page import GamePage
-        from windows.management.widget_page import TestPage
 
         self.table_page = TablePage(self)
         self.table_page.setObjectName("tablePage")
@@ -42,8 +41,6 @@ class ManagementHub(PivotPage):
         self.device_page.setObjectName("devicePage")
         self.health_page = HealthPage(self)
         self.health_page.setObjectName("healthPage")
-        self.test_page = TestPage(self)
-        self.test_page.setObjectName("testPage")
         self.game_page = GamePage(self)
         self.game_page.setObjectName("gamePage")
 
@@ -52,7 +49,6 @@ class ManagementHub(PivotPage):
         self.addPage(self.install_page, "安装清单", FluentIcon.CALENDAR)
         self.addPage(self.device_page, "设备状态", FluentIcon.IOT)
         self.addPage(self.health_page, "设备健康度", FluentIcon.PIE_SINGLE)
-        self.addPage(self.test_page, "组件测试", FluentIcon.VIEW)
         self.addPage(self.game_page, "小游戏", FluentIcon.GAME)
         self.lock_pivot_width()
 
@@ -918,6 +914,7 @@ class SettingsHubPage(QWidget):
         items = [
             ("工作台", "homeInterface"),
             ("运维管理", "managementHub"),
+            ("组件画廊", "componentGalleryHub"),
             ("售后", "aftersaleHub"),
             ("跑视频", "ledgerHub"),
             ("远程", "remoteHub"),

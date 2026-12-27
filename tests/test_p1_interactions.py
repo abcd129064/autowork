@@ -247,7 +247,9 @@ def test_open_hub_popout_nav_icons_cover_management_and_aftersale(qapp, monkeypa
 
     for key, expected in (
             ("managementHub", {"球桌管理", "安装清单", "设备状态",
-                               "设备健康度", "组件测试", "小游戏"}),
+                               "设备健康度", "小游戏"}),
+            ("componentGalleryHub", {"样式与令牌", "图标库",
+                                     "qfw 组件", "自定义控件"}),
             ("aftersaleHub", {"填写录入", "记录与统计", "售后排行"}),
             ("ledgerHub", {"填写录入", "记录与统计"})):
         hub = _FakeHub()

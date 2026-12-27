@@ -2031,7 +2031,7 @@ SingleVideoDialog(parent, settings=None)
 
 #### 类 `ManagementPanelWindow`
 
-运维管理面板宿主（qfluentwidgets `FluentWindow` + 左侧导航），六个功能页面。由主窗口「球桌管理」按钮打开（`UiMixin._on_open_table_panel`），支持 `python -m windows.management_panel` 独立调试；各页面类实现于 `windows/management/` 子包（table_page / device_page / health_page / admin_settings / widget_page / game_page / trend_page）。
+运维管理面板宿主（qfluentwidgets `FluentWindow` + 左侧导航），六个业务页面（球桌管理 / 安装清单 / 设备状态 / 设备健康度管理 / 管理设置 / 小游戏）。支持 `python -m windows.management_panel` 独立调试；主窗口内「运维管理」入口默认跳转内嵌 `ManagementHub`（球桌管理子页），「弹出面板」走 `HubPopoutWindow` 承载 `ManagementHub`。原「组件测试」已独立为一级页「组件画廊」，本窗口不再注册。各业务页面类实现于 `windows/management/` 子包（table_page / install_page / device_page / health_page / settings_page / moyu_page）。
 
 ```python
 ManagementPanelWindow(parent=None)
@@ -2046,8 +2046,8 @@ ManagementPanelWindow(parent=None)
 **多选与批量操作（2026-12-27）**：保持 `SelectItems` 单元格选区（不破坏拖选复制），所有批量口径按**选中行去重**（有任一选中单元格的行号集合 `_selected_row_indices()`）。选中后表格下方、分页栏上方浮现批量操作条：「全选本页」三态复选框（未选/半选仅由代码置位，点击规则：未选或半选 → 全选本页；全选 → 清空选择，用 `_batch_chk_prev` 记录前值避免 Qt tristate 循环误触）+ 「已选 k 条」+「复制桌号」「导出选中」（写选中行 dict，复用 `_write_table_xlsx`）「批量打开 ToDesk」（过滤有 ToDesk 号且有设备编码的行、按设备编码去重，确认后走 FIFO 队列限流下发：单次不限总台数，同时最多并发 `_BATCH_TODESK_CONCURRENCY=4` 个 worker，由 `finished` 回调 `_pump_todesk_queue` 依次补位；按 `device_code` 去重防重复入队，进度汇总用同 key InfoBar 就地更新；可下发数超过 `_BATCH_TODESK_WARN=20` 时确认框加【请核对】警示并列出前 5 个桌号，确认按钮带台数）「更多复制」下拉（选中单元格/整行/ToDesk 号/SNK 标识，后两者去空去重）「取消选择」。底部计数在选中时追加进既有筛选提示括号：未选中 `共 N 条`、部分选中 `共 N 条（已选 k 条）`、本页全选 `共 N 条（本页全选 k 条）`（有筛选时合并为 `共 N 条（搜索: xx　已选 k 条）`）。同步唯一入口为 `itemSelectionChanged → _sync_selection_ui`；`_populate` 在 `blockSignals` 内显式 `clearSelection`（`setRowCount` 行数不变时不清选区），末尾手动补一次同步。右键菜单规则：点选区内保留多选（多行弹批量菜单，单行弹原整行菜单），点选区外切选到该行（`selectRow`）。回归见 `tests/test_table_batch_select.py`。
 | 设备状态 | `DevicePage` | kd / xqzg 数据源切换（`get_active_api_source`），按日期分区查看；集成图片迁移 |
 | 设备健康度管理 | `HealthPage` | 健康度异常告警：每 30 分钟全量拉取 health（`TableFetchWorker` → `sync_health_alerts` 落库），每 1 小时重载展示；阈值 4000/5000/40 万；支持标记已处理 |
+| 安装清单 | `InstallPage` | 与球桌管理共用 billiard_tables 同步链路，按安装维度查看清单 |
 | 管理设置 | `AdminSettingsPage` | 数据源选择（kd/xqzg）、双接口账号密码、测试连接，合并写入 `settings.json` |
-| 控件测试 | `WidgetPage` | FluentIcon 图标库（175 个，搜索过滤、点击复制枚举名）+ qfluentwidgets 控件墙（按钮/输入/日期/弹窗等分组演示，可直接交互） |
 | 小游戏 | `GamePage` | 摸鱼中心（小说阅读 / 2048 / 贪吃蛇 / 扫雷）；后两者带难度选择，成绩按难度分档存 `moyu_state.json` |
 | （隐藏）健康趋势 | `TrendPage` | 健康度趋势看板（C3）：突增预警 + 单设备趋势折线 + TOP N 排行，仅 kd 数据源可用；导航入口已注释隐藏，恢复取消注释即可 |
 
@@ -2581,7 +2581,7 @@ remote_hub、video_enhance_hub 与 tool_hub 共用的控件助手，2026-11-30 �
 
 > 2026-11-30 起实现下沉到 windows 层：四个 windows 面板以它为基类，留在主窗口层会形成反向 import。旧路径 `main_window.pivot_page` 保留为兼容壳，导入到的是同一个类。
 
-FluentWindow 单窗口重构后，原独立面板降层为「Pivot 二级导航 + 工作区」容器页的基建。主窗口导航顺序：**工作台 / 运维管理 / 售后 / 跑视频 / 远程 / 工具**，底部 **设置 / 关于**。
+FluentWindow 单窗口重构后，原独立面板降层为「Pivot 二级导航 + 工作区」容器页的基建。主窗口导航顺序：**工作台 / 运维管理 / 组件画廊 / 售后 / 跑视频 / 远程 / 相机（可用时）/ 工具 / 工作留痕**，底部 **设置 / 关于**。
 
 #### 类 `PivotPage`
 
@@ -2609,7 +2609,9 @@ Pivot 二级导航容器页基类（顶部横排 SegmentedWidget + 下方 QStack
 
 通用「弹出面板」独立窗口（FluentWindow）：把无旧版独立窗口对应的 Hub（工具/远程）重新以独立 FluentWindow 打开，Hub 内 `self._win` 指向本窗口，故须代理宿主接口（`_show_info_bar` 等）；`videos_dir()` 代理视频目录、`closeEvent` 关闭时停后台 Worker。
 
-### main_window.setting_cards（统一设置页卡片组件）
+### windows.setting_cards（统一设置页卡片组件）
+
+> 2026-12-28 起实现下沉到 `windows/setting_cards.py`（供「组件画廊」与统一设置页在分层内共用）；旧路径 `main_window.setting_cards` 保留为 re-export 兼容壳（含 `_IconLabel`），导入到的是同一组类与函数。
 
 统一设置页的卡片式设置组件（2026-09-07 重构；视觉规格对齐售后运维面板成熟卡片样式 + Watt Toolkit 内联控件）。
 
@@ -2636,11 +2638,29 @@ Pivot 二级导航容器页基类（顶部横排 SegmentedWidget + 下方 QStack
 
 | 类 | 导航 | 说明 |
 |------|------|------|
-| `ManagementHub(PivotPage)` | 「运维管理」 | 原运维面板六页面降层（球桌/设备状态/健康度/管理设置/控件测试/小游戏）；embedded 模式下 AdminSettingsPage 不建上传/添加/性能卡（getattr 守卫） |
+| `ManagementHub(PivotPage)` | 「运维管理」 | 五个子页：球桌管理 / 安装清单 / 设备状态 / 设备健康度 / 小游戏（原「组件测试」已移至一级页「组件画廊」；设置统一在底部设置页） |
 | `AftersaleHub(PivotPage)` | 「售后」 | 售后面板降层（填写录入/记录与统计）；设置统一迁底部设置页；支持自动刷新（2026-09-16） |
 | `LedgerHub(PivotPage)` | 「跑视频」 | 跑视频面板降层（填写录入/记录与统计） |
 | `SettingsHubPage(QWidget)` | 底部「设置」 | 七分段统一设置页（见上文 SettingsHubPage 节） |
 | `AboutPage(AboutView)` | 底部「关于」 | 与设置页同款头部与分组卡片样式（继承 AboutView）：「关于」标题+副标题、版本/更新卡、许可证与 Powered by 带、链接与开放源代码库网格；`on_check_update` / `set_checking` / `show_check_result` / `version_text` 契约不变 |
+
+### windows.component_gallery（一级页「组件画廊」包）
+
+组件展示中心，由原「运维管理」下的「组件测试」独立升级而来。与 `运维管理`、`售后` 等同级挂在主窗口左侧一级导航 `managementHub` 之后，routeKey / objectName 为 `componentGalleryHub`，图标 `FluentIcon.PALETTE`，走 `_LazyHubContainer` 懒构建。原 `windows/management/widget_page.py` 中的 `TestPage` 保留兼容导出与 `tools/perf/perf_management_panel.py` 基准复用，不再挂在任何导航入口下；新画廊仅按需延迟复用其中的媒体播放器弹窗 `_MediaPlayerDialog`。整个包位于 `windows/` 层，只依赖 `core` 与 `windows`，由 `main_window` 层引用（不反向 import `main_window`）。
+
+- 包路径：`windows/component_gallery/`（`hub.py` 为 `ComponentGalleryHub(PivotPage)`；`cards.py` 通用卡片与 `CatalogTab`；`qfw_catalog.py` / `custom_catalog.py` 目录；`styles_tab.py` 令牌页）。主窗口懒工厂经 `from windows.component_gallery import ComponentGalleryHub` 导入。
+- 四个二级子页（`_LazyTab` 首次 `showEvent` 才构建内部内容）：样式与令牌（`tokens_page` / `galleryTokensPage`）、图标库（`icon_page` / `galleryIconsPage`）、qfw 组件（`qfw_page` / `galleryQfwPage`）、自定义控件（`custom_page` / `galleryCustomPage`）。
+- 页面入口：左侧导航 `addSubInterface(container, FluentIcon.PALETTE, "组件画廊")`；`MainWindow.component_gallery_hub` 属性；`main_window.ui.navigation.open_component_gallery(host)` / `NavigationMixin._on_open_component_gallery`；设置 → 应用配置 → 启动 →「默认启动页面」`componentGalleryHub`；右上角「弹出面板」经 `HubPopoutWindow` 打开。
+- 弹出面板约束：`MainWindow.open_hub_popout` 中 `title["componentGalleryHub"] = "组件画廊"`，`nav_icons["componentGalleryHub"]` 键集必须与四个 `addPage` 文本严格一致（`test_p1_interactions.py` 与 `test_component_gallery.py` 守卫）。
+- 隔离约定：SettingCard 演示断开内部 `qconfig.set` 持久化链路或置 `configItem=None`，保证点击切换零磁盘写入；表格、骨架屏与任务反馈演示只用内存数据与页面自父化的 `QTimer`，不触网络与业务库。
+
+| 内部主要类 / 函数（包内模块） | 说明 |
+|------|------|
+| `ComponentGalleryHub`（hub.py） | Pivot 容器：`tokens_page` / `icon_page` / `qfw_page` / `custom_page` 四个 `LazyTab` 子页 |
+| `ComponentCard` / `CatalogTab`（cards.py） | 统一展示卡（名称、来源、用途、实时预览、复制名称按钮）与支持类别下拉 + 关键词搜索的目录容器（`set_filter(keyword, category)`） |
+| `build_qfw_groups` / `build_icon_page`（qfw_catalog.py） | qfw 13 类共 120 项目录与 FluentIcon 全量图标墙（搜索 + 点击复制 `FluentIcon.枚举名`） |
+| `build_custom_groups`（custom_catalog.py） | 自研控件 7 组目录（输入增强 / 设置卡片 / 状态标签 / 指标展示 / 表格与委托 / 异步反馈 / 工具栏与容器） |
+| `build_styles_page`（styles_tab.py） | 语义色板、NEUTRAL 灰阶、`ui_color` 角色、字排、间距圆角、日志高亮规则与 QSS 链路展示 |
 
 ### main_window.tool_hub（工具页 ToolHub）
 
@@ -2868,7 +2888,7 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 | ui.json | `theme_mode` | str = "auto" | 主题模式 auto/light/dark |
 | ui.json | `dark_theme` | bool = false | 深色主题开关（旧字段，theme_mode 兼容回退） |
 | ui.json | `classic_layout` | bool = false | 经典布局模式 |
-| ui.json | `startup_default_page` | str = "homeInterface" | 启动默认展示页面（homeInterface / managementHub / aftersaleHub / ledgerHub / remoteHub / toolHub，非法值回退工作台；设置 → 应用配置 → 启动） |
+| ui.json | `startup_default_page` | str = "homeInterface" | 启动默认展示页面（homeInterface / managementHub / componentGalleryHub / aftersaleHub / ledgerHub / remoteHub / cameraHub / toolHub / worklogHub，非法值回退工作台；设置 → 应用配置 → 启动） |
 | ui.json | `theme_color` | str = "#00BCD4" | 主题强调色（即时生效） |
 | ui.json | `highlight_color` | [r,g,b] | 日志高亮颜色（旧字段，仅作 theme_color 兼容回退） |
 | ui.json | `log_highlight_rules` | [object] | 日志高亮规则 `[{name, pattern, color, notify}]` |
