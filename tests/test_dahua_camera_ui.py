@@ -1060,3 +1060,35 @@ def test_encode_readonly_denoise_daynight_blc_light(qapp, monkeypatch):
     sens = ep._grp_light["placeholders"]["灵敏度"]
     assert sens.currentText() == "3" and not sens.isEnabled()
     assert "InfraredLight" in ep._grp_light["widgets"]["mode"].toolTip()
+
+
+def test_serial_caller_stop_and_page_teardown_are_idempotent(page):
+    """常驻 _serial 线程创建即运行；_teardown 多次调用幂等且线程彻底停止。"""
+    assert page._serial.isRunning() is True
+    page._teardown()
+    assert page._serial.isRunning() is False, "_teardown 后常驻串行线程必须已退出"
+    page._teardown()  # 第二次调用不再抛错也不再等待超时
+    assert page._serial.isRunning() is False
+
+
+def test_about_to_quit_weakref_slot_works_and_disconnects_after_teardown(qapp):
+    """aboutToQuit 经 weakref 仍能触发活页清理，清理后槽位断开不再重复关 client。"""
+    from PySide6.QtCore import QCoreApplication
+
+    p = DahuaCameraWork(None)
+    client = _FakeClient()
+    close_calls = []
+    client.close = lambda: close_calls.append(1)
+    p._client = client
+    try:
+        qapp.aboutToQuit.emit()
+        qapp.processEvents()
+        assert p._serial.isRunning() is False, "aboutToQuit 应触发页面 _teardown 停掉串行线程"
+        assert close_calls == [1]
+        qapp.aboutToQuit.emit()
+        assert close_calls == [1], "清理后应断开 aboutToQuit 槽，二次发射不再重复关闭 client"
+        assert p._quit_slot is None
+    finally:
+        p._teardown()
+        p.deleteLater()
+        qapp.processEvents()

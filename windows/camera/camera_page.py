@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+import weakref
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -63,10 +64,13 @@ class _SerialCaller(QThread):
         super().__init__(parent)
         import queue
         self._q: "queue.Queue" = queue.Queue()
+        self._stopping = False
         self._done.connect(self._dispatch)  # 队列连接：回调回主线程
         self.start()
 
     def submit(self, fn, on_ok, on_err):
+        if self._stopping:
+            return
         self._q.put((fn, on_ok, on_err))
 
     def run(self):  # noqa: D102
@@ -91,8 +95,14 @@ class _SerialCaller(QThread):
             on_err(payload)
 
     def stop(self, ms: int = 5000) -> None:
-        self._q.put(None)
-        self.wait(ms)
+        """幂等停止常驻线程：只投一次哨兵并有界等待，禁止在本线程内 wait 自己。"""
+        if QThread.currentThread() is self:
+            return
+        if self.isRunning() and not self._stopping:
+            self._stopping = True
+            self._q.put(None)
+        if self.isRunning():
+            self.wait(ms)
 
 
 # ---------------------------------------------------------------- 页面
@@ -477,7 +487,27 @@ class DahuaCameraWork(QWidget):
         self._resume_timer.setSingleShot(True)
         self._resume_timer.setInterval(1000)
         self._resume_timer.timeout.connect(self._resume_preview)
-        QApplication.instance().aboutToQuit.connect(self._teardown)
+        # 清理时机双保险：
+        # 1) aboutToQuit 必须经 weakref 挂接——直接 connect(self._teardown) 会让全局
+        #    QApplication 强引用 bound method 把 self 永久钉活，页面无法释放且每次重建泄漏线程；
+        # 2) destroyed 信号在 Qt ~QObject() 里先于子对象删除发射，而 _serial 正是本页子 QThread，
+        #    在 destroyed 里先 stop 能保证子线程退出后 ~QThread 才执行，杜绝 0xC0000409 fastfail。
+        self._torn_down = False
+        self._app_wref = None
+        self._quit_slot = None
+        app = QApplication.instance()
+        if app is not None:
+            self._app_wref = weakref.ref(app)
+            ref = weakref.ref(self)
+
+            def _on_about_to_quit(*_args, _r=ref):
+                obj = _r()
+                if obj is not None:
+                    obj._teardown()
+
+            self._quit_slot = _on_about_to_quit
+            app.aboutToQuit.connect(_on_about_to_quit)
+        self.destroyed.connect(self._on_destroyed_teardown)
 
     # ---------- OSD 卡构建 ----------
 
@@ -1019,7 +1049,28 @@ class DahuaCameraWork(QWidget):
 
     # ---------- 收尾 ----------
 
+    def _on_destroyed_teardown(self, *_args):
+        self._teardown()
+
     def _teardown(self):
-        self._serial.stop()
+        if self._torn_down:
+            return
+        self._torn_down = True
+        # 清理完成后立即摘掉 aboutToQuit 连接，释放全局信号槽代理
+        if self._quit_slot is not None and self._app_wref is not None:
+            app = self._app_wref()
+            if app is not None:
+                try:
+                    app.aboutToQuit.disconnect(self._quit_slot)
+                except Exception:
+                    pass
+            self._quit_slot = None
+        try:
+            self._serial.stop()
+        except RuntimeError:
+            pass
         if self._client:
-            self._client.close()
+            try:
+                self._client.close()
+            except Exception:
+                pass
