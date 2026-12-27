@@ -127,7 +127,7 @@ class TablePage(QWidget):
         self._page_no = 1
         self._page_size = 50
         self._total = 0
-        # 排序状态与设备状态页同构：空 key = 默认 id DESC；点击表头切换
+        # 排序状态与设备状态页同构：空 key = 默认 id DESC；表头三态（升→降→还原）切换
         self._sort_key = ""
         self._sort_desc = False
         # 每类异步任务单槽位：用 isRunning() 挡重复点击比禁用按钮可靠 ——
@@ -703,27 +703,26 @@ class TablePage(QWidget):
     # ---------- 交互 ----------
 
     def _on_header_clicked(self, column):
-        """表头点击：同列切换升/降序，新列默认升序；更新箭头后重查数据库
+        """表头三态循环：升序 → 降序 → 还原默认排序（第三次点同列还原）
 
-        与设备状态页同一套规则：同列再点翻转方向、换列从升序开始、
-        箭头先更新且条件未变不重复查库；排序条件变化回第一页。
-        实际排序由查询层 ORDER BY 完成（跨页顺序正确），不做客户端排序。
+        换列一律从升序开始，避免继承上一列降序出现「点了升序箭头却按降序排」；
+        还原时清空排序字段并藏箭头，查询层回默认 id DESC；每次状态都变，
+        排序变化回第一页重查（跨页顺序由查询层保证，不做客户端排序）。
         """
         if not (0 <= column < len(TABLE_COLUMNS)):
             return
         key = TABLE_COLUMNS[column][0]
-        if key == self._sort_key:
-            desc = not self._sort_desc
+        if key == self._sort_key and self._sort_desc:
+            self._sort_key = ""
+            self._sort_desc = False
+            self._table.horizontalHeader().setSortIndicatorShown(False)
         else:
-            desc = False
-        order = (Qt.SortOrder.DescendingOrder if desc
-                 else Qt.SortOrder.AscendingOrder)
-        self._table.setSortIndicator(column, order)
-        # 箭头先更新；排序条件没变就不必再查库（重复点同方向是空操作）
-        if key == self._sort_key and desc == self._sort_desc:
-            return
-        self._sort_key = key
-        self._sort_desc = desc
+            desc = (not self._sort_desc) if key == self._sort_key else False
+            order = (Qt.SortOrder.DescendingOrder if desc
+                     else Qt.SortOrder.AscendingOrder)
+            self._table.setSortIndicator(column, order)
+            self._sort_key = key
+            self._sort_desc = desc
         self._page_no = 1
         self._load_local()
 

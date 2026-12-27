@@ -284,6 +284,21 @@ def test_table_page_header_click_sort_ui_and_worker_kwargs(
         assert header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
         assert _queries()[-1].kwargs.get("desc") is True
 
+        # 第三次点同列：还原默认排序（清 key、藏箭头、回第一页、按默认序重查）
+        page._page_no = 5
+        header.sectionClicked.emit(idx_room)
+        assert page._sort_key == "" and page._sort_desc is False
+        assert page._page_no == 1
+        assert not header.isSortIndicatorShown(), "还原后不应再显示排序箭头"
+        q = _queries()[-1]
+        assert q.kwargs.get("order_by") == "" and q.kwargs.get("desc") is False
+        assert q.args[0] == 1
+        # 还原后再点同列重新从升序开始（三态闭环，不是卡在还原态）
+        header.sectionClicked.emit(idx_room)
+        assert page._sort_key == "roomName" and page._sort_desc is False
+        assert header.isSortIndicatorShown()
+        assert header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+
         idx_name = keys.index("name")
         header.sectionClicked.emit(idx_name)
         assert page._sort_key == "name" and page._sort_desc is False
@@ -307,3 +322,79 @@ def test_table_page_header_click_sort_ui_and_worker_kwargs(
         page.deleteLater()
         qapp.processEvents()
         fas.invalidate_cache()
+
+
+def test_restore_returns_true_default_row_order(db, qapp):
+    """还原不只是清标志位：球桌列表真实行序回到默认 id DESC"""
+    # 默认序（未排序）= D04, C03, A01, B02（id DESC）
+    _, default_rows = table_db.query_page(1, 50, order_by="", desc=False)
+    assert _names(default_rows) == ["D04", "C03", "A01", "B02"]
+    # 模拟三态：name 升序 → 降序 → 还原（空 key）
+    _, asc_rows = table_db.query_page(1, 50, order_by="name", desc=False)
+    assert _names(asc_rows) == ["A01", "B02", "C03", "D04"]
+    _, desc_rows = table_db.query_page(1, 50, order_by="name", desc=True)
+    assert _names(desc_rows) == ["D04", "C03", "B02", "A01"]
+    _, restored = table_db.query_page(1, 50, order_by="", desc=False)
+    assert _names(restored) == _names(default_rows)
+    # 设备状态页默认序：_sort_key="" 且 _sort_desc=False → ORDER BY id ASC
+    assert table_db._build_order_clause("", False) == " ORDER BY id ASC"
+
+
+def test_device_page_header_three_state_cycle(qapp):
+    """设备状态页表头三态：升 → 降 → 还原（藏箭头）→ 再点升序；换列从升序开始"""
+    import windows.management.device_page as dp
+    import windows.management.common as mgmt
+    from windows.management.common import DEVICE_COLUMNS
+
+    class _Stub:
+        def __init__(self, table):
+            self._table = table
+            self._sort_key = ""
+            self._sort_desc = False
+            self._page_no = 1
+            self.loads = 0
+
+        def _load_local(self):
+            self.loads += 1
+
+    table = mgmt._SortableTableWidget()
+    stub = _Stub(table)
+    header = table.horizontalHeader()
+    try:
+        col = 0  # table_id（球桌号码）
+        key = DEVICE_COLUMNS[col][0]
+        assert key == "table_id"
+        # 第 1 次：升序
+        dp.DevicePage._on_header_clicked(stub, col)
+        assert (stub._sort_key, stub._sort_desc) == (key, False)
+        assert header.isSortIndicatorShown()
+        assert header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+        # 第 2 次：降序
+        stub._page_no = 4
+        dp.DevicePage._on_header_clicked(stub, col)
+        assert (stub._sort_key, stub._sort_desc) == (key, True)
+        assert header.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
+        assert stub._page_no == 1
+        # 第 3 次：还原
+        stub._page_no = 3
+        dp.DevicePage._on_header_clicked(stub, col)
+        assert (stub._sort_key, stub._sort_desc) == ("", False)
+        assert not header.isSortIndicatorShown()
+        assert stub._page_no == 1 and stub.loads == 3
+        # 第 4 次：重新升序
+        dp.DevicePage._on_header_clicked(stub, col)
+        assert (stub._sort_key, stub._sort_desc) == (key, False)
+        assert header.isSortIndicatorShown()
+        # 换列从升序开始（不继承降序）
+        dp.DevicePage._on_header_clicked(stub, col)  # 降序
+        other = 1
+        dp.DevicePage._on_header_clicked(stub, other)
+        assert (stub._sort_key, stub._sort_desc) == (DEVICE_COLUMNS[other][0], False)
+        # 越界列安全返回（如操作列索引越界）
+        before = stub.loads
+        dp.DevicePage._on_header_clicked(stub, len(DEVICE_COLUMNS))
+        assert stub.loads == before
+    finally:
+        table.close()
+        table.deleteLater()
+        qapp.processEvents()

@@ -1313,24 +1313,27 @@ class DevicePage(QWidget):
         _fit_table_rows(self._table)
 
     def _on_header_clicked(self, column):
-        """表头点击：同列切换升/降序，新列默认升序；更新箭头后重查数据库"""
+        """表头三态循环：升序 → 降序 → 还原默认排序（第三次点同列还原）
+
+        换列一律从升序开始，避免继承上一列降序出现「点了升序箭头却按降序排」；
+        还原时清空排序字段并藏箭头，查询层回默认 id 顺序（_build_order_clause
+        空 key 分支）；每次点击状态都变，回第一页重查。
+        """
         if not (0 <= column < len(DEVICE_COLUMNS)):
             return
         key = DEVICE_COLUMNS[column][0]
-        # 同列再点才翻转方向，换列一律从升序开始：否则新列会继承上一列的
-        # 降序状态，出现「点了升序箭头却按降序排」。
-        if key == self._sort_key:
-            desc = not self._sort_desc
+        if key == self._sort_key and self._sort_desc:
+            self._sort_key = ""
+            self._sort_desc = False
+            self._table.horizontalHeader().setSortIndicatorShown(False)
         else:
-            desc = False
-        order = (Qt.SortOrder.DescendingOrder if desc
-                 else Qt.SortOrder.AscendingOrder)
-        self._table.setSortIndicator(column, order)
-        # 箭头先更新；排序条件没变就不必再查库（重复点同方向是空操作）
-        if key == self._sort_key and desc == self._sort_desc:
-            return
-        self._sort_key = key
-        self._sort_desc = desc
+            # 同列升序再点才翻转降序，换列一律升序
+            desc = (not self._sort_desc) if key == self._sort_key else False
+            order = (Qt.SortOrder.DescendingOrder if desc
+                     else Qt.SortOrder.AscendingOrder)
+            self._table.setSortIndicator(column, order)
+            self._sort_key = key
+            self._sort_desc = desc
         self._page_no = 1
         self._load_local()
 

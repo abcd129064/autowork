@@ -173,6 +173,21 @@ def _build_table_order_clause(order_by: str, desc: bool) -> str:
     direction = "DESC" if desc else "ASC"
     return f" ORDER BY {order_by} {direction}, id DESC"
 
+
+# 桌号自然排序：数字段按数值比。
+_NAT_NUM_RE = re.compile(r"(\d+)")
+
+
+def natural_sort_key(text):
+    """桌号自然排序键：数字段转 int 比较，非数字段按小写字符串比较。
+
+    re.split 捕获组保证奇数位恒为数字段、偶数位恒为文本段，int 与 str
+    不会同位相比；等键（05-3 与 5-3）由初序 id DESC 决定先后，与直列
+    排序「恒补 id DESC」的并列约定一致。
+    """
+    parts = _NAT_NUM_RE.split(str(text or "").strip())
+    return tuple(int(p) if i % 2 else p.lower() for i, p in enumerate(parts))
+
 # ==================== FTS5 全文搜索 ====================
 # trigram 分词器支持任意位置子串匹配（等价 LIKE '%kw%'），但要求关键词
 # ≥ 3 个字符；更短的关键词回退多列 LIKE。external content 表 + 触发器
@@ -1294,7 +1309,8 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         version_kw: 版本号条件文本（见 parse_version_filter）；空串不筛选
         version_mode: 版本比较口径（contains/lt/le/gt/ge/eq/between）
         version_invert: 反选，取反版本条件（显示不满足条件的球桌）
-        order_by: 排序字段（TABLE_SORTABLE_COLUMNS 白名单）；空/非法按 id DESC
+        order_by: 排序字段（TABLE_SORTABLE_COLUMNS 白名单）；空/非法按 id DESC；
+            name 按桌号自然序（数字段按数值比较，非字典序）
         desc: 是否降序；并列值恒补 id DESC 保证跨页顺序稳定
 
     Returns:
@@ -1345,6 +1361,8 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     norm_kw = normalize_search_text(kw)
 
     derived_sort = order_by if order_by in _TABLE_DERIVED_SORT_FIELDS else ""
+    # 桌号列走 Python 自然排序：SQL 字典序会把 05/111 排到 2/12 前面
+    natural_sort = order_by == "name"
     order_sql = _build_table_order_clause(order_by, desc)
 
     def _derived_key():
@@ -1372,17 +1390,19 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
             # COUNT 已判空就别再跑分页 SELECT；合并搜索未命中只付一条
             # COUNT，L3 兜底命中才再付一轮 COUNT+SELECT。
             return 0, []
-        if derived_sort:
-            # 派生列不在主表：取全部命中轻量行，富集排序键后 Python 稳定排序
-            # （初序 id DESC 即并列键）再切片分页，跨页顺序仍全局一致。
-            # 仅点击 ToDesk/向日葵 列时走此路，不影响默认与直列的 SQL 排序。
+        if derived_sort or natural_sort:
+            # 派生列不在主表、桌号需自然序：取全部命中轻量行，Python 稳定
+            # 排序（初序 id DESC 即并列键）再切片分页，跨页顺序仍全局一致。
+            # 仅点击 ToDesk/向日葵/桌号 列时走此路，不影响默认与其他直列。
             cursor = conn.execute(
                 f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
                 f"deviceVersion, status FROM billiard_tables{where} ORDER BY id DESC",
                 all_params)
             cols = [d[0] for d in cursor.description]
             all_rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
-            all_rows.sort(key=_derived_key(), reverse=bool(desc))
+            key = (_derived_key() if derived_sort
+                   else lambda row: natural_sort_key(row.get("name")))
+            all_rows.sort(key=key, reverse=bool(desc))
             if unpaged:
                 return total, all_rows
             offset = (page_no - 1) * page_size
@@ -1460,8 +1480,8 @@ def query_tables_by_room(room_kw: str, limit: int = 30) -> list:
     """按球房名模糊查询球桌列表（售后面板：球房带出桌号）
 
     与 query_page 的全字段搜索不同：只匹配 roomName，排除内部测试球房
-    （TEST_ROOM_NAMES）与手动版本设备（tableType='2'），结果按桌号升序，
-    返回 list[dict]（name/roomName/snk_code/city）。
+    （TEST_ROOM_NAMES）与手动版本设备（tableType='2'），结果按桌号自然
+    升序（2-v4 < 05-3 < 12-29），返回 list[dict]（name/roomName/snk_code/city）。
     """
     kw = str(room_kw or "").strip()
     if not kw:
@@ -1474,10 +1494,15 @@ def query_tables_by_room(room_kw: str, limit: int = 30) -> list:
     params = [*test_params, *manual_params, like]
     cursor = conn.execute(
         f"SELECT id, name, roomName, snk_code, city FROM billiard_tables"
-        f" WHERE {' AND '.join(conds)} ORDER BY name LIMIT ?",
-        params + [limit])
+        f" WHERE {' AND '.join(conds)} ORDER BY id DESC",
+        params)
     cols = [d[0] for d in cursor.description]
-    return [dict(zip(cols, r)) for r in cursor.fetchall()]
+    rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
+    # 自然序须全量命中再排：SQL LIMIT 会先按字典序截断，真正的最小桌号
+    # 可能被截掉；候选集是球房关键词命中，量级小，全取成本可忽略。
+    # 初序 id DESC 与球桌管理一致，等键（05-3/5-3）并列口径统一
+    rows.sort(key=lambda r: natural_sort_key(r.get("name")))
+    return rows[:limit]
 
 
 def insert_one(record: dict) -> int:
@@ -2992,7 +3017,8 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
                        order_by: str = "", desc: bool = False,
                        file_path: str = "",
                        include_files: bool = False, *, unpaged: bool = False) -> tuple:
-    """运维数据表通用分页查询（order_by/desc 见 _build_order_clause）
+    """运维数据表通用分页查询（order_by/desc 见 _build_order_clause；
+    table_id 按桌号自然序，取全量 Python 排序后分页）
 
     include_files=False：只查轻量字段（状态/计数等，不含 8 类文件 JSON），
     文件清单按需走 get_xqzg_row_full 按 id 懒加载；True 时返回全部字段
@@ -3031,9 +3057,13 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
         f"SELECT COUNT(*) FROM {table_name}{where}", params).fetchone()[0]
 
     select_cols = "id, " + ", ".join(all_fields)
-    order_sql = _build_order_clause(order_by, desc)
+    # 桌号自然排序：SQL 无跨方言自然序函数，取全部命中后 Python 排序再分页；
+    # 初序 id DESC 即并列键（与球桌管理 name 列同范式）
+    natural_sort = order_by == "table_id"
+    order_sql = (" ORDER BY id DESC" if natural_sort
+                 else _build_order_clause(order_by, desc))
     select = f"SELECT {select_cols} FROM {table_name}{where}{order_sql}"
-    if unpaged:
+    if unpaged or natural_sort:
         cursor = conn.execute(select, params)
     else:
         offset = (page_no - 1) * page_size
@@ -3051,6 +3081,12 @@ def _query_status_page(table_name: str, page_no: int, page_size: int, keyword: s
                 except (json.JSONDecodeError, TypeError):
                     row_dict[f] = []
         rows.append(row_dict)
+    if natural_sort:
+        rows.sort(key=lambda r: natural_sort_key(r.get("table_id")),
+                  reverse=bool(desc))
+        if not unpaged:
+            offset = (page_no - 1) * page_size
+            rows = rows[offset:offset + page_size]
     return total, rows
 
 
