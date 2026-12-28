@@ -133,25 +133,59 @@ def _select_cells(p, coords):
 def test_summary_states_and_bottom_text(page):
     assert page._lbl_info.text() == "共 50 条"
     assert page._batch_bar.isHidden()
-    # 部分选中（按行去重：同一行选两格只算 1 条）
+    # 只选 1 行时底部计数同步已选，但批量条不显示
     _select_cells(page, [(0, 0), (0, 1)])
     assert page._lbl_info.text() == "共 50 条（已选 1 条）"
-    assert not page._batch_bar.isHidden()
+    assert page._batch_bar.isHidden()
     assert page._batch_chk_all.checkState() == Qt.CheckState.PartiallyChecked
     assert page._batch_lbl.text() == "已选 1 条"
-    # 增减选中项实时同步
+    # 增到第 2 行后批量条浮出，文字与底部计数同步
     _select_cells(page, [(0, 0), (0, 1), (1, 0)])
     assert page._lbl_info.text() == "共 50 条（已选 2 条）"
+    assert not page._batch_bar.isHidden()
     assert page._batch_lbl.text() == "已选 2 条"
-    # 全选本页（Ctrl+A / selectAll 等效）
     page._table.selectAll()
     assert page._lbl_info.text() == "共 50 条（本页全选 4 条）"
+    assert not page._batch_bar.isHidden()
     assert page._batch_chk_all.checkState() == Qt.CheckState.Checked
-    # 退出多选恢复原文案
     page._table.clearSelection()
     assert page._lbl_info.text() == "共 50 条"
     assert page._batch_bar.isHidden()
     assert page._batch_chk_all.checkState() == Qt.CheckState.Unchecked
+
+
+def test_batch_bar_pure_float_overlay(qapp, page):
+    """批量条不进布局、纯浮在表格上方；出现/消失不改变表格几何与视口高度。"""
+    page.resize(1200, 780)
+    page.show()
+    qapp.processEvents()
+    assert page._batch_bar.parentWidget() is page
+    assert page.layout().indexOf(page._batch_bar) == -1
+    tbl_geo0 = page._table.geometry()
+    vp_h0 = page._table.viewport().height()
+
+    # 单选不弹，表格高度和视口高度纹丝不动
+    _select_cells(page, [(0, 0)])
+    assert page._batch_bar.isHidden()
+    assert page._table.geometry() == tbl_geo0
+
+    # 多选浮出，四周不挤占布局，卡片居中在表格内靠下位置
+    _select_cells(page, [(0, 0), (1, 0), (2, 0)])
+    assert page._batch_bar.isVisible()
+    bar = page._batch_bar
+    tbl = page._table
+    assert tbl.geometry() == tbl_geo0
+    assert tbl.viewport().height() == vp_h0
+    assert bar.x() >= tbl.x() and bar.x() + bar.width() <= tbl.x() + tbl.width()
+    assert bar.y() > tbl.y() and bar.y() + bar.height() <= tbl.y() + tbl.height()
+    left_gap = bar.x() - tbl.x()
+    right_gap = (tbl.x() + tbl.width()) - (bar.x() + bar.width())
+    assert abs(left_gap - right_gap) <= 1
+
+    page._clear_selection()
+    qapp.processEvents()
+    assert page._batch_bar.isHidden()
+    assert tbl.geometry() == tbl_geo0
 
 
 def test_bottom_text_keeps_filter_tips(page):

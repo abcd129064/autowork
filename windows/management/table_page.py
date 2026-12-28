@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QLabel, QApplication, QFileDialog, QFrame,
 )
-from PySide6.QtCore import Qt, QItemSelectionModel, QTimer
+from PySide6.QtCore import Qt, QItemSelectionModel, QTimer, QEvent
 from PySide6.QtGui import QColor, QShortcut, QKeySequence, QPalette, QCursor
 from qfluentwidgets import (
     TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
@@ -20,7 +20,7 @@ from qfluentwidgets import (
     PlainTextEdit, FluentWindow, ProgressBar, TitleLabel, BodyLabel,
     CaptionLabel, CalendarPicker, PasswordLineEdit, CardWidget,
     setCustomStyleSheet, qconfig, MessageBox, TreeWidget, MessageBoxBase,
-    SwitchButton,
+    SwitchButton, isDarkTheme,
 )
 
 from core.app_paths import get_app_dir
@@ -291,6 +291,7 @@ class TablePage(QWidget):
             lambda: _copy_table_selection(self._table))
         # 多选唯一同步入口：任何选区变化都汇聚到 _on_selection_changed，底部计数、批量条显隐、全选三态、按钮可用性只在这一处刷新
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
+        self._table.installEventFilter(self)
 
         # 列宽由用户拖动覆盖，最后一列拉伸填满窗口；固定行高让拖动不触发行高重算。首轮按 TABLE_COLUMNS 的默认宽度铺一遍，只是给用户一个合适的起点
         header = self._table.horizontalHeader()
@@ -307,9 +308,8 @@ class TablePage(QWidget):
         # 查询在途骨架屏：无数据行时叠灰行占位，延迟 150ms 避免快查询闪一下
         self._skeleton = TableSkeleton(self._table)
 
-        # 批量条放表格下面、分页栏上面，默认藏起来有选中再亮
+        # 批量条不进布局，纯浮在表格上；多选 ≥2 行才亮出来，四周不遮挡也不挤表格
         self._batch_bar = self._build_batch_bar()
-        root.addWidget(self._batch_bar)
 
         # 分页栏
         # 分页栏控件只负责显示：页码、按钮可用性、计数文本统一由 _update_pager 刷新，翻页逻辑不散落在各个回调里
@@ -640,14 +640,15 @@ class TablePage(QWidget):
     # 选中变化统一走 _sync_selection_ui 刷界面，重铺表格时不保留选区，免得对看不见的页做批量动作
 
     def _build_batch_bar(self):
-        """搭底部上面那条批量操作条。"""
-        # 外层容器不填背景色，深浅主题跟着原生控件走
+        """搭浮在表格上的批量操作卡片，不进任何布局。"""
+        # 画成实底圆角卡片，挡住底下被压到的那几格但不透出字来
         bar = QWidget(self)
-        # 横向一排摆开
+        bar.setObjectName("batchBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._refresh_batch_bar_style(bar)
+        # 横向一排摆开，四周留内边距跟售后批量条观感一致
         lay = QHBoxLayout(bar)
-        # 下边留 4 像素跟分页栏隔开
-        lay.setContentsMargins(0, 0, 0, 4)
-        # 控件之间留 8 像素
+        lay.setContentsMargins(12, 6, 12, 6)
         lay.setSpacing(8)
 
         # 全选本页复选框，点起来怎么走由 _on_batch_toggle_all 管
@@ -704,14 +705,50 @@ class TablePage(QWidget):
         self._btn_batch_clear.setToolTip("清空当前页选中的行")
         # 点一下调清空方法
         self._btn_batch_clear.clicked.connect(self._clear_selection)
-        # 按钮挨个加进布局，排列顺序就是上面 addWidget 的顺序
+        # 取消按钮放最后，卡片右侧直接留白收口不塞弹簧
         lay.addWidget(self._btn_batch_clear)
-        # 弹簧把右边多余空间顶掉，按钮挤在左边看着整齐
-        lay.addStretch(1)
-        # 默认藏起来，等有人选中行再亮出来
         bar.setVisible(False)
-        # 返回给外面塞进主布局
         return bar
+
+    def _refresh_batch_bar_style(self, bar):
+        """按深浅主题给悬浮卡片设底色和边框。"""
+        bg, bd = ("#2C2C2C", "#383838") if isDarkTheme() else ("#FFFFFF", "#E0E0E0")
+        bar.setStyleSheet(
+            f"QWidget#batchBar {{ background-color: {bg};"
+            f" border: 1px solid {bd}; border-radius: 8px; }}")
+
+    def _position_batch_bar(self):
+        """把批量卡片摆在表格下沿居中位置，宽度不超出表格范围。"""
+        bar = self._batch_bar
+        tbl = self._table
+        if bar is None or tbl is None:
+            return
+        # 窄窗口下把卡片宽度夹在表格可用宽度内，避免左右越界盖住分页或边框
+        avail_w = max(160, tbl.width() - 24)
+        if bar.sizeHint().width() <= avail_w:
+            bar.adjustSize()
+        w = min(bar.sizeHint().width(), avail_w)
+        h = max(40, bar.sizeHint().height())
+        # 父控件是页面本身，所以用表格在页面里的 x/y 坐标定位
+        x = tbl.x() + max(0, (tbl.width() - w) // 2)
+        y = tbl.y() + max(0, tbl.height() - h - 12)
+        bar.setGeometry(x, y, w, h)
+
+    def resizeEvent(self, event):
+        """窗口尺寸变化时让悬浮卡片重新贴齐表格底部。"""
+        super().resizeEvent(event)
+        bar = getattr(self, "_batch_bar", None)
+        if bar is not None and not bar.isHidden():
+            self._position_batch_bar()
+
+    def eventFilter(self, obj, event):
+        """表格尺寸或位置变化时跟着挪悬浮卡片。"""
+        if obj is getattr(self, "_table", None) and event.type() in (
+                QEvent.Type.Resize, QEvent.Type.Move):
+            bar = getattr(self, "_batch_bar", None)
+            if bar is not None and not bar.isHidden():
+                self._position_batch_bar()
+        return super().eventFilter(obj, event)
 
     def _selected_row_indices(self):
         """拿当前选中了哪些行，返回排好序的行号列表。"""
@@ -749,8 +786,12 @@ class TablePage(QWidget):
         total_rows = self._table.rowCount()
         # 底部那行字先刷上
         self._refresh_count_label()
-        # 一行都没选就把批量条藏起来
-        self._batch_bar.setVisible(k > 0)
+        # 单选不弹批量条，选满两行及以上才浮出来并抬到表格上层
+        self._batch_bar.setVisible(k >= 2)
+        if k >= 2:
+            self._refresh_batch_bar_style(self._batch_bar)
+            self._position_batch_bar()
+            self._batch_bar.raise_()
         # 条上的已选数字也顺手改掉
         self._batch_lbl.setText(f"已选 {k} 条")
         # 全选框只有三种长相，按数量落进对应那一档
