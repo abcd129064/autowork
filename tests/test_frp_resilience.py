@@ -98,6 +98,7 @@ def test_stop_frpc_terminate_then_kill_when_hung(mgr, monkeypatch):
 # ==================== P1-1：意外退出退避自愈 ====================
 
 def test_crash_schedules_first_backoff_and_recovers(mgr, monkeypatch):
+    """自愈拉起只代表进程启动，不立即清零退避计数；快崩继续升档，满 60s 健康才清零。"""
     timer = _FakeTimer()
     monkeypatch.setattr(fr, "QTimer", timer)
     _add_visitor(mgr)
@@ -111,10 +112,25 @@ def test_crash_schedules_first_backoff_and_recovers(mgr, monkeypatch):
     assert mgr._recover_fails == 1
     assert mgr._frpc_process is None
 
-    timer.scheduled[0][1]()          # 触发自愈回调
+    # 触发自愈回调拉起：apply 成功但尚未过健康观察期，计数保持 1 并安排 60s 健康确认
+    timer.scheduled[0][1]()
     assert applies == [1]
-    assert mgr._recover_fails == 0   # 恢复成功清零
-    assert any("自动恢复完成" in s for s in mgr._logs)
+    assert mgr._recover_fails == 1
+    assert any("进入 60s 健康观察" in s for s in mgr._logs)
+
+    # 拉起后若短时间再次崩溃（模拟秒崩循环），下一档必须升到 30s 而不是回到 5s
+    mgr._frpc_process = MagicMock()
+    timer.scheduled.clear()
+    mgr._on_frpc_finished(1, 0)
+    assert timer.scheduled[0][0] == fr._RECOVER_DELAYS_MS[1]   # 30s
+    assert mgr._recover_fails == 2
+
+    # 模拟进程稳定存活满 60s：健康确认回调到达后清零退避计数
+    mgr._recover_fails = 2
+    mgr._recover_watch = 9
+    mgr._frpc_process = MagicMock()   # 进程仍健康存活中
+    mgr._confirm_recover_health(9)
+    assert mgr._recover_fails == 0
 
 
 def test_healthy_uptime_resets_backoff(mgr, monkeypatch):

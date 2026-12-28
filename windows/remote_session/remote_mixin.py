@@ -1041,11 +1041,11 @@ class RemoteMixin:
             mgr.apply()
         except (OSError, RuntimeError) as e:
             self._append_log(f"[远程] 应用变更失败: {e}")
-        # 用剩余注册表判断 frpc 该停还是继续：还有别人的隧道时停掉会一起断
-        remaining = len(mgr.records())
+        # 按剩余启用隧道判断日志口径，避免只剩已断开保留项时误报 frpc 仍在运行
+        remaining = mgr.active_count()
         if remaining:
             self._append_log(
-                f"[远程] 已断开手工 visitor，frpc 保持运行（剩余 {remaining} 条隧道）")
+                f"[远程] 已断开手工 visitor，frpc 保持运行（剩余 {remaining} 条启用隧道）")
         else:
             self._append_log("[远程] frpc 已停止")
         self._update_p2p_buttons()

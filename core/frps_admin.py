@@ -48,6 +48,14 @@ def _http_get(url: str, user: str, password: str,
         return 0, ""
 
 
+def _to_int(v) -> int:
+    """脏数值统一转 int，转不动给 0，不让单个字段把整份响应解析炸掉。"""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _parse_proxies(body: str) -> dict | None:
     """解析 /api/proxy/xtcp 响应 → {proxyName: info}；结构异常返回 None。"""
     try:
@@ -65,13 +73,13 @@ def _parse_proxies(body: str) -> dict | None:
         if not name:
             continue
         conf = it.get("conf") if isinstance(it.get("conf"), dict) else {}
-        # 数值字段在旧版/异常响应里可能是 null 或字符串，统一在这里收口成 int，避免每个展示点各自做防御；status 统一小写便于比较
+        # status 统一小写便于比较；数值字段交 _to_int 夹逼，防止 null 或脏字符串抛 ValueError
         result[name] = {
             "status": str(it.get("status") or "").lower(),
-            "curConns": int(it.get("curConns") or 0),
+            "curConns": _to_int(it.get("curConns")),
             "lastStartTime": str(it.get("lastStartTime") or ""),
-            "todayTrafficIn": int(it.get("todayTrafficIn") or 0),
-            "todayTrafficOut": int(it.get("todayTrafficOut") or 0),
+            "todayTrafficIn": _to_int(it.get("todayTrafficIn")),
+            "todayTrafficOut": _to_int(it.get("todayTrafficOut")),
             # 全类型清单复用：v1 响应本含 conf/clientID/user 一并保留供「frps 代理」视图 xtcp 页签展示端口/版本列
             "user": str(it.get("user") or ""),
             "clientID": str(it.get("clientID") or ""),
@@ -90,20 +98,14 @@ def _parse_serverinfo(body: str) -> dict | None:
     if not isinstance(data, dict) or "version" not in data:
         return None
 
-    def _i(key):
-        try:
-            return int(data.get(key) or 0)
-        except (TypeError, ValueError):
-            return 0
-
     counts = data.get("proxyTypeCounts")
     return {
         "version": str(data.get("version") or ""),
-        "bindPort": _i("bindPort"),
-        "curConns": _i("curConns"),
-        "clientCounts": _i("clientCounts"),
-        "totalTrafficIn": _i("totalTrafficIn"),
-        "totalTrafficOut": _i("totalTrafficOut"),
+        "bindPort": _to_int(data.get("bindPort")),
+        "curConns": _to_int(data.get("curConns")),
+        "clientCounts": _to_int(data.get("clientCounts")),
+        "totalTrafficIn": _to_int(data.get("totalTrafficIn")),
+        "totalTrafficOut": _to_int(data.get("totalTrafficOut")),
         "proxyTypeCounts": counts if isinstance(counts, dict) else {},
     }
 
@@ -124,17 +126,16 @@ def _parse_proxy_list(body: str) -> list | None:
         name = str(it.get("name") or "").strip()
         if not name:
             continue
-        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         conf = it.get("conf") if isinstance(it.get("conf"), dict) else {}
         result.append({
             "name": name,
             "user": str(it.get("user") or ""),
             "clientID": str(it.get("clientID") or ""),
             "status": str(it.get("status") or "").lower(),
-            "curConns": int(it.get("curConns") or 0),
+            "curConns": _to_int(it.get("curConns")),
             "lastStartTime": str(it.get("lastStartTime") or ""),
-            "todayTrafficIn": int(it.get("todayTrafficIn") or 0),
-            "todayTrafficOut": int(it.get("todayTrafficOut") or 0),
+            "todayTrafficIn": _to_int(it.get("todayTrafficIn")),
+            "todayTrafficOut": _to_int(it.get("todayTrafficOut")),
             "conf": conf,
         })
     return result
@@ -218,6 +219,12 @@ class FrpsAdminClient(QObject):
         self._timer.timeout.connect(self.request_refresh)
         self._running = False
         self._bg_busy = False           # 后台感知线程占用标记
+        # 配置代次：restart_timer 改配置时递增，后台旧配置请求回来后比对不一致就丢弃，防污染新配置
+        self._gen = 0
+        # 真实完成过的权威感知轮数：预检用它分辨「后台忙立即空回执」和「真正拉完一轮」
+        self._completed_round = 0
+        # 改配置时旧后台 job 还在跑则置 True，当前 job 收尾后立刻补一轮新配置的感知，不等下个 30s 周期
+        self._refresh_again = False
 
     # 生命周期
 
@@ -246,22 +253,28 @@ class FrpsAdminClient(QObject):
 
     def restart_timer(self):
         """配置面板改 URL/凭据/间隔后热生效。"""
-        # 连续完成生命周期状态以及实例字段赋值，每一步都在为下一句做铺垫
         self._timer.stop()
         self._running = False
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+        self._gen += 1
         with self._lock:
             self._proxies = {}
             self._serverinfo = None
             self._all_proxies = {}
             self._clients = {}
             self._fetched_at = 0.0
-        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         self._fails = 0
         self._circuit_until = 0.0
+        if self._bg_busy:
+            # 旧配置的后台请求还没回来，start 触发的 request_refresh 会被去重跳过；挂个补刷标记让它收尾后立刻拉新配置
+            self._refresh_again = True
         self.start()   # start 内部已含 request_refresh
 
     # 感知
+
+    @property
+    def completed_round(self) -> int:
+        """已完成真实权威请求尝试的轮次序号，供预检过滤并发空回执。"""
+        return self._completed_round
 
     def request_refresh(self):
         """后台线程执行 refresh：定时器周期、UI「立即感知/测试连接」统一入口。周期感知绝不能在 GUI 线程同步 GET；完成/失败状态经 refresh_finished 信号 queued 回主线程，UI 据此给一次性回执。"""
@@ -274,68 +287,81 @@ class FrpsAdminClient(QObject):
         self._bg_busy = True
 
         def _job():
+            state = self._state
             try:
-                state = self.refresh()
+                # 先只拉权威 xtcp 名单并立刻发回执，把 serverinfo 和其余七个类型清单挪到回执之后补拉，避免预检被无关端点超时拖死
+                state, cfg, parsed = self._refresh_authoritative()
+                self.refresh_finished.emit(state)
+                if state == "ok" and parsed is not None:
+                    self._refresh_extras(cfg, parsed)
             except Exception:
-                state = self._state
+                self.refresh_finished.emit(self._state)
             finally:
                 self._bg_busy = False
-            self.refresh_finished.emit(state)
+                if self._refresh_again:
+                    self._refresh_again = False
+                    # 期间配置又改过（restart_timer），马上按新配置补一轮，不让新配置干等下个周期
+                    self.request_refresh()
         threading.Thread(target=_job, daemon=True,
                          name="frps-admin-refresh").start()
 
     def refresh(self) -> str:
         """拉取 xtcp proxy 名单；返回通道状态。熔断静默期内直接返回当前状态不发请求；缓存是否可信由调用方经 _fresh() 判定，过期自动降级为不可用。"""
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        state, cfg, parsed = self._refresh_authoritative()
+        if state == "ok" and parsed is not None:
+            self._refresh_extras(cfg, parsed)
+        return state
+
+    def _refresh_extras(self, cfg: dict, parsed: dict):
+        """补拉 serverinfo 和全类型清单，best-effort 不计熔断，拉完各自发变更信号。"""
+        gen = self._gen
+        self._refresh_serverinfo(cfg, gen)
+        self._refresh_all_proxies(cfg, parsed, gen)
+
+    def _refresh_authoritative(self):
+        """只拉权威 xtcp 名单并更新在线缓存，返回 (状态, cfg, 解析后的名单或 None)。"""
         cfg = _load_config()
         base_url = str(cfg.get("base_url") or "").strip()
         if not base_url:
             self._set_state("unconfigured")
-            return self._state
+            return self._state, cfg, None
         now = time.monotonic()
         if now < self._circuit_until:
-            return self._state
-        # 同步 refresh 也会被直接调用，与后台入口共用同一把重入开关，保证同一时刻只有一条请求在飞
+            return self._state, cfg, None
         if self._refreshing:
-            return self._state
+            return self._state, cfg, None
         self._refreshing = True
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+        gen = self._gen
         try:
-            # 这几行连续准备后续要用的数据，中间变量都在这里算好
             url = base_url.rstrip("/") + _PROXY_ENDPOINT
             status, body = _http_get(
                 url, str(cfg.get("user") or ""),
                 str(cfg.get("password") or ""), _DEFAULT_TIMEOUT_SEC)
         finally:
             self._refreshing = False
+        self._completed_round += 1
+        if gen != self._gen:
+            # 拉取途中 restart_timer 已经换了配置或清过熔断，这份旧配置结果直接作废
+            return self._state, cfg, None
         if status == 200:
             parsed = _parse_proxies(body)
             if parsed is None:
-                # 200 但结构异常：按失败计，且把响应前缀记入日志帮助定位
                 self._on_fail("响应结构异常")
-                return self._state
-            # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+                return self._state, cfg, None
             with self._lock:
-                # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
                 self._proxies = parsed
                 self._fetched_at = time.monotonic()
-            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._fails = 0
             self._set_state("ok")
-            # 概览数据 best-effort：失败只清 _serverinfo，不计入熔断、不影响 proxies 权威判据与 ok 状态
-            self._refresh_serverinfo(cfg)
-            # 全类型代理清单 best-effort：
-            # 失败只清 _all_proxies，同概览纪律不降级感知
-            self._refresh_all_proxies(cfg, parsed)
             self.proxies_changed.emit(dict(parsed))
-            return self._state
+            return self._state, cfg, parsed
         if status in (401, 403):
             self._on_fail("凭据被拒", state="unauthorized")
         elif status == 0:
             self._on_fail("不可达")
         else:
             self._on_fail(f"HTTP {status}")
-        return self._state
+        return self._state, cfg, None
 
     def _on_fail(self, why: str, state: str = "unreachable"):
         """记一次失败并按阈值熔断。why 只用于语义表达，是否记日志由调用方决定；成功后 refresh 显式清零 _fails，所以这里只管累加与触发静默。"""
@@ -346,7 +372,7 @@ class FrpsAdminClient(QObject):
             self._circuit_until = time.monotonic() + _CIRCUIT_COOLDOWN_SEC
         self._set_state(state)
 
-    def _refresh_serverinfo(self, cfg: dict):
+    def _refresh_serverinfo(self, cfg: dict, gen=None):
         """GET /api/serverinfo：概览卡数据源。"""
         info = None
         # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
@@ -362,12 +388,14 @@ class FrpsAdminClient(QObject):
                     info = _parse_serverinfo(b)
         except Exception:
             info = None
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+        if gen is not None and gen != self._gen:
+            # extras 拉取途中配置被重置过，旧响应不写回也不发信号
+            return
         with self._lock:
             self._serverinfo = info
         self.serverinfo_changed.emit(info)
 
-    def _refresh_all_proxies(self, cfg: dict, xtcp_parsed: dict):
+    def _refresh_all_proxies(self, cfg: dict, xtcp_parsed: dict, gen=None):
         """GET /api/proxy/{type} ×7 + /api/clients。"""
         # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         user = str(cfg.get("user") or "")
@@ -401,9 +429,10 @@ class FrpsAdminClient(QObject):
                     clients = _parse_clients(b) or {}
             except Exception:
                 clients = {}
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+        if gen is not None and gen != self._gen:
+            # 配置已换，旧配置的全类型清单不写回
+            return
         with self._lock:
-            # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
             self._all_proxies = result
             self._clients = clients
         self.all_proxies_changed.emit(dict(result))
@@ -452,7 +481,13 @@ class FrpsAdminClient(QObject):
         info = self._lookup(snk)
         if info is None:
             return "unregistered"
-        return "online" if info["status"] == "online" else "offline"
+        st = info["status"]
+        if st == "online":
+            return "online"
+        if st == "offline":
+            return "offline"
+        # 除 online/offline 外的中间态或缺失状态按未知放行，不误报离线拦截连接
+        return None
 
     def info(self, snk: str) -> dict | None:
         """proxy 明细，未感知到返回 None。"""

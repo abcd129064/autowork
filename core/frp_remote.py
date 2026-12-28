@@ -17,6 +17,9 @@ from datetime import datetime
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
+_QProcessNotRunning = QProcess.ProcessState.NotRunning
+_QProcessFailedToStart = QProcess.ProcessError.FailedToStart
+
 # 可用性探测不执行模块：paramiko 导入链约 0.4s，本模块只查可用性、不调用 paramiko，启动期不该为它买单
 PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
@@ -112,45 +115,124 @@ def _now_str() -> str:
     return datetime.now().strftime("%m-%d %H:%M")
 
 
+def _toml_str(value) -> str:
+    """把字符串转成合法 TOML 基本字符串：普通文本输出与原先引号直拼一致，引号和反斜杠自动转义。"""
+    return json.dumps("" if value is None else str(value), ensure_ascii=False)
+
+
+def _default_secret_from_settings() -> str:
+    """模块级默认密钥读取，与 _default_secret_key 同口径，缺省回落 abc123。"""
+    return str(_load_settings().get("xtcp_secret_key") or "abc123")
+
+
+def _atomic_write_text(path: str, text: str):
+    """先写临时文件再 os.replace 原子替换，避免中途异常留下半截 TOML 或侧车 JSON。"""
+    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+        # Windows 下目标文件若被杀毒或编辑器短暂占用可能抛 PermissionError，短重试几次
+        last_err = None
+        for attempt in range(4):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError as e:
+                last_err = e
+                time.sleep(0.05 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _meta_from_block(block: str) -> dict:
+    """从单个 visitor 文本块里提取 # meta 注释 JSON，损坏时返回空字典。"""
+    m_meta = re.search(r"^#\s*meta\s*=\s*(\{.*\})\s*$", block, re.M)
+    if not m_meta:
+        return {}
+    try:
+        meta = json.loads(m_meta.group(1))
+        return meta if isinstance(meta, dict) else {}
+    except ValueError:
+        return {}
+
+
 def _parse_visitors_toml(toml_path: str) -> list:
     """解析 frpc TOML 中的 [[visitors]] 段，返回 visitor 记录列表。每块末尾的 ``# meta = {...}`` 注释行携带注册表元数据；缺失时按未处理的手工 visitor 恢复。"""
     visitors = []
     if not os.path.exists(toml_path):
         return visitors
     try:
-        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
         with open(toml_path, "r", encoding="utf-8") as f:
             content = f.read()
     except OSError:
         return visitors
-    for block in content.split("[[visitors]]")[1:]:
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
+
+    default_key = _default_secret_from_settings()
+    # 按文档顺序把每块的 meta 注释取出来，与 tomllib 解析出的 visitors 列表同序一一对应，
+    # 不按 serverName 文本匹配，避免名称带转义引号时正则提取截断导致 meta 对不上
+    raw_blocks = content.split("[[visitors]]")[1:]
+    metas_in_order = [_meta_from_block(b) for b in raw_blocks]
+
+    # 优先用标准库 tomllib 解析，密钥含转义字符或特殊格式时正则容易读错；解析失败再回退原正则兜底
+    parsed_data = None
+    try:
+        import tomllib
+        parsed_data = tomllib.loads(content)
+    except Exception:
+        parsed_data = None
+
+    if isinstance(parsed_data, dict):
+        raw_list = parsed_data.get("visitors")
+        if isinstance(raw_list, list):
+            for idx, item in enumerate(raw_list):
+                if not isinstance(item, dict):
+                    continue
+                sn = str(item.get("serverName") or "").strip()
+                try:
+                    port = int(item.get("bindPort") or 0)
+                except (TypeError, ValueError):
+                    port = 0
+                if not sn or not port:
+                    continue
+                v = {
+                    "serverName": sn,
+                    "secretKey": str(item.get("secretKey") or default_key),
+                    "bindPort": port,
+                    "tableId": "",
+                    "source": SOURCE_MANUAL,
+                    "lastUsed": "",
+                }
+                meta = (metas_in_order[idx]
+                        if idx < len(metas_in_order) else {})
+                v["tableId"] = str(meta.get("tableId") or "")
+                v["source"] = str(meta.get("source") or SOURCE_MANUAL)
+                v["lastUsed"] = str(meta.get("lastUsed") or "")
+                visitors.append(v)
+            return visitors
+
+    # tomllib 不可用或文件语法异常时的正则兜底路径，保持旧恢复口径
+    for block in raw_blocks:
         m_server = re.search(r'serverName\s*=\s*"([^"]+)"', block)
         m_key = re.search(r'secretKey\s*=\s*"([^"]+)"', block)
         m_port = re.search(r'bindPort\s*=\s*(\d+)', block)
         if not (m_server and m_port):
             continue
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-        v = {
+        meta = _meta_from_block(block)
+        visitors.append({
             "serverName": m_server.group(1),
-            "secretKey": m_key.group(1) if m_key else "abc123",
+            "secretKey": m_key.group(1) if m_key else default_key,
             "bindPort": int(m_port.group(1)),
-            "tableId": "",
-            "source": SOURCE_MANUAL,
-            "lastUsed": "",
-        }
-        m_meta = re.search(r"^#\s*meta\s*=\s*(\{.*\})\s*$", block, re.M)
-        if m_meta:
-            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
-            try:
-                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-                meta = json.loads(m_meta.group(1))
-                v["tableId"] = str(meta.get("tableId") or "")
-                v["source"] = str(meta.get("source") or SOURCE_MANUAL)
-                v["lastUsed"] = str(meta.get("lastUsed") or "")
-            except ValueError:
-                pass  # meta 注释损坏：按缺省恢复，基础字段不受影响
-        visitors.append(v)
+            "tableId": str(meta.get("tableId") or ""),
+            "source": str(meta.get("source") or SOURCE_MANUAL),
+            "lastUsed": str(meta.get("lastUsed") or ""),
+        })
     return visitors
 
 
@@ -195,10 +277,20 @@ class RemoteSessionManager(QObject):
         # 预检挂起的打开请求与代次：超时兜底和正常回执靠 seq 互斥
         self._pending_open = None
         self._pending_seq = 0
+        # 并发挂起的多个打开请求：seq -> (kind, snk, table_id, source, notifier)，互不覆盖
+        self._pending_items: dict = {}
+        self._preflight_round_before = None
+        self._preflight_signal_connected = False
         # ：apply 热重载 HTTP 往返移后台线程的基建；async_done 从工作线程 emit，Qt 自动 queued 回 GUI 线程分发回调
         self._bg_seq = 0
         self._bg_cbs: dict = {}
         self._bg_inflight = False
+        # 后台任务排队队列：并发请求串行在后台线程跑，不再像旧实现并发时在 GUI 线程同步跑 HTTP
+        self._bg_queue: list = []
+        # 生命周期代次：手动停止或全部断开时递增，作废之前排期还没落地的自愈/预连重试回调
+        self._lifecycle_gen = 0
+        # 健康观察序号：每次拉起 frpc 递增，用于 60s 后确认该实例健康存活才清零退避计数
+        self._recover_watch = 0
         self.async_done.connect(self._on_bg_done)
         # P2-6/ 信号回接：预热标记 / 失联告警联动会话面板
         self.prewarmed.connect(self._mark_prewarmed)
@@ -282,14 +374,13 @@ class RemoteSessionManager(QObject):
         app_dir = get_app_dir()
         self._write_toml(os.path.join(app_dir, _PANEL_TOML_NAME))
         disabled = [v for v in self._visitors.values() if v.get("disabled")]
+        sidecar = os.path.join(app_dir, _DISABLED_NAME)
         try:
             if disabled:
-                # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
-                with open(os.path.join(app_dir, _DISABLED_NAME), "w",
-                          encoding="utf-8") as f:
-                    json.dump(disabled, f, ensure_ascii=False, indent=1)
-            elif os.path.exists(os.path.join(app_dir, _DISABLED_NAME)):
-                os.remove(os.path.join(app_dir, _DISABLED_NAME))
+                _atomic_write_text(sidecar, json.dumps(
+                    disabled, ensure_ascii=False, indent=1))
+            elif os.path.exists(sidecar):
+                os.remove(sidecar)
         except OSError:
             pass  # 侧车写失败不影响主配置：重连后该隧道会自然回到 TOML
 
@@ -308,15 +399,21 @@ class RemoteSessionManager(QObject):
         info = self._visitors.get(server_name)
         changed = False
         if info is None:
-            # 新注册：未指定端口时随机分配一个未被占用的端口
+            # 新注册：显式端口先查范围与注册表内冲突；自动端口同时避开本机已被其它程序占用的端口
+            port = None
             if bind_port:
                 try:
                     port = int(bind_port)
                 except (TypeError, ValueError):
-                    # 非法端口不崩溃：回退随机端口
-                    port = generate_random_port(exclude_ports=self.used_ports())
+                    port = None
+            if port is not None:
+                if not (1 <= port <= 65535):
+                    raise ValueError(f"本地端口超出范围: {port}")
+                owner = self._port_owner(port)
+                if owner is not None:
+                    raise RuntimeError(f"端口 {port} 已被 {owner} 使用")
             else:
-                port = generate_random_port(exclude_ports=self.used_ports())
+                port = self._alloc_bind_port()
             self._visitors[server_name] = {
                 "serverName": server_name,
                 "bindPort": port,
@@ -336,7 +433,9 @@ class RemoteSessionManager(QObject):
                     # 非法端口不崩溃：保持原端口不变
                     port = info["bindPort"]
                 if port != info["bindPort"]:
-                    # 新端口若已被其他 visitor 占用则报错，防止隧道端口冲突
+                    # 新端口越界或已被其他 visitor 占用则报错，防止写进 TOML 后起不来
+                    if not (1 <= port <= 65535):
+                        raise ValueError(f"本地端口超出范围: {port}")
                     owner = self._port_owner(port)
                     if owner is not None:
                         raise RuntimeError(f"端口 {port} 已被 {owner} 使用")
@@ -580,6 +679,20 @@ class RemoteSessionManager(QObject):
     def used_ports(self) -> set:
         return {v["bindPort"] for v in self._visitors.values()}
 
+    def _alloc_bind_port(self) -> int:
+        """挑一个注册表内不重复且本机 OS 层也没被占用的随机端口，最多试 32 次防死循环。"""
+        from p2p import is_port_in_use
+        exclude = set(self.used_ports())
+        port = 0
+        for _ in range(32):
+            port = generate_random_port(exclude_ports=exclude)
+            if not is_port_in_use(port):
+                return port
+            exclude.add(port)
+        self.log_message.emit(
+            f"[远程会话] 自动挑端口连续碰到本机占用，末次候选 {port} 交由 frpc 绑定验证")
+        return port
+
     def _port_owner(self, port: int):
         # 反查端口归属：冲突报错时能明确告诉用户端口被哪个隧道占了
         for sn, v in self._visitors.items():
@@ -607,6 +720,8 @@ class RemoteSessionManager(QObject):
 
     def stop_frpc(self):
         """停止 frpc 进程——二期 P1 优雅停止入口。内部走 _stop_frpc 两段式：POST /api/stop 让 frpc 自行收尾，。2.5s 未退出才兜底强杀；区别于旧「清空注册表→apply→还原」绕行。"""
+        # 用户主动停止：作废旧自愈和预连重试定时器，防停掉后过几十秒又被自动拉起来
+        self._lifecycle_gen += 1
         self._stop_frpc()
 
     def active_count(self) -> int:
@@ -652,12 +767,16 @@ class RemoteSessionManager(QObject):
         self.log_message.emit(
             f"[远程会话] {delay // 1000}s 后自动重试静默预连"
             f"（第 {self._autostart_retries}/{len(_AUTOSTART_RETRY_DELAYS_MS)} 次）")
-        QTimer.singleShot(delay, self._autostart_retry)
+        gen = self._lifecycle_gen
+        QTimer.singleShot(delay, lambda g=gen: self._autostart_retry(g))
 
-    def _autostart_retry(self):
-        """延迟重试回调：仍走 autostart 全套前置判定。"""
+    def _autostart_retry(self, gen=None):
+        """延迟重试回调：仍走 autostart 全套前置判定；代次不符说明期间已被手动停止或重排。"""
         if self._shutting_down:
             return  # 关窗后 singleShot 仍会落地，不能再拉起 frpc
+        if gen is not None and gen != self._lifecycle_gen:
+            self.log_message.emit("[远程会话] 预连重试已作废：期间用户已手动停止或变更")
+            return
         result = self.autostart()
         if result in ("started", "reloaded", "restarted"):
             self.prewarm_async()  # 重试成功也补预热打洞
@@ -770,21 +889,26 @@ class RemoteSessionManager(QObject):
 
     def _common_config_lines(self, warn: bool = True) -> list:
         """server/auth 公共配置行。warn=False 用于纯签名计算，避免同一次 apply 重复弹 token 缺失警告。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         settings = _load_settings()
         frpc_server = settings.get("frpc_server") or dict(_FRPC_SERVER_DEFAULTS)
         server_addr = frpc_server.get("serverAddr", _FRPC_SERVER_DEFAULTS["serverAddr"])
-        server_port = frpc_server.get("serverPort", _FRPC_SERVER_DEFAULTS["serverPort"])
         auth_method = frpc_server.get("auth_method", _FRPC_SERVER_DEFAULTS["auth_method"])
         auth_token = frpc_server.get("auth_token", "")
+        try:
+            server_port = int(frpc_server.get("serverPort",
+                                              _FRPC_SERVER_DEFAULTS["serverPort"]))
+        except (TypeError, ValueError):
+            server_port = _FRPC_SERVER_DEFAULTS["serverPort"]
+        if not (1 <= server_port <= 65535):
+            server_port = _FRPC_SERVER_DEFAULTS["serverPort"]
         if not auth_token and warn:
             self.log_message.emit("[远程会话] 警告: frpc auth_token 未配置，"
                                   "请在 设置 → 认证 Token 中填写")
         return [
-            f'serverAddr = "{server_addr}"\n',
+            f'serverAddr = {_toml_str(server_addr)}\n',
             f'serverPort = {server_port}\n',
-            f'auth.method = "{auth_method}"\n',
-            f'auth.token = "{auth_token}"\n',
+            f'auth.method = {_toml_str(auth_method)}\n',
+            f'auth.token = {_toml_str(auth_token)}\n',
         ]
 
     def apply(self):
@@ -793,8 +917,8 @@ class RemoteSessionManager(QObject):
         self._persist_registry()
         was_running = self.is_running()
         if not any(not v.get("disabled") for v in self._visitors.values()):
-            # 没有启用中的隧道：
-            # 停掉 frpc 避免空转；disabled 注册保留，重连时再拉起
+            # 没有启用中的隧道：停掉 frpc 并作废挂起的自愈/重试，disabled 注册保留，重连时再拉起
+            self._lifecycle_gen += 1
             self._stop_frpc()
             return "stopped"
         # 与 _persist_registry 写入 TOML 的公共段同源；warn=False 避免重复弹警告
@@ -817,20 +941,15 @@ class RemoteSessionManager(QObject):
     # P0-2：apply/断开/删除的异步包装
 
     def _run_bg(self, job, on_done=None, on_error=None):
-        """后台线程执行 job，结果经 async_done 信号回 GUI 线程分发回调。"""
-        if self._bg_inflight:
-            try:
-                result = job()
-            except Exception as e:  # 与后台路径同口径：失败进 on_error
-                if on_error is not None:
-                    on_error(e)
-                else:
-                    self.log_message.emit(f"[远程会话] 后台任务失败: {e}")
-                return
-            if on_done is not None:
-                on_done(result)
+        """后台线程串行执行 job：并发请求进队列依次跑，绝不在 GUI 线程同步执行含 HTTP 的任务。"""
+        self._bg_queue.append((job, on_done, on_error))
+        self._start_next_bg()
+
+    def _start_next_bg(self):
+        """队列非空且当前空闲时启动下一个后台任务。"""
+        if self._bg_inflight or not self._bg_queue:
             return
-        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
+        job, on_done, on_error = self._bg_queue.pop(0)
         self._bg_inflight = True
         self._bg_seq += 1
         seq = self._bg_seq
@@ -847,19 +966,21 @@ class RemoteSessionManager(QObject):
                          name=f"frpc-bg-{seq}").start()
 
     def _on_bg_done(self, seq, payload):
-        """后台任务完成分发：先清 inflight 再回调，回调里再次发起后台任务不会被误判为并发。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
+        """后台任务完成分发：先清 inflight 再回调，最后接续队列里的下一个后台任务。"""
         self._bg_inflight = False
         on_done, on_error = self._bg_cbs.pop(seq, (None, None))
-        kind, val = payload
-        if kind == "ok":
-            if on_done is not None:
-                on_done(val)
-            return
-        if on_error is not None:
-            on_error(val)
-        else:
-            self.log_message.emit(f"[远程会话] 后台任务失败: {val}")
+        try:
+            kind, val = payload
+            if kind == "ok":
+                if on_done is not None:
+                    on_done(val)
+            elif on_error is not None:
+                on_error(val)
+            else:
+                self.log_message.emit(f"[远程会话] 后台任务失败: {val}")
+        finally:
+            # 当前回调里若又提交了新任务也已入队，统一在这里接着后台跑
+            self._start_next_bg()
 
     def apply_async(self, on_done, on_error=None):
         """apply 的异步包装：仅热重载分支真正后台。路径判定与停/重启 frpc 涉及 QProcess/QTimer，必须留在 GUI 线程。"""
@@ -867,7 +988,7 @@ class RemoteSessionManager(QObject):
         self._persist_registry()
         was_running = self.is_running()
         if not any(not v.get("disabled") for v in self._visitors.values()):
-            # 下面几步连续调用方法把这段流程走完，顺序有先后
+            self._lifecycle_gen += 1
             self._stop_frpc()
             on_done("stopped")
             return
@@ -911,18 +1032,20 @@ class RemoteSessionManager(QObject):
         return status, body
 
     def _restart_frpc(self, signature: str):
-        """停旧起新：进程级配置变化或热重载不可用时的兜底。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
+        """停旧起新：先等旧进程真正退出释放端口，再启动新进程，避免新旧 frpc 互抢 bindPort。"""
         app_dir = get_app_dir()
         frpc_exe = os.path.join(app_dir, "frpc.exe")
         if not os.path.exists(frpc_exe):
             raise OSError(f"frpc.exe 不存在: {frpc_exe}")
-        # 先停旧进程再启新进程：旧进程持有旧配置，直接复用会导致新配置不生效或端口冲突
+        # _stop_frpc 只是发出停止指令并挂了 2.5s 兜底强杀定时器，旧进程此时往往还活着占着端口
+        old_proc = self._frpc_process
         self._stop_frpc()
-        # admin 端口若已被其他进程占用，重新随机一个空闲端口——否则 frpc 会因 webServer 绑定失败直接退出
+        if old_proc is not None:
+            self._wait_old_process_exit(old_proc)
+
+        # 旧进程退出后再看 admin 端口是否仍被外部程序占用，占用了才重挑
         from p2p import is_port_in_use
         if is_port_in_use(self._admin_port):
-            # 先把连接地址收进实例字段，后面的方法直接读这些成员
             self._admin_port = self._pick_admin_port()
             self._persist_registry()  # 重写 TOML 用新端口
         # _persist_registry 已按当前注册表写出最新 TOML，直接复用该文件
@@ -933,11 +1056,32 @@ class RemoteSessionManager(QObject):
         proc.readyReadStandardOutput.connect(self._on_frpc_output)
         proc.readyReadStandardError.connect(self._on_frpc_error)
         proc.finished.connect(self._on_frpc_finished)
+        # FailedToStart 只发 errorOccurred 不发 finished，不接这个信号会出现永远清不掉的假运行状态
+        proc.errorOccurred.connect(self._on_frpc_error_occurred)
         proc.start(frpc_exe, ["-c", toml_path])
         self._frpc_process = proc
         self._applied_signature = signature
         self._frpc_started_at = time.monotonic()  # 健康运行计时起点
         self.frpc_state_changed.emit(True)
+        self._schedule_recover_health_check()
+
+    def _wait_old_process_exit(self, old_proc, timeout_ms: int = 2000):
+        """有界等旧 QProcess 退出，超时未退则强杀并再等收尾，确保端口释放后再拉起。"""
+        try:
+            if old_proc.state() == _QProcessNotRunning:
+                return
+        except (AttributeError, RuntimeError):
+            return
+        try:
+            if old_proc.waitForFinished(timeout_ms):
+                return
+            self.log_message.emit(
+                f"[远程会话] 旧 frpc {timeout_ms}ms 内未退出，强杀后再启动新进程")
+            old_proc.kill()
+            old_proc.waitForFinished(1500)
+        except (AttributeError, RuntimeError, OSError) as e:
+            # 测试替身或对象已销毁时不阻塞后续启动
+            self.log_message.emit(f"[远程会话] 等待旧 frpc 退出跳过: {e}")
 
     def _request_admin_api(self, path: str,
                            method: str = "GET") -> tuple:
@@ -1010,10 +1154,15 @@ class RemoteSessionManager(QObject):
 
     def _on_frpc_finished(self, exit_code, _exit_status):
         """frpc 意外退出：清空进程引用；注册表仍有启用隧道时按退避自愈重启。"""
-        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
+        # 只处理当前进程发来的退出：旧进程排队的 finished 迟到时若清掉新进程引用，会误报停机并多触发一次自愈
+        sender = self.sender()
+        if sender is not None and self._frpc_process is not sender:
+            self.log_message.emit("[远程会话] 忽略已被替换旧进程的迟到退出信号")
+            return
         proc = self._frpc_process
         self._frpc_process = None
         self._applied_signature = None  # 进程已亡，热重载对比基线随之失效
+        self._recover_watch += 1
         if proc is not None:
             # 连续把结果通过信号发出去，通知上层刷新界面或接着处理
             proc.deleteLater()
@@ -1029,25 +1178,59 @@ class RemoteSessionManager(QObject):
             self._recover_fails = 0
         self._schedule_recover()
 
+    def _on_frpc_error_occurred(self, error):
+        """处理 frpc 进程错误：FailedToStart 不发 finished 信号，必须在这里清理假运行并触发自愈。"""
+        if error != _QProcessFailedToStart:
+            # 其它运行期错误（Crashed 等）进程结束后都会正常发 finished，统一交给 _on_frpc_finished 处理
+            return
+        sender = self.sender()
+        if sender is not None and self._frpc_process is not sender:
+            return
+        proc = self._frpc_process
+        if proc is None:
+            return
+        try:
+            detail = proc.errorString()
+        except Exception:
+            detail = str(error)
+        try:
+            proc.finished.disconnect(self._on_frpc_finished)
+        except (RuntimeError, TypeError):
+            pass
+        proc.deleteLater()
+        self._frpc_process = None
+        self._applied_signature = None
+        self._recover_watch += 1
+        self.frpc_state_changed.emit(False)
+        self.log_message.emit(
+            f"[远程会话] frpc 启动失败（FailedToStart：{detail}），"
+            "请检查 frpc.exe 是否完整、是否被安全软件拦截或无执行权限")
+        if self._shutting_down or self.active_count() == 0:
+            return
+        self._schedule_recover()
+
     def _schedule_recover(self):
-        """按退避档位调度一次自愈重启。"""
+        """按退避档位调度一次自愈重启，定时器绑定当前生命周期代次。"""
         if self._recover_fails >= len(_RECOVER_DELAYS_MS):
             self.log_message.emit(
                 "[远程会话] frpc 连续异常退出且自愈退避已用尽，放弃自动恢复"
                 "（手动连接时会重新拉起）")
             return
-        # 把中间变量计算和数值累计放在一起做，处理完的结果直接给后面用
         delay = _RECOVER_DELAYS_MS[self._recover_fails]
         self._recover_fails += 1
         self.log_message.emit(
             f"[远程会话] frpc 意外退出，{delay // 1000}s 后自动恢复"
             f"（第 {self._recover_fails}/{len(_RECOVER_DELAYS_MS)} 次重试）")
-        QTimer.singleShot(delay, self._recover_frpc)
+        gen = self._lifecycle_gen
+        QTimer.singleShot(delay, lambda g=gen: self._recover_frpc(g))
 
-    def _recover_frpc(self):
-        """延迟自愈回调：拉起 frpc 恢复全部启用隧道。"""
+    def _recover_frpc(self, gen=None):
+        """延迟自愈回调：拉起 frpc 进入观察期，存活满 60s 才清零退避计数，防秒崩死循环。"""
         if self._shutting_down:
             return  # 120s 档恰好落在关窗之后时，不能与 shutdown 抢 QProcess
+        if gen is not None and gen != self._lifecycle_gen:
+            self.log_message.emit("[远程会话] 自愈重启已作废：期间用户已手动停止或重新启动")
+            return
         if self.is_running():
             return  # 期间用户已手动拉起，无需恢复
         if self.active_count() == 0:
@@ -1059,11 +1242,27 @@ class RemoteSessionManager(QObject):
             self.log_message.emit(f"[远程会话] 自动恢复失败: {e}")
             self._schedule_recover()
             return
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
-        self._recover_fails = 0
+        # QProcess.start 返回只代表进程拉起来了，不代表已稳定：不在此清零 _recover_fails，交给 60s 健康观察
         self._frpc_started_at = time.monotonic()
-        self.log_message.emit(f"[远程会话] 自动恢复完成（{result}）")
+        self.log_message.emit(
+            f"[远程会话] 已自动拉起 frpc（{result}），进入 60s 健康观察")
+        self._schedule_recover_health_check()
         self.prewarm_async()  # 恢复后补预热打洞
+
+    def _schedule_recover_health_check(self):
+        """拉起进程后安排一次满 60s 的健康确认，到点仍存活才清零退避计数。"""
+        self._recover_watch += 1
+        watch = self._recover_watch
+        QTimer.singleShot(_RECOVER_RESET_UPTIME_SEC * 1000,
+                          lambda w=watch: self._confirm_recover_health(w))
+
+    def _confirm_recover_health(self, watch):
+        """60s 到点：当前仍是最新这次拉起的进程且还在运行才清零退避计数。"""
+        if watch != self._recover_watch or not self.is_running():
+            return
+        if self._recover_fails:
+            self.log_message.emit("[远程会话] frpc 已健康运行满 60s，自愈退避计数清零")
+        self._recover_fails = 0
 
     def _on_frpc_output(self):
         proc = self._frpc_process
@@ -1080,36 +1279,38 @@ class RemoteSessionManager(QObject):
                 self.log_message.emit(f"[frpc] {error.strip()}")
 
     def _write_toml(self, path: str):
-        """生成统一 frpc xtcp 配置：webServer 段开启本机 admin API：仅监听 127.0.0.1 + 随机 BasicAuth，供 autowork 进程内使用。"""
-        # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
-        with open(path, "w", encoding="utf-8") as f:
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
-            f.writelines(self._common_config_lines())
-            f.write('\n')
-            f.write('webServer.addr = "127.0.0.1"\n')
-            f.write(f'webServer.port = {self._admin_port}\n')
-            f.write(f'webServer.user = "{self._admin_user}"\n')
-            f.write(f'webServer.password = "{self._admin_password}"\n')
-            f.write('\n')
-            self._write_visitor_blocks(f)
+        """生成统一 frpc xtcp 配置并原子写入，避免半路失败留下半截配置。"""
+        lines = list(self._common_config_lines())
+        lines.append("\n")
+        lines.append('webServer.addr = "127.0.0.1"\n')
+        lines.append(f'webServer.port = {self._admin_port}\n')
+        lines.append(f'webServer.user = {_toml_str(self._admin_user)}\n')
+        lines.append(f'webServer.password = {_toml_str(self._admin_password)}\n')
+        lines.append('\n')
+        _atomic_write_text(path, "".join(lines) + self._visitor_blocks_text())
 
-    def _write_visitor_blocks(self, f):
-        """写全部启用 visitor 块；块尾 # meta 注释内联注册表元数据。"""
+    def _visitor_blocks_text(self) -> str:
+        """渲染全部启用 visitor 块文本，块尾 # meta 注释内联注册表元数据。"""
+        parts = []
         for sn, v in self._visitors.items():
             if v.get("disabled"):
                 continue
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
-            f.write("[[visitors]]\n")
-            f.write(f'name = "{sn}"\n')
-            f.write('type = "xtcp"\n')
-            f.write(f'serverName = "{sn}"\n')
-            f.write(f'secretKey = "{v["secretKey"]}"\n')
-            f.write(f'bindPort = {v["bindPort"]}\n')
             meta = {"tableId": v.get("tableId", ""),
                     "source": v.get("source", ""),
                     "lastUsed": v.get("lastUsed", "")}
-            f.write(f"# meta = {json.dumps(meta, ensure_ascii=False)}\n")
-            f.write("\n")
+            parts.append(
+                "[[visitors]]\n"
+                f'name = {_toml_str(sn)}\n'
+                'type = "xtcp"\n'
+                f'serverName = {_toml_str(sn)}\n'
+                f'secretKey = {_toml_str(v["secretKey"])}\n'
+                f'bindPort = {int(v["bindPort"])}\n'
+                f"# meta = {json.dumps(meta, ensure_ascii=False)}\n\n")
+        return "".join(parts)
+
+    def _write_visitor_blocks(self, f):
+        """把启用 visitor 块写进文件对象，保留旧签名兼容外部直接调用。"""
+        f.write(self._visitor_blocks_text())
 
     # 对外入口
 
@@ -1143,19 +1344,23 @@ class RemoteSessionManager(QObject):
         except Exception:
             state, stale = None, False
         if stale:
-            # 缓存不可信时不再同步 refresh()挂起本次打开，后台感知刷新，回执后续接
-            self._pending_open = (kind, snk, table_id, source, notifier)
-            seq = self._pending_seq = getattr(self, '_pending_seq', 0) + 1
+            # 缓存不可信时挂起本次打开等后台感知回执；多个请求可并存，后来的不再把先来的覆盖丢掉
             frps = get_frps_client()
-            try:
-                frps.refresh_finished.disconnect(self._on_refresh_finished_resume)
-            except (TypeError, RuntimeError):
-                pass  # 未连接过/接收者已销毁：无需断开
+            already_pending = bool(self._pending_items)
+            self._pending_seq += 1
+            seq = self._pending_seq
+            item = (kind, snk, table_id, source, notifier)
+            self._pending_items[seq] = item
+            self._pending_open = item  # 兼容旧属性指向最近一条挂起请求
+            self._disconnect_preflight_signal()
             frps.refresh_finished.connect(self._on_refresh_finished_resume)
-            # 回执可能因后台线程异常/感知通道关闭而永远不来，兜底 20s 放行。singleShot 只捕获 seq 与单例 self，不持有 notifier，窗口关了也安全
+            self._preflight_signal_connected = True
             QTimer.singleShot(_PREFLIGHT_TIMEOUT_MS,
                               lambda s=seq: self._resume_pending_on_timeout(s))
-            frps.request_refresh()
+            if not already_pending:
+                # 记下本轮之前已完成的感知轮次，用来过滤 request_refresh 在 _bg_busy 时立即空发的旧回执
+                self._preflight_round_before = getattr(frps, "completed_round", None)
+                frps.request_refresh()
             return
         if state == "offline":
             # 连续完成业务方法调用以及结果通知，每一步都在为下一句做铺垫
@@ -1169,84 +1374,153 @@ class RemoteSessionManager(QObject):
         self._open_after_preflight(kind, snk, table_id, source, notifier)
 
     def _resume_pending_on_timeout(self, seq: int):
-        """预检回执超时的兜底：按感知不可用放行，避免打开请求永久静默。只认当前代次的挂起请求；期间已被正常回执消费或又被新请求覆盖时 _pending_seq 已变化，旧定时器直接作废。"""
+        """预检回执超时的兜底：按感知不可用放行该条挂起请求，只放行自己这一条不连坐其它挂起。"""
+        items = getattr(self, "_pending_items", None)
+        if isinstance(items, dict) and seq in items:
+            pending = items.pop(seq)
+            self._pending_open = next(iter(items.values()), None)
+            if not items:
+                self._disconnect_preflight_signal()
+            kind, snk, table_id, source, notifier = pending
+            self.log_message.emit(f"[远程会话] 预检回执超时，fail-open 续接: {snk}")
+            self._open_after_preflight(kind, snk, table_id, source, notifier)
+            return
+        # 兼容旧外部直接写 _pending_open 的单槽调用方式
         if getattr(self, '_pending_seq', 0) != seq:
             return
         pending = getattr(self, '_pending_open', None)
         if not pending:
             return
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
-        try:
-            from core.frps_admin import get_frps_client
-            get_frps_client().refresh_finished.disconnect(
-                self._on_refresh_finished_resume)
-        except (TypeError, RuntimeError):
-            pass
-        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
+        self._disconnect_preflight_signal()
         self._pending_open = None
         self._pending_seq = seq + 1
         kind, snk, table_id, source, notifier = pending
         self.log_message.emit(f"[远程会话] 预检回执超时，fail-open 续接: {snk}")
         self._open_after_preflight(kind, snk, table_id, source, notifier)
 
-    def _on_refresh_finished_resume(self, state: str):
-        """预检挂起的打开请求：感知回执后续接。Qt 同 bound method 重复 connect 自动去重，无需额外去重逻辑；一次回执只消费一次挂起请求。感知失败时 fail-open 放行，与旧同步版「仍失败则放行」口径一致。"""
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+    def _disconnect_preflight_signal(self):
+        """摘掉预检对感知回执信号的临时连接，只在确认连着时断开免刷 Qt 警告。"""
+        if not getattr(self, "_preflight_signal_connected", True):
+            return
         try:
             from core.frps_admin import get_frps_client
             get_frps_client().refresh_finished.disconnect(
                 self._on_refresh_finished_resume)
         except (TypeError, RuntimeError):
             pass
-        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
-        pending = getattr(self, "_pending_open", None)
-        self._pending_open = None
-        # 作废本次挂起的超时定时器：正常回执已到，不能再让兜底重复续接
-        self._pending_seq = getattr(self, '_pending_seq', 0) + 1
-        if not pending:
+        finally:
+            self._preflight_signal_connected = False
+
+    def _on_refresh_finished_resume(self, state: str):
+        """感知回执到后整批续接所有挂起请求：后台忙立即空回执不消费，批内每台设备独立判在线态。"""
+        items = getattr(self, "_pending_items", None)
+        if isinstance(items, dict) and not items and not self._pending_open:
             return
-        kind, snk, table_id, source, notifier = pending
-        if state == "ok":
-            try:
-                if get_frps_client().online(snk) == "offline":
-                    state = "offline"
-            except Exception:
-                pass
-        if state == "offline":
-            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
-            self._notify("设备未在线",
-                         f"{snk} 在 frps 上状态为 offline（设备断电/断网/现场 "
-                         f"frpc 掉线），已跳过打洞等待。可稍后重试，或到"
-                         f"球桌管理页核对现场状态。", error=True,
-                         notifier=notifier, key=_session_bar_key(kind, snk, notifier))
-            self.log_message.emit(f"[远程会话] 预检拦截: {snk} frps offline，未发起打洞")
+        try:
+            from core.frps_admin import get_frps_client
+            frps = get_frps_client()
+        except Exception:
+            frps = None
+        # _bg_busy 时 request_refresh 会立即把旧 _state 发出来当回执：若真实完成轮数还没变，说明在跑的 job 还没结束，继续等
+        if frps is not None and self._pending_items:
+            round_now = getattr(frps, "completed_round", None)
+            if (round_now is not None
+                    and self._preflight_round_before is not None
+                    and round_now == self._preflight_round_before
+                    and getattr(frps, "_bg_busy", False)):
+                self.log_message.emit(
+                    "[远程会话] 预检忽略后台忙期空回执，继续等待在跑感知结果")
+                return
+        self._disconnect_preflight_signal()
+
+        if isinstance(items, dict) and items:
+            batch = list(items.values())
+            items.clear()
+            self._pending_open = None
+        elif self._pending_open:
+            batch = [self._pending_open]
+            self._pending_open = None
+        else:
             return
-        self._open_after_preflight(kind, snk, table_id, source, notifier)
+
+        # 每条挂起请求用自己的 notifier 与 snk 独立判断：一台离线不影响另一台放行
+        for kind, snk, table_id, source, notifier in batch:
+            blocked = state == "offline"
+            if state == "ok" and frps is not None:
+                try:
+                    if frps.online(snk) == "offline":
+                        blocked = True
+                except Exception:
+                    pass
+            if blocked:
+                self._notify("设备未在线",
+                             f"{snk} 在 frps 上状态为 offline（设备断电/断网/现场 "
+                             f"frpc 掉线），已跳过打洞等待。可稍后重试，或到"
+                             f"球桌管理页核对现场状态。", error=True,
+                             notifier=notifier,
+                             key=_session_bar_key(kind, snk, notifier))
+                self.log_message.emit(f"[远程会话] 预检拦截: {snk} frps offline，未发起打洞")
+                continue
+            self._open_after_preflight(kind, snk, table_id, source, notifier)
 
     def _open_after_preflight(self, kind: str, snk: str, table_id: str,
-                              source: str, notifier=None):
-        """预检放行后的续接：ensure visitor→ 等端口就绪→ 开面板；apply/热重载 HTTP 不再阻塞 GUI 线程。"""
+                              source: str, notifier=None, _port_retry: bool = False):
+        """预检放行后续接：ensure visitor→ 轮询端口就绪→ 开面板；端口超时会自动重试一次并给诊断原因。"""
+        bar_key = _session_bar_key(kind, snk, notifier)
+
+        def _open_panel(port):
+            self._do_open(kind, snk, table_id, port, notifier)
+
+        def _on_deadline(port):
+            """端口未监听超时：首轮自动再修一次隧道，二轮仍不通给具体诊断不再盲目开死面板。"""
+            if self._shutting_down:
+                return
+            if not _port_retry:
+                self.log_message.emit(
+                    f"[远程会话] {snk} 本地端口 {port} 等待监听超时，自动重试一次隧道应用")
+                self._open_after_preflight(
+                    kind, snk, table_id, source, notifier, _port_retry=True)
+                return
+            self.log_message.emit(
+                f"[远程会话] {snk} 重试后端口 {port} 仍未监听，正在检查 frpc 状态")
+
+            def _diag():
+                # 后台查本机 admin 健康口判断是进程死了还是端口没绑上
+                code, _ = self._request_admin_api("/healthz")
+                return self.is_running(), code
+
+            def _show_diag(res):
+                proc_alive, admin_code = res
+                if not proc_alive:
+                    reason = "frpc 进程未能保持运行（可能启动后退出或端口冲突）"
+                elif admin_code != 200:
+                    reason = "frpc 进程在运行但管理通道无响应，可能正卡在重启中"
+                else:
+                    reason = f"frpc 运行正常但该 visitor 未监听本地端口 {port}（可能端口被其它程序占用或配置未生效）"
+                self.log_message.emit(f"[远程会话] 打开失败诊断 {snk}: {reason}")
+                self._notify("隧道未就绪",
+                             f"{snk} 连接未建立：{reason}。可到「隧道配置」页查看 frpc 运行日志。",
+                             error=True, notifier=notifier, key=bar_key)
+
+            self._run_bg(_diag, on_done=_show_diag)
 
         def _ready(port: int, _cold_start: bool):
             msg = f"{table_id or snk} → {snk}（本地端口 {port}）"
-            # SFTP 会话按球桌号在 videos_dir 下自动建本地目录，下载直接落位
             if kind == "sftp" and table_id:
                 videos_dir = str(_load_settings().get("videos_dir") or "").strip()
                 if videos_dir and os.path.isdir(videos_dir):
                     msg += f"，本地目录 videos{os.sep}{table_id}"
-            self._notify("正在建立远程连接", msg, notifier=notifier,
-                         key=_session_bar_key(kind, snk, notifier))
-            # 轮询隧道端口监听就绪替代固定延时复用路径端口已在听首轮即中，冷启动快网早开、慢网不再赌输
+            self._notify("正在建立远程连接", msg, notifier=notifier, key=bar_key)
             self.wait_ports_ready(
                 [port],
-                lambda: self._do_open(kind, snk, table_id, port, notifier))
+                lambda: _open_panel(port),
+                on_deadline=lambda: _on_deadline(port))
 
         self.ensure_visitor_async(
             snk, table_id=table_id, source=source,
             on_ready=_ready,
             on_error=lambda e: self._notify("远程准备失败", str(e),
-                                            error=True, notifier=notifier,
-                                            key=_session_bar_key(kind, snk, notifier)))
+                                            error=True, notifier=notifier, key=bar_key))
 
     def open_direct_session(self, kind: str, host: str, port: int,
                             name: str = "", notifier=None,
@@ -1550,9 +1824,15 @@ class RemoteSessionManager(QObject):
     def shutdown(self):
         """停止 frpc、作废延迟回调并关闭全局会话窗口。"""
         self._shutting_down = True
-        # 作废预检挂起：超时兜底的 singleShot 落地后 seq 不匹配会自行返回
         self._pending_open = None
         self._pending_seq += 1
+        self._lifecycle_gen += 1
+        self._recover_watch += 1
+        self._preflight_round_before = None
+        items = getattr(self, "_pending_items", None)
+        if isinstance(items, dict):
+            items.clear()
+        self._disconnect_preflight_signal()
         self._stop_frpc()
         win = self._session_window
         self._session_window = None

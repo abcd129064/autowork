@@ -1084,6 +1084,9 @@ class SessionWork(QWidget):
         spark = _spark(st["recent"]) if st["samples"] >= 4 else ""
         # 样本数和成功次数放悬浮里，格子里只留好看的走势
         rtt_tip = f"样本 {st['samples']}，成功 {st['ok']}"
+        if st.get("cold_timeout"):
+            # 冷洞首拍超时没算进失败样本，在悬浮里单独说明免得用户以为没探测
+            rtt_tip += "\n最近一次冷启动打洞超时，未计入质量评级"
         # rstrip 去掉 spark 为空时后面多出来的那个空格
         table.setItem(r, 5, _cell(f"{rtt_text} {spark}".rstrip(),
                                   g_color if avg is not None else _C_MUTED, rtt_tip))

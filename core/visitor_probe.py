@@ -84,6 +84,8 @@ class VisitorProber(QObject):
         self._targets_provider = targets_provider or self._default_targets
         # 探测线程写、UI 线程读，deque 本身不保证跨线程安全，必须配锁
         self._lock = threading.Lock()
+        # 整轮互斥锁：防止手动「立即探测一轮」和 30s 周期轮并发打同一批 bindPort 互相抢洞
+        self._run_lock = threading.Lock()
         # snk -> {"rtts": deque[float|None], "bad_streak": int, "verdict": str}
         self._data: dict = {}
         self._stop = threading.Event()
@@ -151,6 +153,15 @@ class VisitorProber(QObject):
 
     def run_once(self):
         """串行探完一轮。connect 走注入的 tcp_connect_rtt_ms。语义 = 完整一轮，与调度线程启停无关。"""
+        # 上一轮还在跑就直接跳过本轮，不对同一端口并发 connect 干扰打洞
+        if not self._run_lock.acquire(blocking=False):
+            return
+        try:
+            self._run_once_locked()
+        finally:
+            self._run_lock.release()
+
+    def _run_once_locked(self):
         # 先拷一份：provider 可能返回共享字典，探测期间被改会在迭代时抛异常
         targets = dict(self._targets_provider() or {})
         # 模块级名延迟解析：单测 monkeypatch visitor_probe.tcp_connect_rtt_ms 注入假结果
@@ -198,8 +209,10 @@ class VisitorProber(QObject):
                 # 无论成败，本轮起视为「已暖」：冷首拍只此一次，后续轮次回归正常 800ms 口径
                 ent["warmed"] = True
                 if rtt is None:
-                    # 冷洞首拍超时：打洞未完成≠隧道异常，不进样本、不计连续失败——下一轮洞已打穿，按正常口径探
+                    # 冷洞首拍超时：打洞未完成≠隧道异常，不进样本、不计连续失败；记个标志供界面悬浮诊断
+                    ent["cold_timeout"] = True
                     return
+            ent["cold_timeout"] = False
             ent["rtts"].append(rtt)
             if rtt is None:
                 ent["bad_streak"] += 1
@@ -249,9 +262,10 @@ class VisitorProber(QObject):
                 grade = "fair"
             else:
                 grade = "poor"
+        cold_timeout = bool(ent.get("cold_timeout")) if ent else False
         return {"verdict": verdict, "grade": grade, "avg_ms": avg,
                 "p95_ms": p95, "samples": n, "ok": len(good),
-                "recent": rtts[-20:]}
+                "recent": rtts[-20:], "cold_timeout": cold_timeout}
 
     def verdict(self, snk: str) -> str:
         """读当前判定，从未探测过的隧道返回 unknown。调用方据此显示「未测」，与「已测且正常」区分开，否则新建隧道会被误报成绿色。"""
