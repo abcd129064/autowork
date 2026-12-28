@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Hub 页面通用控件助手：语义色、终端输出区、滚动容器、分隔条。"""
-from PySide6.QtCore import Qt, QEvent, QObject
+from PySide6.QtCore import Qt, QEvent, QObject, QRect, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QFrame, QLayout, QScrollArea, QSizePolicy,
                               QSplitter, QVBoxLayout, QWidget)
@@ -93,34 +93,84 @@ def _transparent(page_widget):
 
 
 class _DialogFormHeightKeeper(QObject):
-    """盯住弹窗外框尺寸，保证内层卡片 widget 始终留在遮罩可视区内。"""
+    """弹窗遮罩与卡片的主动几何布局：遮罩跟父页面走，卡片高度在最小高度和内容全高之间伸缩并居中。"""
 
-    def __init__(self, dlg):
-        # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
+    def __init__(self, dlg, scroll, form, view_min_w: int):
         super().__init__(dlg)
         self._dlg = dlg
+        self._scroll = scroll
+        self._form = form
+        self._view_min_w = view_min_w
+        self._in_fit = False
 
     def eventFilter(self, obj, event):
-        if obj is self._dlg and event.type() in (
-                QEvent.Type.Resize, QEvent.Type.Show):
+        etype = event.type()
+        if not self._in_fit and (
+                etype in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show)
+                or (etype == QEvent.Type.LayoutRequest and obj is self._form)):
             self.fit_now()
         return False
 
     def fit_now(self):
-        """卡片高度最多比弹窗外框矮 32px，给上下圆角和阴影留边。"""
-        # 先把中间变量计算准备好，再接着处理布局和间距，几步连着做完
-        dlg = self._dlg
-        w = dlg.widget
-        max_h = max(w.minimumHeight(), 240, dlg.height() - 32)
-        max_w = max(w.minimumWidth(), 320, dlg.width() - 24)
-        w.setMaximumHeight(max_h)
-        w.setMaximumWidth(max_w)
-        w.updateGeometry()
+        """遮罩铺满父页面当前区域；大窗口按表单自然高度放下不滚动，小窗口收缩滚动区保住底部按钮。"""
+        if self._in_fit:
+            return
+        self._in_fit = True
+        try:
+            dlg, w, scroll = self._dlg, self._dlg.widget, self._scroll
+            host = dlg.parentWidget()
+            # 折叠导航栏只改父页面宽高而不改主窗口尺寸，必须直接跟 host 走才不会留缺口
+            if host is not None:
+                if (dlg.x() != 0 or dlg.y() != 0
+                        or dlg.width() != host.width() or dlg.height() != host.height()):
+                    dlg.setGeometry(0, 0, host.width(), host.height())
+
+            # 子类构造函数会在 wrap 之后再设 widget 最小宽、scroll 最小高；收回这些下限，
+            # 让 QLayout 收缩滚动区而不是把底部按钮挤出卡片或让卡片宽过遮罩。
+            if w.minimumWidth() or w.minimumHeight():
+                w.setMinimumSize(0, 0)
+            if w.maximumWidth() < 16777215 or w.maximumHeight() < 16777215:
+                w.setMaximumSize(16777215, 16777215)
+            if scroll.minimumHeight() > 140:
+                scroll.setMinimumHeight(140)
+            w.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+
+            avail_w, avail_h = dlg.width(), dlg.height()
+            margins = dlg.viewLayout.contentsMargins()
+            bg_h = dlg.buttonGroup.minimumHeight() or dlg.buttonGroup.height() or 81
+            chrome_h = margins.top() + margins.bottom() + bg_h
+            others = 0
+            for i in range(dlg.viewLayout.count()):
+                it = dlg.viewLayout.itemAt(i)
+                sub = it.widget()
+                if sub is not None and sub is not scroll and not sub.isHidden():
+                    chrome_h += it.sizeHint().height()
+                    others += 1
+            chrome_h += others * dlg.viewLayout.spacing()
+
+            # 表单最小高按当前实际宽度测量（LedgerForm 会按宽度切 2/3 列，不能缓存建窗初期单列高度）
+            form_h = self._form.minimumSizeHint().height() if self._form is not None else 0
+            natural_h = form_h + 8 + chrome_h
+            max_card_h = max(200, avail_h - 32)
+            min_card_h = min(max_card_h, chrome_h + scroll.minimumHeight())
+            target_h = max(min_card_h, min(natural_h, max_card_h))
+
+            # 宽度比内容最小宽多留 24px，盖住纵向滚动条占位，避免误出横向滚动条
+            margins_w = margins.left() + margins.right()
+            natural_w = self._view_min_w + margins_w + 24
+            target_w = min(natural_w, max(240, avail_w - 32))
+
+            x = max(0, (avail_w - target_w) // 2)
+            y = max(0, (avail_h - target_h) // 2)
+            if w.geometry() != QRect(x, y, target_w, target_h):
+                w.setGeometry(x, y, target_w, target_h)
+            w.raise_()
+        finally:
+            self._in_fit = False
 
 
 def wrap_dialog_form_in_scroll(dlg, form, min_view_w: int):
-    """把 MessageBoxBase 弹窗里的大表单装进滚动区，底部按钮保持固定可见。"""
-    # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
+    """把 MessageBoxBase 弹窗里的大表单装进滚动区，底部按钮固定可见、卡片随窗口伸缩。"""
     view = QWidget(dlg.widget)
     set_transparent_bg(view)
     view.setMinimumWidth(min_view_w)
@@ -128,35 +178,47 @@ def wrap_dialog_form_in_scroll(dlg, form, min_view_w: int):
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(dlg.viewLayout.spacing())
     lay.addWidget(form)
+    # 内部 view 始终保住表单完整高度，由外层 QScrollArea 出滚动条，避免表单自己被布局压扁重叠
     lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
-    # 这一段按顺序调用相关方法，把数据一步步处理到位
     scroll = QScrollArea(dlg.widget)
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.NoFrame)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
     scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-    # 不抢 Tab 焦点，键盘仍在表单字段之间顺序切换
     scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
     scroll.viewport().setAutoFillBackground(False)
     scroll.setWidget(view)
     set_transparent_bg(scroll.viewport())
-    # 外层最小宽要比内容最小宽多出约 20px：右侧纵向滚动条占位后，视口净宽仍够装下表单
-    scroll.setMinimumWidth(min_view_w + 20)
-    scroll.setMinimumHeight(240)
+    scroll.setMinimumWidth(240)
+    scroll.setMinimumHeight(140)
 
-    # 先把业务方法调用准备好，再接着处理布局和间距，几步连着做完
     dlg.viewLayout.removeWidget(form)
     dlg.viewLayout.addWidget(scroll, 1)
 
-    # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
-    keeper = _DialogFormHeightKeeper(dlg)
-    dlg.installEventFilter(keeper)
-    # 引用挂在弹窗上防 GC；弹窗销毁时随 parent 链一起回收
+    # 摘出固定 sizeHint 的居中布局，交给 keeper 直接摆几何，否则全屏也只有一小块固定尺寸
+    dlg._hBoxLayout.removeWidget(dlg.widget)
+    w = dlg.widget
+    w.setMinimumSize(0, 0)
+    w.setMaximumSize(16777215, 16777215)
+    w.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+    w.raise_()
+
+    keeper = _DialogFormHeightKeeper(dlg, scroll, form, min_view_w)
+    watch = [dlg, dlg.parentWidget(), dlg.window(), form]
+    for obj in watch:
+        if obj is not None:
+            try:
+                obj.installEventFilter(keeper)
+            except RuntimeError:
+                pass
+    keeper._watched = [o for o in watch if o is not None]
     dlg._form_scroll_keeper = keeper
     dlg._form_scroll = scroll
     keeper.fit_now()
+    # 子类构造函数随后还会插标题、改按钮样式，下一轮事件循环再对齐一次确保首帧就正确
+    QTimer.singleShot(0, keeper.fit_now)
     return scroll
 
 

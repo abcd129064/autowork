@@ -2585,7 +2585,9 @@ remote_hub、video_enhance_hub 与 tool_hub 共用的控件助手，2026-11-30 �
 | `_make_terminal(parent, height=200)` | 黑底终端风格只读输出区；height 为 None 时垂直 Expanding |
 | `_make_vsplitter(parent, top, bottom)` | 上下两块之间插入可拖动分隔条 |
 | `_fmt_size(n)` | 字节数转人类可读，与运维面板 common._fmt_size 同规则 |
-| `_make_scroll(body, parent)` | 透明背景的通用滚动容器 |
+| `_make_scroll(body, parent, hscroll=False, fit_content=False)` | 透明背景的通用滚动容器；`fit_content=True` 时给内容布局加 `SetMinimumSize` 保住最小尺寸 |
+| `wrap_dialog_form_in_scroll(dlg, form, min_view_w)` | 把 `MessageBoxBase` 大表单装进纵横滚动区，遮罩跟随宿主尺寸，卡片在内容全高与可用高度之间伸缩居中，底部按钮固定可见（返回 `QScrollArea`） |
+| `wrap_panel_in_scroll(panel, parent_layout, host_width)` | 给固定宽侧边面板套纵向滚动包装，显隐需同步切换返回的滚动容器 |
 | `_transparent(widget)` | 工作区页面本体透明 |
 
 ### windows.pivot_page（Hub 基建：PivotPage / CardPage）

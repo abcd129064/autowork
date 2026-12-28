@@ -11,6 +11,7 @@ from datetime import datetime
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QLabel, QApplication, QFileDialog, QToolTip, QFrame,
+    QSizePolicy,
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QDateTime
 from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics, QBrush
@@ -24,8 +25,7 @@ from qfluentwidgets import (
 )
 
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC
-from core.flow_widgets import make_flow_toolbar
+from core.design_tokens import SEMANTIC, with_alpha
 from core.frp_remote import get_session_manager
 from core.perf import apply_table_smooth_mode
 from core.utils import show_info_bar
@@ -726,34 +726,49 @@ class HealthPage(QWidget):
         title = TitleLabel("健康度异常告警", self)
         layout.addWidget(title)
 
-        # 工具行改用流式布局：宽窗口一行排开，窄窗口自动折行且高度随折行撑开，从机制上杜绝「手动同步」压进搜索框、状态摘要被挤出右边界
-        toolbar_scroll, _toolbar_w, toolbar = make_flow_toolbar(
-            self, max_height=120)
-        toolbar.setHorizontalSpacing(10)
-        toolbar.setVerticalSpacing(6)
-        # 搜索框：本地过滤已加载告警，即时生效
-        self._search_edit = SearchLineEdit(toolbar_scroll)
+        # 单行定高工具栏：本页只有搜索、同步和摘要三项，不需要流式折行。固定 36px 行高加 AlignVCenter，避免 FlowLayout 按各自 sizeHint 顶对齐造成的错位，也避免刷新改文案后折行推挤下方表格
+        toolbar_bar = QWidget(self)
+        toolbar_bar.setFixedHeight(36)
+        toolbar = QHBoxLayout(toolbar_bar)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(10)
+
+        self._search_edit = SearchLineEdit(toolbar_bar)
         self._search_edit.setPlaceholderText("搜索（球桌 / 球房 / 状态 / 健康度）")
-        self._search_edit.setFixedWidth(240)
+        self._search_edit.setFixedSize(240, 32)
         self._search_edit.setToolTip("即时过滤告警列表，清空恢复全部")
         self._search_edit.textChanged.connect(self._apply_filter)
-        toolbar.addWidget(self._search_edit)
-        self._btn_sync = PushButton(FluentIcon.SYNC, "手动同步", self)
+        toolbar.addWidget(self._search_edit, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._btn_sync = PushButton(FluentIcon.SYNC, "手动同步", toolbar_bar)
+        self._btn_sync.setFixedHeight(32)
         self._btn_sync.setToolTip(
             "立即拉取最新健康度数据；MySQL 模式下可见其他用户标记的「已处理」状态")
         self._btn_sync.clicked.connect(self._on_manual_sync)
-        toolbar.addWidget(self._btn_sync)
-        # 状态标签常驻而不是按需创建：拉取结果、搜索命中数、失败原因都复用它，避免多个提示控件抢同一行位置
-        self._lbl_sync = CaptionLabel("正在获取数据", self)
-        toolbar.addWidget(self._lbl_sync)
-        layout.addWidget(toolbar_scroll)
+        toolbar.addWidget(self._btn_sync, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # 口径说明常驻：阈值与 48 小时陈旧标记都只在代码里，不写出来用户只能猜「4500 健康度异常」和标黄行是什么意思
+        # 异常条数单独成徽标：宽度固定 88px，位数变化也不影响后面的状态小字位置
+        self._lbl_count = QLabel("统计中…", toolbar_bar)
+        self._lbl_count.setFixedSize(88, 24)
+        self._lbl_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_count.setToolTip("当前未处理的健康度异常条数")
+        self._style_count_badge(None)
+        toolbar.addWidget(self._lbl_count, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # 状态小字复用 _lbl_sync：横向 Ignored + 最小宽 0，报错或搜索词再长也只截断在自身格内，不挤动左侧控件
+        self._lbl_sync = CaptionLabel("正在获取数据", toolbar_bar)
+        self._lbl_sync.setMinimumWidth(0)
+        self._lbl_sync.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._lbl_sync.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._lbl_sync.setToolTip(self._lbl_sync.text())
+        toolbar.addWidget(self._lbl_sync, 1, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(toolbar_bar)
+
+        # 重置为 4000 的说明已在按钮 tooltip 和确认弹窗里，页面上只留阈值与标黄口径
         hint = CaptionLabel(
-            "健康度基准 4000；大于 4000 为健康度异常，大于 5000 为严重异常。"
-            "已处理超过 48 小时仍未恢复的行标黄并带 *。"
-            "勾选条目后点「标记已处理并重置」，将调用 xqzg 接口把健康度重置为 4000。", self)
-        hint.setWordWrap(True)
+            "健康度基准 4000（>5000 严重异常），超 48 小时未恢复标黄带 *", self)
         layout.addWidget(hint)
 
         # 页面级错误条：拉取/落库/展示失败都挂在这里，原因 + 重试常驻，_lbl_sync 只留一行摘要
@@ -802,6 +817,29 @@ class HealthPage(QWidget):
         btn_row.addWidget(self._btn_resolved)
         layout.addLayout(btn_row)
 
+    def _style_count_badge(self, count):
+        """徽标配色：有异常告警红、0 条正常绿、首次未加载完中性灰。"""
+        if count is None:
+            c = SEMANTIC["neutral"]
+            bg, bd = with_alpha(c, 0.08), with_alpha(c, 0.16)
+        else:
+            c = SEMANTIC["danger"] if count > 0 else SEMANTIC["success"]
+            bg, bd = with_alpha(c, 0.12), with_alpha(c, 0.28)
+        self._lbl_count.setStyleSheet(
+            f"QLabel {{ color: {c}; background-color: {bg};"
+            f" border: 1px solid {bd}; border-radius: 12px;"
+            " font-size: 12px; font-weight: 600; }")
+
+    def _set_alert_count(self, count):
+        """更新异常条数徽标，同步条数变化只改这一个控件。"""
+        self._lbl_count.setText(f"{count} 条异常")
+        self._style_count_badge(count)
+
+    def _set_sync_text(self, text):
+        """写状态小字并挂完整 tooltip，长文本超出宽度时只裁在自身区域内。"""
+        self._lbl_sync.setText(text)
+        self._lbl_sync.setToolTip(text)
+
     # 展示
 
     def _refresh_display(self):
@@ -823,7 +861,7 @@ class HealthPage(QWidget):
     def _on_display_fail(self, msg):
         """告警表查询失败：状态小字摘要 + 页面级错误条。"""
         first = str(msg).split(chr(10))[0]
-        self._lbl_sync.setText(f"查询失败: {first}")
+        self._set_sync_text(f"查询失败: {first}")
         self._show_error(msg, self._refresh_display)
 
     def _show_error(self, msg, retry):
@@ -846,8 +884,9 @@ class HealthPage(QWidget):
     def _on_alerts_loaded(self, rows):
         """告警查询完成：回写行数据并重建表格。"""
         self._rows = rows
-        now = QDateTime.currentDateTime().toString("yyyy-MM-dd HH:mm:ss")
-        self._sync_base_text = f"{len(rows)} 条异常　展示刷新于 {now}"
+        now = QDateTime.currentDateTime().toString("HH:mm:ss")
+        self._set_alert_count(len(rows))
+        self._sync_base_text = f"更新于 {now}"
         self._rebuild_table()
 
     @staticmethod
@@ -874,13 +913,14 @@ class HealthPage(QWidget):
                 t.setRowHidden(row, not ok)
             if ok:
                 shown += 1
-        # 状态栏文案由「基础计数」和「搜索命中数」拼成，基础部分存在实例上，这样清空搜索时能原样还原，不必再查一次库
+        # 基础状态存 _sync_base_text，清空搜索时直接还原；条数徽标不动，只在小字里追加命中数
         base = getattr(self, "_sync_base_text", "")
         raw = self._search_edit.text().strip()
         if raw:
-            self._lbl_sync.setText(f"{base}　搜索「{raw}」命中 {shown} 条")
+            hit = f"搜索「{raw}」命中 {shown} 条"
+            self._set_sync_text(f"{base} · {hit}" if base else hit)
         else:
-            self._lbl_sync.setText(base)
+            self._set_sync_text(base)
 
     def _rebuild_table(self):
         """从行数据整体重建表格，只在数据刷新时调用。重建末尾必须重套过滤，否则刷新一次当前搜索结果就被悄悄丢掉。"""
@@ -952,10 +992,10 @@ class HealthPage(QWidget):
     def _on_manual_sync(self):
         """手动同步：立刻拉一次远端数据。正在跑时不再发起，只把状态文字换掉：重复发起会起两个 worker 同时写同一张表，落库顺序无法保证。"""
         if self._fetch_worker is not None and self._fetch_worker.isRunning():
-            self._lbl_sync.setText("同步进行中…")
+            self._set_sync_text("同步进行中…")
             return
         self._btn_sync.setEnabled(False)
-        self._lbl_sync.setText("正在手动同步…")
+        self._set_sync_text("正在手动同步…")
         self._hide_error()
         self._fetch_health_data()
 
@@ -981,10 +1021,10 @@ class HealthPage(QWidget):
         self._sync_worker.start()
 
     def _on_sync_done(self, count):
-        """落库完成：状态栏写明时刻与条数，再重建一次展示。条数取自落库结果而不是界面行数，这样「0 条异常」也能明确显示出来，否则用户分不清是没异常还是没拉到。"""
-        # 只显示时分秒：日期在「今天」的语境下没有信息量，而状态栏宽度有限，多几位日期会把条数挤出去
+        """落库完成：先把落库条数写到徽标（0 条也能立刻看到），再拉展示重建。"""
         now = QDateTime.currentDateTime().toString("HH:mm:ss")
-        self._lbl_sync.setText(f"数据获取于 {now}　{count} 条异常")
+        self._set_alert_count(count)
+        self._set_sync_text(f"数据获取于 {now}")
         self._hide_error()
         self._refresh_display()
 
@@ -992,14 +1032,14 @@ class HealthPage(QWidget):
         """落库失败：仍先刷新展示，再挂错误条 + 状态摘要。写库失败不代表读不出旧数据，先把库里现有的告警刷出来，比让界面停在上一轮内容更像「还在工作」。"""
         self._refresh_display()
         first = str(msg).split(chr(10))[0]
-        self._lbl_sync.setText(f"同步失败: {first}")
+        self._set_sync_text(f"同步失败: {first}")
         self._show_error(msg, self._on_manual_sync)
 
     def _on_fetch_fail(self, msg):
         """拉取失败：恢复按钮、状态摘要 + 页面级错误条。按钮必须恢复，否则一次网络抖动就把同步入口锁死到下次重启。"""
         self._btn_sync.setEnabled(True)
         first = str(msg).split(chr(10))[0]
-        self._lbl_sync.setText(f"获取失败: {first}")
+        self._set_sync_text(f"获取失败: {first}")
         self._show_error(msg, self._on_manual_sync)
 
     # 处理交互
