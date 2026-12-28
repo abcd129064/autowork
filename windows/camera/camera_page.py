@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import weakref
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QRect, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QLayout, QListWidget, QListWidgetItem,
-                               QScrollArea, QSizePolicy, QVBoxLayout,
-                               QWidget)
+                               QScrollArea, QSizePolicy, QStyledItemDelegate, QStyle, QStyleOptionViewItem,
+                               QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
                             FluentIcon, LineEdit, PasswordLineEdit,
                             PrimaryPushButton, PushButton, SearchLineEdit,
@@ -153,27 +155,83 @@ _DIR_KEYS = [  # 九宫格 → SDK_PTZ_ControlType 命令名
     ("LEFTDOWN", "↙"), ("DOWN_CONTROL", "↓"), ("RIGHTDOWN", "↘"),
 ]
 
-# frps 相机隧道
-# 匹配规则是包含 _cam 而不是后缀，现场隧道名有 147_cam1、apex_cam01 这类
+# frps 相机隧道：名称包含 _cam 即视为相机隧道（现场有 147_cam1、jp_cam2_rtsp 等命名）
 _CAM_MARK = "_cam"
-_CAM_STATUS = {"online": ("在线", "#70d49c"), "offline": ("离线", "#e05555")}
+_CAM_STATUS = {"online": "在线", "offline": "离线"}
+
+
+def _natural_name_key(name: str) -> list:
+    """把名字里的数字段转成整数比较，避免 147_cam10 排在 147_cam2 前面。"""
+    return [(0, int(s)) if s.isdigit() else (1, s)
+            for s in re.split(r"(\d+)", name.lower())]
 
 
 def collect_cam_proxies(all_proxies: dict) -> list:
-    """从 frps 隧道列表里挑出名字含 _cam 的相机隧道，按名字排序。"""
+    """从 frps 隧道列表里挑出名字含 _cam 的相机隧道，按自然顺序排序。"""
     out = []
     for proxies in (all_proxies or {}).values():
         for p in proxies or []:
             name = str(p.get("name") or "")
             if _CAM_MARK in name.lower():
-                # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                 conf = p.get("conf") or {}
                 out.append({"name": name, "user": str(p.get("user") or ""),
                             "status": str(p.get("status") or "").lower(),
                             "curConns": int(p.get("curConns") or 0),
                             "remotePort": conf.get("remotePort")})
-    out.sort(key=lambda p: p["name"])
+    out.sort(key=lambda p: _natural_name_key(p["name"]))
     return out
+
+
+class _FrpsTunnelDelegate(QStyledItemDelegate):
+    """隧道行三列对齐绘制：左名称、中状态（按深浅主题给高对比色）、右端口右对齐。"""
+
+    def paint(self, painter, option, index):
+        p = index.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(p, dict):
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        # 背景交给 QSS / style 画（选中蓝底、hover 圆角、主题切换都走原机制），文字分段自绘
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
+
+        dark = isDarkTheme()
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        enabled = bool(index.flags() & Qt.ItemFlag.ItemIsEnabled)
+        text_c = ("#ffffff" if selected else
+                  ("#e5e7eb" if dark else "#1f2329") if enabled else ("#6b7280" if dark else "#9ca3af"))
+        sub_c = "#cbd5e1" if selected else ("#9ca3af" if dark else "#6b7280")
+        status = str(p.get("status") or "")
+        status_text = _CAM_STATUS.get(status, "未知")
+        if selected:
+            st_c = "#ffffff"
+        elif status == "online":
+            st_c = "#4ade80" if dark else "#15803d"
+        elif status == "offline":
+            st_c = "#ff8a8a" if dark else "#dc2626"
+        else:
+            st_c = sub_c
+
+        rect = opt.rect.adjusted(8, 0, -8, 0)
+        port_w, status_w = 62, 46
+        port_rect = QRect(rect.right() - port_w, rect.top(), port_w, rect.height())
+        status_rect = QRect(port_rect.left() - status_w - 6, rect.top(), status_w, rect.height())
+        name_w = max(0, status_rect.left() - rect.left() - 8)
+        painter.save()
+        painter.setFont(opt.font)
+        painter.setPen(QColor(text_c))
+        name = str(p.get("name") or "")
+        elided = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, name_w)
+        painter.drawText(rect.left(), rect.top(), name_w, rect.height(),
+                         int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), elided)
+        painter.setPen(QColor(st_c))
+        painter.drawText(status_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), status_text)
+        port_txt = str(p["remotePort"]) if p.get("remotePort") else "-"
+        painter.setPen(QColor(text_c if enabled else sub_c))
+        painter.drawText(port_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), port_txt)
+        painter.restore()
 
 
 class _PreviewFullScreen(QWidget):
@@ -288,7 +346,7 @@ class DahuaCameraWork(QWidget):
         lv.addSpacing(6)
         fh = QHBoxLayout()
         fh.setSpacing(4)
-        self._lb_frps = BodyLabel("📡 frps 相机隧道", login_card)
+        self._lb_frps = BodyLabel("frps 相机隧道", login_card)
         self._lb_frps_cnt = CaptionLabel("", login_card)
         self._lb_frps_cnt.setStyleSheet("color:#4f8cff;")
         self._btn_frps_refresh = ToolButton(FluentIcon.SYNC, login_card)
@@ -310,6 +368,8 @@ class DahuaCameraWork(QWidget):
         self._frps_list.setMinimumHeight(140)
         self._frps_list.setFocusPolicy(Qt.NoFocus)
         style_candidate_list(self._frps_list)
+        self._frps_delegate = _FrpsTunnelDelegate(self._frps_list)
+        self._frps_list.setItemDelegate(self._frps_delegate)
         self._frps_list.itemClicked.connect(self._on_frps_item)
         lv.addWidget(self._frps_list, 1)
         cols.addWidget(login_card)
@@ -468,6 +528,7 @@ class DahuaCameraWork(QWidget):
         self._preset_panel.setVisible(False)
         ptz.addWidget(self._preset_panel)
         qconfig.themeChanged.connect(self._refresh_preset_styles)
+        qconfig.themeChanged.connect(self._frps_list.viewport().update)
         mid.addWidget(ptz_card, 3)
         root.addLayout(mid, 1)
 
@@ -655,36 +716,33 @@ class DahuaCameraWork(QWidget):
 
     # frps 相机隧道
     def _frps_rebuild(self):
-        """按搜索词刷新隧道列表，离线或没端口的置灰不可选，空结果给一行提示。"""
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
+        """按搜索词刷新隧道列表，离线或无端口行置灰不可选，空结果给一行提示。"""
         lst = self._frps_list
         lst.clear()
         proxies = collect_cam_proxies(get_frps_client().all_proxies())
         kw = self._ed_frps_search.text().strip().lower()
-        shown = [p for p in proxies
-                 if not kw or kw in p["name"].lower()] if proxies else []
+        shown = [p for p in proxies if not kw or kw in p["name"].lower()]
+
         if not proxies:
-            # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
+            self._lb_frps_cnt.setText("")
             item = QListWidgetItem("暂无 _cam 相机隧道（frps 未配置/不可达）")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             lst.addItem(item)
-            self._lb_frps_cnt.setText("")
             return
-        self._lb_frps_cnt.setText(
-            f"{len(shown)}/{len(proxies)}" if kw else str(len(proxies)))
+        self._lb_frps_cnt.setText(f"{len(shown)}/{len(proxies)}" if kw else str(len(proxies)))
         if not shown:
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
             item = QListWidgetItem("无匹配隧道")
             item.setFlags(Qt.ItemFlag.NoItemFlags)
             lst.addItem(item)
             return
+
         for p in shown:
-            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
-            status, _color = _CAM_STATUS.get(p["status"], ("未知", ""))
+            status_text = _CAM_STATUS.get(p["status"], "未知")
+            # item.text() 保留完整信息，供无障碍读取与既有测试断言使用
             item = QListWidgetItem(
-                f"{p['name']}　{status}　{p['remotePort'] or '-'}")
-            item.setData(Qt.UserRole, p)
-            item.setToolTip(f"隧道: {p['name']}\n状态: {status}\n"
+                f"{p['name']} {status_text} {p['remotePort'] or '-'}")
+            item.setData(Qt.ItemDataRole.UserRole, p)
+            item.setToolTip(f"隧道: {p['name']}\n状态: {status_text}\n"
                             f"远程端口: {p['remotePort'] or '-'}\n"
                             f"当前连接数: {p['curConns']}" +
                             (f"\n用户: {p['user']}" if p["user"] else ""))
@@ -693,19 +751,16 @@ class DahuaCameraWork(QWidget):
             lst.addItem(item)
 
     def _on_frps_item(self, item):
-        """点行即选用：把 frps 地址+端口预填进登录卡。"""
-        p = item.data(Qt.UserRole)
+        p = item.data(Qt.ItemDataRole.UserRole)
         if p:
             self._frps_use(p)
 
     def _frps_use(self, p: dict):
-        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         addr = f"{self._frps_host()}:{p['remotePort']}"
         self.set_address(addr)
         logger.info("frps 相机隧道 %s → 选用 %s", p["name"], addr)
 
     def _frps_refresh(self):
-        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         cl = get_frps_client()
         cl.request_refresh()
         if cl.snapshot().get("state") != "ok":
@@ -713,7 +768,6 @@ class DahuaCameraWork(QWidget):
                    duration=3500)
 
     def _frps_host(self) -> str:
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             from core.frp_remote import get_session_manager
             return get_session_manager().frps_server_addr()
