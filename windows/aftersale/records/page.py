@@ -37,6 +37,7 @@ from core.perf import (
     apply_table_smooth_mode, stop_table_smooth_animation,
     is_table_smooth_animating,
 )
+from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
@@ -649,6 +650,9 @@ class RecordsPage(QWidget):
         self._table.setWordWrap(False)
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_context_menu)
+        # Ctrl+C 复制选中单元格文本，与右键菜单里的「复制」（复制新增记录）区分开
+        bind_table_copy_shortcut(self._table)
+        bind_refresh_shortcut(self, self.refresh_async)
         self._table.doubleClicked.connect(lambda _idx: self._on_edit())
         self._table.itemChanged.connect(self._on_item_changed)
         header = self._table.horizontalHeader()

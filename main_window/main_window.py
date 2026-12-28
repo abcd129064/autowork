@@ -193,6 +193,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 工作台页面容器
         # FluentWindow 的 hBoxLayout 已由基类装配为 [导航 | 页面区]；原写法把 vBoxLayout 直接 addLayout 进去会挤成三槽位[导航 | vBoxLayout | 空 stackedWidget]，导致内容错位、页面区留白。改为把内容装进 homeInterface 再注册为子页面
         self.homeInterface = QWidget(self)
+        # 允许点击工作台空白处获得焦点，保证焦点从子控件移出后空格快捷键仍可用
+        self.homeInterface.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         # addSubInterface 强制要求非空 objectName，否则抛 ValueError
         self.homeInterface.setObjectName("homeInterface")
         self.home_vbox = QVBoxLayout(self.homeInterface)
@@ -1066,11 +1068,13 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self._search_debounce_timer.setSingleShot(True)
         self._search_debounce_callback = None
         self._search_debounce_timer.timeout.connect(self._search_debounce_fire)
-        # Ctrl+F 切换搜索框显示/隐藏，Esc 隐藏
+        # Ctrl+F 与 Esc 全窗口各只保留一个 QShortcut：同键多个 QShortcut 会互判歧义导致都不触发
         self._id_search_sc = QShortcut(QKeySequence('Ctrl+F'), self)
         self._id_search_sc.activated.connect(self._on_search_shortcut)
         self._id_search_esc = QShortcut(QKeySequence('Escape'), self)
-        self._id_search_esc.activated.connect(self._hide_all_search)
+        self._id_search_esc.activated.connect(self._on_escape_shortcut)
+        self._id_search_esc.setEnabled(False)
+        self._init_search_shortcut_watcher()
 
         # A1: 监听 SFTP 下载完成全局信号
         self._connect_sftp_download_signal()
@@ -1378,16 +1382,74 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self._search_debounce_callback()
             self._search_debounce_callback = None
 
+    def _init_search_shortcut_watcher(self):
+        """挂接搜索框显隐与焦点变化监听，用来按需启停 Esc 快捷键。"""
+        from main_window.shortcut_policy import SearchShortcutWatcher
+        watched = [self.ui.id_search, self.ui.video_search,
+                   getattr(self.ui, "log_filter", None), self.ui.p2p_search]
+        self._search_shortcut_watcher = SearchShortcutWatcher(
+            self, watched, self.stackedWidget, self._sync_search_esc_shortcut)
+
+    def _escape_search_target(self):
+        """计算当前按 Esc 应收起的搜索区域（p2p 或 workbench）；返回 None 时 Esc 不拦截。"""
+        try:
+            if (QApplication.activeModalWidget() is not None
+                    or QApplication.activePopupWidget() is not None):
+                return None
+            focus = QApplication.focusWidget()
+            if focus is None:
+                return None
+            p2p_panel = self.ui.p2p_panel
+            if p2p_panel.isVisible() and (focus is p2p_panel or p2p_panel.isAncestorOf(focus)):
+                return "p2p" if self.ui.p2p_search.isVisible() else None
+            home = self.homeInterface
+            if self.stackedWidget.currentWidget() is not home:
+                return None
+            if focus is not home and not home.isAncestorOf(focus):
+                return None
+            for edit in (self.ui.id_search, self.ui.video_search, getattr(self.ui, "log_filter", None)):
+                if edit is not None and edit.isVisible():
+                    return "workbench"
+        except RuntimeError:
+            return None
+        return None
+
+    def _sync_search_esc_shortcut(self):
+        if getattr(self, "_id_search_esc", None) is None:
+            return
+        want = self._escape_search_target() is not None
+        try:
+            if self._id_search_esc.isEnabled() != want:
+                self._id_search_esc.setEnabled(want)
+        except RuntimeError:
+            pass
+
+    def _on_escape_shortcut(self):
+        """Esc：只在 P2P 或工作台搜索框展开时收起搜索，其他情况不启用 Esc 快捷键以免吞掉控件原生取消行为。"""
+        target = self._escape_search_target()
+        if target == "p2p":
+            self._hide_p2p_search()
+        elif target == "workbench":
+            self._hide_all_search()
+        self._sync_search_esc_shortcut()
+
     def _on_search_shortcut(self):
-        """Ctrl+F：根据焦点所在列表切换对应搜索框的显示/隐藏。"""
-        # 窗口失焦时 focusWidget() 返回 None，会落到最后的分支打开设备搜索，这是可接受的默认行为
-        focused = self.focusWidget()
+        """Ctrl+F：焦点在 P2P 面板切 P2P 搜索；在工作台切对应搜索框；在其他 Hub 聚焦当前页搜索框。"""
+        focused = QApplication.focusWidget()
+        p2p_panel = self.ui.p2p_panel
+        if p2p_panel.isVisible() and (focused is p2p_panel or p2p_panel.isAncestorOf(focused)):
+            self._toggle_p2p_search()
+            self._sync_search_esc_shortcut()
+            return
+        if self.stackedWidget.currentWidget() is not self.homeInterface:
+            self._focus_current_page_search()
+            self._sync_search_esc_shortcut()
+            return
         # 焦点在日志内容列表→ 操作 log_filter
         if focused is self.ui.log_list or focused is self.ui.log_filter:
             if self.ui.log_filter.isVisible():
                 self._hide_log_filter()
             else:
-                # 先把运行字段收进实例字段，后面的方法直接读这些成员
                 self._log_filter_shown = True
                 self.ui.log_filter.show()
                 self.ui.log_filter.setFocus()
@@ -1398,7 +1460,6 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if self.ui.video_search.isVisible():
                 self._hide_video_search()
             else:
-                # 把控件状态和业务方法调用放在一起做，处理完的结果直接给后面用
                 self.ui.video_search.show()
                 self.ui.video_search.setFocus()
         # 焦点在设备列表及其他情况 → 操作 id_search
@@ -1406,9 +1467,31 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             if self.ui.id_search.isVisible():
                 self._hide_id_search()
             else:
-                # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
                 self.ui.id_search.show()
                 self.ui.id_search.setFocus()
+        self._sync_search_esc_shortcut()
+
+    def _focus_current_page_search(self):
+        """非工作台页面的 Ctrl+F：聚焦当前可见子页签的 _search_edit，没有则找可见的 SearchLineEdit。"""
+        from qfluentwidgets import SearchLineEdit
+        try:
+            root = self.stackedWidget.currentWidget()
+            if root is None:
+                return
+            for cand in [root] + root.findChildren(QWidget):
+                edit = getattr(cand, "_search_edit", None)
+                if edit is not None and hasattr(edit, "setFocus") and edit.isVisible():
+                    edit.setFocus()
+                    if hasattr(edit, "selectAll"):
+                        edit.selectAll()
+                    return
+            for cand in root.findChildren(SearchLineEdit):
+                if cand.isVisible() and cand.isEnabled():
+                    cand.setFocus()
+                    cand.selectAll()
+                    return
+        except RuntimeError:
+            return
 
     def _hide_id_search(self):
         """隐藏设备搜索框，清空内容并恢复完整设备列表。"""
@@ -2298,6 +2381,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         stop = getattr(self, "_hub_warmup_stop", None)
         if stop is not None:
             stop.set()
+        self._cleanup_shortcut_hooks()
         # 必须先释放业务资源再交给 Qt 销毁窗口：顺序反了，shutdown 里的回调可能打到已销毁的控件上，Windows 下直接是 access violation
         shutdown_main_window(self)
 

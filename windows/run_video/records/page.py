@@ -11,6 +11,7 @@ from qfluentwidgets import TableWidget, FluentIcon, MessageBox, RoundMenu, Actio
 from core.design_tokens import UI_V2
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import apply_table_smooth_mode
+from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
 from core.utils import show_info_bar
 from windows.stat_charts import StatsOpener, _ledger_options
 from windows.table_skeleton import TableSkeleton
@@ -100,6 +101,8 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         self._table = TableWidget(self)
         install_ops_links(self._table, self._on_ops_link)
         self._apply_smooth_mode()
+        bind_table_copy_shortcut(self._table)
+        bind_refresh_shortcut(self, self.refresh_async)
         self._table.setColumnCount(len(TABLE_COLUMNS))
         self._table.setHorizontalHeaderLabels([c[1] for c in TABLE_COLUMNS])
         for setter, val in (

@@ -1,63 +1,103 @@
 # -*- coding: utf-8 -*-
 """设置对话框与内联外观回调：从 main_window.ui_mixin 下沉：快捷键修改对话框、主题强调色选择/还原，以及设置页外观行的三个内联回调。"""
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout
-from qfluentwidgets import MessageBoxBase, BodyLabel, ColorDialog
+from qfluentwidgets import MessageBoxBase, BodyLabel, CaptionLabel, ColorDialog, PushButton
 
+from core.design_tokens import SEMANTIC
 from core.theme_policy import DEFAULT_THEME_COLOR
+from main_window.shortcut_policy import (
+    SHORTCUT_DEFAULTS, SHORTCUT_GROUP_LABELS, SHORTCUT_SPECS, validate_shortcuts,
+)
 
 from .shortcut_edit import _ShortcutKeyEdit
 
 
 def modify_shortcuts(host):
-    """弹出快捷键修改对话框。只有点「确定」才写配置：快捷键是全局副作用，边改边生效会在用户还没想好时就顶掉旧键位。"""
+    """弹出快捷键修改对话框。只有点「确定」且通过冲突校验才写配置并重建快捷键。"""
 
     class ShortcutDialog(MessageBoxBase):
-        def __init__(self, parent, fields):
-            # 连续完成业务方法调用以及界面控件，每一步都在为下一句做铺垫
+        def __init__(self, parent, current_sc):
             super().__init__(parent)
             self.titleLabel = BodyLabel("修改快捷键", self)
             self.viewLayout.addWidget(self.titleLabel)
+            self.viewLayout.setSpacing(8)
             self.editors = {}
-            for label, key, default in fields:
-                # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
-                row = QHBoxLayout()
-                lbl = BodyLabel(label + ":", self)
-                lbl.setFixedWidth(80)
-                row.addWidget(lbl)
-                edit = _ShortcutKeyEdit(default, self)
-                edit.setMinimumWidth(180)
-                row.addWidget(edit)
-                # 以配置键为索引存编辑器：确定时直接按键取值，不依赖行序
-                self.editors[key] = edit
-                self.viewLayout.addLayout(row)
 
-    # 字段表集中在这里维护：新增快捷键只加一行，对话框与编辑器索引自动跟上
+            for scope in ("workbench", "window"):
+                group_lbl = BodyLabel(SHORTCUT_GROUP_LABELS[scope], self)
+                group_lbl.setStyleSheet("font-weight: 600;")
+                self.viewLayout.addWidget(group_lbl)
+                for spec in SHORTCUT_SPECS:
+                    if spec.scope != scope:
+                        continue
+                    row = QHBoxLayout()
+                    lbl = BodyLabel(spec.label + "：", self)
+                    lbl.setFixedWidth(80)
+                    row.addWidget(lbl)
+                    edit = _ShortcutKeyEdit(current_sc.get(spec.key, spec.default), self)
+                    edit.setFixedHeight(32)
+                    edit.setMinimumWidth(180)
+                    row.addWidget(edit)
+                    self.editors[spec.key] = edit
+                    self.viewLayout.addLayout(row)
+
+            self.errorLabel = CaptionLabel("", self)
+            self.errorLabel.setStyleSheet(f"color: {SEMANTIC['danger']};")
+            self.errorLabel.setWordWrap(True)
+            self.errorLabel.setVisible(False)
+            self.viewLayout.addWidget(self.errorLabel)
+
+            self.resetButton = PushButton("恢复默认", self.buttonGroup)
+            self.resetButton.clicked.connect(self._reset_defaults)
+            self.buttonLayout.insertWidget(0, self.resetButton, 1, Qt.AlignVCenter)
+
+            for edit in self.editors.values():
+                edit.textChanged.connect(self._clear_error)
+
+        def _clear_error(self, *_args):
+            self.errorLabel.setText("")
+            self.errorLabel.setVisible(False)
+
+        def _reset_defaults(self):
+            for key, default in SHORTCUT_DEFAULTS.items():
+                self.editors[key].setSequence(default)
+            self._clear_error()
+
+        def validate(self):
+            new_sc = {k: ed.keySequence().toString() for k, ed in self.editors.items()}
+            errs = validate_shortcuts(new_sc)
+            if not errs:
+                self._clear_error()
+                return True
+            for spec in SHORTCUT_SPECS:
+                if spec.key in errs:
+                    self.errorLabel.setText(f"{spec.label}：{errs[spec.key]}")
+                    self.errorLabel.setVisible(True)
+                    self.editors[spec.key].setFocus()
+                    self.editors[spec.key].selectAll()
+                    break
+            return False
+
     sc = host._get_shortcut_settings()
-    fields = [
-        ("刷新", "shortcut_flush", sc["shortcut_flush"]),
-        ("播放/结束", "shortcut_start", sc["shortcut_start"]),
-        ("打开目录", "shortcut_open_dir", sc["shortcut_open_dir"]),
-        ("暂停/恢复", "shortcut_pause", sc["shortcut_pause"]),
-        ("聚焦帧输入", "shortcut_focus_frame", sc["shortcut_focus_frame"]),
-        ("启动三端", "shortcut_start_three", sc["shortcut_start_three"]),
-        ("查看CPP日志", "shortcut_open_daily", sc["shortcut_open_daily"]),
-        ("打开配置", "shortcut_open_config", sc["shortcut_open_config"]),
-        ("P2P面板", "shortcut_p2p_panel", sc["shortcut_p2p_panel"]),
-        # 需求 21：跑视频与售后面板的快捷入口
-        ("跑视频面板", "shortcut_ledger_panel", sc["shortcut_ledger_panel"]),
-        ("售后面板", "shortcut_aftersale_panel", sc["shortcut_aftersale_panel"]),
-        ("运维面板", "shortcut_table_panel", sc["shortcut_table_panel"]),
-    ]
-    dlg = ShortcutDialog(host, fields)
+    dlg = ShortcutDialog(host, sc)
     dlg.yesButton.setText("确定")
     dlg.cancelButton.setText("取消")
-    dlg.widget.setMinimumWidth(340)
+    dlg.widget.setMinimumWidth(360)
     if dlg.exec():
-        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         new_sc = {k: v.keySequence().toString() for k, v in dlg.editors.items()}
+        errs = validate_shortcuts(new_sc)
+        if errs:
+            # 双保险：即使外部绕过对话框 validate 强行走完 exec，也不能把歧义键写进配置
+            first_err = next(
+                (f"{s.label}：{errs[s.key]}" for s in SHORTCUT_SPECS if s.key in errs),
+                next(iter(errs.values()), "键位冲突"))
+            host._append_log(f"[快捷键] 配置未保存，存在键位冲突: {errs}")
+            if hasattr(host, "_show_info_bar"):
+                host._show_info_bar(first_err, "warning")
+            return
         host._save_settings(new_sc)
-        # 保存后必须重新注册：QShortcut 已按旧序列绑定，不重建则新键不生效
         host._init_shortcuts()
         host._append_log(f"[配置] 已更新快捷键: {new_sc}")
 

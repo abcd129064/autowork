@@ -328,9 +328,10 @@ class ConnDiagWidget(QWidget):
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_row_menu)
 
-        # Ctrl+C 复制选中行完整内容快捷键挂在表格上而不是窗口：避免与记录页等其它 Ctrl+C 抢焦点
-        QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
-            self._copy_selected_row)
+        # 只传父对象默认仍是 WindowShortcut，必须显式设上下文才能让 Ctrl+C 只在表格内焦点时触发
+        sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
+        sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_copy.activated.connect(self._copy_selected_row)
 
         # 这一段按顺序调用相关方法，把数据一步步处理到位
         header = self._table.horizontalHeader()

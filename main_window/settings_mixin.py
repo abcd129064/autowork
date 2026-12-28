@@ -4,13 +4,19 @@
 import os
 import json
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Qt
 from PySide6.QtGui import QShortcut, QKeySequence
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtWidgets import (
+    QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit,
+)
 
 from core.app_paths import get_app_dir
 from core.secrets import decrypt_settings, encrypt_settings
 from core.theme_policy import DEFAULT_THEME_COLOR as _DEFAULT_THEME_COLOR
+from main_window.shortcut_policy import (
+    BareWorkbenchKeyFilter, SCOPE_WORKBENCH, SHORTCUT_DEFAULTS, SHORTCUT_SPECS,
+    canonical_key, validate_shortcuts,
+)
 
 
 class SettingsMixin:
@@ -30,22 +36,8 @@ class SettingsMixin:
         "ffmpeg_path": "",
         "ffprobe_path": "",
     }
-    # 默认快捷键配置
-    DEFAULT_SHORTCUTS = {
-        "shortcut_flush": "F5",
-        "shortcut_start": "Space",
-        "shortcut_open_dir": "Ctrl+O",
-        "shortcut_pause": "P",
-        "shortcut_focus_frame": "Ctrl+G",
-        "shortcut_start_three": "Ctrl+T",
-        "shortcut_open_daily": "Ctrl+L",
-        "shortcut_open_config": "Ctrl+,",
-        "shortcut_p2p_panel": "F9",
-        # 需求 21：新面板快捷入口
-        "shortcut_ledger_panel": "Ctrl+1",     # 跑视频面板
-        "shortcut_aftersale_panel": "Ctrl+2",  # 售后面板
-        "shortcut_table_panel": "Ctrl+3",      # 运维管理面板
-    }
+    # 默认快捷键配置：唯一来源在 main_window.shortcut_policy.SHORTCUT_SPECS
+    DEFAULT_SHORTCUTS = dict(SHORTCUT_DEFAULTS)
     # 默认主题强调色
     DEFAULT_THEME_COLOR = _DEFAULT_THEME_COLOR
 
@@ -138,91 +130,144 @@ class SettingsMixin:
     # 快捷键
 
     def _get_shortcut_settings(self):
-        """按字段取快捷键配置，缺失的键回落到默认值。逐键 get 而不是整字典 update，是为了让旧配置文件也能拿到新增快捷键的默认值，不会因为少一个键就整体失效。"""
+        """读取快捷键配置；旧配置缺某项时回落到该项默认值，空串保留为「停用该项」。"""
         settings = self._load_settings()
-        return {
-            "shortcut_flush": settings.get("shortcut_flush", self.DEFAULT_SHORTCUTS["shortcut_flush"]),
-            "shortcut_start": settings.get("shortcut_start", self.DEFAULT_SHORTCUTS["shortcut_start"]),
-            "shortcut_open_dir": settings.get("shortcut_open_dir", self.DEFAULT_SHORTCUTS["shortcut_open_dir"]),
-            "shortcut_pause": settings.get("shortcut_pause", self.DEFAULT_SHORTCUTS["shortcut_pause"]),
-            "shortcut_focus_frame": settings.get("shortcut_focus_frame", self.DEFAULT_SHORTCUTS["shortcut_focus_frame"]),
-            "shortcut_start_three": settings.get("shortcut_start_three", self.DEFAULT_SHORTCUTS["shortcut_start_three"]),
-            "shortcut_open_daily": settings.get("shortcut_open_daily", self.DEFAULT_SHORTCUTS["shortcut_open_daily"]),
-            "shortcut_open_config": settings.get("shortcut_open_config", self.DEFAULT_SHORTCUTS["shortcut_open_config"]),
-            "shortcut_p2p_panel": settings.get("shortcut_p2p_panel", self.DEFAULT_SHORTCUTS["shortcut_p2p_panel"]),
-            "shortcut_ledger_panel": settings.get(
-                "shortcut_ledger_panel", self.DEFAULT_SHORTCUTS["shortcut_ledger_panel"]),
-            "shortcut_aftersale_panel": settings.get(
-                "shortcut_aftersale_panel", self.DEFAULT_SHORTCUTS["shortcut_aftersale_panel"]),
-            "shortcut_table_panel": settings.get(
-                "shortcut_table_panel", self.DEFAULT_SHORTCUTS["shortcut_table_panel"]),
-        }
+        result = {}
+        for spec in SHORTCUT_SPECS:
+            val = settings.get(spec.key, spec.default)
+            result[spec.key] = spec.default if val is None else str(val)
+        return result
+
+    def _dispose_shortcuts(self):
+        """停用并销毁已注册的 QShortcut；仅清 Python 列表会留下 Qt 父子树持有的旧对象继续抢键。"""
+        old = list(getattr(self, "_shortcuts", None) or [])
+        if isinstance(self, QObject):
+            for child in self.findChildren(QShortcut):
+                if child.property("aw_shortcut_managed") and child not in old:
+                    old.append(child)
+        for sc in old:
+            try:
+                sc.setEnabled(False)
+                sc.deleteLater()
+            except RuntimeError:
+                pass
+        self._shortcuts = []
+        self._space_shortcut = None
+
+    def _cleanup_shortcut_hooks(self):
+        """窗口关闭时摘除应用级快捷键过滤器和快捷键对象，避免关窗后残留回调。"""
+        self._dispose_shortcuts()
+        flt = getattr(self, "_bare_key_filter", None)
+        if flt is not None:
+            flt.clear()
+            self._bare_key_filter = None
+        watcher = getattr(self, "_search_shortcut_watcher", None)
+        if watcher is not None:
+            watcher.dispose()
+            self._search_shortcut_watcher = None
 
     def _init_shortcuts(self):
-        """绑定全局快捷键，重复调用时先丢弃旧对象再重建。旧 QShortcut 只解引用不释放仍挂在窗口上响应按键，会造成一次按键触发两次槽函数，因此这里每次都重建 self._shortcuts。"""
-        # 清除旧快捷键引用
-        self._shortcuts = []
+        """按作用域注册快捷键：工作台动作限定在 homeInterface 子树，面板跳转与打开配置限定在主窗口内。
+
+        空键位表示停用；冲突或非法配置跳过并记日志，避免手改配置造成同键歧义后所有绑定一起失效。
+        """
+        self._dispose_shortcuts()
         sc = self._get_shortcut_settings()
-        # 刷新
-        s1 = QShortcut(QKeySequence(sc["shortcut_flush"]), self)
-        s1.activated.connect(self.on_flush_clicked)
-        self._shortcuts.append(s1)
-        # 打开目录
-        s2 = QShortcut(QKeySequence(sc["shortcut_open_dir"]), self)
-        s2.activated.connect(self.on_open_dir_clicked)
-        self._shortcuts.append(s2)
-        # 空格切换播放/结束
-        self._space_shortcut = QShortcut(QKeySequence(sc["shortcut_start"]), self)
-        self._space_shortcut.activated.connect(self._on_space_pressed)
-        self._shortcuts.append(self._space_shortcut)
-        # 暂停/恢复
-        s_pause = QShortcut(QKeySequence(sc["shortcut_pause"]), self)
-        s_pause.activated.connect(self._on_pause_shortcut)
-        self._shortcuts.append(s_pause)
-        # 聚焦帧数输入框
-        s_frame = QShortcut(QKeySequence(sc["shortcut_focus_frame"]), self)
-        s_frame.activated.connect(self._on_focus_frame_shortcut)
-        self._shortcuts.append(s_frame)
-        # 启动三端
-        s_three = QShortcut(QKeySequence(sc["shortcut_start_three"]), self)
-        s_three.activated.connect(self.on_start_three_clicked)
-        self._shortcuts.append(s_three)
-        # 查看 CPP 日志
-        s_daily = QShortcut(QKeySequence(sc["shortcut_open_daily"]), self)
-        s_daily.activated.connect(self.on_open_daily_clicked)
-        self._shortcuts.append(s_daily)
-        # 打开配置文件
-        s_config = QShortcut(QKeySequence(sc["shortcut_open_config"]), self)
-        s_config.activated.connect(
-            lambda: QTimer.singleShot(0, lambda: self._open_config_file("settings.json")))
-        self._shortcuts.append(s_config)
-        # 切换 P2P 远程面板
-        s_p2p = QShortcut(QKeySequence(sc["shortcut_p2p_panel"]), self)
-        s_p2p.activated.connect(self.ui.p2p_btn.toggle)
-        self._shortcuts.append(s_p2p)
-        # 需求 21：新面板快捷入口
-        s_ledger = QShortcut(QKeySequence(sc["shortcut_ledger_panel"]), self)
-        s_ledger.activated.connect(self._on_open_ledger)
-        self._shortcuts.append(s_ledger)
-        s_aftersale = QShortcut(QKeySequence(sc["shortcut_aftersale_panel"]), self)
-        s_aftersale.activated.connect(self._on_open_aftersale)
-        self._shortcuts.append(s_aftersale)
-        s_table = QShortcut(QKeySequence(sc["shortcut_table_panel"]), self)
-        s_table.activated.connect(self._on_open_table_panel)
-        self._shortcuts.append(s_table)
+        handler_names = {
+            "shortcut_flush": "on_flush_clicked",
+            "shortcut_start": "_on_space_pressed",
+            "shortcut_open_dir": "on_open_dir_clicked",
+            "shortcut_pause": "_on_pause_shortcut",
+            "shortcut_focus_frame": "_on_focus_frame_shortcut",
+            "shortcut_start_three": "on_start_three_clicked",
+            "shortcut_open_daily": "on_open_daily_clicked",
+            "shortcut_ledger_panel": "_on_open_ledger",
+            "shortcut_aftersale_panel": "_on_open_aftersale",
+            "shortcut_table_panel": "_on_open_table_panel",
+        }
+        invalid = validate_shortcuts(sc)
+        # Ctrl+F 固定留给主窗口查找快捷键，配置项撞上会互相顶成歧义
+        seen_keys = {canonical_key("Ctrl+F")}
+        bare_keys = set()
+        home = getattr(self, "homeInterface", None)
+        is_qobj = isinstance(self, QObject)
+
+        for spec in SHORTCUT_SPECS:
+            seq = QKeySequence(sc.get(spec.key) or "")
+            if seq.isEmpty():
+                continue
+            ck = canonical_key(seq)
+            if spec.key in invalid or ck in seen_keys:
+                try:
+                    self._append_log(
+                        f"[快捷键] 已跳过冲突或无效配置: {spec.label} ({seq.toString()})")
+                except Exception:
+                    pass
+                continue
+            seen_keys.add(ck)
+
+            if spec.key == "shortcut_open_config":
+                slot = lambda: QTimer.singleShot(
+                    0, lambda: self._open_config_file("settings.json"))
+            elif spec.key == "shortcut_p2p_panel":
+                slot = self.ui.p2p_btn.toggle
+            else:
+                slot = getattr(self, handler_names[spec.key])
+
+            use_home = spec.scope == SCOPE_WORKBENCH and home is not None and is_qobj
+            parent_w = home if use_home else self
+            ctx = (Qt.ShortcutContext.WidgetWithChildrenShortcut if use_home
+                   else Qt.ShortcutContext.WindowShortcut)
+            sc_obj = QShortcut(seq, parent_w)
+            sc_obj.setContext(ctx)
+            sc_obj.setProperty("aw_shortcut_managed", True)
+            sc_obj.activated.connect(slot)
+            self._shortcuts.append(sc_obj)
+            if spec.key == "shortcut_start":
+                self._space_shortcut = sc_obj
+            if use_home and int(seq[0].keyboardModifiers().value) == 0:
+                bare_keys.add(ck)
+
+        app = QApplication.instance()
+        flt = getattr(self, "_bare_key_filter", None)
+        if app is not None and is_qobj and bare_keys:
+            if flt is None:
+                flt = BareWorkbenchKeyFilter(self)
+                self._bare_key_filter = flt
+                app.installEventFilter(flt)
+            flt.set_bare_keys(bare_keys)
+        elif flt is not None:
+            flt.set_bare_keys(set())
+
+    def _workbench_shortcut_allowed(self):
+        """工作台快捷键只允许在 MainWindow 当前页为工作台、且无模态框或弹出菜单时生效。"""
+        home = getattr(self, "homeInterface", None)
+        stack = getattr(self, "stackedWidget", None)
+        try:
+            if home is not None and stack is not None and stack.currentWidget() is not home:
+                return False
+            if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+                return False
+        except RuntimeError:
+            return False
+        return True
 
     def _on_pause_shortcut(self):
-        """暂停/恢复快捷键；焦点在输入框时直接忽略。全局快捷键先于控件拿到按键，不拦这一下，用户输入帧号时敲到 P 就会误暂停采集。"""
-        if isinstance(self.focusWidget(), QLineEdit):
+        """暂停/恢复快捷键；焦点在输入类控件或下拉框时让位，避免输入字母误挂起识别进程。"""
+        if not self._workbench_shortcut_allowed():
+            return
+        if isinstance(QApplication.focusWidget(),
+                      (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)):
             return
         self._on_pause_clicked()
 
     def _on_focus_frame_shortcut(self):
-        """聚焦帧数输入框并全选，方便直接键入新帧号。会切到自定义模式并记住原焦点，回车后由 _on_frame_input_confirmed 还回去，紧接着按空格仍能播放。"""
-        w = self.focusWidget()
+        """聚焦帧数输入框并全选，方便直接键入新帧号；回车后由 _on_frame_input_confirmed 还原焦点。"""
+        if not self._workbench_shortcut_allowed():
+            return
+        w = QApplication.focusWidget()
         if w is not self.ui.input_frame:
             self._frame_prev_focus = w
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self.ui.input_frame_custom.setChecked(True)
         self.ui.input_frame.setFocus()
         self.ui.input_frame.selectAll()
@@ -237,7 +282,10 @@ class SettingsMixin:
         self._frame_prev_focus = None
 
     def _on_space_pressed(self):
-        """空格键切换播放/结束，焦点在输入框时不触发。"""
-        if self.focusWidget() is self.ui.input_frame:
+        """空格切换播放/结束：仅在工作台生效，焦点在输入框、按钮或下拉框上时不触发。"""
+        if not self._workbench_shortcut_allowed():
+            return
+        w = QApplication.focusWidget()
+        if w is self.ui.input_frame or isinstance(w, (QLineEdit, QComboBox)):
             return
         self.on_start_clicked()

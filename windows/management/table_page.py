@@ -287,8 +287,9 @@ class TablePage(QWidget):
         self._table.customContextMenuRequested.connect(self._show_copy_menu)
         # 操作列单击打开整行操作菜单
         self._table.cellClicked.connect(self._on_ops_clicked)
-        QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
-            lambda: _copy_table_selection(self._table))
+        sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
+        sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_copy.activated.connect(lambda: _copy_table_selection(self._table))
         # 多选唯一同步入口：任何选区变化都汇聚到 _on_selection_changed，底部计数、批量条显隐、全选三态、按钮可用性只在这一处刷新
         self._table.itemSelectionChanged.connect(self._on_selection_changed)
         self._table.installEventFilter(self)

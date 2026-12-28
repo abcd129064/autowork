@@ -9,7 +9,7 @@ import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer, Qt, QStringListModel, QEvent
-from PySide6.QtGui import QShortcut, QKeySequence
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QFormLayout, QCompleter
 from qfluentwidgets import (EditableComboBox, FluentIcon,
                             PushButton as FluentPushButton)
@@ -270,42 +270,36 @@ class RemoteMixin:
         self.ui.p2p_ssh_form.addRow(self.ui.p2p_conn_widget)
 
     def _init_p2p_search_shortcuts(self):
-        """服务器搜索框默认隐藏：Ctrl+F 显示并聚焦，Esc/清空后隐藏。快捷键以 WidgetWithChildrenShortcut 上下文挂在远程面板上，仅焦点在面板区域内生效，不与主窗口全局 Ctrl+F/Esc 冲突。"""
-        # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
+        """服务器搜索框默认隐藏；Ctrl+F 与 Esc 由主窗口的唯一快捷键按焦点分发到本面板，这里不另挂 QShortcut 以免同键歧义。"""
         self.ui.p2p_search.setVisible(False)
-        self._p2p_search_fresh = False  # 刚被快捷键唤起时不因空文本隐藏
+        self._p2p_search_fresh = False
         self.ui.p2p_search.textChanged.connect(self._on_p2p_search_edited)
-        # 上下文限定在远程面板内：主窗口已有全局 Ctrl+F，用窗口级上下文会互相抢键
-        ctx = Qt.ShortcutContext.WidgetWithChildrenShortcut
-        self._p2p_search_sc = QShortcut(QKeySequence('Ctrl+F'), self.ui.p2p_panel)
-        self._p2p_search_sc.setContext(ctx)
-        self._p2p_search_sc.activated.connect(self._toggle_p2p_search)
-        self._p2p_search_esc = QShortcut(QKeySequence('Escape'), self.ui.p2p_panel)
-        self._p2p_search_esc.setContext(ctx)
-        self._p2p_search_esc.setEnabled(False)  # 仅搜索框可见时拦截 Esc
-        self._p2p_search_esc.activated.connect(self._hide_p2p_search)
+
+    def _sync_p2p_search_esc_state(self):
+        """搜索框显隐变化后通知宿主重算 Esc 启用态；无该方法时（单测桩对象）静默跳过。"""
+        sync = getattr(self, "_sync_search_esc_shortcut", None)
+        if callable(sync):
+            sync()
 
     def _toggle_p2p_search(self):
         """Ctrl+F：切换服务器搜索框显示/隐藏。同一个快捷键负责开与关，用户不必记两个键；显示时直接全选，输入即替换。"""
         if self.ui.p2p_search.isVisible():
             self._hide_p2p_search()
         else:
-            # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
             self._p2p_search_fresh = True
             self.ui.p2p_search.show()
             self.ui.p2p_search.setFocus()
             self.ui.p2p_search.selectAll()
-            self._p2p_search_esc.setEnabled(True)
+            self._sync_p2p_search_esc_state()
 
     def _hide_p2p_search(self):
         """隐藏服务器搜索框：清空内容并恢复完整列表。clear() 会发 textChanged，先屏蔽信号再清，否则会再绕回本函数重入一次。"""
-        # 连续完成业务方法调用以及控件状态，每一步都在为下一句做铺垫
         self._p2p_search_fresh = False
         self.ui.p2p_search.blockSignals(True)
         self.ui.p2p_search.clear()
         self.ui.p2p_search.blockSignals(False)
         self.ui.p2p_search.hide()
-        self._p2p_search_esc.setEnabled(False)
+        self._sync_p2p_search_esc_state()
         self._on_p2p_search_changed("")
 
     def _on_p2p_search_edited(self, text):
@@ -313,9 +307,8 @@ class RemoteMixin:
         if text:
             self._p2p_search_fresh = False
         elif not self._p2p_search_fresh and self.ui.p2p_search.isVisible():
-            # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
             self.ui.p2p_search.hide()
-            self._p2p_search_esc.setEnabled(False)
+            self._sync_p2p_search_esc_state()
             self._on_p2p_search_changed("")
 
     def _load_visitors_from_manager(self):

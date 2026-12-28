@@ -180,6 +180,24 @@ sys.path.insert(0, ROOT)
   长篇背景故事；改代码导致注释失真时同次更新。纯注释改动须验证代码 AST（含 docstring）不变；
   Windows CRLF 文件写入按原始字节处理，禁止对已含 `\r\n` 的文本再做 `.replace("\n", "\r\n")`。
 
+### 2.6 快捷键约定（2026-12-28 定稿）
+
+- **作用域硬规则**：禁止把业务动作裸挂成主窗口 `WindowShortcut`（默认 context 就是 `WindowShortcut`，
+  父对象传谁都不会限制子树）。工作台动作挂 `homeInterface` 并用 `WidgetWithChildrenShortcut`；
+  面板内动作与表格 `Ctrl+C` 一律用 `WidgetWithChildrenShortcut`。表格通用 `Ctrl+C` 和页面 `F5`
+  复用 `core/table_shortcuts.py` 的 `bind_table_copy_shortcut` / `bind_refresh_shortcut`。
+- **同键唯一原则**：Qt 6 对两个同时命中的同键 QShortcut 判歧义，结果是不触发 `activated`（窗口级与
+  控件级混用也一样判歧义）。`Ctrl+F` 与 `Escape` 全主窗口各只留一个 QShortcut，由主窗口按焦点位置分发；
+  面板页不要再给自己的搜索框挂 `Ctrl+F` / `Escape` QShortcut。Esc 只在有搜索框展开时才启用 QShortcut，
+  平时不吞控件的取消键。
+- **重建必须先销毁旧对象**：`QShortcut` 的父对象是 C++ 父控件，只清 `self._shortcuts = []` 旧对象照样生效；
+  重绑前必须逐个 `setEnabled(False)` 再 `deleteLater()`（参考 `SettingsMixin._dispose_shortcuts`）。
+- **新增可配置快捷键**：只在 `main_window/shortcut_policy.py` 的 `SHORTCUT_SPECS` 加一行并在
+  `SettingsMixin._init_shortcuts` 的槽映射里挂上对应方法。修改对话框的分组、默认值、读取与冲突校验自动生效。
+- **裸键与控件保护**：不带修饰键的单键（空格、字母）必须考虑焦点在按钮、勾选框、下拉框、输入框上的让行，
+  不能只在槽里 `return`（QShortcut 已经吞了 KeyPress，按钮照样收不到空格），需要让行时走 `ShortcutOverride`。
+  回归基线见 `tests/test_shortcut_scope.py`。
+
 ---
 
 ## 3. Agent 工作流硬约束

@@ -890,15 +890,20 @@ class SFTPPanel(QWidget):
     
     def _bind_shortcuts(self):
         """绑定快捷键 + 修复默认按钮 + 预构建右键菜单。"""
-        # Ctrl+F 快捷键
-        # QShortcut 的父对象传 self 而非窗口：面板嵌在标签页里时，快捷键只在当前标签激活时生效，不会抢别的标签的 Ctrl+F
+        # QShortcut 只传父对象时默认 context 仍是 WindowShortcut，必须显式设 WidgetWithChildrenShortcut 才只在当前面板聚焦时生效
+        ctx = Qt.ShortcutContext.WidgetWithChildrenShortcut
         sc = QShortcut(QKeySequence('Ctrl+F'), self)
+        sc.setContext(ctx)
         sc.activated.connect(self._on_search_shortcut)
+        # Esc 只在搜索框展开时启用，平时留给输入框或标签页处理取消逻辑
         esc = QShortcut(QKeySequence('Escape'), self)
+        esc.setContext(ctx)
+        esc.setEnabled(False)
         esc.activated.connect(self._hide_search_boxes)
-        # Ctrl+C = 复制选中项全路径
-        # 焦点在路径框/搜索框时 Qt 会让输入框自身处理复制，不会落到这里，无键位冲突
+        self._search_esc_sc = esc
+        # Ctrl+C = 复制选中项全路径；焦点在路径框/搜索框时输入框自身会吃掉 Ctrl+C
         sc_copy = QShortcut(QKeySequence('Ctrl+C'), self)
+        sc_copy.setContext(ctx)
         sc_copy.activated.connect(self._copy_selected_paths)
 
         # 修复误触发"上级"默认按钮，把本地目录推到上一级
@@ -1316,24 +1321,29 @@ class SFTPPanel(QWidget):
         focus_right = self._right_panel and self._right_panel.isAncestorOf(self.focusWidget())
         focus_left = self._left_panel and self._left_panel.isAncestorOf(self.focusWidget())
         if focus_right or (not focus_left and self._right_panel is not None):
-            # 先把控件状态准备好，再接着处理业务方法调用，几步连着做完
             self._remote_search_frame.show()
             self._remote_search_edit.setFocus()
         else:
-            # 连续完成控件状态以及业务方法调用，每一步都在为下一句做铺垫
             self._local_search_frame.show()
             self._local_search_edit.setFocus()
+        self._sync_search_esc_sc()
 
     def _hide_search_boxes(self):
         """Esc：收起两侧搜索框并清空关键词恢复完整列表。"""
-        # 收起时必须连关键词一起清掉：不清的话下次 Ctrl+F 打开仍是过滤后的残表，用户会以为文件丢了
         self._local_search_frame.hide()
         self._remote_search_frame.hide()
-        # 清空搜索文本，恢复完整列表
         if self._local_search_edit.text():
             self._local_search_edit.clear()
         if self._remote_search_edit.text():
             self._remote_search_edit.clear()
+        self._sync_search_esc_sc()
+
+    def _sync_search_esc_sc(self):
+        sc = getattr(self, "_search_esc_sc", None)
+        if sc is not None:
+            want = self._local_search_frame.isVisible() or self._remote_search_frame.isVisible()
+            if sc.isEnabled() != want:
+                sc.setEnabled(want)
 
     def _on_remote_search(self, text=''):
         """远程侧即时过滤：子串包含匹配，只在内存条目上过滤不重新列目录。"""

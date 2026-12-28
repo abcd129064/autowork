@@ -540,7 +540,7 @@ class SettingsHubPage(QWidget):
                 icon, title, desc, make_button(btn_text, cb, width=76)))
 
         # 单杆视频/端口占用/上传清单/批量整理已迁到独立的「工具」页这里只留纯动作入口，不再重复造按钮
-        row(FluentIcon.EDIT, "修改快捷键", "自定义全局快捷键",
+        row(FluentIcon.EDIT, "修改快捷键", "自定义工作台与面板快捷键",
             "修改…", win._on_modify_shortcuts)
         row(FluentIcon.DEVELOPER_TOOLS, "连接诊断", "查看连接日志与失败记录",
             "打开", win._on_open_conn_diag)

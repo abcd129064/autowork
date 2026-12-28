@@ -147,9 +147,10 @@ class FileListPanel(QWidget):
         self._list.itemSelectionChanged.connect(self._on_selection_changed)
         self._list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._list.customContextMenuRequested.connect(self._show_context_menu)
-        # Ctrl+C：编辑态复制选中文本；选中行复制文件名
-        QShortcut(QKeySequence.StandardKey.Copy, self._list).activated.connect(
-            self._on_copy_shortcut)
+        # Ctrl+C 限定在本列表焦点内：与底层主表同时可见时若用 WindowShortcut 会双命中互判歧义
+        sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._list)
+        sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_copy.activated.connect(self._on_copy_shortcut)
         layout.addWidget(self._list, 1)
 
         # 底部四个迁移目标按钮容器可整体隐藏：总数/正常等不可迁移的视图不显示迁移按钮
@@ -744,8 +745,9 @@ class DevicePage(QWidget):
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.customContextMenuRequested.connect(self._show_context_menu)
         self._table.cellClicked.connect(self._on_cell_clicked)
-        QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
-            lambda: _copy_table_selection(self._table))
+        sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
+        sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_copy.activated.connect(lambda: _copy_table_selection(self._table))
         # 悬停可点击的文件统计列时切换为手型光标，提示该单元格可点击
         viewport = self._table.viewport()
         viewport.setMouseTracking(True)

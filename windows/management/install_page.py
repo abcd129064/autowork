@@ -154,8 +154,9 @@ class InstallPage(QWidget):
         self._table.setAlternatingRowColors(True)
         # 关闭自动换行：长地址省略号截断 + tooltip 展示全文
         self._table.setWordWrap(False)
-        QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
-            lambda: _copy_table_selection(self._table))
+        sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
+        sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_copy.activated.connect(lambda: _copy_table_selection(self._table))
 
         # 下面几步连续调用方法把这段流程走完，顺序有先后
         header = self._table.horizontalHeader()

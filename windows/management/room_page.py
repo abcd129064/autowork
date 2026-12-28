@@ -206,8 +206,9 @@ class RoomPage(QWidget):
         self._table.setWordWrap(False)
         self._table.customContextMenuRequested.connect(self._show_copy_menu)
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        QShortcut(QKeySequence.StandardKey.Copy, self._table).activated.connect(
-            lambda: _copy_table_selection(self._table))
+        sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
+        sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        sc_copy.activated.connect(lambda: _copy_table_selection(self._table))
 
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
