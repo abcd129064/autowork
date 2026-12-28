@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
                             FluentIcon, LineEdit, PasswordLineEdit,
                             PrimaryPushButton, PushButton, SearchLineEdit,
-                            SpinBox, ToolButton)
+                            SpinBox, ToolButton, isDarkTheme, qconfig)
 
 from core import dahua_sdk
 from core.theme_qss import set_transparent_bg
@@ -92,30 +92,58 @@ class _SerialCaller(QThread):
 
 # 页面
 class _PreviewCanvas(QWidget):
-    """SDK 直渲 HWND 的画布：播放时 Qt 零绘制，非播放时主动填暗底。"""
+    """预览画布：播放时用 QPainter 画解码后的 RGB 帧，不直渲 HWND，避免浅色偏白和鼠标闪屏。"""
     BG = "#10141c"
 
     def __init__(self, parent=None):
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().__init__(parent)
-        self.setAttribute(Qt.WA_PaintOnScreen, True)
-        self.setAttribute(Qt.WA_NoSystemBackground, True)
-        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.playing = False
+        self._image = None
+        self._client = None
+        from PySide6.QtCore import QTimer
+        self._pull_timer = QTimer(self)
+        self._pull_timer.setInterval(33)
+        self._pull_timer.timeout.connect(self._pull_frame)
+
+    def set_client(self, client):
+        self._client = client
 
     def set_playing(self, on: bool):
-        """切换播放态；停止时主动重绘一次，擦掉冻结的最后一帧。"""
+        """开关画面绘制：播放时定时拉最新解码帧，停止时清帧填暗底。"""
         self.playing = bool(on)
-        if not self.playing:
+        if self.playing:
+            self._pull_timer.start()
+        else:
+            self._pull_timer.stop()
+            self._image = None
+            self.update()
+
+    def _pull_frame(self):
+        client = self._client
+        if not client:
+            return
+        fn = getattr(client, "pop_preview_frame", None)
+        if not fn:
+            return
+        try:
+            item = fn()
+        except Exception:  # noqa: BLE001
+            return
+        if item:
+            from PySide6.QtGui import QImage
+            rgb, w, h = item
+            self._image = QImage(rgb, w, h, w * 3, QImage.Format_RGB888).copy()
             self.update()
 
     def paintEvent(self, event):  # noqa: N802
-        if self.playing:
-            return  # 播放中：绘制权全在 SDK，Qt 一个像素都不画
         from PySide6.QtGui import QPainter, QColor
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(self.BG))
+        if self.playing and self._image is not None:
+            scaled = self._image.scaled(self.rect().size(), Qt.KeepAspectRatio)
+            x = (self.width() - scaled.width()) // 2
+            y = (self.height() - scaled.height()) // 2
+            p.drawImage(x, y, scaled)
         p.end()
 
 
@@ -440,6 +468,7 @@ class DahuaCameraWork(QWidget):
         # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         self._preset_panel.setVisible(False)
         ptz.addWidget(self._preset_panel)
+        qconfig.themeChanged.connect(self._refresh_preset_styles)
         mid.addWidget(ptz_card, 3)
         root.addLayout(mid, 1)
 
@@ -747,32 +776,55 @@ class DahuaCameraWork(QWidget):
                                         self._preset_row(p["index"], p["name"]))
 
     def _preset_row(self, idx: int, name: str) -> QWidget:
-        # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         row = QWidget(self._preset_host)
-        row.setStyleSheet("QWidget{background:#232838;border-radius:6px;}")
+        row.setObjectName("camPresetRow")
         h = QHBoxLayout(row)
         h.setContentsMargins(10, 5, 10, 5)
         h.setSpacing(8)
         badge = QLabel(str(idx), row)
         badge.setFixedSize(20, 20)
         badge.setAlignment(Qt.AlignCenter)
-        badge.setStyleSheet("background:#4f8cff;color:#fff;border-radius:10px;"
-                            "font-size:11px;font-weight:600;")
         h.addWidget(badge)
         name_lb = BodyLabel(name, row)
         name_lb.setTextInteractionFlags(Qt.NoTextInteraction)
         h.addWidget(name_lb, 1)
-        for text, route, color in (("调用", f"goto:{idx}", "#4f8cff"),
-                                   ("设为此处", f"set:{idx}", "#4f8cff"),
-                                   ("删", f"del:{idx}", "#e05555")):
-            # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
-            link = QLabel(f'<a style="color:{color};text-decoration:none;" '
-                          f'href="{route}">{text}</a>', row)
+        links = []
+        for text, route in (("调用", f"goto:{idx}"),
+                            ("设为此处", f"set:{idx}"), ("删", f"del:{idx}")):
+            link = QLabel(row)
+            link.setProperty("route", route)
+            link.setProperty("label", text)
             link.setTextFormat(Qt.RichText)
             link.setCursor(Qt.PointingHandCursor)
             link.linkActivated.connect(self._on_preset_link)
+            links.append(link)
             h.addWidget(link)
+        row._preset_parts = (badge, name_lb, links)
+        self._style_preset_row(row)
         return row
+
+    def _style_preset_row(self, row: QWidget) -> None:
+        dark = isDarkTheme()
+        bg = "#232838" if dark else "#f3f5f9"
+        name_color = "#e6e9f2" if dark else "#1f2329"
+        link_color = "#6ea1ff" if dark else "#2563eb"
+        del_color = "#e05555" if dark else "#d92d20"
+        row.setStyleSheet(
+            f"QWidget#camPresetRow{{background:{bg};border-radius:6px;}}")
+        badge, name_lb, links = row._preset_parts
+        badge.setStyleSheet("background:#4f8cff;color:#fff;border-radius:10px;"
+                            "font-size:11px;font-weight:600;")
+        name_lb.setStyleSheet(f"color:{name_color};")
+        for link in links:
+            route = str(link.property("route"))
+            c = del_color if route.startswith("del:") else link_color
+            link.setText(f'<a style="color:{c};text-decoration:none;" '
+                         f'href="{route}">{link.property("label")}</a>')
+
+    def _refresh_preset_styles(self):
+        for row in self._preset_host.findChildren(QWidget, "camPresetRow"):
+            if hasattr(row, "_preset_parts"):
+                self._style_preset_row(row)
 
     def _on_preset_link(self, route: str):
         # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
@@ -829,10 +881,8 @@ class DahuaCameraWork(QWidget):
     def _start_preview(self, silent: bool = False):
         if not self._client:
             return
-        # SDK 需要 HWND 直渲染：强制原生窗口
-        self._preview.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
-        self._preview.setAttribute(Qt.WA_NativeWindow, True)
         hwnd = int(self._preview.winId())
+        self._preview.set_client(self._client)
         self._btn_play.setEnabled(False)
         client = self._client
 

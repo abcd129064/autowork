@@ -1345,10 +1345,8 @@ class EncodePage(QWidget):
         c = self._client()
         if not c:
             return
-        # SDK 需要 HWND 直渲染：强制原生窗口
-        self._preview.setAttribute(Qt.WA_DontCreateNativeAncestors, True)
-        self._preview.setAttribute(Qt.WA_NativeWindow, True)
         hwnd = int(self._preview.winId())
+        self._preview.set_client(c)
         ch = self._channel()   # 串行线程里不能再读 Qt 控件，入队前取好
 
         def work():

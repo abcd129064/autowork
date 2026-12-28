@@ -2,6 +2,8 @@
 """大华 SDK 封装：负责加载 NetSDK、管理全局初始化和设备登录会话。"""
 from __future__ import annotations
 
+import ctypes
+import ctypes.wintypes as _wintypes
 import logging
 import os
 import sys
@@ -126,6 +128,208 @@ def module():
     return _NETSDK_MOD
 
 
+# 预览播放器
+class _GdiPlayer:
+    """拉 H.264 裸流给 play.dll 纯解码，转成 RGB 帧存内存供 Qt 自绘，完全不碰窗口直渲。
+
+    直渲窗口要么与 DirectDraw 覆盖层抢合成导致鼠标/拖动闪屏，要么像素被背景半透明混合导致
+    浅色主题下发白过曝。解码到内存再交给 Qt paintEvent 画 QImage，颜色由 Qt 全权决定，不闪不偏色。
+    """
+
+    _PLAY_DLL = None
+    _LIB_LOCK = threading.Lock()
+
+    class _FrameInfo(ctypes.Structure):
+        _fields_ = [("nWidth", ctypes.c_long), ("nHeight", ctypes.c_long),
+                    ("nStamp", ctypes.c_long), ("nType", ctypes.c_long),
+                    ("nFrameRate", ctypes.c_long)]
+
+    # 对应 fDecCBFun：(端口, 数据指针, 字节数, FRAME_INFO 指针, 用户指针, 保留参数)
+    _DEC_CB = ctypes.WINFUNCTYPE(
+        None, ctypes.c_long, ctypes.c_void_p, ctypes.c_long,
+        ctypes.POINTER(_FrameInfo), ctypes.c_void_p, ctypes.c_long)
+
+    @classmethod
+    def _load_lib(cls):
+        if cls._PLAY_DLL is not None:
+            return cls._PLAY_DLL
+        with cls._LIB_LOCK:
+            if cls._PLAY_DLL is not None:
+                return cls._PLAY_DLL
+            dll_path = ""
+            for base in _candidate_dirs():
+                for cand in (os.path.join(base, "NetSDK", "Libs", "win64", "play.dll"),
+                             os.path.join(base, "Libs", "win64", "play.dll")):
+                    if os.path.isfile(cand):
+                        dll_path = cand
+                        if hasattr(os, "add_dll_directory"):
+                            try:
+                                os.add_dll_directory(os.path.dirname(cand))
+                            except OSError:
+                                pass
+                        break
+                if dll_path:
+                    break
+            lib = ctypes.CDLL(dll_path or "play.dll")
+            L = ctypes.c_long
+            lib.PLAY_GetFreePort.argtypes = [ctypes.POINTER(L)]
+            lib.PLAY_GetFreePort.restype = _wintypes.BOOL
+            lib.PLAY_ReleasePort.argtypes = [L]
+            lib.PLAY_ReleasePort.restype = _wintypes.BOOL
+            lib.PLAY_SetStreamOpenMode.argtypes = [L, ctypes.c_ulong]
+            lib.PLAY_SetStreamOpenMode.restype = _wintypes.BOOL
+            lib.PLAY_OpenStream.argtypes = [L, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+            lib.PLAY_OpenStream.restype = _wintypes.BOOL
+            lib.PLAY_CloseStream.argtypes = [L]
+            lib.PLAY_CloseStream.restype = _wintypes.BOOL
+            lib.PLAY_InputData.argtypes = [L, ctypes.c_void_p, ctypes.c_ulong]
+            lib.PLAY_InputData.restype = _wintypes.BOOL
+            lib.PLAY_SetDecCBStream.argtypes = [L, ctypes.c_ulong]
+            lib.PLAY_SetDecCBStream.restype = _wintypes.BOOL
+            lib.PLAY_SetDecCallBack.argtypes = [L, cls._DEC_CB]
+            lib.PLAY_SetDecCallBack.restype = _wintypes.BOOL
+            lib.PLAY_Play.argtypes = [L, _wintypes.HWND]
+            lib.PLAY_Play.restype = _wintypes.BOOL
+            lib.PLAY_Stop.argtypes = [L]
+            lib.PLAY_Stop.restype = _wintypes.BOOL
+            cls._PLAY_DLL = lib
+            return lib
+
+    def __init__(self, lib=None):
+        self._dll = lib or self._load_lib()
+        self.port = 0
+        self.play_id = 0
+        self._opened = False
+        self._stopped = False
+        self._expected_dt = 0
+        self._lock = threading.Lock()
+        self._latest = None
+        self._cb = None
+        self._pull_cb = None
+        self._sdk_client = None
+
+    def start(self, sdk_client, login_id: int, hwnd: int, channel: int,
+              sub_stream: bool) -> int:
+        lib = self._dll
+        port = ctypes.c_long(-1)
+        if not lib.PLAY_GetFreePort(ctypes.byref(port)) or port.value < 0:
+            raise DahuaSdkError("预览初始化失败：播放库没有空闲端口")
+        self.port = int(port.value)
+        self._sdk_client = sdk_client
+        m = sdk_client._m
+        try:
+            # 0 表示实时流；先开好流、指定只回调视频解码数据，再 Play(NULL) 纯解码不上屏
+            lib.PLAY_SetStreamOpenMode(self.port, 0)
+            if not lib.PLAY_OpenStream(self.port, None, 0, 2 * 1024 * 1024):
+                raise DahuaSdkError("预览初始化失败：播放流打开失败")
+            # 1 表示视频流；解码回调必须在 Play 之前注册，Play 传空句柄就不向窗口直绘
+            lib.PLAY_SetDecCBStream(self.port, 1)
+            self._dec_cb_obj = self._DEC_CB(self._on_dec)
+            if not lib.PLAY_SetDecCallBack(self.port, self._dec_cb_obj):
+                raise DahuaSdkError("预览初始化失败：解码回调注册失败")
+            if not lib.PLAY_Play(self.port, None):
+                raise DahuaSdkError("预览初始化失败：解码启动失败")
+            self._opened = True
+
+            # emDataType=H264 时回调数据类型 = 1000 + 4 = 1004，为标准 Annex-B H.264 裸流
+            in_param = m.NET_IN_REALPLAY_BY_DATA_TYPE()
+            in_param.dwSize = m.sizeof(in_param)
+            in_param.nChannelID = int(channel)
+            in_param.hWnd = 0
+            in_param.rType = (m.SDK_RealPlayType.Realplay_1 if sub_stream
+                              else m.SDK_RealPlayType.Realplay)
+            in_param.emDataType = m.EM_REAL_DATA_TYPE.H264
+            self._expected_dt = 1000 + int(in_param.emDataType)
+            in_param.cbRealDataEx = type(in_param.cbRealDataEx)(self._on_data)
+            self._cb = in_param.cbRealDataEx
+            out_param = m.NET_OUT_REALPLAY_BY_DATA_TYPE()
+            out_param.dwSize = m.sizeof(out_param)
+            play_id = m.NetClient.RealPlayByDataType(login_id, in_param, out_param, 8000)
+            if not play_id:
+                raise DahuaSdkError("启动预览失败：拉取码流失败")
+            self.play_id = play_id
+            return play_id
+        except Exception:
+            self.stop()
+            raise
+
+    def _on_data(self, _handle, dw_type, p_buffer, buf_size, _param, _user):
+        try:
+            if dw_type != self._expected_dt or not p_buffer or not buf_size:
+                return
+            with self._lock:
+                if self._stopped or not self._opened or not self.port:
+                    return
+                self._dll.PLAY_InputData(self.port, p_buffer, buf_size)
+        except Exception:  # noqa: BLE001
+            logger.exception("预览码流喂入异常")
+
+    def _on_dec(self, _port, p_buf, n_size, p_info, _user, _res):
+        # 只保留最新一帧，解码器吐多快都不积压队列，实时预览零延迟累积
+        try:
+            if self._stopped or not p_buf or not p_info:
+                return
+            f = p_info.contents
+            w, h, ntype = int(f.nWidth), int(f.nHeight), int(f.nType)
+            # nType=3 为 T_IYUV（I420 平面 YUV420P），大小恒为 w*h*1.5
+            if ntype != 3 or w <= 0 or h <= 0 or w % 2 or h % 2:
+                return
+            if int(n_size) != w * h * 3 // 2:
+                return
+            raw = ctypes.string_at(p_buf, n_size)
+            rgb = self._i420_to_rgb(raw, w, h)
+            with self._lock:
+                if not self._stopped:
+                    self._latest = (rgb, w, h)
+        except Exception:  # noqa: BLE001 解码帧回调异常不能漏给 C 层
+            logger.exception("解码帧转换异常")
+
+    @staticmethod
+    def _i420_to_rgb(raw: bytes, w: int, h: int) -> bytes:
+        import numpy as np
+        size = w * h
+        uv_size = size // 4
+        y = np.frombuffer(raw[:size], dtype=np.uint8).reshape(h, w).astype(np.float32)
+        u = np.frombuffer(raw[size:size + uv_size], dtype=np.uint8).reshape(h // 2, w // 2).astype(np.float32)
+        v = np.frombuffer(raw[size + uv_size:], dtype=np.uint8).reshape(h // 2, w // 2).astype(np.float32)
+        # 色度平面升采样到全分辨率（最近邻，速度最快且预览足够清晰）
+        u = u.repeat(2, axis=0).repeat(2, axis=1)
+        v = v.repeat(2, axis=0).repeat(2, axis=1)
+        y1 = 1.164383 * (y - 16.0)
+        r = y1 + 1.596027 * (v - 128.0)
+        g = y1 - 0.391762 * (u - 128.0) - 0.812968 * (v - 128.0)
+        b = y1 + 2.017232 * (u - 128.0)
+        rgb = np.clip(np.stack((r, g, b), axis=-1), 0, 255).astype(np.uint8)
+        return rgb.tobytes()
+
+    def pop_latest(self):
+        with self._lock:
+            item = self._latest
+            self._latest = None
+            return item
+
+    def stop(self) -> None:
+        # 先停上游拉流，再加锁关播放库；Stop 后官方会自动注销解码回调
+        if self.play_id and self._sdk_client is not None:
+            try:
+                self._sdk_client._sdk.StopRealPlayEx(self.play_id)
+            except Exception:  # noqa: BLE001
+                pass
+        self.play_id = 0
+        with self._lock:
+            self._stopped = True
+            if self.port:
+                if self._opened:
+                    self._dll.PLAY_Stop(self.port)
+                    self._dll.PLAY_CloseStream(self.port)
+                    self._opened = False
+                self._dll.PLAY_ReleasePort(self.port)
+                self.port = 0
+            self._latest = None
+        self._cb = None
+        self._dec_cb_obj = None
+
+
 # 会话
 class DahuaClient:
     """一台设备的登录会话，构造即登录，close 时登出。"""
@@ -160,8 +364,8 @@ class DahuaClient:
         self.serial = self._decode(dev_info, ("sSerialNumber", "szSerialNumber"))
         # 通道数缺省按 1：部分固件不回 nChanNum，按 1 处理比直接报错实用
         self.chan_num = int(getattr(dev_info, "nChanNum", 1) or 1)
-        # 预览句柄单独记：close() 里可能还没预览过，用 0 表示未开流
         self._play_id = 0
+        self._player = None
         # 上一次配置请求的时刻；_pace 用它补出最小间距
         self._last_cfg = 0.0
         self._pace_lock = threading.Lock()
@@ -183,10 +387,7 @@ class DahuaClient:
         """停预览并登出，可重复调用；设备已离线时报错也直接吞掉。"""
         # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
-            if self._play_id:
-                # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
-                self._sdk.StopRealPlayEx(self._play_id)
-                self._play_id = 0
+            self.realplay_stop()
             if getattr(self, "_login_id", 0):
                 self._sdk.Logout(self._login_id)
         except Exception:  # noqa: BLE001 登出失败不应阻断调用方
@@ -200,12 +401,21 @@ class DahuaClient:
         return self._login_id
 
     # 预览
-    def realplay_start(self, hwnd: int, channel: int = 0, sub_stream: bool = True) -> int:
-        """把画面渲染到原生窗口句柄。"""
-        # 已有一路预览就复用：同会话开第二路会抢同一个 HWND，表现为画面闪一下随即黑屏
-        if self._play_id:
+    def realplay_start(self, hwnd: int, channel: int = 0, sub_stream: bool = True,
+                       use_gdi: bool = True) -> int:
+        """起预览渲染到画布；默认走 GDI 软解防鼠标移动/拖动闪屏，失败自动回退 SDK 直渲。"""
+        if self._play_id or self._player is not None:
             return self._play_id
-        # 默认子码流：UI 只做监看，子码流分辨率低、解码压力小；要清晰画面时由调用方显式传 sub_stream=False
+        if use_gdi and self._stream_is_h264(channel, sub_stream):
+            player = _GdiPlayer()
+            try:
+                pid = player.start(self, self._login_id, hwnd, channel, sub_stream)
+            except Exception as exc:  # noqa: BLE001 缺播放库等环境异常时兜底回退
+                player.stop()
+                logger.warning("GDI 软解预览启动失败，回退 SDK 直渲：%s", exc)
+            else:
+                self._player = player
+                return pid
         ptype = (self._m.SDK_RealPlayType.Realplay_1 if sub_stream
                  else self._m.SDK_RealPlayType.Realplay)
         play_id = self._sdk.RealPlayEx(self._login_id, channel, int(hwnd), ptype)
@@ -214,10 +424,27 @@ class DahuaClient:
         self._play_id = play_id
         return play_id
 
+    def _stream_is_h264(self, channel: int, sub_stream: bool) -> bool:
+        """GDI 播放器吃的是 H.264 裸流，先确认当前流编码是 H.264，其它编码留给原直渲。"""
+        try:
+            info = self.encode_video(stream=4 if sub_stream else 1, channel=int(channel))
+            return int(info.get("compression", 0)) == 7
+        except Exception as exc:  # noqa: BLE001 读不到编码就不冒黑屏风险，走原直渲
+            logger.warning("读取流编码失败，预览走原直渲：%s", exc)
+            return False
+
+    def pop_preview_frame(self):
+        """取最新解码出的 RGB 帧 (bytes, w, h)，没有新帧返回 None。"""
+        if self._player is not None:
+            return self._player.pop_latest()
+        return None
+
     def realplay_stop(self) -> None:
-        """停止预览并丢弃句柄；没在预览时是空操作。"""
+        """停止预览并释放句柄；没在预览时是空操作。"""
+        if self._player is not None:
+            self._player.stop()
+            self._player = None
         if self._play_id:
-            # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
             self._sdk.StopRealPlayEx(self._play_id)
             self._play_id = 0
 
@@ -259,7 +486,7 @@ class DahuaClient:
     # 云台
     def ptz(self, command: str, speed: int = 4, stop: bool = False) -> None:
         """方向/变倍/聚焦/光圈；command 见 PTZ_MAP；方向类按住发 start、松开发 stop。"""
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        # 先把后面要用的几个中间值算好存成局部变量
         PTZ = self._m.SDK_PTZ_ControlType
         cmd = getattr(PTZ, command)
         # 速度夹在 1~8：SDK 只接受这个区间，而 0 在部分固件上表示"用设备默认值"，按住方向键会完全不动
