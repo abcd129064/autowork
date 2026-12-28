@@ -283,12 +283,10 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         path, _sel = QFileDialog.getSaveFileName(self, "导出跑视频记录", "跑视频_export.xlsx", "Excel 文件 (*.xlsx)")
         if path and self._controller.export_xlsx(path):
             self._btn_export.setEnabled(False)
-            self._btn_export.setText("导出中…")
             self._set_task_text("正在后台导出 Excel…")
 
     def _finish_export_ui(self):
         self._btn_export.setEnabled(True)
-        self._btn_export.setText("导出")
         self._set_task_text("")
 
     def _on_export_done(self, count):

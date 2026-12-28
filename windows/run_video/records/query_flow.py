@@ -51,7 +51,7 @@ class QueryFlowMixin:
         self._controller.count_by_category(filters["date_from"], filters["date_to"], self._stats_seq)
         self._load_in_flight = True
         self._load_error = ""
-        self._btn_refresh.setText("刷新中…")
+        # 与售后一致只切禁用不改文案：改「刷新中…」会在固定宽容器里挤宽按钮并推挤左侧按钮位移
         self._btn_refresh.setEnabled(False)
         if not self._rows:
             self._lbl_stats.setText("正在查询…")  # 空表加载中清掉上一轮旧状态文案
@@ -60,7 +60,6 @@ class QueryFlowMixin:
 
     def _finish_load_buttons(self):
         self._load_in_flight = False
-        self._btn_refresh.setText("刷新")
         self._btn_refresh.setEnabled(True)
 
     # ---- 四态状态机（有行永远保表不闪旧数据） ----

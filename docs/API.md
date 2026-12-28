@@ -2164,11 +2164,11 @@ LedgerPanelWindow(parent=None)
 
 | 页面 | 类 | 说明 |
 |------|------|------|
-| 填写录入 | `EntryPage` | 共享表单 `LedgerForm`（自适应 3/2/1 列响应式栅格），提交后写库发 `saved` 通知记录页静默刷新；进度与提交按钮固定在滚动区外 |
+| 填写录入 | `EntryPage` | 共享表单 `LedgerForm`（控件定宽靠左，窄屏按 3/2/1 列换位防裁切），提交后写库发 `saved` 通知记录页静默刷新；进度与提交按钮固定在滚动区外 |
 | 记录与统计 | `RecordsPage` | 指标卡（选中态品牌边框+淡底）+ 日期/分类/类别/署名/复现筛选 + 分页 + 列显隐 + 编辑/删除 + 「统计 ▾」（署名统计 / 统计图表）+ 导出 |
 | 设置（仅独立窗口） | `SettingsPage` | 默认署名 + 自动刷新 + 性能开关 + 数据库设置（`MysqlSyncCard` `sync_scope="run_video"`）；信号 `table_smooth_changed(bool)`、`auto_refresh_changed()` 不变 |
 
-**共享表单 `LedgerForm`**（实现于 `windows/run_video/form.py`）：分类（问题/未复现/精度/使用）→ 类别 → 球房 → 视频名 → 帧数 → 日期 → 描述/备注 → 复现 → 新程序 → 署名。分类必填，切换联动类别候选（模板预置 + 库中历史自由输入）；类别为可编辑下拉（`EditableComboBox`，支持手输新类别）；日期为视频日期（`ZhDatePicker`，宽 240、高 32 锁高，默认当天/记住上次日期，带 32×32 前后步进按钮）；复现/新程序用 `YesNoSegment` 是/否开关（默认「否」，标签在控件上方统一左基线）；描述与备注并排（7:3、高 64）。行内错误提示放在固定 16px 槽位内，显隐不引起下方字段位移；所有样式尺寸走 `UI_V2` token。
+**共享表单 `LedgerForm`**（实现于 `windows/run_video/form.py`）：分类（问题/未复现/精度/使用）→ 类别 → 球房 → 视频名 → 帧数 → 日期 → 描述/备注 → 复现 → 新程序 → 署名。分类必填，切换联动类别候选（模板预置 + 库中历史自由输入）；类别为可编辑下拉（`EditableComboBox`，支持手输新类别）。布局与售后录入一致：卡片通栏、内部控件固定 `UI_V2["size"]` token 宽并靠左排，右侧余量由栅格末尾未占用列 `stretch=1` 吸收不拉伸控件——分类/类别/球房/视频名/描述/备注宽 `field_wide`(320)，帧数宽 `field_narrow`(140)，署名宽 `field_mid`(160)；复现/新程序 `YesNoSegment` 保持自然紧凑宽不拉伸；日期为视频日期（`ZhDatePicker` 宽 `date` 240、高 `control` 32 锁高，默认当天/记住上次日期，带 32×32 `CARE_LEFT_SOLID`/`CARE_RIGHT_SOLID` 前后步进按钮）；描述与备注等高 `textarea`(64) 定宽并排。表单宽度 ≥1048 排 3 列、≥704 排 2 列、否则 1 列（编辑弹窗内宽 840 落 2 列），行内错误提示放在固定 16px 槽位内，显隐不引起下方字段位移。
 
 | LedgerForm 方法 | 说明 |
 |------|------|
@@ -2183,7 +2183,7 @@ LedgerPanelWindow(parent=None)
 - **筛选**：日期模式「全部/今天/近7天/近30天/本月/自定义」（默认「今天」，基准日步进，仅「自定义」原位显示结束日历 `_date_to` 并调 `refreshHeight()`），起止倒置自动交换；类别 `EditableComboBox` 下拉选中立即查一次（`currentIndexChanged`）、手输 300ms 防抖查一次（`textEdited`），不重复查询；切分类先把类别归位「全部类别」防止旧类别跨分类必空；整页清空筛选统一由 `_apply_filter_preset` 一次触发。
 - **表格**：13 列（填写时间、分类、类别、球房、视频名、帧数、描述、日期 `occurred_at`、复现、新程序、备注、署名、操作），默认 13 列全显；行高 32、交替底色；分类纯字色加粗（DemiBold 600）不铺底，复现/新程序「是」分别用 success/info 语义色加粗，帧数右对齐；描述列 Stretch、操作列固定宽；非操作单元格挂恒定全字段 `row_tooltip`（隐藏列的值也能在悬停中看到）；操作列「编辑 / 删除」走 `install_ops_links` 委托自绘，行右键菜单「编辑 / 删除」已接线（动画走 `motion.menu_ani_type`，表头右键留给列菜单）。
 - **设置表格显示列（售后同款）**：页脚眼睛图标按钮 `_btn_columns`（点击向上弹）与表头右键两个入口，菜单 `_ColumnSettingsMenu`（`CheckableMenu` 连续勾选不关、最后 1 列防呆禁用、「显示全部列 / 恢复默认显示」可用态与点击后关闭、键盘 Enter/Space、安全区夹取、动画 `NONE` 精确落位）；按钮 tooltip 动态显示「当前隐藏 N 列 / 当前全部显示」。持久化独立键 `ledger_hidden_table_columns`（misc 域），与售后互不影响。
-- **四态与错误兜底**：查询走 `QStackedWidget`（表格 + `RecordsStatePanel`）配合 `TableSkeleton`（150ms 延迟、仅空表显示、不盖旧数据）：加载态骨架/「刷新中…」，空态分「未找到匹配记录」（清除筛选 / 查看全部记录）与「暂无跑视频记录」（填写录入跳转），错误态原位显示错误说明 +「重试」且页脚显示「加载失败」（手动刷新失败额外保留 InfoBar；有旧数据行时始终保留旧表）；导出、署名统计、pygwalker 图表在 controller（`once=True` 在途守卫）与按钮（禁用换可读状态文案）双层防重，后台运行时不遮挡表格浏览。
+- **四态与错误兜底**：查询走 `QStackedWidget`（表格 + `RecordsStatePanel`）配合 `TableSkeleton`（150ms 延迟、仅空表显示、不盖旧数据）：加载态骨架 +「刷新」按钮禁用（空表页脚显示「正在查询…」，按钮恒为「刷新」不改文案避免挤推相邻按钮），空态分「未找到匹配记录」（清除筛选 / 查看全部记录）与「暂无跑视频记录」（填写录入跳转），错误态原位显示错误说明 +「重试」且页脚显示「加载失败」（手动刷新失败额外保留 InfoBar；有旧数据行时始终保留旧表）；导出、署名统计、pygwalker 图表在 controller（`once=True` 在途守卫）与按钮（只切禁用防重不改文案，进行中说明写页脚 `_lbl_task`）双层防重，后台运行时不遮挡表格浏览。
 
 **弹窗**：`EditLedgerDialog(record, parent=None, continuous=False, on_saved=None)`（`MessageBoxBase`，复用 `LedgerForm`；编辑模式只回传 `collected` 由页面 `controller.update_record` 落库，连续新增 `validate()` 恒 False 由 `_on_yes` 异步落库、保存并继续不关窗；`detach_workers()` 关窗清理）；`SignerStatsDialog(stats, parent=None)`（数字右对齐，空数据显示「暂无署名统计数据」不塞假空行，单个「关闭」按钮）。
 

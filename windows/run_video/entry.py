@@ -25,7 +25,7 @@ def _progress_qss(color_key: str) -> str:
 
 
 class EntryPage(QWidget):
-    """填写录入页：表单放在滚动区内自适应，底部进度与提交条固定在滚动区外始终可见。"""
+    """填写录入页：表单控件定宽靠左、窄屏换位并在滚动区内滚动，底部进度与提交条固定在滚动区外。"""
 
     saved = Signal()
 
@@ -47,7 +47,7 @@ class EntryPage(QWidget):
 
         scroll = ScrollArea(self)
         scroll.setWidgetResizable(True)
-        # 窄屏允许横向滚动兜底，正常宽度下表单自适应重排不裁控件
+        # 定宽字段先按 3/2/1 列换位；极窄窗口由横向滚动兜底不裁控件
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")

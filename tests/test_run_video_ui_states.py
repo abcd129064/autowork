@@ -286,6 +286,54 @@ def test_entry_narrow_no_clip_and_error_zero_shift(qapp, db_env):
         ep.deleteLater()
 
 
+def test_entry_fields_fixed_width_left_packed_on_wide(qapp, db_env):
+    """录入页与售后一致：单行控件锁 token 固定宽靠左排，拉宽窗口不拉伸、左缘对齐。"""
+    from core.design_tokens import UI_V2
+    from windows.run_video.entry import EntryPage
+    sz = UI_V2["size"]
+    ep = EntryPage()
+    try:
+        ep.resize(1680, 900)
+        ep.show()
+        ep.form._grid_cols = 0
+        ep.form._reflow_fields()
+        qapp.processEvents()
+        assert ep.form._grid_cols == 3
+
+        expected = {
+            "category_combo": sz["field_wide"], "kind_combo": sz["field_wide"],
+            "room_edit": sz["field_wide"], "video_edit": sz["field_wide"],
+            "frame_edit": sz["field_narrow"], "date_edit": sz["date"],
+            "desc_edit": sz["field_wide"], "remark_edit": sz["field_wide"],
+            "signer_edit": sz["field_mid"],
+        }
+        names = list(expected) + ["repro_seg", "new_program_seg"]
+
+        def snapshot():
+            qapp.processEvents()
+            return {name: (getattr(ep.form, name).width(),
+                           getattr(ep.form, name).mapTo(ep.form, QPoint(0, 0)).x())
+                    for name in names}
+
+        wide = snapshot()
+        for name, w in expected.items():
+            assert wide[name][0] == w, f"{name} 宽度 {wide[name][0]} != 固定宽 {w}"
+        for seg in ("repro_seg", "new_program_seg"):
+            assert 0 < wide[seg][0] <= sz["field_narrow"], "分段开关应保持紧凑定宽"
+        assert wide["category_combo"][1] == wide["video_edit"][1]
+        assert wide["kind_combo"][1] == wide["frame_edit"][1]
+        assert ep.form.desc_edit.height() == sz["textarea"]
+
+        ep.resize(2400, 900)
+        qapp.processEvents()
+        assert snapshot() == wide, "拉宽到 2400 后定宽控件不应继续变宽或移位"
+        assert ep._scroll.horizontalScrollBar().maximum() == 0
+    finally:
+        ep.detach_workers()
+        ep.close()
+        ep.deleteLater()
+
+
 # ---------- 动效与导出按钮恢复 ----------
 
 def test_stats_menu_exec_respects_motion_guard(qapp, db_env, monkeypatch):
@@ -310,7 +358,7 @@ def test_export_and_stats_buttons_restore_on_failure(qapp, db_env, monkeypatch):
         import windows.run_video.records.page as pmod
         monkeypatch.setattr(pmod.QFileDialog, "getSaveFileName", lambda *a, **k: (os.path.join(db_env, "out.xlsx"), ""))
         page._on_export()
-        assert page._btn_export.isEnabled() is False and page._btn_export.text() == "导出中…"
+        assert page._btn_export.isEnabled() is False and page._btn_export.text() == "导出"
         page._on_export_failed("文件被占用")
         assert page._btn_export.isEnabled() is True and page._btn_export.text() == "导出"
 
@@ -319,6 +367,43 @@ def test_export_and_stats_buttons_restore_on_failure(qapp, db_env, monkeypatch):
         page._on_signer_stats_failed("查询超时")
         assert page._btn_stats.isEnabled() is True and page._lbl_task.isVisible() is False
         monkeypatch.undo()
+    finally:
+        _close_page(page)
+
+
+def test_toolbar_action_buttons_zero_shift_on_load_and_export(qapp, db_env, monkeypatch):
+    """刷新/点卡片触发加载及导出时，动作组按钮文案与几何坐标恒定，不挤推相邻按钮。"""
+    import windows.run_video.records.page as pmod
+    page = RecordsPage()
+    try:
+        page.resize(1360, 800)
+        page.show()
+        qapp.processEvents()
+        parent = page._btn_refresh.parentWidget()
+        siblings = [page._btn_add, page._stats_menu_btn, page._btn_export, page._btn_refresh]
+        for w in siblings:
+            assert w.parentWidget() is parent
+
+        def snap():
+            qapp.processEvents()
+            return [(w.x(), w.y(), w.width(), w.text()) for w in siblings]
+
+        before = snap()
+        page._load_in_flight = False
+        page._on_refresh()
+        assert page._btn_refresh.text() == "刷新"
+        page._load_in_flight = True
+        page._btn_refresh.setEnabled(False)
+        assert snap() == before, "加载期间动作按钮位置/宽度发生变化"
+        page._finish_load_buttons()
+        assert snap() == before
+
+        monkeypatch.setattr(page._controller, "export_xlsx", lambda path: True)
+        monkeypatch.setattr(pmod.QFileDialog, "getSaveFileName", lambda *a, **k: (os.path.join(db_env, "o.xlsx"), ""))
+        page._on_export()
+        assert snap() == before, "导出期间动作按钮位置/宽度发生变化"
+        page._finish_export_ui()
+        assert snap() == before
     finally:
         _close_page(page)
 
