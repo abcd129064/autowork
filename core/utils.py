@@ -11,6 +11,8 @@ import threading
 import time
 
 # paramiko 导入链约 0.4s，启动期不付：
+from core.endpoints import DEFAULT_SERVER_HOST
+
 # 可用性用 find_spec 探测，实际导入推迟到异常分类时
 PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
@@ -279,7 +281,7 @@ def parse_upload_conn_settings(settings: dict) -> tuple:
     """从设置字典解析上传目标 (host, port, remote_dir, username, password)；端口非法回退 22。"""
     # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     settings = settings or {}
-    host = str(settings.get("upload_host") or "49.235.34.253").strip()
+    host = str(settings.get("upload_host") or DEFAULT_SERVER_HOST).strip()
     try:
         port = int(settings.get("upload_port") or 22)
     except (TypeError, ValueError):

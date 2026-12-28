@@ -104,6 +104,13 @@ def run_app():
     sys.excepthook = _global_exception_hook
     threading.excepthook = _thread_exception_hook
 
+    # 先把标准 logging 落到 logs/autowork.log：运行期无根 Handler 时 logger.info 全丢、warning 只进不可见的 stderr
+    try:
+        from core.log_setup import setup_logging
+        setup_logging()
+    except Exception as exc:
+        conn_logger._write('ERROR', 'LOG', '初始化文件日志失败', error_type=type(exc).__name__, detail=str(exc))
+
     # DPI 缩放系数必须先落到环境变量、再实例化 QApplication，晚一步就不生效；启动时自动迁移：旧整文件 settings.json 按域拆分到 config/ + 明文敏感字段 DPAPI 加密，用户无感
     try:
         from core import app_settings

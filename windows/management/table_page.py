@@ -178,6 +178,7 @@ class TablePage(QWidget):
         # 先查本地库总行数：为 0 说明是全新安装，直接拉一次全量，否则用户面对空表格却不知道该点「同步数据」
         self._meta_worker = _DBQueryWorker(table_db.get_meta)
         self._meta_worker.result_ready.connect(self._on_meta_finished)
+        self._meta_worker.error.connect(self._on_meta_error)
         self._meta_worker.start()
 
     def _apply_smooth_mode(self):
@@ -433,7 +434,19 @@ class TablePage(QWidget):
         # 异步获取同步时间
         self._time_worker = _DBQueryWorker(table_db.get_meta)
         self._time_worker.result_ready.connect(self._on_time_meta)
+        self._time_worker.error.connect(self._on_time_meta_error)
         self._time_worker.start()
+
+    def _on_meta_error(self, msg):
+        """启动行数元信息失败：写日志并提示状态，不触发全量同步误判。"""
+        logger.warning("球桌库元信息查询失败: %s", msg)
+        if hasattr(self, "_lbl_time"):
+            self._lbl_time.setText("库状态查询失败")
+
+    def _on_time_meta_error(self, msg):
+        """同步时间查询失败：覆盖「一直停在旧时间」的假象。"""
+        logger.warning("同步时间查询失败: %s", msg)
+        self._lbl_time.setText("数据时间获取失败")
 
     def _on_time_meta(self, result):
         """同步时间元数据到手：状态栏展示数据时间。sync_time 为空说明库从没同步成功过，显示「未同步」而不是留空，否则用户无从判断表格里的数据有多旧。"""

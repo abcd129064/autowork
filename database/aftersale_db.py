@@ -590,11 +590,12 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
                start: str = "", end: str = "", cycle_start: str = "",
                resolved: str = "", is_initiative: str = "",
                is_our_problem: str = "", region: str = "",
-               room_name: str = "", keyword: str = "") -> dict:
-    """球房/球桌排行。"""
+               room_name: str = "", keyword: str = "",
+               default_days: int | None = None) -> dict:
+    """球房/球桌排行；default_days 指定无时间条件时的默认天数窗口（不传则不限日期）。"""
     return aftersale_queries.query_rank(
         level, limit, sort, start, end, cycle_start, resolved, is_initiative,
-        is_our_problem, region, room_name, keyword)
+        is_our_problem, region, room_name, keyword, default_days=default_days)
 
 
 def get_cycle_options() -> list:

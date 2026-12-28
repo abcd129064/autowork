@@ -10,7 +10,7 @@
 AGENTS.md              作业规范（硬约束：目录边界/命名/禁改清单/验证基线）
 README.md              ← 你在这里：项目门面、功能、配置、快速开始
 docs/README.md         文档索引 + 导读（「先读哪篇」）
-docs/ARCHITECTURE.md   架构、目录结构、数据组织（分层依赖/12 张表/双后端/配置域）
+docs/ARCHITECTURE.md   架构、目录结构、数据组织（分层依赖/主表与辅助表清单/双后端/配置域）
 docs/DEVELOPMENT.md    开发、测试与发布流程（解释器矩阵/测试矩阵/提交前检查）
 docs/DEPLOYMENT.md     构建、分发与生产部署（桌面端/Web v1+v2/自动更新/回滚）
 docs/DESIGN.md         设计指南、组件与视觉规范（设计令牌/QSS/组件选型/UI 陷阱）
@@ -141,8 +141,7 @@ tools/stress_test/README.md   压测套件说明
 ```
 autowork/
 ├── main.py                    # 主程序入口（薄启动器）
-├── autowork_with_table.py     # 经典布局 UI 定义（由 .ui 编译生成，勿手动修改）
-├── autowork_with_table.ui     # Qt Designer 界面文件
+├── autowork_with_table.py     # 经典工作台布局（历史 .ui 生成后已改为人手维护，仓库无 .ui；改动前先读评审文档）
 ├── p2p.py                     # P2P 工具（端口生成/检测）
 ├── config/                    # 分域配置目录（原 settings.json，2026-09-06 拆分）
 │   ├── aftersale.json         #   售后：周期模式/常用句/署名记忆
@@ -160,6 +159,10 @@ autowork/
 ├── AutoWork.spec              # PyInstaller 打包配置（完整版 onedir）
 ├── AfterSale.spec             # PyInstaller 打包配置（售后面板单文件 onefile）
 ├── build_exe.py               # 打包构建脚本（完整版 + 单文件售后面板）
+├── release.py                 # 一键发布脚本（构建、校验、上传与线上验证）
+├── video_ai_enhance.py        # 视频画质增强 CLI 脚本（另有运行时实现 core/video_enhance.py）
+├── licenses/                  # 第三方依赖许可证原文与索引
+├── vendor/                    # 随包预置的第三方动态库与绑定
 │
 ├── core/                      # 基础层（路径、日志、配置、性能、工具函数）
 │   ├── acrylic_patch.py       #   亚克力效果 PIL 替代补丁
@@ -576,9 +579,9 @@ frp 服务器配置（设置 → 远程连接）：
 
 ## 已知约束
 
-- `autowork_with_table.py` 由 `.ui` 文件编译生成，修改界面请编辑 `.ui` 后重新编译
+- `autowork_with_table.py` **仓库内没有对应 `.ui`**（生成链已断，人手维护中）：禁止用 pyuic 重新生成覆盖，改动前先读 `docs/售后期记录页分层改造与UI组织评审2026-10-18.md`
 - P2P 功能需要 `frpc.exe` 与主程序在同一目录下
-- 完整版与单文件售后面板**相互独立**：完整版打开售后面板为内置窗口，不调用外部 exe；两者的售后数据分别存于各自 `database/tables.db`，互不影响
+- 完整版与单文件售后面板（`aftersale.exe`）程序可独立运行（完整版内置售后窗口，不调用外部 exe）；但售后数据**是否互通取决于数据库模式**：开启 `mysql_sync.enabled` 时两端连同 Web 端共用同一 MySQL 主库（并非互不影响），关闭时各自读写本地 `database/tables.db`
 - 打包排除了 numpy/scipy（避免 MKL DLL 245MB），亚克力效果由 PIL 补丁替代实现
 - 单杆视频渲染**禁止调用 cv2 HighGUI**（`destroyAllWindows`/`imshow` 等）：运行环境的 opencv 无 GUI 后端，调用抛异常导致「视频已写盘却报失败」
 - 主题样式文件位于 `styles/`，打包时通过 `AutoWork.spec` 的 `datas` 包含；FluentWindow 禁止窗口级 `setStyleSheet`（破坏 Mica）

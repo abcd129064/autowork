@@ -59,37 +59,10 @@ def _default_creator() -> str:
         return ""
 
 
-# 候选列表样式
-
-# 色值全用占位符，每次由 _style_cand_list 按当前主题现填，不缓存住旧强调色
-_CAND_LIST_QSS_TMPL = """
-QListWidget {{
-    background-color: {popup_bg};
-    border: {line_w}px solid {border};
-    border-radius: {card_radius}px;
-    color: {text};
-    outline: none;
-    padding: {pad}px;
-    font-size: {font}px;
-}}
-QListWidget::item {{ padding: {pad}px {pad2}px; border-radius: {ctl_radius}px; }}
-QListWidget::item:hover {{ background-color: {item_hover}; }}
-QListWidget::item:selected {{ background-color: {accent}; color: #ffffff; }}
-QListWidget::item:disabled {{ color: {disabled}; padding: {pad}px {pad2}px; }}
-QScrollBar:vertical {{
-    background: transparent;
-    width: {scroll_w}px;
-    margin: 0;
-}}
-QScrollBar::handle:vertical {{
-    background: {border};
-    border-radius: {ctl_radius}px;
-    min-height: {chip_h}px;
-}}
-QScrollBar::handle:vertical:hover {{ background: {item_hover}; }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-"""
+# 候选列表样式统一放在 windows.hub_widgets，本模块保留旧私有名转发，兼容存量调用方
+from windows.hub_widgets import (
+    CAND_LIST_QSS_TMPL as _CAND_LIST_QSS_TMPL, style_candidate_list,
+)
 
 
 def _accent_hex() -> str:
@@ -98,24 +71,8 @@ def _accent_hex() -> str:
 
 
 def _style_cand_list(widget):
-    """按当前主题给候选列表上 QSS；强调色用户可能随时改，所以每次现取色值。"""
-    dark = isDarkTheme()
-    hov = ui_hover_colors(dark)
-    c = dict(popup_bg=ui_color("control", dark),
-             border=ui_color("line", dark),
-             text=ui_color("body", dark),
-             item_hover=hov["bg"],
-             disabled=ui_color("disabled", dark),
-             accent=_accent_hex(),
-             line_w=UI_V2["line"]["width"],
-             card_radius=UI_V2["radius"]["card"],
-             ctl_radius=UI_V2["radius"]["control"],
-             pad=UI_V2["space"]["xs"],
-             pad2=UI_V2["space"]["md"],
-             font=UI_V2["type"]["caption"]["size"],
-             scroll_w=UI_V2["space"]["xs"],
-             chip_h=UI_V2["size"]["chip"])
-    widget.setStyleSheet(_CAND_LIST_QSS_TMPL.format(**c))
+    """兼容别名：转发到共享的 style_candidate_list。"""
+    return style_candidate_list(widget)
 
 
 def _hex_rgba(hex_color: str, alpha: int) -> str:

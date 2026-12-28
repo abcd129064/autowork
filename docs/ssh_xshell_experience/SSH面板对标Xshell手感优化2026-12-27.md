@@ -384,7 +384,7 @@ SFTP 代码里其实已有一个顶部重连条（`_reconnect_bar` 和「重新�
 
 - 相关 7 个测试文件（`test_remote_lifecycle_guards`、`test_ssh_session_io`、`test_ssh_terminal_refactor`、`test_session_lifecycle`、`test_remote_cred_split`、`test_ansi_terminal_render`、`test_ssh_xshell_features`）联跑：**120 passed，精确 `rc=0`**（更早一次 5 文件联跑 81 passed 亦为 `rc=0`）。
 - 全量 `pytest tests/ -q`：`2234 passed, 1 skipped, 3 failed`，真实退出码 **`rc=1` 干净退出，stderr 为空**；3 个失败中 2 个为既有 RSS 护栏，另 1 个 `test_nav_transition::test_main_inner_pivot_table_to_install_and_rapid` 单独跑实测 **PASS**（全量执行期间并行会话正在编辑 `table_page.py`/`main_window.py` 等文件导致的并发干扰，与本节改动无关）。
-- 全仓 `check_refs.py --all` 报出的 2 处断链全部位于并行会话新放入的未跟踪文件 `docs/overview.md`，本节新增图片与文档引用零断链；`api_doc_audit.py` 与 AGENTS 范围 `compileall -q tools design tests` 均 `rc=0`。
+- 全仓 `check_refs.py --all` 报出的 2 处断链全部位于并行会话新放入的未跟踪文件 `docs` 目录下的重复副本 `overview.md`（该重复副本已于 2026-12-29 删除），本节新增图片与文档引用零断链；`api_doc_audit.py` 与 AGENTS 范围 `compileall -q tools design tests` 均 `rc=0`。
 - 离屏真实字体截图验证（1100px 与 860px 两种宽度）：顶部重连条与底部「手动重连」按钮位置清晰，与右侧健康圆点、状态文字互不重叠（断言 `btn.right < health.left` 通过）。
 
 ![SFTP 断线手动重连界面](assets/06_sftp_manual_reconnect.png)

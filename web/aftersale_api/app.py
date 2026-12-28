@@ -642,7 +642,7 @@ def stats_rank(level: str = "room", limit: int = Query(10, ge=1, le=200),
       传 room_name 时为该球房内桌号下钻榜
     - start/end（yyyy-MM-dd，含首尾）自定义时间范围，与 cycle_start 互斥使用
       （同传时 cycle_start 优先，对齐看板口径）
-    - 无任何时间条件时兜底近 90 天（与 stats/charts 一致）
+    - 无任何时间条件时兜底近 90 天（today-89 至 today 含首尾，与前端/桌面 d90 一致）
     - SUM(CASE WHEN…) 一条 SQL 算齐 total/unresolved/our_problem/initiative/last
     """
     if level not in ("room", "table"):
@@ -668,8 +668,9 @@ def stats_rank(level: str = "room", limit: int = Query(10, ge=1, le=200),
             where += (" AND " if where else " WHERE ") + f"{DATE_EXPR} <= %s"
             params.append(end.strip()[:10])
     elif not cycle_start and not start and not end:
+        # 含首尾共 90 个自然日：与前端 subtract(89) 及桌面 d90 同一窗口，写 90 会多出 1 天变 91 天
         where += (" AND " if where else " WHERE ") + \
-            f"{DATE_EXPR} >= DATE_SUB(CURDATE(), INTERVAL 90 DAY)"
+            f"{DATE_EXPR} >= DATE_SUB(CURDATE(), INTERVAL 89 DAY)"
 
     # 空值排除口径与 stats/charts 排行一致（脏数据不配上榜）
     nonempty = " AND TRIM(room_name) <> ''"

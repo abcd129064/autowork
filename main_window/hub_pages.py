@@ -10,6 +10,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, CardWidget,
                             ComboBox, LineEdit, SwitchButton, PushButton)
 
 from core.theme_qss import set_transparent_bg
+from core.endpoints import DEFAULT_SERVER_HOST
 from windows.pivot_page import PivotPage
 from main_window.setting_cards import (SettingGroup, SettingRow, make_switch,
                                        make_combo, make_button, make_spinbox)
@@ -880,7 +881,7 @@ class SettingsHubPage(QWidget):
         g.addRow(SettingRow(
             FluentIcon.CONNECT, "上传服务器",
             "精度/问题文件收集打包上传的目标主机",
-            make_line_edit(str(settings.get("upload_host", "49.235.34.253") or ""),
+            make_line_edit(str(settings.get("upload_host", DEFAULT_SERVER_HOST) or ""),
                            lambda t: win._save_settings(
                                {"upload_host": t.strip()}),
                            "上传服务器 IP")))

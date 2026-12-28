@@ -1027,7 +1027,7 @@ class RecordsPage(QWidget):
             return
         sub = card_info[3]
         if self._resolved_seg.value() == "否":
-            sub.setText("筛选中 · 点击卡片恢复全部")
+            sub.setText("筛选中")
             sub.setStyleSheet("color: %s;" % current_accent_hex())
         else:
             sub.setText("")

@@ -43,9 +43,8 @@ def set_last_backup_time(t: str):
     sl = sqlite3.connect(DB_PATH)
     # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
-        # 这一段处理数据库读写，把需要的行查出来存好
-        sl.execute("CREATE TABLE IF NOT EXISTS sync_meta("
-                   "key VARCHAR(128) PRIMARY KEY, value TEXT)")
+        # sync_meta 表结构从 schema.py 单一来源生成，不再在备份模块维护第二份列类型
+        sl.execute(schema.to_sqlite_ddl("sync_meta").strip().rstrip(";"))
         sl.execute("INSERT OR REPLACE INTO sync_meta(key,value) VALUES(?,?)",
                    (_LAST_BACKUP_KEY, t))
         sl.commit()

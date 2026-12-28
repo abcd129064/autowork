@@ -207,31 +207,31 @@ def backup_root() -> str:
 
 
 def _log(level: str, msg: str, error_type: str = "", detail: str = ""):
-    """写配置读写日志；优先写 app_dir/logs，若安装目录 logs 无权限写入则退写到外置备份根目录的 logs/ 下。绝不抛异常。"""
-    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+    """配置读写日志优先走 conn_logger 统一加锁与轮转写 autowork_conn.log，写不进去再退到外置备份目录。"""
     try:
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        msg1 = str(msg).replace("\r", " ").replace("\n", " ")
+        det1 = str(detail).replace("\r", " ").replace("\n", " ")[:500] if detail else ""
+        from core.conn_logger import conn_logger
+        if conn_logger._write(level, "CFG", msg1, error_type=error_type or None,
+                              detail=det1 or None):
+            return
+    except Exception:
+        pass
+    # conn_logger 不可用（如内置 open 被替换或目录无权限）时的备用落盘
+    try:
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         etype = f" | {error_type}" if error_type else ""
-        # 正文里的换行压平成单行：事后按行 grep 时间戳/级别才不会漏判
         msg1 = str(msg).replace("\r", " ").replace("\n", " ")
         det1 = str(detail).replace("\r", " ").replace("\n", " ")[:500] if detail else ""
         tail = f" | {det1}" if det1 else ""
         line = f"{ts} | {level} | [CFG]{etype} | {msg1}{tail}\n"
-        candidates = [
-            os.path.join(app_paths.get_app_dir(), "logs", "autowork_conn.log"),
-            os.path.join(backup_root(), "logs", "app_settings.log"),
-        ]
-        for p in candidates:
-            # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
-            try:
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                # 用 with 打开文件读写，离开块自动关句柄不怕忘记释放
-                with open(p, "a", encoding="utf-8") as f:
-                    f.write(line)
-                return
-            except OSError:
-                continue
+        p = os.path.join(backup_root(), "logs", "app_settings.log")
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(line)
+        except OSError:
+            pass
     except Exception:
         pass
 

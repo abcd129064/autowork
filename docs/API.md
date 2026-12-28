@@ -391,6 +391,24 @@ visitor RTT 探测调度器（进程级单例）。targets provider 约定：可
 
 ---
 
+### core.endpoints
+
+远端服务默认地址常量单一来源（运行时代码统一引用，避免公网 IP 散落在多个模块）。
+
+**常量**：`DEFAULT_SERVER_HOST`（默认 `49.235.34.253`）、`DEFAULT_SERVER_BASE_URL`（`http://{DEFAULT_SERVER_HOST}`）、`DEFAULT_UPDATE_BASE_URL`（`{DEFAULT_SERVER_BASE_URL}/update`）。
+
+---
+
+### core.log_setup
+
+标准 `logging` 文件落地配置：补齐根 logger 无 Handler 时 `info` 全丢、`warning` 只进 stderr 的缺口。
+
+| 函数 | 签名 | 说明 |
+|------|------|------|
+| `setup_logging(app_dir=None, level=logging.INFO)` | `(str \| None, int) -> str` | 把根 logger 接到 `logs/autowork.log`（2MB 轮转 ×3，UTF-8），返回日志文件绝对路径；按路径幂等，路径变更自动替换旧 Handler，同时静默 `paramiko`/`urllib3` 噪音并开启 `logging.captureWarnings(True)` |
+
+---
+
 ### core.lean_table_delegate
 
 轻量表格委托 LeanTableDelegate（滚动性能优化 P0-1）：保留 qfluentwidgets 表格全部视觉，仅替换文本绘制路径（去掉逐 cell 控件级绘制开销），大表格滚动帧率显著提升。开关与全局挂载见 `core.perf` 轻量委托组（`patch_lean_table_delegate` 启动时幂等挂载，设置页可即时切换回退）。

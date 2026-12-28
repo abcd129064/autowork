@@ -273,8 +273,14 @@ class InstallPage(QWidget):
         # 数据时间单独发一次查询：get_meta 读的是另一张元信息表，和分页结果没有事务关系；失败静默，只让状态栏停在旧值
         self._meta_worker = _DBQueryWorker(table_db.get_meta)
         self._meta_worker.result_ready.connect(self._on_time_meta)
-        self._meta_worker.error.connect(lambda _m: None)
+        self._meta_worker.error.connect(self._on_meta_time_error)
         self._meta_worker.start()
+
+    def _on_meta_time_error(self, msg):
+        """同步时间查询失败：落日志并在数据时间位置给失败反馈，不再静默留白。"""
+        logger.warning("安装清单数据时间查询失败: %s", msg)
+        if hasattr(self, "_lbl_time"):
+            self._lbl_time.setText("数据时间获取失败")
 
     def _on_time_meta(self, result):
         """同步时间元数据到手：状态栏展示数据时间。没有同步时间时显示「未同步」而不是留空：空白分不清"没同步过"和"还在加载"，用户会反复点同步按钮。"""
@@ -325,9 +331,12 @@ class InstallPage(QWidget):
         # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._options_worker = _DBQueryWorker(_fetch_install_options)
         self._options_worker.result_ready.connect(self._on_options_ready)
-        # 候选加载失败静默
-        self._options_worker.error.connect(lambda _m: None)
+        self._options_worker.error.connect(self._on_options_error)
         self._options_worker.start()
+
+    def _on_options_error(self, msg):
+        """候选加载失败保留现有下拉选项并落日志，避免把加载失败伪装成无候选。"""
+        logger.warning("安装清单月份/销售候选加载失败: %s", msg)
 
     def _on_options_ready(self, result):
         """候选到货：分别重建两个下拉，各自保留当前选中项。"""

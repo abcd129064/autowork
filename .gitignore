@@ -86,3 +86,9 @@ tools/_scratch/*
 /frp-dev
 /version.json
 /.dsh-ops/
+
+# AI 会话工具在根目录生成的本地记录文件（不入库，避免污染 git status --porcelain 检查）
+*.miora
+
+# 一次性历史脚本/候选资产本地归档目录（本地保留不入库，与 AGENTS.md §1.2 一致）
+_archive/

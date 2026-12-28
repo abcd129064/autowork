@@ -764,8 +764,7 @@ class EnhanceTaskPage(VePage):
         self.progress.setValue(0)
         self.progress.show()
         self.append_line("")
-        self.append_line(f"▶ 开始批量增强：{len(run_rows)} 个文件 · "
-                         f"{ve.summarize_params(p)}")
+        self.append_line(f"▶ 开始批量增强：{len(run_rows)} 个文件（{ve.summarize_params(p)}）")
         hub.start(W_ENHANCE, "enhance", {
             "items": [hub.rows[i]["src"] for i in run_rows],
             "infos": [hub.rows[i]["info"] for i in run_rows],
@@ -827,13 +826,13 @@ class EnhanceTaskPage(VePage):
         self.progress.hide()
         self._sync_buttons()
         self._refresh_stats()
-        self._hub.log(f"[画质提升] 批量结束：成功 {s.get('ok', 0)} · "
-                      f"跳过 {s.get('skipped', 0)} · 失败 {s.get('failed', 0)}")
+        self._hub.log(f"[画质提升] 批量结束：成功 {s.get('ok', 0)}、"
+                      f"跳过 {s.get('skipped', 0)}、失败 {s.get('failed', 0)}")
         if s.get("failed"):
             self._hub.info(f"批量结束，{s['failed']} 条失败，详见终端", "warning",
                            duration=6000)
         else:
-            self._hub.info(f"批量增强完成：成功 {s.get('ok', 0)} · "
+            self._hub.info(f"批量增强完成：成功 {s.get('ok', 0)}、"
                            f"跳过 {s.get('skipped', 0)}", "success", duration=5000)
 
     def _on_stop(self):
@@ -1909,10 +1908,10 @@ class EnvPage(VePage):
                    f"✘ ffmpeg 探测失败：{caps.get('reason') or '尚未探测'}", _C_DANGER)
         else:
             _paint(self.lbl_status,
-                   f"✔ 环境就绪。ffmpeg {caps.get('version', '')} · "
-                   f"编码器 {len(caps.get('encoders') or [])} 个 · "
-                   f"滤镜 {len(caps.get('filters') or [])} 个 · "
-                   f"libvmaf {'可用' if caps.get('has_vmaf') else '不可用'}",
+                   f"✔ 环境就绪：ffmpeg {caps.get('version', '')}"
+                   f"（编码器 {len(caps.get('encoders') or [])} 个，"
+                   f"滤镜 {len(caps.get('filters') or [])} 个，"
+                   f"libvmaf {'可用' if caps.get('has_vmaf') else '不可用'}）",
                    _C_SUCCESS)
 
         # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
@@ -2534,9 +2533,9 @@ class VideoEnhanceHub(PivotPage):
         self.caps = result or {}
         self.stateChanged.emit()
         self.task_page.append_line(
-            f"[环境] ffmpeg {self.caps.get('version', '')} · "
-            f"编码器 {len(self.caps.get('encoders') or [])} 个 · "
-            f"libvmaf {'可用' if self.caps.get('has_vmaf') else '不可用'}")
+            f"[环境] ffmpeg {self.caps.get('version', '')}（编码器 "
+            f"{len(self.caps.get('encoders') or [])} 个，"
+            f"libvmaf {'可用' if self.caps.get('has_vmaf') else '不可用'}）")
         # 置灰不等于改选择：用户之前挑的编码器探测失败时，params 里还是它，直接开跑会在第一个文件上失败。这里只提示，不替他偷偷换编码器
         t = (self.caps.get("tests") or {}).get(self.params.get("encoder"))
         if t is not None and not t[0]:

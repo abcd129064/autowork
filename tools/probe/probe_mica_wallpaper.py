@@ -15,7 +15,7 @@
      M-工作台页 与 M-运维管理Hub页（透明页面，关键观察点）
 
 用法（真机）：
-  <venv>/python.exe tools/perf/probe_mica_wallpaper.py
+  <venv>/python.exe tools/probe/probe_mica_wallpaper.py
 """
 import os
 import sys

@@ -731,7 +731,7 @@ class HealthPage(QWidget):
         toolbar_bar.setFixedHeight(36)
         toolbar = QHBoxLayout(toolbar_bar)
         toolbar.setContentsMargins(0, 0, 0, 0)
-        toolbar.setSpacing(10)
+        toolbar.setSpacing(12)
 
         self._search_edit = SearchLineEdit(toolbar_bar)
         self._search_edit.setPlaceholderText("搜索（球桌 / 球房 / 状态 / 健康度）")
@@ -918,7 +918,7 @@ class HealthPage(QWidget):
         raw = self._search_edit.text().strip()
         if raw:
             hit = f"搜索「{raw}」命中 {shown} 条"
-            self._set_sync_text(f"{base} · {hit}" if base else hit)
+            self._set_sync_text(f"{base}（{hit}）" if base else hit)
         else:
             self._set_sync_text(base)
 

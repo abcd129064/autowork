@@ -8,31 +8,46 @@ from datetime import datetime
 
 from PySide6.QtCore import QtMsgType
 
-from .app_paths import get_app_dir
+from . import app_paths
 
 
 class ConnLogger:
     """SSH/SFTP 连接统一文件日志：每条日志立即 flush 落盘，即使进程崩溃也不丢失关键信息。安全：禁止记录密码等敏感信息。"""
     _MAX_BYTES = 2 * 1024 * 1024  # 单文件超过 2MB 时轮转
-    # 三个归档加当前文件约 8MB 封顶：再多就是在用户目录里悄悄堆垃圾
-    _MAX_ARCHIVES = 3               # 最多保留 3 个归档
+    _MAX_ARCHIVES = 3               # 最多保留 3 个归档，连同当前文件约 8MB 封顶
 
     def __init__(self):
-        # 多个 worker 线程共用一个句柄：写入与轮转必须互斥，否则会写出半行、半截时间戳
+        # 首次真正写日志时再开文件：import core 阶段就建目录占句柄，会让测试 monkeypatch get_app_dir 失效并往真实目录写日志
         self._lock = threading.Lock()
         self._file = None
         self._path = ''
-        # 目录平时可写，但装在 Program Files 下权限可能不足：失败就整体降级为不记录
+        self._disabled_path = None
+
+    def _ensure_open_locked(self):
+        """惰性打开当前 app_dir 对应的日志文件；路径变更或打不开后换目录时自动重开。返回是否可用。"""
+        target = os.path.join(app_paths.get_app_dir(), 'logs', 'autowork_conn.log')
+        if self._file is not None and self._path == target:
+            return True
+        if self._path != target:
+            try:
+                if self._file is not None:
+                    self._file.close()
+            except Exception:
+                pass
+            self._file = None
+            self._path = ''
+            self._disabled_path = None
+        if self._disabled_path == target:
+            return False
         try:
-            log_dir = os.path.join(get_app_dir(), 'logs')
-            # 首次运行目录还不存在；exist_ok 让两个进程同时首启时不会互相报错
-            os.makedirs(log_dir, exist_ok=True)
-            # 路径存成成员：轮转要反复拼 .1/.2/.3，每处重拼容易拼错目录
-            self._path = os.path.join(log_dir, 'autowork_conn.log')
-            # 追加模式：进程重启接着上次写；utf-8 是硬要求，中文错误信息不能乱码
-            self._file = open(self._path, 'a', encoding='utf-8')
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            self._file = open(target, 'a', encoding='utf-8')
+            self._path = target
+            return True
         except Exception:
-            self._file = None  # 日志不可用时静默降级，绝不影响主功能
+            self._file = None
+            self._disabled_path = target
+            return False
 
     def _rotate(self):
         """归档轮转：当前文件改名为 .1，已有归档依次后移，超出 _MAX_ARCHIVES 的最老归档删除。任何一步失败都不抛异常。"""
@@ -65,38 +80,30 @@ class ConnLogger:
 
     def _write(self, level, op, msg, host=None, port=None, user=None,
                error_type=None, detail=None):
-        # 日志不可用时直接短路：调用点遍布连接流程，不能因为日志问题抛错
-        if self._file is None:
-            return
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+        """写一条日志，返回是否实际落盘，供调用方决定是否走备用日志路径。"""
         with self._lock:
-            # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+            if not self._ensure_open_locked():
+                return False
             try:
-                # 归档轮转：文件过大时改名归档
                 if self._file.tell() > self._MAX_BYTES:
                     self._rotate()
                     if self._file is None:
-                        return
-                # 截到毫秒：微秒位对定位连接时序没有意义，只会让每行变长
+                        return False
                 ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
                 target = ''
-                # host 为空就整段跳过：不少 Qt 消息根本没有连接上下文
                 if host:
                     target = f' {host}:{port}'
-                    # 只拼用户名：密码一类的凭据绝不能进日志
                     if user:
                         target += f' user={user}'
                 etype = f' | {error_type}' if error_type else ''
-                # 一条记录压成一行：事后靠 grep 按 | 切字段，正文里不能再出现换行
                 line = f'{ts} | {level} | [{op}]{target}{etype} | {msg}'
                 if detail:
-                    # 多行详情缩进对齐，便于阅读
                     line += '\n' + '\n'.join(f'    {dl}' for dl in str(detail).rstrip().splitlines())
                 self._file.write(line + '\n')
-                # 每条都 flush：崩溃或断电时，缓冲区里最后几行恰恰是最关键的现场
                 self._file.flush()
+                return True
             except Exception:
-                pass  # 日志写入失败绝不影响主流程
+                return False
 
     def info(self, op, msg, **kw):
         """记录 INFO 级日志。"""

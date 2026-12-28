@@ -191,13 +191,16 @@ def test_rank_page_detail_jump_signal(qapp, db):
         page.deleteLater()
 
 
-def test_aftersale_hub_contains_rank_page(qapp, db):
+def test_aftersale_hub_contains_rank_page(qapp, db, monkeypatch):
     """主工作台内嵌 AftersaleHub（Pivot）含「售后排行」子页（与弹出面板同组件）
 
     回归 2026-09-24 bug：排行页最初只注册在 AftersalePanelWindow，
     主界面 Pivot 内不可见。
     """
     from main_window.hub_pages import AftersaleHub
+    # 本用例只验 Hub 注册与跳转：禁掉草稿落盘，防子页防抖定时器在夹具撤销后写穿真实 config
+    monkeypatch.setattr(adb, "save_entry_draft", lambda d: None)
+    monkeypatch.setattr(adb, "clear_entry_draft", lambda: None)
     _seed(db)
     hub = AftersaleHub()
     try:
@@ -214,5 +217,12 @@ def test_aftersale_hub_contains_rank_page(qapp, db):
         hub.reload_cycles()
         assert hub.rank_page._options_loaded is False
     finally:
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from windows.aftersale.entry import EntryPage
+        for ep in hub.findChildren(EntryPage):
+            if getattr(ep, "_draft_timer", None) is not None:
+                ep._draft_timer.stop()
         hub.hide()
         hub.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()

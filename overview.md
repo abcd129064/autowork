@@ -1,7 +1,7 @@
 # 界面修复五项 · 完成总览（2026-09-06）
 
 ## 结果
-冒烟（tools/smoke_fluent_mainwindow.py）14 组全 PASS，pytest 全量 **260 passed**（基线保持）。
+早期主窗口冒烟脚本 smoke_fluent_mainwindow.py（已归档删除）14 组全 PASS，pytest 全量 **260 passed**（基线保持）。
 
 ## 逐项改动
 
@@ -30,7 +30,7 @@
 - 二期设计稿：`design/remote_session_v2.html`（一级导航回归 + 会话总览/P2P 访客/连接诊断/隧道配置四页，含原生 HWND 约束处理与实施顺序）。
 
 ## 改动文件
-- 改：main_window/main_window.py、main_window/hub_pages.py、main_window/pivot_page.py、windows/management/settings_page.py、tools/smoke_fluent_mainwindow.py
+- 改：main_window/main_window.py、main_window/hub_pages.py、main_window/pivot_page.py、windows/management/settings_page.py；另改早期冒烟脚本 smoke_fluent_mainwindow.py（已归档删除）
 - 新：main_window/setting_cards.py、design/remote_session_v2.html
 
 ## 后续可选

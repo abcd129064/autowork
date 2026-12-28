@@ -9,18 +9,18 @@
 
 ## 1. 环境准备
 
-### 1.1 解释器（关键：依赖是分裂的，没有单一解释器能跑通全量）
+### 1.1 解释器（优先用全依赖的 WorkBuddy venv；conda 历史状态使用前须现场验证）
 
 | 解释器 | Python | PySide6 | 用途 |
 | --- | --- | --- | --- |
-| `python`（PATH 默认） | 3.8 32-bit | 无 | **不可用**，连 pytest 都没有 |
-| `E:\ANACONDA\python.exe` | 3.13.9 | 6.9.2 ✅ | GUI 运行 / pytest 采集基线 |
-| `C:\Users\shen_zhe\miniconda3\python.exe` | 3.13.9 | 6.11.0 ❌ QtCore DLL 损坏 | 业务依赖最全；仅纯逻辑单测可用 |
-| WorkBuddy 托管 venv `~/.workbuddy/binaries/python/envs/default` | 3.13 | 6.11 ✅ | agent 跑 pytest / offscreen 冒烟的可用环境 |
+| WorkBuddy 托管 venv `~/.workbuddy/binaries/python/envs/default/Scripts/python.exe` | 3.13（实测 3.13） | 6.11 ✅ | **当前推荐**：PySide6 / qfluentwidgets / paramiko 等全依赖可用，跑 pytest 与 offscreen 冒烟统一用它 |
+| `python`（PATH 默认） | 随 shell PATH 变化（2026-12-29 实测为 3.13.14） | 随环境 | 各终端解析结果可能不同，**不要裸用 `python`**，显式写全路径 |
+| `E:\ANACONDA\python.exe` | 3.13.9（2026-09 记录） | 6.9.2（2026-09 记录） | 2026-09 时点缺 `qfluentwidgets` / `paramiko` / `cv2` 等依赖；仅作历史基线溯源，使用前须实测当前依赖 |
+| `C:\Users\shen_zhe\miniconda3\python.exe` | 3.13.9（2026-09 记录） | 6.11.0（2026-09 记录 QtCore DLL 报错） | 2026-09 时点 QtCore DLL 冲突；当前状态未重新实测，不作为默认测试解释器 |
 
 - 跑任何命令**必须显式写解释器全路径**，不要裸用 `python`。
-- conda base 激活态下 `import PySide6` 前需要「内联引导」，标准写法见
-  [Qt内联引导说明.md](Qt内联引导说明.md)。
+- 使用 conda base 解释器时，`import PySide6` 前可能需要「内联引导」，标准写法见
+  [Qt内联引导说明.md](Qt内联引导说明.md)（WorkBuddy venv 已验证可直接 import）。
 - GUI 脚本一律 `QT_QPA_PLATFORM=offscreen`（无显示器环境）。
 - 缺依赖 → 报告给用户，**不擅自 pip/conda install**（AGENTS.md §3.2）。
 
@@ -62,7 +62,7 @@ cd web/vue-pure-admin && pnpm dev          # v2 前端 dev
 
 | 层 | 命令 | 说明 |
 | --- | --- | --- |
-| 离线单测 | `<解释器> -m pytest tests/ -q` | 基线见 AGENTS.md §5.2（passed 不低于基线、无新增失败） |
+| 离线单测 | `<解释器> -m pytest tests/ -q` | 用全依赖解释器；判定是否改坏用**同一解释器前后 A/B 对比**（不套用 AGENTS.md §5.2 的 `E:\ANACONDA` 缺依赖历史基线） |
 | GUI 冒烟（offscreen） | `<全依赖解释器> tools/run_with_qt.py run tools/smoke/smoke_<name>.py` | 界面骨架与集成点自证，如 `smoke_video_enhance_hub.py`、`smoke_worklog_hub.py`、`smoke_dahua_camera_ui.py`；`run_with_qt.py` 只做 Qt 内联引导，不改环境 |
 | 真机冒烟 / 等价性验证 | `python tools/smoke/<name>.py` | 需真机/真实网络/真实 frpc，人工执行 |
 | 真机端到端回归 | `python tools/smoke/regression_*.py` | 如 `regression_aftersale_ui.py` |
@@ -70,7 +70,7 @@ cd web/vue-pure-admin && pnpm dev          # v2 前端 dev
 | 压测 | `python -m tools.stress_test.run_stress` | 见 `tools/stress_test/README.md` |
 | 更新链路仿真 | `python tools/update_sim/sim_*.py` | 不碰真机，本地仿真 zip+updater 全链路 |
 | Web E2E | `node web/aftersale_front/tools/verify_*.mjs`、`web/vue-pure-admin/tools/verify_pure_admin.mjs` | Playwright，executablePath 指本地 Chrome；`serve_dist_v2.mjs` 本地仿真 v2 产物 |
-| 仓库自检 | `python tools/check_refs.py --all`、`python tools/api_doc_audit.py` | 断链 rc=0；API 文档与代码 AST 一致性 |
+| 仓库自检 | `python tools/check_refs.py --all`、`python tools/api_doc_audit.py --strict` | 断链 rc=0；API 文档声明符号严格核对 rc=0（不带 `--strict` 时只出报告恒 rc=0） |
 
 交付标准（团队约定）：真实代码修复 + 视觉截图 + smoke 断言 + 全量 pytest 回归四件套；
 性能类另附 cProfile 前/后证据。标准链路 = 本地 mock 自测 → Linux 真机回归 → 生产端到端。
@@ -80,13 +80,13 @@ cd web/vue-pure-admin && pnpm dev          # v2 前端 dev
 按顺序执行，任一项不过不提交（与 AGENTS.md §4 同步）：
 
 1. `python tools/check_refs.py --all` → rc=0（新断链必须修，不许加白名单）。
-2. `pytest tests/ -q` → passed 不低于基线且无新增失败。
+2. `pytest tests/ -q`（全依赖解释器）→ 同解释器下无新增失败；跑前跑后比对 `config/*.json` 与 `database/*.db` 内容哈希无测试写入（注意本机常驻 `main.py` 可能自写配置，须用内容哈希与来源甄别）。
 3. `python -m compileall -q tools design tests` → rc=0。
 4. `git status --porcelain -uall` → 无预期外新文件；临时产物都在 `tools/_scratch/`。
 5. 新增文档已挂 `docs/README.md`；新增脚本符合前缀与目录判据。
 6. 目录结构变了 → 同步根 `README.md`「项目结构」段。
-7. 改了 `docs/API.md` 登记的公开接口 → 跑 `tools/api_doc_audit.py`。
-8. 没碰 AGENTS.md §3.1 禁改文件（config/、*.db、frpc*、build/dist、.ui 生成物等）。
+7. 改了 `docs/API.md` 登记的公开接口 → 跑 `python tools/api_doc_audit.py --strict`（要求 rc=0）。
+8. 没碰 AGENTS.md §3.1 禁改文件（以 AGENTS.md §3.1 实时清单为准，含 config/、*.db、frpc*、build/dist、autowork_with_table.py 等）。
 
 Git 纪律：AI 不代用户 commit/push/reset；移动已入库文件用 `git mv` 并同步修 dirname 层数与全仓引用。
 
@@ -108,18 +108,27 @@ Git 纪律：AI 不代用户 commit/push/reset；移动已入库文件用 `git m
 
 ## 7. API.md 审计基线（`tools/api_doc_audit.py`）
 
-审计对比 `docs/API.md` 登记符号与各模块 AST，输出 JSON（`deleted` / `undocumented` /
-`missing_modules` / `no_source`）。**退出码恒为 0**（它是报告工具，不是门禁），
-价值在于人工甄别。当前基线快照 **2026-09-24**（API.md 补全完成后）：
+审计对比 `docs/API.md` 与各模块 AST，输出 `deleted` / `undocumented` / `missing_modules` /
+`no_source` 四类 JSON。**默认是报告模式（rc=0）**；加 `--strict` 后只要 `deleted` 或
+`no_source` 非空即返回 **rc=1**，这两项可直接作为提交前门禁。
 
-| 类别 | 数量 | 解读 |
+**2026-12-29 工具修正口径**（旧版「35 符号 deleted 全是常量盲区」「undocumented/missing_modules 为 0」
+的快照已作废）：
+- `deleted` 只统计**显式声明**（表格首列的 `` `func(...)` `` 签名 + `#### 类` 标题里的类名）；
+  正文段落与表格说明列里的 `` `xxx()` `` 视为交叉引用，只用于核销 `undocumented`，不参与 `deleted`。
+  这样 Qt 方法（`viewport()`）、SQL 函数（`CAST(`）与回调参数不再被误报为本模块已删接口。
+- AST 符号覆盖顶层函数/类、模块常量赋值、`__getattr__` 内声明的字符串常量名、导入名（含函数内
+  延迟 import）、类方法与 Signal 类属性、以及跨文件 Mixin/基类继承来的方法。
+- 非模块的 `##`/`###` 标题（如 `### api_credentials 子结构…`、`### REST API…`）会立即结束上一个
+  模块的符号收集作用域，不再需要保留假模块名来避免串号（`no_source` 因此可真实归零）。
+- `missing_modules` 递归枚举六个运行层的**全部子包** `.py` 文件（跳过 `__init__.py` 包壳与 `_archive`）。
+
+**当前基线快照（2026-12-29 实测）**：
+
+| 类别 | 数量 | 解读与门禁规则 |
 | --- | --- | --- |
-| `deleted` | 35 符号 / 12 模块 | **全部为工具盲区**：`code_symbols()` 只提取函数/类，不提取模块级常量与 Signal。故 `BASE_VERSION` / `SEMANTIC` / `MYSQL_DDL` / `TABLE_NAMES` / `MIGRATIONS` / `AI_PROVIDERS` / `CATEGORY_DIRS` 等常量、`frp_remote` 的信号均被误报，实际仍存在（已逐条核对）。真实删除项需逐个 grep 复核。 |
-| `undocumented` | **0** | 2026-09-24 补全清零（原 18 模块 34 条）。 |
-| `missing_modules` | **0** | 2026-09-24 补全清零（原 26 个）。 |
-| `no_source` | 5 | **工具解析局限**：`### REST API` 与配置域小节标题（`api_credentials` / `mysql_sync` / `aftersale_cycle` / `data_retention` 子结构）被当成模块名找源文件，非真实缺失。**故意保留不降级**——把这些 ### 标题改成 ####/中文名会导致其下方表格的配置键登记进上一个真实模块（p2p），制造大量假 `deleted`。 |
-
-**判定规则**：`missing_modules` 与 `undocumented` 是真正要补的（当前已清零，改公开接口后
-重跑本审计保持为 0）；`deleted` / `no_source` 先对照上表盲区清单再当真——**新增条目**
-（不在上表名单内的）才需要人工复核。
+| `deleted` | **0** | 显式声明的接口在对应模块 AST（含继承/导入/常量）中都存在。**门禁项**：`--strict` 要求保持 0；代码删除/改名后必须同步更新 `API.md` 对应行。 |
+| `no_source` | **0** | 所有模块小节标题都对应真实文件或真实包目录。**门禁项**：`--strict` 要求保持 0。 |
+| `undocumented` | 110 符号 / 27 模块 | 模块里公开顶层函数/类未在其文档小节正文中提及，属**存量文档补充积压**（非门禁项；补文档时同步减少，新增公开接口建议顺手登记）。 |
+| `missing_modules` | 97 个模块 | 尚未在 `API.md` 建模块小节的源码 `.py` 文件（含全部子包的真实计数，旧「0」只是漏扫子包造成的假象）。属**存量文档积压**，逐步补登记，不作一次性硬清零。 |
 

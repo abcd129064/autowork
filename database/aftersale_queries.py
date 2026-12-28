@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """售后查询执行层。"""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from database.aftersale_query_sql import (
     _RECORD_DATE_EXPR, _build_order, _build_where)
 from database.table_db import clamp_page
+
+RANK_DEFAULT_DAYS = 90
 
 
 def _adb():
@@ -215,8 +217,9 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
                start: str = "", end: str = "", cycle_start: str = "",
                resolved: str = "", is_initiative: str = "",
                is_our_problem: str = "", region: str = "",
-               room_name: str = "", keyword: str = "") -> dict:
-    """球房/球桌售后排行：WHERE 复用 _build_where+ _append_cycle_where，追加 region / room_name/ start~end。"""
+               room_name: str = "", keyword: str = "",
+               default_days: int | None = None) -> dict:
+    """球房/球桌售后排行。不传时间条件时默认不限日期；显式传 default_days（如 RANK_DEFAULT_DAYS）时按近 N 天（含今天共 N 天）过滤，与 Web 排行页口径一致。"""
     if level not in ("room", "table"):
         raise ValueError("level 仅支持 room/table")
     # 这几行连续准备后续要用的数据，中间变量都在这里算好
@@ -238,6 +241,10 @@ def query_rank(level: str = "room", limit: int = 10, sort: str = "total",
     # 这段连续算出几个关键变量备用，后面几步直接引用结果
     start_v = str(start or "").strip()
     end_v = str(end or "").strip()
+    if default_days and not cycle_start and not start_v and not end_v:
+        today = date.today()
+        start_v = (today - timedelta(days=max(1, int(default_days)) - 1)).isoformat()
+        end_v = today.isoformat()
     if start_v:
         # 连续完成数值累计以及业务方法调用，每一步都在为下一句做铺垫
         where += f" AND {_RECORD_DATE_EXPR} >= ?"

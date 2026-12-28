@@ -89,3 +89,78 @@ def test_no_upward_imports(package):
 def test_runtime_never_imports_tools(package):
     """运行时代码不依赖开发脚本目录（AGENTS.md §3.2）"""
     assert not _violations(package, {"tools"})
+
+
+ROOT_ENTRY_FILES = (
+    "main.py", "autowork_with_table.py", "p2p.py", "video_ai_enhance.py",
+)
+
+
+@pytest.mark.parametrize("rel", ROOT_ENTRY_FILES)
+def test_root_entry_modules_never_import_tools(rel):
+    """PACKAGES 之外的根目录运行入口同样不得依赖 tools/。"""
+    assert not (_import_tops(rel) & {"tools"})
+
+
+# core 属基础层，不应反向 import database；现存唯一一条历史边登记在此，新增即失败
+CORE_TO_DATABASE_EDGES = {
+    ("core/wecom_clip.py", "database"),
+}
+
+
+def test_core_does_not_gain_database_imports():
+    """冻结 core → database 的历史反向边，防止基础层继续向数据层渗透。"""
+    found = _violations("core", {"database"})
+    assert found == CORE_TO_DATABASE_EDGES, (
+        "新增 core→database 边或白名单未清理", sorted(found ^ CORE_TO_DATABASE_EDGES))
+
+
+# 跨 windows/<子面板> 私有符号（下划线开头）直接 import 的存量白名单；消除一条删一条，新增报错
+KNOWN_CROSS_PANEL_PRIVATE = {
+    ("windows/component_gallery/custom_catalog.py", "windows.management.common", "_ReadOnlySelectDelegate"),
+    ("windows/component_gallery/qfw_catalog.py", "windows.management.widget_page", "_MediaPlayerDialog"),
+    ("windows/remote_session/remote_hub.py", "windows.aftersale.common", "_style_cand_list"),
+    ("windows/run_video/common.py", "windows.aftersale.common", "_default_creator"),
+    ("windows/run_video/common.py", "windows.aftersale.common", "_hex_rgba"),
+    ("windows/run_video/common.py", "windows.aftersale.common", "_inline_error"),
+    ("windows/tools/dahua_camera.py", "windows.camera.camera_page", "_DIR_KEYS"),
+    ("windows/tools/dahua_camera.py", "windows.camera.camera_page", "_PreviewCanvas"),
+    ("windows/tools/dahua_camera.py", "windows.camera.camera_page", "_SerialCaller"),
+}
+
+
+def _cross_panel_private_imports():
+    out = set()
+    base = os.path.join(ROOT, "windows")
+    for dp, dn, fn in os.walk(base):
+        dn[:] = [d for d in dn if d != "__pycache__" and not d.endswith("_archive")]
+        for f in fn:
+            if not f.endswith(".py"):
+                continue
+            full = os.path.join(dp, f)
+            rel = os.path.relpath(full, ROOT).replace("\\", "/")
+            parts = rel.split("/")
+            if len(parts) < 3:
+                continue
+            my_panel = parts[1]
+            with open(full, encoding="utf-8") as fh:
+                tree = ast.parse(fh.read(), filename=rel)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ImportFrom) or node.level != 0 or not node.module:
+                    continue
+                mp = node.module.split(".")
+                if len(mp) < 3 or mp[0] != "windows" or mp[1] == my_panel:
+                    continue
+                for alias in node.names:
+                    if alias.name.startswith("_"):
+                        out.add((rel, node.module, alias.name))
+    return out
+
+
+def test_no_new_cross_panel_private_imports():
+    """ARCHITECTURE.md 禁止跨面板直接 import 内部模块：存量登记、增量拦截。"""
+    found = _cross_panel_private_imports()
+    assert found == KNOWN_CROSS_PANEL_PRIVATE, (
+        "新增跨面板私有符号引用或白名单未清理",
+        sorted(found - KNOWN_CROSS_PANEL_PRIVATE),
+        sorted(KNOWN_CROSS_PANEL_PRIVATE - found))

@@ -61,7 +61,7 @@ autowork/
 
 ## 3. 数据组织
 
-### 3.1 数据库表（12 张，DDL 单一来源 `database/schema.py`）
+### 3.1 数据库表（`schema.TABLE_NAMES` 14 张主表 + 辅助表，DDL 单一来源 `database/schema.py`）
 
 | 表 | 内容 | 备注 |
 | --- | --- | --- |
@@ -73,9 +73,12 @@ autowork/
 | `health_alerts` | 健康度异常告警（标记已处理/一键归零） | — |
 | `aftersale_records` | 售后记录（主业务表） | 周期归属物化落库 + 覆盖索引；Web 端同库 |
 | `ledger_records` | 跑视频记录 | 与售后同一条双后端路由 |
+| `worklog_records` / `worklog_members` | 工时记录与成员表 | 属于 `TABLE_NAMES` 与 `WORKLOG_TABLES`，随统一 DDL 建表迁移 |
 | `chat_archive_messages` | 企微群聊天归档消息（剪贴板采集 / 人工导入 / 官方存档 SDK） | 主键 `msg_id` 为内容指纹；按 `room_id` 分组，`room_name` 仅作展示（群改名不撕裂） |
 | `chat_archive_tags` | 归档消息的问题类型标签 | `id` 为后端本地自增，**不参与跨后端合并** |
 | `chat_archive_cursor` | 归档采集断点（`scope` 主键） | 豁免数据保留清理，供断档自愈 |
+
+上述 14 张主表之外，还有 `schema.AUX_TABLES`（`device_todesk_current`）与 `schema.LOCAL_ONLY_TABLES`（`sync_outbox`）由 `schema.to_sqlite_ddl` 建表。另有两张 **Web 服务自有辅助表** `aftersale_audit_log`、`aftersale_user_prefs` 由 `web/aftersale_api/app.py` 启动时自行 `CREATE TABLE` / `ALTER TABLE`，未纳入 `schema.py` 元数据；对生产库做结构治理时需单独核对这两张表，不要误以为全库只有 `schema.py` 一个建表入口。
 
 - **表结构变更只改 `database/schema.py`**（`TABLE_COLUMNS` / `TABLE_INDEXES` / `MIGRATIONS`）：SQLite 侧 `_ensure_initialized` 自动补列；MySQL 侧按生成的 `ALTER TABLE` 执行（两侧均自动迁移，历史「MySQL 需手动 ALTER」的说法已过时）。
 - **归档表暂不在 `merge_back` 覆盖范围**：`chat_archive_messages` / `chat_archive_cursor` 尚未纳入 `_OPS_TABLES`/`merge_ops_tables`，MySQL 降级期间写入 SQLite 的归档数据恢复后不会自动回写（见 `docs/企微售后群消息归档-剪贴板采集器设计与落地2026-10-06.md` §九）。

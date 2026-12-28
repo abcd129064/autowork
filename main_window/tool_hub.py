@@ -1421,38 +1421,56 @@ class NewLogWork(QWidget):
         self.target_edit.setEnabled(False)
         self.btn_go.setEnabled(False)
         self.btn_go.setText("整理中...")
+        self.btn_open_out.hide()
+        self.progress_bar.setValue(0)
+        self.progress_bar.show()
         w = NewLogWorker(target)
         win._newlog_worker = w
         w.line.connect(self.append_line)
         w.finished_ok.connect(self._on_organized)
+        w.finished_partial.connect(self._on_organized_partial)
         w.error.connect(self._on_organize_failed)
-        # lambda 绑 w 防闭包晚绑定；运行中的 QThread 交给 _release_worker_safe 延迟销毁
         w.finished.connect(lambda w=w: win._release_worker_safe(w))
         w.start()
         win._append_log(f"[整理] 开始视频/日志批量整理（署名：{target}）")
 
-    def _on_organized(self, out_path):
-        """整理完成：记下输出目录，主按钮从「整理中」翻成「打包上传」。输出目录先落到 _out_path 再显示按钮：按钮的点击处理只认这个字段，提前显示会让用户点开一个还没赋值的路径。"""
-        # 先把业务方法调用准备好，再接着处理控件状态，几步连着做完
-        win = self._win
-        _detach_win_worker(win, "_newlog_worker")
-        self.append_line("")
-        self.append_line(f"✔ 整理完成，输出目录: {out_path}")
+    def _apply_organized_state(self, out_path):
+        """把界面切到 organized 态：_out_path 先赋值再显示按钮，避免用户点开空目录。"""
         self._out_path = out_path
         self._phase = "organized"
         self.target_edit.setEnabled(True)
         self.btn_go.setEnabled(True)
         self.btn_go.setText("打包上传")
         self.btn_open_out.show()
+        self.progress_bar.hide()
+
+    def _on_organized(self, out_path):
+        """全部记录整理成功：进入可上传态并提示成功。"""
+        win = self._win
+        _detach_win_worker(win, "_newlog_worker")
+        self._apply_organized_state(out_path)
+        self.append_line("")
+        self.append_line(f"✔ 整理完成，输出目录: {out_path}")
         win._append_log(f"[整理] 视频/日志批量整理完成: {out_path}")
         win._show_info_bar("整理完成，可点击「打包上传」上传服务器",
                            "success", duration=4000)
 
-    def _on_organize_failed(self, msg):
-        """整理失败：退回 idle 态，保留署名输入，用户改完可以直接重试。"""
-        # 把业务方法调用和控件状态放在一起做，处理完的结果直接给后面用
+    def _on_organized_partial(self, out_path, ok_count, fail_count):
+        """部分记录失败：结果目录仍保留成功项，但必须明示失败条数，不能伪装成全量成功。"""
         win = self._win
         _detach_win_worker(win, "_newlog_worker")
+        self._apply_organized_state(out_path)
+        msg = f"部分整理完成：成功 {ok_count} 条、失败 {fail_count} 条，明细见上方日志"
+        self.append_line("")
+        self.append_line(f"⚠ {msg}")
+        win._append_log(f"[整理] {msg}（目录: {out_path}）")
+        win._show_info_bar(msg, "warning", duration=6000)
+
+    def _on_organize_failed(self, msg):
+        """整理整体失败：退回 idle 态，保留署名输入，用户改完可以直接重试。"""
+        win = self._win
+        _detach_win_worker(win, "_newlog_worker")
+        self.progress_bar.hide()
         self.append_line("")
         self.append_line(f"✘ {msg}")
         self._phase = "idle"

@@ -49,6 +49,7 @@ _here = os.path.dirname(os.path.abspath(__file__))
 ROOT = _here if os.path.isfile(os.path.join(_here, "build_exe.py")) \
     else os.path.dirname(_here)
 sys.path.insert(0, ROOT)
+from core.endpoints import DEFAULT_UPDATE_BASE_URL as _DEFAULT_UPDATE_URL
 
 # ---- Qt 运行时引导（conda base 下步骤5 from core.updater import 经
 # core/__init__ → conn_logger 拉起 PySide6.QtCore，conda 自带 Qt DLL 与
@@ -78,7 +79,7 @@ PY = sys.executable
 DIST = os.path.join(ROOT, "dist", "AutoWork")
 VERSION_JSON = os.path.join(DIST, "version.json")
 OUT_DIR = os.path.join(ROOT, "out")
-PUBLIC_BASE_URL = "http://49.235.34.253/update"
+PUBLIC_BASE_URL = _DEFAULT_UPDATE_URL
 
 
 def log(msg):

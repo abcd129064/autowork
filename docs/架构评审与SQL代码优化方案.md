@@ -312,7 +312,7 @@ graph LR
 
 ## 8. 风险与兼容性注意事项
 
-1. **MySQL 迁移约定（红线）**：SQLite 模式由 `_ensure_initialized` 自动迁移新增列；**MySQL 模式不自动迁移，需手动 ALTER**（`mysql_sync._ensure_schema` 仅少量补列）。schema.py 落地后，新增列只需改一处元数据：SQLite 迁移自动生成，MySQL 侧迁移注册表生成 ALTER（上线时仍需按现有流程手动执行）。**禁止**在重构中改变"MySQL 不自动 DDL"的现有部署约定。
+1. **MySQL 迁移约定（2026-12-29 按代码现状修订，旧「不自动迁移需手动 ALTER」红线已废止）**：两侧迁移元数据统一来自 `database/schema.py`；SQLite 侧由 `_ensure_initialized` 自动补列与建索引，MySQL 侧由 `table_db._ensure_mysql_tables` 在连接建立时自动执行建表、`MIGRATIONS` 补列、UUID 默认值修正与约束/索引补齐（与 `docs/ARCHITECTURE.md` §3.1、`README.md` 口径一致）。注意 `_ensure_mysql_tables` 还会执行 `MODIFY COLUMN`（自增与类型收窄）和删索引，涉及大表的上线变更需提前评估锁表窗口，不能再按「连接时绝不改 MySQL 表结构」假设评审。
 2. **sync_meta 写入约定（红线）**：双后端路径必须走 `table_db._upsert_sync_meta`（先 INSERT 失败回退 UPDATE）；**禁止在 MySQL 适配器路径裸 `INSERT OR REPLACE INTO sync_meta`**（MySQL 下 1062）。直连 SQLite 路径（fallback_backup/merge_back 的 `sqlite3.connect`）可保留但建议统一。
 3. **不要破坏现有测试**：基线 `84 passed`（pytest.ini + venv 实测，2026-08-22）。每个任务完成时必须全套测试保持通过；新增测试覆盖：DDL 一致性、迁移一致性、直读旁路行为、sync_meta upsert（`tests/test_sync_meta_upsert.py` 已覆盖主路径）。
 4. **主模式守卫不得移除**：`push_all/push_table/push_aftersale` 的 `is_mysql_test_mode()` no-op 守卫（`tests/test_mysql_sync_primary_guard.py` 6 用例）是 P0 修复，重构时保留；`management_panel._trigger_auto_mysql_sync` 的早退双保险同样保留。

@@ -2,6 +2,7 @@
 """球桌数据本地 SQLite 存储层：save_all(rows): 全量替换球桌数据并记录刷新时间。"""
 
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -9,6 +10,8 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+
+logger = logging.getLogger(__name__)
 
 from database import backend
 from database import constraints
@@ -215,10 +218,9 @@ def _setup_fts(conn):
         _fts_available = True
     except sqlite3.Error as e:
         _fts_available = False
-        # 降级为 LIKE 搜索不影响功能，但将原因打到 stderr 便于排查打包版 console=False 时不可见，开发调试用
-        import sys as _sys
-        print(f"[table_db] FTS5 初始化失败，降级 LIKE 搜索: "
-              f"{type(e).__name__}: {e}", file=_sys.stderr)
+        # 降级 LIKE 不中断功能，原因写 logger 以便打包 console=False 模式下仍落 autowork.log
+        logger.warning("FTS5 初始化失败，降级 LIKE 搜索: %s: %s",
+                       type(e).__name__, e)
 
 
 def _fts_cond(fts_table: str, kw: str):
@@ -363,7 +365,7 @@ def _ensure_initialized(conn):
     if _initialized:
         return
     if backend.is_mysql_test_mode():
-        # MySQL：DDL 已在建库时就绪，无需执行建表脚本迁移检查直接跳过
+        # MySQL 侧建表与补列由 _ensure_mysql_tables 在建连时执行；这里跳过的是本地 SQLite 初始化
         _initialized = True
         return
     # 老库建表阶段不能带引用新列的索引：
@@ -447,7 +449,7 @@ def _ensure_initialized(conn):
 
 
 # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-_conn = None
+_conn = None  # 历史占位引用（close 兼容保留）：实际查询连接缓存在 _sqlite_local，设 _conn=None 清不掉线程缓存，须改 DB_PATH
 _lock = threading.Lock()
 _mysql_local = threading.local()  # MySQL 模式：每线程独立连接，避免并发协议序列号错乱
 _sqlite_local = threading.local()  # SQLite 兜底：每线程独立连接
@@ -532,7 +534,7 @@ def _get_conn():
 
 
 def _get_sqlite_conn():
-    """本地 SQLite 连接：缓存带 DB_PATH 标记：测试/配置变更切换库路径时自动丢弃旧连接重建，兼容既有 `table_db._conn = None` 强开语义。"""
+    """本地 SQLite 连接：按线程缓存在 _sqlite_local 并记录 db_path，库路径变更时自动重连；模块级 _conn 变量不再参与查询连接选择。"""
     conn = getattr(_sqlite_local, 'conn', None)
     if conn is not None and getattr(_sqlite_local, 'db_path', None) != DB_PATH:
         # DB_PATH 已切换→ 丢弃旧连接重建
@@ -577,14 +579,17 @@ def _trigger_merge_back():
         conn_logger.info("merge_back", "MySQL 已恢复，启动兜底增量合并")
     except Exception:
         pass
-    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
-        from workers.merge_back_worker import MergeBackWorker
-        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
-        worker = MergeBackWorker()
-        _merge_back_workers.add(worker)  # 防 GC
-        worker.finished.connect(lambda *_: _merge_back_workers.discard(worker))
-        worker.start()
+        with _merge_back_lock:
+            _merge_back_workers.difference_update(
+                {w for w in _merge_back_workers if not w.isRunning()})
+            if _merge_back_workers:
+                return
+            from workers.merge_back_worker import MergeBackWorker
+            worker = MergeBackWorker()
+            _merge_back_workers.add(worker)
+            worker.finished.connect(lambda *_: _merge_back_workers.discard(worker))
+            worker.start()
     except Exception as e:
         # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
@@ -594,6 +599,7 @@ def _trigger_merge_back():
             pass
 
 
+_merge_back_lock = threading.Lock()  # 并发试探恢复时保证同一时刻只跑一个合并 worker
 _merge_back_workers = set()  # 保活合并 worker，防被 GC 导致崩溃
 
 

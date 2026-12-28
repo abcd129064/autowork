@@ -304,13 +304,12 @@ class DahuaCameraWork(QWidget):
         self._ed_frps_search.setClearButtonEnabled(True)
         self._ed_frps_search.textChanged.connect(self._frps_rebuild)
         lv.addWidget(self._ed_frps_search)
-        # 隧道列表复用售后/远程模块同款候选列表，点行即「选用」
-        from windows.aftersale.common import _style_cand_list
-        # 把布局和间距和业务方法调用放在一起做，处理完的结果直接给后面用
+        # 候选列表样式走跨面板共享助手，不再引用售后私有模块
+        from windows.hub_widgets import style_candidate_list
         self._frps_list = QListWidget(login_card)
         self._frps_list.setMinimumHeight(140)
         self._frps_list.setFocusPolicy(Qt.NoFocus)
-        _style_cand_list(self._frps_list)
+        style_candidate_list(self._frps_list)
         self._frps_list.itemClicked.connect(self._on_frps_item)
         lv.addWidget(self._frps_list, 1)
         cols.addWidget(login_card)

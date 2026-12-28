@@ -24,26 +24,25 @@ class _LineSignalHandler(logging.Handler):
 
 
 class NewLogWorker(QThread):
-    """后台运行 newlog.main 的 Worker。Signals:line(str): 进度输出 finished_ok(str): 成功完成，携带输出结果目录路径 error(str): 失败/错误信息。"""
+    """后台运行 newlog.main 的 Worker：line(str) 进度行、finished_ok(str) 全部成功、finished_partial(str,int,int) 部分成功、error(str) 整体失败。"""
 
-    # 这段连续算出几个关键变量备用，后面几步直接引用结果
     line = Signal(str)
     finished_ok = Signal(str)
+    finished_partial = Signal(str, int, int)
     error = Signal(str)
 
     def __init__(self, target_name, parent=None):
-        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self.target_name = str(target_name or "").strip()
 
     def run(self):
-        # newlog 模块级 logger，挂临时 Handler 捕获输出
         newlog_logger = logging.getLogger("newlog")
         handler = _LineSignalHandler(self.line.emit)
         old_level = newlog_logger.level
+        old_propagate = newlog_logger.propagate
         newlog_logger.addHandler(handler)
         newlog_logger.setLevel(logging.INFO)
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+        newlog_logger.propagate = False
         try:
             try:
                 from core import newlog
@@ -51,16 +50,24 @@ class NewLogWorker(QThread):
                 self.error.emit(f"无法加载 newlog 模块（请确认已安装 openpyxl）: {e}")
                 return
 
-            out_path = newlog.main(target_name=self.target_name)
-            if out_path:
+            out_path, stats = newlog.main(
+                target_name=self.target_name, interactive=False, return_stats=True)
+            ok_n = int(stats.get("success") or 0)
+            fail_n = int(stats.get("failed") or 0)
+            if out_path and ok_n > 0 and fail_n == 0:
                 self.finished_ok.emit(str(out_path))
+            elif out_path and ok_n > 0:
+                self.line.emit(f"⚠️ 部分记录处理失败（成功 {ok_n} 条、失败 {fail_n} 条），明细见上方输出")
+                self.finished_partial.emit(str(out_path), ok_n, fail_n)
             else:
-                self.error.emit("整理未完成：Excel 不存在或未找到匹配署名的记录（详见上方输出）")
+                reason = stats.get("reason") or "整理未完成：未产生有效归档文件"
+                if fail_n:
+                    reason = f"整理失败：{fail_n} 条记录全部处理失败（明细见上方输出）"
+                self.error.emit(reason)
         except Exception as e:
-            # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
             self.error.emit(f"整理任务异常: {e}")
             self.line.emit(traceback.format_exc())
         finally:
-            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             newlog_logger.removeHandler(handler)
             newlog_logger.setLevel(old_level)
+            newlog_logger.propagate = old_propagate

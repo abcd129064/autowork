@@ -11,9 +11,10 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from core.app_paths import get_app_dir, get_resource_dir
+from core.endpoints import DEFAULT_SERVER_BASE_URL
 
 DEFAULT_PORT = 8787
-DEFAULT_API_BASE = "http://49.235.34.253"
+DEFAULT_API_BASE = DEFAULT_SERVER_BASE_URL
 _API_TIMEOUT = 10  # 反代上游超时
 
 # 显式列出扩展名映射而不用 mimetypes：后者依赖 Windows 注册表，同一份代码在不同机器上可能把 .js 返回成 text/plain，浏览器会拒绝执行模块

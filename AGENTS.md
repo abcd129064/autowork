@@ -39,7 +39,7 @@
 - **原因**：`pytest.ini` 配置为 `testpaths = tests`，放在别处的 `test_*.py`
   永远不会被执行（历史上 `tools/` 根下就有一个叫 `test_frp_live_frps.py` 的真机
   回归脚本因此从未被跑过，已改名为 `tools/smoke/smoke_frp_live_frps.py`）。
-- 现状：59 个 `test_*.py`，采集基线见 §5.2。
+- 现状：160 个左右（2026-12-29 实时 160 个，随并行提交变化；采集基线见 §5.2）。
 
 ### 1.2 `tools/` — 开发/运维脚本，一律不参与运行时
 
@@ -66,8 +66,10 @@ tools/
   - `smoke/`：验证「功能通不通」，可能需要真机、真实 frpc、真实网络
   - `perf/`：验证「快不快 / 长得对不对」，输出数据或图片
   - `probe/`：只读地看外部系统（接口、schema、前端 JS）
-- **`_archive/` 语义**：一次性历史脚本，已完成使命、不再维护、**未纳入版本管理**。
-  新代码禁止 import 或引用 `_archive/` 下任何东西；`check_refs.py` 会跳过它们。
+- **`_archive/` 语义**：一次性历史脚本/候选资产，已完成使命、不再维护，**不参与运行时与自检，
+  也不入库**（已加入 `.gitignore`，`check_refs.py` 与 `test_layering.py` 跳过 `_archive`）。历史曾被跟踪的
+  53 个 `_archive/` 文件已于 2026-12-29 经用户确认执行 `git rm --cached` 移出跟踪（磁盘副本保留）。
+  新代码禁止 import 或引用 `_archive/` 下任何东西。
 - **`_scratch/` 语义**：见 §2.3。
 
 ### 1.3 `design/` — 只读设计资产（HTML 设计稿 / logo / 生成器）
@@ -118,6 +120,8 @@ design/
 | `shot_` / `*_visual_check` | 截图 / 视觉对比 | `tools/perf/` |
 | `sim_` | 本地仿真（不碰真机） | `tools/update_sim/` |
 | `check_` / `api_doc_audit` | 仓库自检（只读） | `tools/` 根 |
+
+> 本表只约束 `tools/` 与 `tests/` 下的脚本/测试文件名，不约束 `core/` 等运行时包模块名（`core/perf_*.py` 是运行时模块，不放 `tools/perf/`）。
 
 ### 2.3 脚本产物的唯一落点
 
@@ -219,8 +223,8 @@ sys.path.insert(0, ROOT)
   `npm install`）。缺依赖 → 报告给用户，不要自己修环境。
 - **不代用户提交**：不执行 `git commit` / `git push` / `git reset --hard` /
   `git clean` / `git checkout -- <file>`，除非用户明确要求。
-- **不删除已入库文件**：需要下线时用 `git mv` 移到 `_archive/` 并在报告里列出，
-  由用户决定删留。
+- **不擅自删除已入库文件**：需要下线或删除已入库文件须先说明理由并得到用户确认；
+  本地归档副本可放入已 gitignore 的 `_archive/` 目录（不要把已忽略目录作为提交目标）。
 - **不改动 `pytest.ini`、`.gitignore`、`*.spec`、`requirements.txt`** 而不说明理由。
 - **不用 shell 命令批量删文件**（`rm` / `Remove-Item` / `del`）。
 - 不把 `tools/` 下的任何东西 import 进运行时代码（`core` `windows` `main_window`
@@ -246,7 +250,7 @@ sys.path.insert(0, ROOT)
 
 ### 3.5 探针纪律（agent 自检脚本）
 
-- 一次性调查脚本一律写到 `tools/_scratch/`（或 `.qoder/`），**任务结束前清掉**。
+- 一次性调查脚本一律写到 `tools/_scratch/`，**任务结束前清掉**。
 - 探针必须只读；需要写文件时只写 `tools/_scratch/`。
 - 探针的结论要落进正式文档或最终报告，不能只留在临时文件里。
 - 若工具层不允许批量删除（只能用逐个安全删除），则把探针集中移到
@@ -262,14 +266,14 @@ sys.path.insert(0, ROOT)
 
 1. `python tools/check_refs.py --all` → **rc=0**（新增断链必须修；
    `KNOWN_STALE` 里的既有债务不计失败，但不要把新文件加进这个白名单）。
-2. `pytest tests/ -q` → `passed` 数不低于 §5.2 基线（744），且**无新增失败项**
-   （§5.2 表里的 49 项环境既有失败除外）。
+2. `pytest tests/ -q`（§5.1 全依赖解释器）→ **同一解释器前后对比无新增失败**；
+   不跨解释器套用 §5.2 里 `E:\ANACONDA` 缺依赖环境的 744/49 历史基线（详见 §5.2）。
 3. `python -m compileall -q tools design tests` → rc=0（语法与缩进无破坏）。
 4. `git status --porcelain -uall` → 没有预期外的新文件；临时产物都在
    `tools/_scratch/` 内；没有 `_` 前缀文件被误加。
 5. 新增文档已挂进 `docs/README.md`；新增脚本符合 §2.2 前缀与 §1.2 目录判据。
 6. 改动了目录结构 → `README.md`「项目结构」段已同步。
-7. 改动了 `docs/API.md` 里登记的公开接口 → 跑 `python tools/api_doc_audit.py` 核对。
+7. 改动了 `docs/API.md` 里登记的公开接口 → 跑 `python tools/api_doc_audit.py --strict`（要求 rc=0）。
 8. 没有触碰 §3.1 的禁改文件。
 9. 改动了用户可见文案 → 跑中点自检 + 截图对比 + `pytest tests/ -q`。
    `windows/aftersale/records/query_state.py` 的页脚与 tooltip 文案被单测锁定，
@@ -282,33 +286,29 @@ sys.path.insert(0, ROOT)
 
 ## 5. 环境与验证基线（实测，2026-09-22）
 
-### 5.1 解释器现状：依赖是分裂的，没有单一解释器能跑通全量
+### 5.1 解释器现状：优先用全依赖的 WorkBuddy venv
 
 | 解释器 | Python | PySide6 | 结论 |
 | --- | --- | --- | --- |
-| `python`（PATH 默认） | 3.8 32-bit | 无 | **不可用**，连 pytest 都没有，别用它 |
-| `E:\ANACONDA\python.exe` | 3.13.9 | 6.9.2 ✅ | **GUI / 采集基线用这个**；缺 `qfluentwidgets` `paramiko` `cv2` `pymysql` `trafilatura` `pygwalker` `fastapi` |
-| `C:\Users\shen_zhe\miniconda3\python.exe` | 3.13.9 | 6.11.0 ❌ `DLL load failed while importing QtCore` | 业务依赖最全，但 **PySide6 已损坏**，任何 Qt import 都失败（连带 `qfluentwidgets` 不可用）；`trafilatura` 缺失。纯逻辑单测可用 |
+| WorkBuddy 托管 venv `~/.workbuddy/binaries/python/envs/default/Scripts/python.exe` | 3.13 ✅ | 6.11 ✅ | **当前默认测试/开发解释器**：PySide6、qfluentwidgets、paramiko 等全依赖可用，2026-12-29 实测可用 |
+| `python`（PATH 默认） | 随 shell PATH 变化（2026-12-29 实测 3.13.14） | 随环境 | **不要裸用 `python`**：不同终端 PATH 解析不同，必须显式写解释器全路径 |
+| `E:\ANACONDA\python.exe` | 3.13.9（2026-09 记录） | 6.9.2（2026-09 记录） | 2026-09 时点缺 `qfluentwidgets` / `paramiko` / `cv2` / `pymysql` 等依赖；仅作历史基线溯源，用前先验证 |
+| `C:\Users\shen_zhe\miniconda3\python.exe` | 3.13.9（2026-09 记录） | 6.11.0（2026-09 记录 QtCore 报错） | 2026-09 时点 PySide6 QtCore DLL 冲突；当前状态未重新实测，不作为默认测试解释器 |
 
-- **推论**：跑测试必须**显式写解释器全路径**，不要裸用 `python`。
-- **不要试图自己修 miniconda 的 PySide6**（属 §3.2 禁止行为），报告给用户。
-- conda base 激活态下 import PySide6 需要「内联引导」，写法见
-  `docs/Qt内联引导说明.md`；GUI 脚本一律加 `QT_QPA_PLATFORM=offscreen`。
+- **推论**：跑测试必须**显式写解释器全路径**（推荐上面的 WorkBuddy venv），不要裸用 `python`。
+- **不要试图自己修 conda 环境的 PySide6 / 装依赖**（属 §3.2 禁止行为），缺依赖报告给用户。
+- 仅在使用 conda base 解释器时才需「内联引导」（见 `docs/Qt内联引导说明.md`）；offscreen 单测加 `QT_QPA_PLATFORM=offscreen`。
 
-### 5.2 测试基线（实测 2026-10-06）
+### 5.2 测试基线（区分解释器；下表为 2026-10-06 `E:\ANACONDA` 历史快照）
 
-```bash
-# 采集
-E:\ANACONDA\python.exe -m pytest -q --collect-only --continue-on-collection-errors
-→ 784 tests collected, 10 errors
+> **重要修订（2026-12-29）**：`tests/test_*.py` 已增至约 160 个（旧 §1.1 写 59 个、下表 784 项采集
+> 均为历史时点数据）。下表 744/49 基线来自缺依赖的 `E:\ANACONDA`，在 WorkBuddy venv 全依赖解释器下
+> **不适用**（全依赖下会真实执行 Qt/网络 worker 测试，且存在 `record_uuid` UNIQUE 等代码态失败）。
+> **统一判定口径**：固定同一个全依赖解释器，用你的改动前后 A/B（或对比同模块相关测试子集）判断
+> 有无新增失败；跑全量前后用 **SHA-256 内容哈希**核对 `config/*.json` 与 `database/*.db`（注意本机
+> 常驻 `main.py` 会自写配置，`-wal/-shm` mtime 变化不算测试写入）。
 
-# 全量运行（约 35s）
-E:\ANACONDA\python.exe -m pytest -q --continue-on-collection-errors
-→ 744 passed, 36 failed, 7 skipped, 13 errors
-```
-
-这 49 个非通过项**全部是环境缺依赖 / 解释器编译选项导致的既有状态，
-与代码质量无关**，不要试图「修好」它们（修环境属 §3.2 禁止行为）：
+历史快照（`E:\ANACONDA` 解释器，当时结论为其 49 个非通过项由环境缺依赖导致）：
 
 | 项 | 数量 | 根因 |
 | --- | --- | --- |
@@ -398,20 +398,18 @@ if __name__ == "__main__":
 
 ## 7. 已知既有债务（不要当成新问题重复上报）
 
-`tools/check_refs.py` 的 `KNOWN_STALE` 已把这些文件的断链计入基线（22 处 / 9 文件），
-它们是历史文档里指向已删除 / 已改名文件的引用：
+`tools/check_refs.py` 的 `KNOWN_STALE` 当前实际基线为 **18 处 / 6 文件**（2026-12-29 二次核对）：
 
 | 文件 | 断链数 | 说明 |
 | --- | --- | --- |
 | `docs/QSS使用审计与弃用评估.md` | 11 | 审计时引用的临时探针脚本已删 |
-| `docs/架构评审与SQL代码优化方案.md` | 2 | 同上 |
+| `docs/架构评审与SQL代码优化方案.md` | 3 | 历史方案里引用的临时脚本/路径已删（表内原写 2 为旧计数） |
 | `docs/Qt内联引导说明.md` | 1 | 指向已改名的入口脚本 |
 | `docs/newbv_inventory_fields.md` | 1 | 指向已删除的抓取脚本 |
 | `design/remote_session_v2.html` | 1 | 设计稿内引用的旧脚本名 |
-| `main_window/hub_pages.py` | 1 | 注释里引用已删的 `fluent_window_proposal.html` |
-| `main_window/pivot_page.py` | 2 | 同上 |
-| `overview.md` | 2 | 内容整体过期，指向已不存在的 smoke 脚本 |
 | `tools/deploy/prod_ssh.py` | 1 | docstring 用法示例里的用户自备脚本 |
+
+`main_window/hub_pages.py` 与根目录 `overview.md` 的断链均已修复，两条目已从 `KNOWN_STALE` 移除。经用户确认，已删除 `docs/` 目录下的历史重复副本 `overview.md`（保留仓库根目录 `overview.md`）及备份文件 `app.py.early-backup`，并将 `tools/probe/probe_mica_wallpaper.py` 归入正确目录（从 `tools/perf/` 移入）。
 
 处理原则：**顺手改到就修，专门修要问过用户**；绝不允许往 `KNOWN_STALE`
 里加新条目来「让检查通过」。
@@ -420,9 +418,9 @@ if __name__ == "__main__":
 
 - `build/` `dist/` `out/` 合计约 2.1 GB 构建产物是否清理
 - `frpc.exe`（16 MB，tracked 但被 `.gitignore` 命中）是否 `git rm --cached`
-- `config/database.json` 含 DPAPI 密文与公网 IP，是否继续入库
-- `tools/*/_archive/` 下未入库的一次性脚本，是提交还是删除
-- `tools/_scratch/` 内约 5 MB 抓取物是否清空
+- `tools/_scratch/` 内抓取物是否清空
+
+（注：`config/database.json` 含生产 MySQL 连接信息，已于 2026-12-29 经用户确认执行 `git rm --cached` 移除跟踪，本地文件保留且不再被 Git 跟踪；历史提交中的旧 DPAPI 密文与公网 IP 未做历史重写。）
 
 ---
 

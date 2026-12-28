@@ -296,7 +296,7 @@ class EntryPage(QWidget):
                     UI["radius"]["control"]))
         elif need_sol_hint:
             # 必填已齐但已解决缺方案：不打断快速录单，用琥珀色轻提示引导补方案；填入方案后立即转绿
-            self._prog_text.setText("必填已齐 · 建议补解决方案")
+            self._prog_text.setText("必填已齐（建议补解决方案）")
             self._prog_text.setStyleSheet("color: %s;" % SEMANTIC["warning"])
             self._prog.setStyleSheet(
                 "QProgressBar { background: %s; border: none;"

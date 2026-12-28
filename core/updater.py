@@ -12,10 +12,12 @@ import sys
 import tempfile
 import zipfile
 
+from core.endpoints import DEFAULT_UPDATE_BASE_URL as _ENDPOINT_UPDATE_URL
+
 logger = logging.getLogger(__name__)
 
-# 生产默认更新源
-DEFAULT_UPDATE_BASE_URL = "http://49.235.34.253/update"
+# 生产默认更新源（保留模块属性供测试 monkeypatch）
+DEFAULT_UPDATE_BASE_URL = _ENDPOINT_UPDATE_URL
 # 渠道名
 CHANNEL_AUTOWORK = "autowork"
 CHANNEL_AFTERSALE = "aftersale"
