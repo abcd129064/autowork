@@ -284,3 +284,48 @@ def test_status_bar_preparing_text():
     assert host.status_state.text == "状态: 准备中 - 正在解码配置…"
     update_status_preparing(host)
     assert host.status_state.text == "状态: 准备中"
+
+
+def test_start_button_fixed_width_in_flow_layout(qapp):
+    """播放→取消启动→结束切换文案时按钮宽度恒定，同一 FlowLayout 里的暂停按钮不位移。"""
+    from qfluentwidgets import FlowLayout
+    start = PrimaryPushButton("播放")
+    pause = PushButton("暂停", start)
+    box = QWidget()
+    flow = FlowLayout(box)
+    start.setParent(box)
+    pause.setParent(box)
+    flow.addWidget(start)
+    flow.addWidget(pause)
+    start.show()
+    pause.show()
+
+    class _H(ProcessMixin):
+        def __init__(self):
+            self.ui = SimpleNamespace(start=start, pause_btn=pause)
+            self._pending_exe_path = None
+            self._pending_detect_json = None
+            self.running_process = None
+            self._process_suspended = False
+
+    h = _H()
+    box.resize(600, 100)
+    box.show()
+    try:
+        qapp.processEvents()
+        h._apply_play_phase()
+        qapp.processEvents()
+        pos0 = (start.width(), pause.x())
+        h._pending_exe_path = "/tmp/fake.exe"
+        h._apply_play_phase()
+        qapp.processEvents()
+        assert start.text() == "取消启动" and (start.width(), pause.x()) == pos0
+        h._pending_exe_path = None
+        h.running_process = object()
+        h._apply_play_phase()
+        qapp.processEvents()
+        assert start.text() == "结束" and (start.width(), pause.x()) == pos0
+    finally:
+        box.close()
+        box.deleteLater()
+        qapp.processEvents()

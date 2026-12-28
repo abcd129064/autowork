@@ -6,7 +6,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHeaderView, QAbstractItemView,
                               QFileDialog, QTableWidgetItem, QStackedWidget)
 
-from qfluentwidgets import TableWidget, FluentIcon, MessageBox, RoundMenu, Action
+from qfluentwidgets import TableWidget, FluentIcon, MessageBox, RoundMenu, Action, PushButton
 
 from core.design_tokens import UI_V2
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
@@ -22,7 +22,8 @@ from windows.run_video.records.controller import RecordsController
 from windows.run_video.records.dialogs import EditLedgerDialog, SignerStatsDialog
 from windows.run_video.records.filter_bar import FilterLogicMixin, build_filter_bar
 from windows.run_video.records.query_flow import QueryFlowMixin
-from windows.run_video.records.query_state import row_tooltip, short_dt
+from windows.run_video.records.query_state import row_tooltip, short_dt, total_text
+from windows.batch_select import RowBatchController
 from windows.run_video.records.table_adapter import FONT_BOLD, data_cells
 from windows.run_video.records.view_parts import (
     RecordsStatePanel, build_stats_cards, build_records_footer,
@@ -107,7 +108,7 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         self._table.setHorizontalHeaderLabels([c[1] for c in TABLE_COLUMNS])
         for setter, val in (
                 (self._table.setSelectionBehavior, QAbstractItemView.SelectionBehavior.SelectRows),
-                (self._table.setSelectionMode, QAbstractItemView.SelectionMode.SingleSelection),
+                (self._table.setSelectionMode, QAbstractItemView.SelectionMode.ExtendedSelection),
                 (self._table.setEditTriggers, QAbstractItemView.EditTrigger.NoEditTriggers),
                 (self._table.setContextMenuPolicy, Qt.ContextMenuPolicy.CustomContextMenu),
                 (self._table.setAlternatingRowColors, True), (self._table.setWordWrap, False)):
@@ -142,6 +143,25 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         self._update_source_label()
         update_card_selection(self)
 
+        def _extra_bar(bar):
+            btn = PushButton(FluentIcon.DELETE, "批量删除", bar)
+            btn.setToolTip("删除当前选中的跑视频记录")
+            btn.clicked.connect(self._on_batch_delete_selected)
+            self._btn_batch_delete = btn
+            return [btn]
+
+        self._batch_ctl = RowBatchController(
+            self, self._table, columns=TABLE_COLUMNS,
+            sheet_title="跑视频记录", export_prefix="跑视频选中",
+            primary_copy=("video_name", "复制视频名", "复制视频名", "video_name", False),
+            extra_copy=(("room_name", "复制球房", "room_name", True),),
+            skip_row_keys=("ops",), skip_export_keys=("ops",),
+            base_count_fn=lambda: (total_text(self._total), []),
+            count_label=self._lbl_stats,
+            rows_provider=lambda: self._rows,
+            extra_bar_factory=_extra_bar,
+        )
+
     def _update_source_label(self):
         from database import backend
         from core.design_tokens import SEMANTIC, ui_color
@@ -161,6 +181,7 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         table.blockSignals(True)
         try:
             table.clearContents()
+            table.clearSelection()
             table.setRowCount(len(self._rows))
             for r, row in enumerate(self._rows):
                 specs, tip = data_cells(row), row_tooltip(row)
@@ -185,6 +206,7 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         finally:
             table.setUpdatesEnabled(True)
             table.blockSignals(False)
+        self._batch_ctl.after_populate()
 
     @staticmethod
     def _short_dt(val) -> str: return short_dt(val)
@@ -199,19 +221,60 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
                 self._on_delete(self._rows[row])
 
     def _show_context_menu(self, pos):
-        """行右键菜单（编辑/删除）；表头右键由列显示设置菜单独占。"""
-        idx = self._table.indexAt(pos)
-        if not idx.isValid() or not (0 <= idx.row() < len(self._rows)):
+        """行右键菜单：多选给批量动作，单行保留编辑/删除；表头右键归列显隐菜单。"""
+        idx, sel_rows = self._batch_ctl.prepare_context_menu_rows(pos)
+        if idx is None or not (0 <= idx.row() < len(self._rows)):
             return
-        self._table.selectRow(idx.row())
-        rec, menu = self._rows[idx.row()], RoundMenu(parent=self._table)
-        for icon, text, slot in ((FluentIcon.EDIT, "编辑", self._on_edit),
-                                 (FluentIcon.DELETE, "删除", self._on_delete)):
-            act = Action(icon, text, menu)
-            act.triggered.connect(lambda _=False, r=rec, s=slot: s(r))
-            menu.addAction(act)
+        if len(sel_rows) >= 2:
+            cnt = len(sel_rows)
+            menu = self._batch_ctl.build_batch_menu(
+                cnt, extra_actions=[
+                    (FluentIcon.DELETE, f"批量删除（{cnt} 条）",
+                     self._on_batch_delete_selected, True)])
+        else:
+            rec, menu = self._rows[idx.row()], RoundMenu(parent=self._table)
+            for icon, text, slot in ((FluentIcon.EDIT, "编辑", self._on_edit),
+                                     (FluentIcon.DELETE, "删除", self._on_delete)):
+                act = Action(icon, text, menu)
+                act.triggered.connect(lambda _=False, r=rec, s=slot: s(r))
+                menu.addAction(act)
         menu.closedSignal.connect(menu.deleteLater)
         menu.exec_(self._table.viewport().mapToGlobal(pos), aniType=_popup_ani_type())
+
+    def _selected_row_indices(self):
+        """当前选中行号列表。"""
+        return self._batch_ctl.selected_row_indices()
+
+    def _copy_selected_text(self, kind):
+        """按口径复制选中行。"""
+        self._batch_ctl.copy_selected_text(kind)
+
+    def _export_selected(self):
+        """导出当前页选中行为 Excel。"""
+        self._batch_ctl.export_selected()
+
+    def _clear_selection(self):
+        """清空本页选中。"""
+        self._batch_ctl.clear_selection()
+
+    def _on_batch_delete_selected(self):
+        """批量删除选中记录：确认后交给 controller 后台逐条软删。"""
+        rows = self._selected_row_indices()
+        ids = [int(self._rows[r]["id"]) for r in rows
+               if 0 <= r < len(self._rows) and self._rows[r].get("id") is not None]
+        if not ids:
+            return
+        if self._controller.is_running("del_worker"):
+            show_info_bar("已有删除任务进行中，请稍候", "warning",
+                          title="请稍候", parent=self, duration=2000)
+            return
+        box = MessageBox("批量删除确认",
+                         f"确定删除选中的 {len(ids)} 条跑视频记录吗？\n删除后不可恢复", self)
+        box.yesButton.setText("删除")
+        box.cancelButton.setText("取消")
+        if box.exec():
+            self._controller.delete_records(ids)
+            self._clear_selection()
 
     def _on_add(self):
         EditLedgerDialog({}, self, continuous=True, on_saved=self._load).exec()

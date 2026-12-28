@@ -37,8 +37,20 @@ class ProcessMixin:
         "QPushButton#start:hover { background-color: #d63c2e; }"
     )
 
+    def _lock_start_btn_width(self):
+        """把播放按钮锁死在可容纳最宽文案「取消启动」的宽度，避免准备阶段切文案推挤流式工具栏相邻按钮。"""
+        btn = self.ui.start
+        if getattr(btn, "_play_w_locked", False):
+            return
+        fm = btn.fontMetrics()
+        cur_w = btn.sizeHint().width()
+        overhead = max(0, cur_w - fm.horizontalAdvance(btn.text() or "播放"))
+        btn.setFixedWidth(max(cur_w, fm.horizontalAdvance("取消启动") + overhead))
+        btn._play_w_locked = True
+
     def _update_play_btn(self, running):
         """在「播放」与红底「结束」两种外观之间切换。命中样式写成自定义样式表而不是改全局 QSS：同一个按钮还要跟随 Fluent 主题，全局覆盖后切主题就不再变。"""
+        self._lock_start_btn_width()
         # 主题在点击时实时取，不缓存：切完主题按钮要立刻跟着变色
         if running:
             # 先把显示文案准备好，再接着处理中间变量计算，几步连着做完
@@ -71,6 +83,7 @@ class ProcessMixin:
 
     def _apply_play_phase(self):
         """按当前阶段统一刷新播放/暂停按钮，状态只从 _play_phase 派生。"""
+        self._lock_start_btn_width()
         phase = self._play_phase()
         if phase == "preparing":
             # 准备中不套红底「结束」：程序尚未启动，红底会让人以为已在运行

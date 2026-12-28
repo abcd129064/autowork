@@ -397,3 +397,37 @@ def test_reader_paper_mode_and_progress_label(qapp, mem_state):
     w.close()
     w.deleteLater()
     qapp.processEvents()
+
+
+def test_game_toolbar_counter_labels_fixed_width(qapp, mem_state, monkeypatch):
+    """计分/步数/用时标签位数增长时自身宽度恒定，同一流式工具栏后续按钮不横移。"""
+    from windows.management.tetris_game import TetrisWidget
+    monkeypatch.setattr("windows.management.tetris_game.load_moyu_state", lambda: {})
+    monkeypatch.setattr("windows.management.tetris_game.save_moyu_state", lambda _p: None)
+
+    cases = [
+        (Game2048Widget(), "_lbl_moves", "步数：123456", ["_btn_undo"]),
+        (SnakeWidget(), "_lbl_score", "得分：123456", ["_btn_toggle"]),
+        (MinesweeperWidget(), "_lbl_time", "用时：12345 秒", ["_btn_toggle"]),
+        (TetrisWidget(), "_lbl_score", "得分：1234567", ["_btn_toggle"]),
+    ]
+    try:
+        for w, lbl_attr, big_text, btn_attrs in cases:
+            w.resize(1200, 500)
+            w.show()
+            qapp.processEvents()
+            lbl = getattr(w, lbl_attr)
+            fixed_w = lbl.width()
+            btn0 = [(getattr(w, b).x(), getattr(w, b).y(), getattr(w, b).width()) for b in btn_attrs]
+            lbl.setText(big_text)
+            for n in (100, 1000, 999999):
+                w._lbl_best.setText(f"最高分：{n}")
+            qapp.processEvents()
+            assert lbl.width() == fixed_w, f"{type(w).__name__} 计数标签宽度未锁定"
+            btn1 = [(getattr(w, b).x(), getattr(w, b).y(), getattr(w, b).width()) for b in btn_attrs]
+            assert btn1 == btn0, f"{type(w).__name__} 计数变化推挤工具栏按钮: {btn0} -> {btn1}"
+    finally:
+        for w, *_ in cases:
+            w.close()
+            w.deleteLater()
+        qapp.processEvents()

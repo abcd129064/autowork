@@ -2337,6 +2337,19 @@ PortFakeWidget(parent=None)
 
 ---
 
+### windows.batch_select
+
+表格多选批量能力共用模块：底部已选计数、纯悬浮批量操作卡片（选满 2 行浮出、不占布局、不压低视口）与右键批量菜单。供球房管理、安装清单、跑视频记录页复用；售后记录页复用其底部选中提示与选中导出/复制工具函数，保留自身勾选列批量条。
+
+| 函数 | 说明 |
+|------|------|
+| `selection_summary_tip(selected_count, page_row_count)` | 返回空串 / `已选 N 条` / `本页全选 N 条` |
+| `write_dicts_xlsx(path, header, keys, rows, sheet_title="数据")` | 把行字典写成 Excel 文本单元格（`@` 格式，`=` 开头不当公式），返回写入行数 |
+| `copy_table_rows_tsv(table, rows, skip_cols=())` | 把指定行可见非跳过列拼成 Tab 分隔文本写入剪贴板，返回行数 |
+| `copy_table_selection_cells(table)` | 按表格当前选中格子复制 TSV（只读编辑态优先复制框内拖选文字），返回行数 |
+
+类 `RowBatchController(page, table, ...)`：QObject 控制器，内部挂接表格选区信号与自身 `eventFilter`（不改动页面类 `eventFilter` 继承链）。构造参数支持 `columns`、`primary_copy`、`extra_copy`、`skip_row_keys`、`skip_export_keys`、`base_count_fn`、`count_label`、`rows_provider`、`extra_bar_factory`。常用方法：`selected_row_indices()`、`refresh_count_label(force=False)`、`sync_selection_ui()`、`after_populate()`、`copy_selected_text(kind)`、`export_selected()`、`build_batch_menu(count, extra_actions=())`、`prepare_context_menu_rows(pos)`。
+
 ### windows.stat_charts
 
 统计图表自助分析窗口（pygwalker Graphic Walker）：售后/跑视频记录页「统计图表」按钮触发，独立窗口内拖拽式自助分析与预置图表。

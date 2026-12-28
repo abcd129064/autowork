@@ -130,7 +130,11 @@ class QueryFlowMixin:
         self._populate()
         self._page_no = clamp_page(self._page_no, self._total, self._page_size)
         self._lbl_page.setText(page_text(self._page_no, self._total, self._page_size))
-        self._lbl_stats.setText(total_text(self._total))
+        ctl = getattr(self, "_batch_ctl", None)
+        if ctl is not None:
+            ctl.refresh_count_label(force=True)
+        else:
+            self._lbl_stats.setText(total_text(self._total))
         self._btn_prev.setEnabled(self._page_no > 1)
         self._btn_next.setEnabled(self._page_no < pages_of(self._total, self._page_size))
         self._sync_view_state()

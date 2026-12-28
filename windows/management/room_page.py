@@ -24,7 +24,9 @@ from windows.table_skeleton import TableSkeleton
 from windows.management.common import (
     _FIXED_ROW_HEIGHT, _ReadOnlySelectDelegate, _SortableTableWidget,
     _copy_table_selection, _show_export_bar, _patch_menu_animation, write_rows_xlsx,
+    _popup_ani_type,
 )
+from windows.batch_select import RowBatchController
 
 # 球房档案列定义：创建时间不做，因为 billiardroom/list 要 token，listext 里的 createTime 是球桌安装时间
 ROOM_COLUMNS = [
@@ -108,6 +110,7 @@ class RoomPage(QWidget):
         self._all_rooms = []
         self._raw_rows = []
         self._filtered = []
+        self._current_rows = []
         self._worker = None
         self._auto_requested = False
         # 与球桌管理默认值一致：公司测试和退单设备默认不勾选
@@ -248,6 +251,17 @@ class RoomPage(QWidget):
         self._lbl_time = QLabel("", self)
         pager.addWidget(self._lbl_time)
         root.addLayout(pager)
+
+        # 批量选中能力与球桌管理共用同一控制器：底部已选计数、悬浮卡片、右键批量菜单
+        self._batch_ctl = RowBatchController(
+            self, self._table, columns=ROOM_COLUMNS,
+            sheet_title="球房数据", export_prefix="球房选中",
+            primary_copy=("room_code", "复制球房号", "复制球房号", "roomCode", False),
+            extra_copy=(("room_name", "复制球房名", "roomName", True),),
+            base_count_fn=self._count_base_and_tips,
+            count_label=self._lbl_info,
+            rows_provider=lambda: self._current_rows,
+        )
 
     def _build_filter_menu(self):
         """搭筛选下拉菜单，放公司测试和退单设备两个开关。"""
@@ -393,6 +407,7 @@ class RoomPage(QWidget):
         self._page_no = max(1, min(self._page_no, total_pages))
         start = (self._page_no - 1) * self._page_size
         page_rows = self._filtered[start:start + self._page_size]
+        self._current_rows = list(page_rows)
 
         tbl = self._table
         tbl.setUpdatesEnabled(False)
@@ -413,8 +428,16 @@ class RoomPage(QWidget):
         self._lbl_page.setText(f"{self._page_no}/{total_pages}")
         self._btn_prev.setEnabled(self._page_no > 1)
         self._btn_next.setEnabled(self._page_no < total_pages)
-        kw = self._search_edit.text().strip()
+        self._batch_ctl.after_populate()
+        if self._all_rooms:
+            self._batch_ctl.refresh_count_label(force=True)
+        elif not (self._worker and self._worker.isRunning()):
+            self._lbl_info.setText("暂无球房数据，请点同步数据")
+
+    def _count_base_and_tips(self):
+        """底部计数主体与筛选提示，选中提示由批量控制器追加。"""
         tips = []
+        kw = self._search_edit.text().strip()
         if kw:
             tips.append(f"搜索: {kw}")
         city = self._city_combo.currentText()
@@ -427,11 +450,7 @@ class RoomPage(QWidget):
             tips.append("含测试球房")
         if self._show_tuidan:
             tips.append("含退单设备")
-        suffix = f"（{'　'.join(tips)}）" if tips else ""
-        if self._all_rooms:
-            self._lbl_info.setText(f"共 {self._total} 个球房{suffix}")
-        elif not (self._worker and self._worker.isRunning()):
-            self._lbl_info.setText("暂无球房数据，请点同步数据")
+        return f"共 {self._total} 个球房", tips
 
     def _on_header_clicked(self, column):
         """表头三态：升序、降序、还原默认球房号排序。"""
@@ -471,15 +490,51 @@ class RoomPage(QWidget):
             self._page_no = 1
             self._render_page()
 
+    def _selected_row_indices(self):
+        """当前选中行号列表，与球桌管理同名便于统一调用。"""
+        return self._batch_ctl.selected_row_indices()
+
+    def _sync_selection_ui(self):
+        """手动刷新选中计数与批量条。"""
+        self._batch_ctl.sync_selection_ui()
+
+    def _copy_selected_text(self, kind):
+        """按口径复制选中行。"""
+        self._batch_ctl.copy_selected_text(kind)
+
+    def _export_selected(self):
+        """导出当前页选中行为 Excel。"""
+        self._batch_ctl.export_selected()
+
+    def _clear_selection(self):
+        """清空本页选中。"""
+        self._batch_ctl.clear_selection()
+
     def _show_copy_menu(self, pos):
-        idx = self._table.indexAt(pos)
-        if not idx.isValid():
+        """多选点在选区内弹批量菜单，点选区外切到该行再弹单行菜单。"""
+        idx, sel_rows = self._batch_ctl.prepare_context_menu_rows(pos)
+        if idx is None:
             return
+        if len(sel_rows) >= 2:
+            menu = self._batch_ctl.build_batch_menu(len(sel_rows))
+        else:
+            menu = self._build_single_row_menu()
+        menu.exec_(self._table.viewport().mapToGlobal(pos),
+                   aniType=_popup_ani_type())
+
+    def _build_single_row_menu(self):
+        """单行右键菜单：保留原「复制」并补球房号/球房名单列复制。"""
         menu = RoundMenu(parent=self._table)
-        act = Action(FluentIcon.COPY, "复制", self._table)
-        act.triggered.connect(lambda: _copy_table_selection(self._table))
-        menu.addAction(act)
-        menu.exec_(self._table.viewport().mapToGlobal(pos))
+        self._batch_ctl.add_menu_action(
+            menu, FluentIcon.COPY, "复制",
+            lambda: _copy_table_selection(self._table))
+        self._batch_ctl.add_menu_action(
+            menu, FluentIcon.COPY, "复制球房号",
+            lambda: self._copy_selected_text("room_code"))
+        self._batch_ctl.add_menu_action(
+            menu, FluentIcon.COPY, "复制球房名",
+            lambda: self._copy_selected_text("room_name"))
+        return menu
 
     def _export_xlsx(self):
         """导出当前筛选的全部匹配球房为 Excel。"""

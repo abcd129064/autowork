@@ -317,26 +317,38 @@ def test_set_keyword_resets_other_filters(qapp, db):
 
 
 def test_filter_panel_collapsed_with_badge_and_clear(qapp, db):
-    """高级筛选默认折叠；生效时按钮显示项数，清除筛选按钮随生效条件显隐"""
+    """高级筛选默认折叠；生效时页脚显示项数，清除筛选按钮随生效条件显隐且工具栏按钮零位移"""
     _seed(2)
     page = _open_page(qapp)
     try:
         assert _wait(page, lambda: (
             not page._loading and page._table.rowCount() == 2))
+        # 真实宿主由 Hub 栈分配固定页宽；测试里顶层窗口会因高级筛选面板展开被 sizeHint 撑宽，先锁宽再比按钮位置
+        pw0 = page.width()
+        page.setFixedWidth(pw0)
+        qapp.processEvents()
+        toolbar_btns = (page._btn_filter, page._btn_add, page._btn_export, page._btn_refresh)
+        pos0 = [(b.x(), b.y(), b.width()) for b in toolbar_btns]
         assert page._filter_panel.isVisible() is False
         assert page._btn_filter.text() == "筛选"
+        assert page._lbl_filter_count.text() == ""
         assert page._btn_clear_filter.isVisible() is False
         page._btn_filter.click()
         assert page._filter_panel.isVisible() is True
         page._resolved_seg.setValue("否")
         assert _wait(page, lambda: (
-            not page._loading and page._btn_filter.text() == "筛选（1）"))
+            not page._loading and page._lbl_filter_count.text() == "高级筛选 1 项"))
+        assert page._btn_filter.text() == "筛选"
+        assert "1 项" in page._btn_filter.toolTip()
         assert page._btn_clear_filter.isVisible() is True
+        qapp.processEvents()
+        assert [(b.x(), b.y(), b.width()) for b in toolbar_btns] == pos0, "加筛选条件后工具栏按钮发生位移"
         page._btn_clear_filter.click()
         assert _wait(page, lambda: (
-            not page._loading and page._btn_filter.text() == "筛选"
+            not page._loading and page._lbl_filter_count.text() == ""
             and page._resolved_seg.value() == ""
             and page._table.rowCount() == 2))
+        assert page._btn_filter.text() == "筛选"
         assert page._btn_clear_filter.isVisible() is False
     finally:
         _close_page(page)

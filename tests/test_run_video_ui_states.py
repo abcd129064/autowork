@@ -438,3 +438,21 @@ def test_row_context_menu_and_motion_reduce_pref(qapp, db_env, monkeypatch):
         assert got.get("t") == MenuAnimationType.NONE, "右键菜单未按减少动态效果禁用动画"
     finally:
         _close_page(page)
+
+
+def test_entry_submit_fixed_width_keeps_clear_stationary(qapp, db_env):
+    from windows.run_video.entry import EntryPage
+    ep = EntryPage()
+    try:
+        ep.resize(1100, 700)
+        ep.show()
+        qapp.processEvents()
+        w0 = ep._btn_submit.width()
+        x_clear0 = ep._btn_clear.x()
+        ep._btn_submit.setText("提交中…")
+        qapp.processEvents()
+        assert ep._btn_submit.width() == w0 and ep._btn_clear.x() == x_clear0
+    finally:
+        ep.detach_workers()
+        ep.close()
+        ep.deleteLater()

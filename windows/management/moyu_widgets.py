@@ -154,6 +154,14 @@ def polish_game_toolbar(scroll, flow, row_h=32):
         scroll.refreshHeight()
 
 
+def _lock_counter_label_width(lbl, sample_text):
+    """给流式工具栏里数值会变长的标签锁固定宽，位数增加时右侧按钮不跟着横移。"""
+    fm = lbl.fontMetrics()
+    base_w = lbl.sizeHint().width()
+    extra = max(0, base_w - fm.horizontalAdvance(lbl.text()))
+    lbl.setFixedWidth(max(base_w, fm.horizontalAdvance(sample_text) + extra))
+
+
 def _grid_geom(avail_w, avail_h, cols, rows, cell_min, cell_max, margin=6):
     """按可用宽高求格子边长与棋盘左上角，返回 (cell, x0, y0, w, h)。"""
     # 先压到 cell_max 再抬到 cell_min：空间不足时宁可让棋盘顶出可用区，也不缩到点不准的尺寸
@@ -543,6 +551,9 @@ class Game2048Widget(QWidget):
         self._lbl_best = BodyLabel(f"最高分：{self._best}", bar_host)
         self._lbl_moves = CaptionLabel("步数：0", bar_host)
         self._lbl_max = CaptionLabel("最大：0", bar_host)
+        for lbl, sample in ((self._lbl_score, "得分：1000000"), (self._lbl_best, "最高分：1000000"),
+                            (self._lbl_moves, "步数：1000000"), (self._lbl_max, "最大：65536")):
+            _lock_counter_label_width(lbl, sample)
         bar.addWidget(self._lbl_score)
         bar.addWidget(self._lbl_best)
         bar.addWidget(self._lbl_moves)
@@ -1063,6 +1074,9 @@ class SnakeWidget(QWidget):
         self._lbl_best = BodyLabel(f"最高分：{self._best}", bar_host)
         self._lbl_len = CaptionLabel("长度：3", bar_host)
         self._lbl_speed = CaptionLabel("速度：120ms", bar_host)
+        for lbl, sample in ((self._lbl_score, "得分：1000000"), (self._lbl_best, "最高分：1000000"),
+                            (self._lbl_len, "长度：10000"), (self._lbl_speed, "速度：9999ms")):
+            _lock_counter_label_width(lbl, sample)
         bar.addWidget(self._lbl_score)
         bar.addWidget(self._lbl_best)
         bar.addWidget(self._lbl_len)
@@ -1812,6 +1826,9 @@ class MinesweeperWidget(QWidget):
                                    bar_host)
         self._lbl_time = BodyLabel("用时：0 秒", bar_host)
         self._lbl_best = BodyLabel(self._best_text(), bar_host)
+        for lbl, sample in ((self._lbl_left, "剩余雷数：9999"), (self._lbl_time, "用时：99999 秒"),
+                            (self._lbl_best, "最快：自定义不计纪录")):
+            _lock_counter_label_width(lbl, sample)
         bar.addWidget(self._lbl_left)
         bar.addWidget(self._lbl_time)
         bar.addWidget(self._lbl_best)

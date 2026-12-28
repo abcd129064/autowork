@@ -88,7 +88,8 @@ class EntryPage(QWidget):
         self._btn_submit = PrimaryPushButton(FluentIcon.ACCEPT, "提交记录", self)
         self._btn_submit.setToolTip("写入数据库")
         self._btn_submit.setFixedHeight(h)
-        self._btn_submit.setMinimumWidth(min_w)
+        # 锁固定宽容纳「提交记录/提交中…」，切文案时左侧「清空」按钮不动
+        self._btn_submit.setFixedWidth(max(min_w, self._btn_submit.sizeHint().width()))
         self._btn_submit.clicked.connect(self._on_submit)
         bar.addWidget(self._btn_submit)
         root.addLayout(bar)

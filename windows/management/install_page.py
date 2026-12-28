@@ -10,7 +10,7 @@ from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QHeaderView, QAbstractItemView, QTableWidgetItem, QFileDialog)
 from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton, ToolButton,
-    FluentIcon, ComboBox, RoundMenu, CheckBox,
+    FluentIcon, ComboBox, RoundMenu, Action, CheckBox,
     TransparentDropDownPushButton)
 
 from core.flow_widgets import make_flow_toolbar
@@ -18,6 +18,7 @@ from core.perf import apply_table_smooth_mode
 from core.utils import show_info_bar
 from workers.table_worker import TableFetchWorker, SnookerOmFetchWorker
 from database import table_db
+from windows.batch_select import RowBatchController
 
 from windows.management.common import *  # noqa: F401,F403
 
@@ -54,6 +55,7 @@ class InstallPage(QWidget):
         self._page_no = 1
         self._page_size = 50
         self._total = 0
+        self._current_rows = []
         self._worker = None           # API 同步拉取
         self._save_worker = None      # 同步结果落库
         self._query_worker = None     # 分页查询
@@ -154,6 +156,8 @@ class InstallPage(QWidget):
         self._table.setAlternatingRowColors(True)
         # 关闭自动换行：长地址省略号截断 + tooltip 展示全文
         self._table.setWordWrap(False)
+        self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._table.customContextMenuRequested.connect(self._show_copy_menu)
         sc_copy = QShortcut(QKeySequence.StandardKey.Copy, self._table)
         sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         sc_copy.activated.connect(lambda: _copy_table_selection(self._table))
@@ -199,6 +203,16 @@ class InstallPage(QWidget):
         self._lbl_time = QLabel("", self)
         pager.addWidget(self._lbl_time)
         root.addLayout(pager)
+
+        self._batch_ctl = RowBatchController(
+            self, self._table, columns=INSTALL_COLUMNS,
+            sheet_title="安装清单", export_prefix="安装清单选中",
+            primary_copy=("names", "复制桌号", "复制桌号", "name", False),
+            extra_copy=(("room_name", "复制球房名", "roomName", True),),
+            base_count_fn=lambda: (f"共 {self._total} 台", []),
+            count_label=self._lbl_info,
+            rows_provider=lambda: self._current_rows,
+        )
 
     def _build_filter_menu(self):
         """筛选下拉菜单：公司测试/手动版本/退单设备三类数据显隐开关。"""
@@ -291,6 +305,7 @@ class InstallPage(QWidget):
     def _populate(self, rows):
         """填充表格。先 setRowCount(0) 再 setRowCount(len(rows)) 不是多余：直接改小行数时 Qt 会复用旧 item，残留的 tooltip/对齐会串到新数据上。"""
         # 这一段按顺序调用相关方法，把数据一步步处理到位
+        self._current_rows = list(rows or [])
         self._table.setRowCount(0)
         self._table.setRowCount(len(rows))
         for r, item in enumerate(rows):
@@ -309,6 +324,7 @@ class InstallPage(QWidget):
                 # 先把显示文案准备好，再接着处理业务方法调用，几步连着做完
                 cell.setToolTip(str(v or ""))
                 self._table.setItem(r, c, cell)
+        self._batch_ctl.after_populate()
 
     def _update_pager(self):
         """刷新分页栏。"""
@@ -318,7 +334,7 @@ class InstallPage(QWidget):
         self._lbl_page.setText(f"{self._page_no}/{total_pages}")
         self._btn_prev.setEnabled(self._page_no > 1)
         self._btn_next.setEnabled(self._page_no < total_pages)
-        self._lbl_info.setText(f"共 {self._total} 台")
+        self._batch_ctl.refresh_count_label(force=True)
 
     # 月份/销售候选
 
@@ -427,6 +443,54 @@ class InstallPage(QWidget):
         self._show_tuidan = (state == Qt.CheckState.Checked)
         self._page_no = 1
         self._load_local()
+
+    # 多选与批量操作（与球桌管理同一控制器）
+
+    def _selected_row_indices(self):
+        """当前选中行号列表。"""
+        return self._batch_ctl.selected_row_indices()
+
+    def _sync_selection_ui(self):
+        """手动刷新选中计数与批量条。"""
+        self._batch_ctl.sync_selection_ui()
+
+    def _copy_selected_text(self, kind):
+        """按口径复制选中行。"""
+        self._batch_ctl.copy_selected_text(kind)
+
+    def _export_selected(self):
+        """导出当前页选中行为 Excel。"""
+        self._batch_ctl.export_selected()
+
+    def _clear_selection(self):
+        """清空本页选中。"""
+        self._batch_ctl.clear_selection()
+
+    def _show_copy_menu(self, pos):
+        """多选点在选区内弹批量菜单，点选区外切到该行再弹单行菜单。"""
+        idx, sel_rows = self._batch_ctl.prepare_context_menu_rows(pos)
+        if idx is None:
+            return
+        if len(sel_rows) >= 2:
+            menu = self._batch_ctl.build_batch_menu(len(sel_rows))
+        else:
+            menu = self._build_single_row_menu()
+        menu.exec_(self._table.viewport().mapToGlobal(pos),
+                   aniType=_popup_ani_type())
+
+    def _build_single_row_menu(self):
+        """单行右键菜单：复制选中格、复制桌号与复制球房名。"""
+        menu = RoundMenu(parent=self._table)
+        self._batch_ctl.add_menu_action(
+            menu, FluentIcon.COPY, "复制",
+            lambda: _copy_table_selection(self._table))
+        self._batch_ctl.add_menu_action(
+            menu, FluentIcon.COPY, "复制桌号",
+            lambda: self._copy_selected_text("names"))
+        self._batch_ctl.add_menu_action(
+            menu, FluentIcon.COPY, "复制球房名",
+            lambda: self._copy_selected_text("room_name"))
+        return menu
 
     # 导出
 

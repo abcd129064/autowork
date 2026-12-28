@@ -47,6 +47,8 @@ from windows.aftersale.common import *  # noqa: F401,F403
 from windows.aftersale.records import query_state as qs
 from windows.aftersale.records.controller import RecordsController
 from windows.aftersale.records.task_feedback import TaskFeedback
+from windows.batch_select import (
+    selection_summary_tip, write_dicts_xlsx, copy_table_rows_tsv)
 from windows.aftersale.records.table_adapter import (
     data_cells, row_background,
     FONT_BOLD, FONT_SMALL, OPS_LINKS_RESOLVED, OPS_LINKS_UNRESOLVED)
@@ -279,6 +281,17 @@ class _ColumnSettingsMenu(CheckableMenu):
         return super().eventFilter(watched, event)
 
 
+# 勾选导出列口径与 aftersale 导出表头一致，按字段 key 从记录字典取值
+_CHECKED_EXPORT_COLS = (
+    ("issue_type", "类型"), ("room_name", "球房"), ("table_no", "桌号"),
+    ("region", "地区"), ("problem", "问题"), ("cause", "发生原因"),
+    ("resolved", "是否解决"), ("solution", "解决方案"), ("resolver", "解决人"),
+    ("response_time", "响应时间"), ("created_at", "填写时间"),
+    ("occurred_at", "发生时间"), ("creator", "填写人"),
+    ("cycle_start", "周期"),
+)
+
+
 class RecordsPage(QWidget):
     """记录与统计页：周期概览指标卡 + 筛选/分页/批量操作/一键解决/编辑/删除/导出/导入。表格列经过信息整合；发生原因/解决方案/三个是否判定直接成列展示，完整信息保留在行 tooltip；未解决行提供行内一键「标记已解决」。"""
 
@@ -502,7 +515,7 @@ class RecordsPage(QWidget):
         self._search_edit.textChanged.connect(self._on_search_input)
         toolbar.addWidget(self._search_edit)
 
-        # 高级筛选折叠按钮：类型 + 三组判定收进下面的 _filter_panel，工具栏只留周期/搜索/动作按钮；徽标显示当前生效的筛选项数
+        # 「筛选」按钮恒文案恒宽留在流式工具栏；项数提示与两个清除入口放页脚 stretch 左侧，显隐时不推挤工具栏按钮
         self._btn_filter = PushButton(FluentIcon.FILTER, "筛选", self)
         self._btn_filter.setToolTip("展开/收起类型、已解决、我方问题、主动发起筛选")
         self._btn_filter.clicked.connect(self._toggle_filter_panel)
@@ -511,13 +524,11 @@ class RecordsPage(QWidget):
         self._btn_clear_filter.setToolTip("清空关键词与全部筛选条件，回到全部周期")
         self._btn_clear_filter.clicked.connect(self._clear_filters)
         self._btn_clear_filter.setVisible(False)
-        toolbar.addWidget(self._btn_clear_filter)
         # 外部明细条件胶囊
         self._btn_ext_filter = PushButton("", self)
-        self._btn_ext_filter.setToolTip("点击清除外部带入的明细筛选条件")
+        self._btn_ext_filter.setToolTip("清除外部带入的明细筛选条件")
         self._btn_ext_filter.clicked.connect(self._clear_external_filters)
         self._btn_ext_filter.setVisible(False)
-        toolbar.addWidget(self._btn_ext_filter)
 
         self._btn_add = PrimaryPushButton(FluentIcon.ADD, "新增", self)
         self._btn_add.setToolTip(
@@ -700,6 +711,10 @@ class RecordsPage(QWidget):
         bottom.addWidget(self._btn_columns)
         # 初始 tooltip 按当前隐藏列数动态生成
         self._refresh_columns_button_state()
+        self._lbl_filter_count = CaptionLabel("", self)
+        bottom.addWidget(self._lbl_filter_count)
+        bottom.addWidget(self._btn_clear_filter)
+        bottom.addWidget(self._btn_ext_filter)
         bottom.addStretch(1)
         self._lbl_cycle = CaptionLabel("", self)
         bottom.addWidget(self._lbl_cycle)
@@ -976,7 +991,7 @@ class RecordsPage(QWidget):
             return True
 
     def _update_filter_badge(self):
-        """刷新「筛选」徽标与「清除筛选」显隐。"""
+        """刷新页脚筛选项数提示、筛选按钮 tooltip 与「清除筛选」显隐（按钮文案恒定）。"""
         n = 0
         if self._type_combo.currentText().strip() not in ("", qs.ALL_TYPES_LABEL):
             n += 1
@@ -984,9 +999,9 @@ class RecordsPage(QWidget):
                     self._initiative_seg):
             if seg.value():
                 n += 1
-        self._btn_filter.setText(f"筛选（{n}）" if n else "筛选")
+        self._lbl_filter_count.setText(f"高级筛选 {n} 项" if n else "")
         self._btn_filter.setToolTip(
-            f"已生效 {n} 项高级筛选，点击展开/收起" if n
+            f"已生效 {n} 项高级筛选，当前已收窄筛选范围" if n
             else "展开/收起类型、已解决、我方问题、主动发起筛选")
         self._btn_clear_filter.setVisible(self._has_narrowing_filters())
         self._sync_ext_filter_chip()
@@ -1658,6 +1673,15 @@ class RecordsPage(QWidget):
                     ids.append(rid)
         return ids
 
+    def _checked_row_indices(self) -> list:
+        """当前勾选行在表格里的行号升序列表。"""
+        rows = []
+        for r in range(self._table.rowCount()):
+            it = self._table.item(r, _COL_CHECK)
+            if it is not None and it.checkState() == Qt.CheckState.Checked:
+                rows.append(r)
+        return rows
+
     def _on_item_changed(self, item: QTableWidgetItem):
         """勾选列变动 → 刷新批量条计数。"""
         if item.column() == _COL_CHECK:
@@ -1725,6 +1749,19 @@ class RecordsPage(QWidget):
             self._batch_bar.raise_()
         else:
             self._batch_bar.setVisible(False)
+        self._refresh_stats_count_label()
+
+    def _refresh_stats_count_label(self, force: bool = False):
+        """底部「共 N 条」拼上勾选已选提示，加载中/查询失败文案不覆盖。"""
+        lbl = getattr(self, "_lbl_stats", None)
+        if lbl is None:
+            return
+        if not force and not lbl.text().startswith("共 "):
+            return
+        tip = selection_summary_tip(
+            len(self._checked_ids()), self._table.rowCount())
+        suffix = f"（{tip}）" if tip else ""
+        lbl.setText(f"共 {self._total} 条{suffix}")
 
     def _on_toggle_all(self, state):
         """全选/取消全选本页。"""
@@ -1873,7 +1910,7 @@ class RecordsPage(QWidget):
                 self._page_size_combo.setCurrentIndex(idx)
             self._page_size_combo.blockSignals(False)
         # 页脚条数必须等于列表真实筛选总数 self._total，与页码分母一致；不写 stats["total"]
-        self._lbl_stats.setText(f"共 {self._total} 条")
+        self._refresh_stats_count_label(force=True)
         self._lbl_stats.setToolTip("当前筛选条件下的记录总数（与右侧分页范围一致）")
 
     # 列显隐
@@ -2098,9 +2135,15 @@ class RecordsPage(QWidget):
         return -1
 
     def _show_context_menu(self, pos):
-        """在点击的单元格上弹右键菜单，先把该行选中再弹。「标记已解决」只对未解决记录出现：已解决行再点一次是空操作，菜单里留着只会让人怀疑点了没生效。"""
+        """在点击的单元格上弹右键菜单：点在已勾选行且勾选 ≥2 条时给勾选批量菜单，否则按原逻辑选中该行弹单行菜单。"""
         idx = self._table.indexAt(pos)
         if not idx.isValid():
+            return
+        checked_rows = self._checked_row_indices()
+        if len(checked_rows) >= 2 and idx.row() in checked_rows:
+            menu = self._build_checked_batch_menu(len(checked_rows))
+            menu.exec_(self._table.viewport().mapToGlobal(pos),
+                       aniType=_popup_ani_type())
             return
         self._table.selectRow(idx.row())
         menu = RoundMenu(parent=self._table)
@@ -2125,6 +2168,70 @@ class RecordsPage(QWidget):
         menu.addAction(act_del)
         menu.exec_(self._table.viewport().mapToGlobal(pos),
                    aniType=_popup_ani_type())
+
+    def _build_checked_batch_menu(self, count: int):
+        """勾选多行时的右键批量菜单，动作全部复用现有按勾选 id 执行的入口。"""
+        menu = RoundMenu(parent=self._table)
+        tip = Action(FluentIcon.INFO, f"已选 {count} 条记录", menu)
+        tip.setEnabled(False)
+        menu.addAction(tip)
+        for icon, text, slot in (
+                (FluentIcon.COPY, "复制选中内容", self._copy_checked_rows_text),
+                (FluentIcon.DOWNLOAD, f"导出选中为 Excel（{count} 条）",
+                 self._export_checked_rows),
+                (FluentIcon.ACCEPT, f"标记已解决（{count} 条）",
+                 self._on_batch_resolve),
+                (FluentIcon.DELETE, f"批量删除（{count} 条）",
+                 self._on_batch_delete)):
+            act = Action(icon, text, menu)
+            act.triggered.connect(lambda _=False, s=slot: s())
+            menu.addAction(act)
+        menu.addSeparator()
+        for icon, text, state in (
+                (FluentIcon.CHECKBOX, "全选本页", Qt.CheckState.Checked.value),
+                (FluentIcon.CANCEL, "取消选择", Qt.CheckState.Unchecked.value)):
+            act = Action(icon, text, menu)
+            act.triggered.connect(
+                lambda _=False, st=state: self._on_toggle_all(st))
+            menu.addAction(act)
+        return menu
+
+    def _copy_checked_rows_text(self):
+        """复制勾选行的可见业务列（跳过勾选列与操作列）。"""
+        ops_cols = [_COL_CHECK + 1 + i for i, (k, _h, _w)
+                    in enumerate(TABLE_COLUMNS) if k == "ops"]
+        skip = [_COL_CHECK] + ops_cols
+        n = copy_table_rows_tsv(
+            self._table, self._checked_row_indices(), skip_cols=skip)
+        if n:
+            show_info_bar(f"已复制 {n} 行记录到剪贴板", "success",
+                          title="复制", parent=self, duration=2000)
+
+    def _export_checked_rows(self):
+        """把勾选记录按 id 反查原始 dict 后导出 Excel。"""
+        recs = [self._rec_at_row(r) for r in self._checked_row_indices()]
+        recs = [r for r in recs if r]
+        if not recs:
+            return
+        default = f"售后选中_{len(recs)}条_{datetime.now().strftime('%Y-%m-%d')}.xlsx"
+        path, _sel = QFileDialog.getSaveFileName(
+            self, "导出选中", default, "Excel 工作簿 (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        header = [t for _k, t in _CHECKED_EXPORT_COLS]
+        keys = [k for k, _t in _CHECKED_EXPORT_COLS]
+        try:
+            n = write_dicts_xlsx(path, header, keys, recs, "售后记录")
+        except OSError as e:
+            show_info_bar(str(e), "error", title="导出失败",
+                          parent=self, duration=4000)
+            return
+        show_info_bar(
+            f"已导出 {n} 条选中记录", "success", title="导出成功",
+            parent=self, duration=6000,
+            action=("打开所在文件夹", lambda p=path: self._open_export_folder(p)))
 
     def _on_add(self):
         """工具栏「+」：唤起填写面板。"""

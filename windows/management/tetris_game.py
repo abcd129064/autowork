@@ -33,7 +33,8 @@ from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, PushButton
 
 from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
-from windows.management.moyu_widgets import (load_moyu_state, polish_game_toolbar,
+from windows.management.moyu_widgets import (_lock_counter_label_width,
+                                             load_moyu_state, polish_game_toolbar,
                                              save_moyu_state)
 
 # 逐字取自上游 mino.py 的 tetrimino.mino_map，MIT License Copyright (c) 2017 INJE
@@ -721,6 +722,9 @@ class TetrisWidget(QWidget):
         self._lbl_best = BodyLabel(f"最高分：{self._best}", bar_host)
         self._lbl_level = CaptionLabel("等级：1", bar_host)
         self._lbl_lines = CaptionLabel("消行：0", bar_host)
+        for lbl, sample in ((self._lbl_score, "得分：1000000"), (self._lbl_best, "最高分：1000000"),
+                            (self._lbl_level, "等级：100"), (self._lbl_lines, "消行：100000")):
+            _lock_counter_label_width(lbl, sample)
         for w in (self._lbl_score, self._lbl_best, self._lbl_level, self._lbl_lines):
             bar.addWidget(w)
 
