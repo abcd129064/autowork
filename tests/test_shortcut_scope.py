@@ -502,6 +502,67 @@ def test_workbench_column_search_survives_layout_switch(real_win, qapp):
         assert not any(view.item(i).isHidden() for i in range(view.count()))
 
 
+def test_workbench_playback_stays_next_to_frame_input(real_win, qapp):
+    from PySide6.QtCore import QPoint, QRect
+    from core.design_tokens import UI_V2
+
+    ui = real_win.ui
+    controls = (ui.input_frame, ui.start, ui.pause_btn, ui.start_three_btn)
+
+    def bounds(widget):
+        return QRect(widget.mapTo(ui.toolbar_scroll, QPoint()), widget.size())
+
+    # 用固定宽度模拟长程序名，覆盖窄窗换行后再拉宽的视口高度回收。
+    real_win.navigationInterface.panel.expandAni.setDuration(0)
+    real_win.navigationInterface.panel.collapse()
+    ui.choose_exe.setFixedWidth(320)
+    for width in (1500, 1000, 1080, 1200, 1500):
+        real_win.resize(width, 720)
+        for _ in range(5):
+            qapp.processEvents()
+        for left, right in zip(controls, controls[1:]):
+            assert bounds(left).center().y() == bounds(right).center().y()
+            assert bounds(right).left() - bounds(left).right() - 1 == UI_V2["space"]["xs"]
+        assert bounds(ui.start_three_btn).right() < bounds(ui.log_tools).left()
+        assert all(ui.toolbar_scroll.rect().contains(bounds(c)) for c in controls)
+        if width == 1000:
+            assert ui.log_tools.moreButton.isVisible()
+        elif width == 1500:
+            assert all(b.isVisible() for b in ui.log_tools.commandButtons)
+
+
+def test_workbench_log_tools_use_displayed_text(real_win, qapp, tmp_path, monkeypatch):
+    from main_window.ui import workbench
+
+    # 截住系统剪贴板和文件对话框，保存只写测试临时目录。
+    copied = []
+    clip = SimpleNamespace(setText=copied.append)
+    monkeypatch.setattr(workbench, "QApplication", SimpleNamespace(clipboard=lambda: clip))
+    path = tmp_path / "运行日志.txt"
+    monkeypatch.setattr(workbench.QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    ui = real_win.ui
+    log, tools = ui.show_log, ui.log_tools
+    real_win._flush_log_batch()
+    log.clear()
+    assert not any(action.isEnabled() for action in tools.actions())
+
+    # 回到最新只移动滚动条；复制尊重选区，保存始终包含完整的运行日志。
+    text = "\n".join(f"第 {i} 条日志" for i in range(100))
+    log.setPlainText(text)
+    qapp.processEvents()
+    log.verticalScrollBar().setValue(0)
+    assert tools.latest.isEnabled()
+    tools.latest.trigger()
+    assert real_win._is_log_at_bottom() and not tools.latest.isEnabled()
+    tools.copy_log.trigger()
+    log.setTextCursor(log.document().find("第 3 条日志"))
+    assert tools.copy_log.text() == "复制选中"
+    tools.copy_log.trigger()
+    assert copied == [text, "第 3 条日志"]
+    tools.save_log.trigger()
+    assert path.read_text(encoding="utf-8") == text
+
+
 def test_mainwindow_ctrl_f_in_other_page_focuses_its_search(real_win, qapp):
     from qfluentwidgets import FluentIcon
     w = real_win

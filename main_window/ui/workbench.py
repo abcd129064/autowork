@@ -1,8 +1,8 @@
 """工作台的工具栏、可拖动分栏与日志面板共用画廊的视觉令牌。"""
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
-from qfluentwidgets import FluentIcon, TransparentToolButton, setCustomStyleSheet
+from PySide6.QtCore import QDateTime, QEvent, QIODevice, QSaveFile, QSize, Qt, QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QLabel, QSplitter, QVBoxLayout, QWidget
+from qfluentwidgets import Action, CommandBar, FluentIcon, TransparentToolButton, setCustomStyleSheet
 from qfluentwidgets.common.style_sheet import CustomStyleSheet, setStyleSheet
 
 from core.design_tokens import UI_V2, ui_color, ui_qss
@@ -63,13 +63,123 @@ def _navigation_style(dark):
     """
 
 
-def _toolbar(ui):
-    # 日期与页面入口在第一行，播放参数和操作在第二行。右侧整组保留，左侧超宽时换行。
+class _LogTools(CommandBar):
+    """运行日志工具按第二行剩余宽度切换文字、图标和更多菜单。"""
+
+    def __init__(self, host):
+        super().__init__(host.ui.row2_right)
+        self.host = host
+        ui = host.ui
+        self.view = ui.show_log
+
+        # 菜单和工具栏共用动作，缩小时保留选区和按钮状态。
+        self.latest = Action(FluentIcon.DOWN, "回到最新", self)
+        self.copy_log = Action(FluentIcon.COPY, "复制日志", self)
+        self.save_log = Action(FluentIcon.SAVE_AS, "保存日志", self)
+        self.addActions([self.latest, self.copy_log, self.save_log])
+        self.latest.triggered.connect(host._scroll_log_to_bottom)
+        self.copy_log.triggered.connect(self._copy)
+        self.save_log.triggered.connect(self._save)
+        self.moreButton.setAccessibleName("运行日志操作")
+        self.moreButton.setToolTip("运行日志操作")
+        self.moreButton.setFixedSize(_CONTROL, _CONTROL)
+        self.setFixedHeight(_CONTROL)
+
+        # 只在滚动范围或位置变化时检查末行，避免每次追加都读取全文。
+        scroll = self.view.verticalScrollBar()
+        scroll.valueChanged.connect(self._sync_latest)
+        scroll.rangeChanged.connect(self._sync_latest)
+        self.view.copyAvailable.connect(self._selection_changed)
+        self.view.textChanged.connect(self._sync_content)
+        self._sync_latest()
+        self._sync_content()
+
+        # 程序名、字体和侧栏伸缩都能改变行内余量，等布局完成后统一量一次。
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.timeout.connect(self._fit)
+        ui.row2_container.installEventFilter(self)
+        ui.row2_left.installEventFilter(self)
+        self._fit_timer.start()
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
+            self._fit_timer.start()
+        return super().eventFilter(obj, event)
+
+    def _fit(self):
+        # FlowLayout 的 sizeHint 只反映最宽的控件，单行宽度需要按实际项目累加。
+        ui = self.host.ui
+        flow = ui.row2_left.layout()
+        used = sum(flow.itemAt(i).sizeHint().width() for i in range(flow.count()))
+        used += (flow.count() - 1) * flow.horizontalSpacing()
+        free = ui.row2_container.width() - used - ui.row2_hbox.spacing() - _SPACE["sm"]
+
+        # 先给播放组留足宽度。三个图标也放不下时，由 Fluent 菜单接管全部操作。
+        buttons = self.commandButtons
+        padding = self.iconSize().width() + 2 * _SPACE["sm"] + _SPACE["xs"]
+        widths = [b.fontMetrics().horizontalAdvance(b.text()) + padding for b in buttons]
+        labelled = sum(widths) + (len(buttons) - 1) * self.spacing() <= free
+        self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if labelled else Qt.ToolButtonIconOnly)
+        for button, width in zip(buttons, widths):
+            button.setFixedSize(width if labelled else _CONTROL, _CONTROL)
+            button.setAccessibleName(button.text())
+        width = self.suitableWidth()
+        self.setFixedWidth(width if width <= free else _CONTROL)
+
+        # 从三行缩回两行时，滚动区可能只更新外框高度，旧视口会把按钮挤出下沿。
+        scroll = ui.toolbar_scroll
+        scroll.refreshHeight()
+        viewport = scroll.viewport()
+        if viewport.height() != scroll.contentsRect().height():
+            viewport.resize(viewport.width(), scroll.contentsRect().height())
+
+    def _sync_latest(self):
+        self.latest.setEnabled(not self.host._is_log_at_bottom())
+
+    def _sync_content(self):
+        enabled = not self.view.document().isEmpty()
+        self.copy_log.setEnabled(enabled)
+        self.save_log.setEnabled(enabled)
+
+    def _selection_changed(self, selected):
+        self.copy_log.setText("复制选中" if selected else "复制日志")
+        self._fit_timer.start()
+
+    def _copy(self):
+        # 保留用户选择的换行，复制时去掉日志规则附带的富文本格式。
+        cursor = self.view.textCursor()
+        text = cursor.selection().toPlainText() if cursor.hasSelection() else self.view.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
+            self.host._show_status_message("已复制选中内容" if cursor.hasSelection() else "已复制运行日志", 2000)
+
+    def _save(self):
+        # 先截取当前内容，文件选择期间新到的日志不会改变本次保存范围。
+        data = self.view.toPlainText().encode("utf-8")
+        name = QDateTime.currentDateTime().toString("yyyyMMdd_HHmmss")
+        path, _ = QFileDialog.getSaveFileName(self.host, "保存运行日志", f"运行日志_{name}.txt", "文本文件 (*.txt)")
+        if not path:
+            return
+
+        # 写入失败时保留原文件。
+        file = QSaveFile(path)
+        if not file.open(QIODevice.WriteOnly) or file.write(data) != len(data) or not file.commit():
+            self.host._show_info_bar("运行日志保存失败：" + file.errorString(), "error")
+            return
+        self.host._show_status_message("已保存运行日志", 2000)
+
+
+def _toolbar(host):
+    # 第一行保留四个页面入口，第二行把播放操作紧跟在帧数后。
+    ui = host.ui
     gap = _SPACE["xs"]
     pad = _SPACE["md"]
     layout = ui.toolbar_widget.layout()
     layout.setContentsMargins(pad, gap, pad, gap)
     layout.setSpacing(gap)
+    # 大字号下两行都有可能折行，给每行各预留一次换行空间。
+    ui.toolbar_scroll.setMaximumHeight(4 * (_CONTROL + gap) + gap)
     for left in (ui.row1_left, ui.row2_left):
         left.layout().setHorizontalSpacing(gap)
         left.layout().setVerticalSpacing(gap)
@@ -83,9 +193,6 @@ def _toolbar(ui):
     for button in actions:
         ui.row1_right.layout().addWidget(button)
         setCustomStyleSheet(button, _navigation_style(False), _navigation_style(True))
-    for button in (ui.start_three_btn, ui.pause_btn, ui.start):
-        ui.row2_left.layout().removeWidget(button)
-        ui.row2_right.layout().addWidget(button)
 
     ui.write_table.setIcon(FluentIcon.FOLDER)
     ui.open_daily.setIcon(FluentIcon.DOCUMENT)
@@ -93,6 +200,20 @@ def _toolbar(ui):
     ui.start.setFixedWidth(max(ui.start.width(), _SIZE["button_min_w"]))
     ui.pause_btn.setMinimumWidth(_SIZE["button_min_w"])
     ui.start_three_btn.setMinimumWidth(_SIZE["button_min_w"])
+
+    # 长程序名挤占宽度时，帧设置和播放三键一起换行，保留相邻的点击位置。
+    playback = QWidget(ui.row2_left)
+    controls = QHBoxLayout(playback)
+    controls.setContentsMargins(0, 0, 0, 0)
+    controls.setSpacing(gap)
+    for widget in (ui.input_frame_before, ui.input_frame_set, ui.input_frame_custom,
+                   ui.input_frame, ui.start, ui.pause_btn, ui.start_three_btn):
+        ui.horizontalLayout2.removeWidget(widget)
+        controls.addWidget(widget)
+    ui.horizontalLayout2.addWidget(playback)
+    ui.log_tools = _LogTools(host)
+    ui.row2_right_layout.addWidget(ui.log_tools)
+
     for button in (ui.flush, ui.date_prev, ui.date_next):
         button.setFixedSize(_CONTROL, _CONTROL)
         button.setIconSize(QSize(_SPACE["md"], _SPACE["md"]))
@@ -230,7 +351,7 @@ def setup(host):
     for label in (ui.db_status_label, ui.time_label):
         label.setFixedHeight(_SIZE["chip"])
         footer.addWidget(label)
-    _toolbar(ui)
+    _toolbar(host)
     _remote_panel(ui)
 
     # 列表保留 Fluent 的悬停和选中标识，日志文本框收掉默认输入框底线。
