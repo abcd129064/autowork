@@ -61,7 +61,7 @@ docs/
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 解释器矩阵、日常开发、测试矩阵（单测/冒烟/真机/压测/E2E）、提交前检查、发版流程 | 规范 |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | 生产环境一览、桌面端分发、Web v1/v2 并行部署、自动更新发布、回滚 | 规范 |
 | [DESIGN.md](DESIGN.md) | Fluent 设计语言、设计令牌、主题/QSS 规则、组件选型、布局模式、UI 陷阱清单 | 规范 |
-| [API.md](API.md) | 全项目公开接口契约：桌面端各层类/函数/信号 + 售后面板 Web API + 配置键路由 | 规范（用 `tools/api_doc_audit.py` 审计一致性） |
+| [API.md](API.md) | 全项目公开接口契约，含设备收款双窗口、分月归属和快照保护、售后面板 Web API 与配置键路由 | 规范（用 `tools/api_doc_audit.py` 审计一致性） |
 | [CHANGELOG.md](CHANGELOG.md) | 按阶段记录项目演进（3.9 → 3.13），条目注明落点文件/文档 | 长期追加 |
 | [TODO.md](TODO.md) | P0/P1/P2 待办：桌面端、Web 端、文档治理、跨项目备忘 | 长期更新 |
 

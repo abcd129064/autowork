@@ -1,8 +1,8 @@
 """只读租赁账单，按用户选中的账期返回完整快照。"""
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 import re
 from threading import Event, local
 from urllib.parse import urlsplit
@@ -11,6 +11,7 @@ import requests
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from core.payment_ledger import Bill, CUTOVER, is_test_bill, month_key, period_of, text
+from workers.table_worker import API1_BASE, BASE_URL as LISTEXT_URL, DEFAULT_HEADERS
 
 VALID_METHODS = ("WX_PAY", "MANUAL", "ALI_PAY")
 
@@ -21,11 +22,13 @@ def merge_channel(*values):
 
 
 def _channel_set(data):
-    rows = data if isinstance(data, list) else (data or {}).get("rows", []) if isinstance(data, dict) else []
+    rows = data.get("rows") if isinstance(data, dict) else data
+    if not isinstance(rows, list):
+        return set()
     return {text(r.get("paymentMethod")) for r in rows
             if isinstance(r, dict) and text(r.get("paymentState")) == "PAY_SUCCESS"
             and text(r.get("paymentMethod")) in VALID_METHODS}
-from workers.table_worker import API1_BASE, BASE_URL as LISTEXT_URL, DEFAULT_HEADERS
+
 
 LISTEXT_FIXED_PARAMS = {
     "roomName": "", "roomInfo": "", "roomStatus": "", "calculated": "", "sales": "", "code": "",
@@ -41,9 +44,23 @@ def service_url():
     return API1_BASE.rstrip("/") + "/xqzs/prod-api"
 
 
+class _LeaseAccessError(ValueError):
+    """租赁接口拒绝访问时，不能用缺省字段覆盖原快照。"""
+
+
+class LeaseExpiredError(_LeaseAccessError):
+    """只有 401 允许重新登录，403 保留权限错误。"""
+
+
+def _check_access(code):
+    if code == "401":
+        raise LeaseExpiredError("登录已失效，请重新登录。")
+    if code == "403":
+        raise _LeaseAccessError("当前账号没有账单权限，保留原数据。")
+
+
 def _body(response):
-    if response.status_code in (401, 403):
-        raise ValueError("登录已失效或没有账单权限。")
+    _check_access(str(response.status_code))
     if not 200 <= response.status_code < 300:
         raise ValueError(f"收款接口返回 HTTP {response.status_code}，保留原数据。")
     try:
@@ -52,8 +69,7 @@ def _body(response):
         raise ValueError("收款接口未返回 JSON。") from None
     if not isinstance(body, dict):
         raise ValueError("收款接口响应格式不正确。")
-    if text(body.get("code")) in ("401", "403"):
-        raise ValueError("登录已失效或没有账单权限。")
+    _check_access(text(body.get("code")))
     if text(body.get("code")) != "200":
         raise ValueError("收款接口未返回成功状态，保留原数据。")
     return body
@@ -75,9 +91,23 @@ def login(session, credentials):
                                   timeout=(5, 15), allow_redirects=False))
     except ValueError:
         raise ValueError("登录失败，请检查账号、密码及验证码。") from None
-    if not body.get("token"):
+    token = body.get("token")
+    if not isinstance(token, str) or not token.strip():
         raise ValueError("后台没有返回登录令牌。")
-    return body["token"]
+    return _lease_token(token)
+
+
+def _lease_token(token):
+    token = re.sub(r"(?i)^Bearer\s+", "", token.strip()).strip()
+    if not token or not token.isascii() or any(c.isspace() for c in token):
+        raise ValueError("请填写有效的租赁后台令牌。")
+    return token
+
+
+def authenticate(credentials):
+    """只向收款后台提交登录字段，登录会话不复用于其他接口。"""
+    with requests.Session() as session:
+        return login(session, credentials)
 
 
 class LeaseClient:
@@ -86,9 +116,7 @@ class LeaseClient:
         if (origin.scheme != "https" or not origin.hostname or origin.username or
                 origin.password or origin.query or origin.fragment):
             raise ValueError("租赁接口需使用有效的 HTTPS 服务地址。")
-        token = re.sub(r"(?i)^Bearer\s+", "", token.strip()).strip()
-        if not token or not token.isascii() or any(c.isspace() for c in token):
-            raise ValueError("请填写有效的租赁后台令牌。")
+        token = _lease_token(token)
         self.api_base = base.rstrip("/") + "/system/"
         self.base = self.api_base + "leaseOrder/"
         self.session = session
@@ -150,6 +178,17 @@ class LeaseClient:
             explicit.add(month_key(*match.groups()))
         return month in explicit
 
+    @staticmethod
+    def _contract_data(result, cid):
+        # 已删除的合同可能只返回成功状态，缺档时仍可从账单和订单补齐归属。
+        data = result.get("data")
+        if not isinstance(data, dict) or not data:
+            return None
+
+        # 单查结果可省略 ID。明确返回了其他合同的 ID 时，两边都不能用这份详情。
+        returned_id = text(data.get("id"))
+        return data if not returned_id or returned_id == text(cid) else None
+
     def _contract_map(self, month_bills):
         """contractId -> 合同记录（提供 contractNo、clubName）；列表缺档的合同逐个单查兜底。"""
         cmap = {}
@@ -165,11 +204,9 @@ class LeaseClient:
         for cid in extra_ids:
             if self.cancelled():
                 raise InterruptedError
-            try:
-                data = self._get_url(self.api_base + "contract/" + cid).get("data")
-            except ValueError:
-                data = None
-            if isinstance(data, dict):
+            result = self._get_url(self.api_base + "contract/" + cid)
+            data = self._contract_data(result, cid)
+            if data is not None:
                 cmap[cid] = data
         self._cmap_cache = cmap
         return cmap
@@ -190,19 +227,20 @@ class LeaseClient:
                 raise InterruptedError
             resp = session_for_worker().get(self.api_base + "contract/" + str(cid),
                                            timeout=(5, 15), allow_redirects=False)
-            return cid, _body(resp).get("data")
+            return cid, self._contract_data(_body(resp), cid)
 
         out = {}
         with ThreadPoolExecutor(max_workers=12) as pool:
             for cid, data in pool.map(one, list(cids)):
-                if isinstance(data, dict) and text(data.get("id")):
-                    out[text(data["id"])] = data
+                if data is not None:
+                    out[cid] = data
         return out
 
     def _listext_cancel_dates(self):
         """从免认证 listext 全量分页拉取有退单/取消日期的记录（pageSize 上限 1000，分页键 pageNo）。"""
         rows, total = [], None
-        for page in range(1, 11):
+        seen = set()
+        for page in range(1, 51):
             if self.cancelled():
                 raise InterruptedError
             params = {"pageNo": page, "pageSize": 1000, **LISTEXT_FIXED_PARAMS}
@@ -212,14 +250,24 @@ class LeaseClient:
             inner = body.get("data") if isinstance(body, dict) else None
             if not isinstance(inner, dict) or text(body.get("code")) != "200":
                 raise ValueError("球桌 listext 接口未返回成功数据。")
-            batch = inner.get("lists") or []
-            total = int(inner.get("count") or 0)
-            rows.extend(x for x in batch if isinstance(x, dict) and text(x.get("cancelOrderDate")))
-            if page * 1000 >= total:
-                return [{"name": text(x.get("name")), "roomName": text(x.get("roomName")),
-                         "roomCode": text(x.get("roomCode")), "cancelOrderDate": text(x.get("cancelOrderDate"))}
-                        for x in rows]
-            if not batch:
+            # 服务端可能限制每页行数。先按实际返回的全部桌台核对数量，再筛出有退单日期的桌台。
+            batch = inner.get("lists")
+            count = text(inner.get("count"))
+            if not isinstance(batch, list) or not count.isdigit() or total not in (None, int(count)):
+                break
+            total = int(count)
+            for item in batch:
+                if not isinstance(item, dict):
+                    raise ValueError("球桌记录格式不正确。")
+                key = text(item.get("id")) or tuple(text(item.get(k)) for k in ("roomCode", "roomName", "name"))
+                if key in seen:
+                    raise ValueError("球桌列表重复。")
+                seen.add(key)
+                if text(item.get("cancelOrderDate")):
+                    rows.append({k: text(item.get(k)) for k in ("name", "roomName", "roomCode", "cancelOrderDate")})
+            if len(seen) == total:
+                return rows
+            if not batch or len(seen) > total:
                 break
         raise ValueError("球桌 listext 列表未取全。")
 
@@ -246,12 +294,10 @@ class LeaseClient:
         try:
             cancels = self._listext_cancel_dates()
             warning = ""
-        except InterruptedError:
-            raise
-        except Exception as exc:
-            # listext 是独立外部系统，偶发失败不应拖垮主账单同步；只把退单日期置空并记录原因。
+        except (ValueError, requests.RequestException):
+            # 退单信息来自独立接口，失败时仍可显示账单和设备信息。
             cancels = []
-            warning = str(exc) or "球桌退单日期接口暂不可用"
+            warning = "退单日期暂不可用。"
 
         return {
             "equipments": [{"id": e.get("id"), "tableNo": text(e.get("tableNo")),
@@ -268,6 +314,46 @@ class LeaseClient:
     def _trial_flag(raw):
         return {"true": True, "false": False, "0": False, "1": True}.get(text(raw).lower())
 
+    @classmethod
+    def _bill_issue(cls, main, sources):
+        """核对主表和各笔订单中的同一账单，保留冲突字段和来源。"""
+        if not sources:
+            return ""
+
+        def facts(item):
+            # 金额按数值比较，接口返回的 350、350.0 和 "350.00" 属于同一金额。
+            amount = text(item.get("payableAmount"))
+            if amount:
+                try:
+                    number = Decimal(amount)
+                    if number.is_finite():
+                        amount = number
+                except InvalidOperation:
+                    pass
+            return (text(item.get("equipmentNum")), text(item.get("paymentState")),
+                    cls._trial_flag(item.get("isTrial")), amount, text(item.get("payNum")))
+
+        def display(value):
+            return "空" if value is None or value == "" else str(value)
+
+        notes = []
+
+        def compare(origin, left, right, *, skip_missing=False):
+            labels = ("设备数", "支付状态", "试用标记", "减免后金额", "收费设备数")
+            diffs = [f"{label} {display(a)} / {display(b)}"
+                     for label, a, b in zip(labels, left, right)
+                     if a != b and (not skip_missing or (a not in (None, "") and b not in (None, "")))]
+            if diffs:
+                notes.append(f"{origin} 返回值不一致（{'；'.join(diffs)}）")
+
+        # 主表常缺减免后金额，只核对两边明确提供的值。订单之间继续按完整字段比对。
+        first, first_oid = sources[0]
+        base = facts(first)
+        compare(f"月度账单主表与订单 {first_oid}", facts(main), base, skip_missing=True)
+        for item, oid in sources[1:]:
+            compare(f"订单 {first_oid} 与 {oid}", base, facts(item))
+        return "；".join(notes)
+
     def fetch(self, month, progress):
         if month < CUTOVER or month_key(*month.split("-")) != month:
             raise ValueError("历史月份不请求接口。")
@@ -275,9 +361,9 @@ class LeaseClient:
         # 月度账单主表走 contractInfo/list：续租合同当月未付款账单还没生成 leaseOrder，
         # 只靠 leaseOrder/contractInfoList 会整批漏掉未付账单。订单侧数据只用来补减免后金额、
         # 订单号、退款态与支付渠道，并交叉核对跨订单返回值是否一致。
-        month_bills = [item for item in self._paged(
-            self.api_base + "contractInfo/list", "月度账单", year=year, month=mon)
-            if text(item.get("delFlag")) != "2" and period_of(item) == month]
+        main_rows = self._paged(self.api_base + "contractInfo/list", "月度账单", year=year, month=mon)
+        deleted = {text(item["id"]) for item in main_rows if text(item.get("delFlag")) == "2"}
+        month_bills = [item for item in main_rows if text(item["id"]) not in deleted and period_of(item) == month]
         if not month_bills:
             return []
         cmap = self._contract_map(month_bills)
@@ -310,9 +396,10 @@ class LeaseClient:
             for item in entries:
                 if not isinstance(item, dict):
                     raise ValueError("无法识别月度账单。")
-                if period_of(item) != month:
-                    continue
                 key = text(item.get("id"))
+                # 旧订单仍可能带出已删除的月账单，主表的删除标记优先。
+                if key in deleted or text(item.get("delFlag")) == "2" or period_of(item) != month:
+                    continue
                 if not key:
                     raise ValueError("账单缺失系统编号，未更新。")
                 base_by_id.setdefault(key, item)
@@ -330,15 +417,19 @@ class LeaseClient:
                 if oid not in records_cache:
                     if self.cancelled():
                         raise InterruptedError
-                    order_method = text(omap.get(oid, {}).get("paymentMethod"))
-                    fallback = {order_method} if order_method in VALID_METHODS else set()
+                    # 同一账单可能先后发起多次支付。待支付、失败订单选过的渠道不能当成实付渠道。
+                    order = omap.get(oid, {})
+                    method = text(order.get("paymentMethod"))
+                    can_fallback = text(order.get("paymentState")) in ("", "PAY_SUCCESS")
                     try:
                         found = _channel_set(self.get("paymentRecords/" + oid).get("data"))
-                    except InterruptedError:
+                    except _LeaseAccessError:
                         raise
-                    except Exception:
+                    except (ValueError, requests.RequestException):
                         found = set()
-                    records_cache[oid] = found or fallback
+                    if not found and can_fallback and method in VALID_METHODS:
+                        found.add(method)
+                    records_cache[oid] = found
                 chans |= records_cache[oid]
             return "+".join(sorted(chans))
 
@@ -350,9 +441,9 @@ class LeaseClient:
             if order_id not in details_cache:
                 try:
                     data = self.get(order_id).get("data")
-                except ValueError as exc:
-                    if "登录已失效" in str(exc) or "账单权限" in str(exc):
-                        raise
+                except _LeaseAccessError:
+                    raise
+                except (ValueError, requests.RequestException):
                     data = None
                 details_cache[order_id] = data if isinstance(data, dict) and text(data.get("id")) == order_id else {}
             return details_cache[order_id]
@@ -365,30 +456,29 @@ class LeaseClient:
             first_oid = oids[0] if oids else ""
             order0 = omap.get(first_oid, {})
 
-            def pick(field, fallback=""):
-                return (text(item0.get(field))
-                        or next((text(it.get(field)) for it, _ in sources if text(it.get(field))), "")
-                        or text(cinfo.get(field)) or fallback)
+            def bill_field(field):
+                return text(item0.get(field)) or next(
+                    (text(it.get(field)) for it, _ in sources if text(it.get(field))), "")
 
-            contract = pick("contractNo")
-            club = pick("clubName") or text(order0.get("clubName"))
-            detail = {}
-            if not contract or not club:
-                for oid in oids:
-                    detail = order_detail(oid)
-                    if contract and club:
-                        break
-            if not contract:
-                contract = text(detail.get("contractNo")) or text(order0.get("contractNo"))
-                nos = {text(n) for n in detail.get("contractNoList") or [] if text(n)}
-                if not contract and len(nos) == 1:
-                    contract = next(iter(nos))
-            club = club or text(detail.get("clubName")) or text(order0.get("clubName"))
-            no = pick("tableNo") or text(detail.get("tableNo")) or text(order0.get("tableNo"))
+            # 主合同优先，字段补齐就停止查询。其他订单只用于补归属，金额和编号跟随同一个订单 ID。
+            contract = bill_field("contractNo") or text(cinfo.get("contractNo"))
+            club = bill_field("clubName") or text(cinfo.get("clubName")) or text(order0.get("clubName"))
+            no = bill_field("tableNo") or text(cinfo.get("tableNo"))
+            for oid in oids:
+                if contract and club:
+                    break
+                candidate = order_detail(oid)
+                contract = contract or text(candidate.get("contractNo")) or text(omap.get(oid, {}).get("contractNo"))
+                if not contract:
+                    nos = {text(n) for n in candidate.get("contractNoList") or [] if text(n)}
+                    if len(nos) == 1:
+                        contract = next(iter(nos))
+                club = club or text(candidate.get("clubName")) or text(omap.get(oid, {}).get("clubName"))
+            detail = details_cache.get(first_oid, {})
+            no = no or text(detail.get("tableNo")) or text(order0.get("tableNo"))
 
             # 先用解析出的合同号与球房名剔除测试单，避免测试合同进冲突或触发流水查询。
-            state = text(item0.get("paymentState")) or (
-                text(sources[0][0].get("paymentState")) if sources else "")
+            state = bill_field("paymentState")
             probe = Bill(key, contract, club, no, 0, state, None, "", first_oid)
             if is_test_bill(probe):
                 continue
@@ -400,8 +490,8 @@ class LeaseClient:
             if not contract and not club:
                 continue
 
-            count_raw = text(item0.get("equipmentNum")) or (text(sources[0][0].get("equipmentNum")) if sources else "")
-            pay_raw = text(item0.get("payNum")) or (text(sources[0][0].get("payNum")) if sources else "")
+            count_raw = bill_field("equipmentNum")
+            pay_raw = bill_field("payNum")
             c_count = text(cinfo.get("equipmentNum"))
             count = (int(count_raw) if count_raw.isdigit()
                      else (int(c_count) if c_count.isdigit() else 0))
@@ -414,38 +504,17 @@ class LeaseClient:
                              if text(it.get("payableAmount"))), "")
                        or text(item0.get("payableAmount")) or text(item0.get("price")))
 
-            issue = ""
-            base_facts = None
-            for it, oid in sources:
-                src_count = text(it.get("equipmentNum"))
-                src_state = text(it.get("paymentState"))
-                src_pay = text(it.get("payableAmount"))
-                src_pc = text(it.get("payNum"))
-                facts = (src_count, src_state, self._trial_flag(it.get("isTrial")), src_pay,
-                         int(src_pc) if src_pc.isdigit() else (-1 if src_pc else None))
-                if base_facts is None:
-                    base_facts, first_src_oid = facts, oid
-                elif facts != base_facts:
-                    labels = ("设备数", "支付状态", "试用标记", "减免后金额", "收费设备数")
-                    fmt = lambda v: "空" if v is None or v == "" else str(v)
-                    diffs = [f"{label} {fmt(a)} / {fmt(b)}"
-                             for label, a, b in zip(labels, base_facts, facts) if a != b]
-                    note = f"订单 {first_src_oid} 与 {oid} 返回值不一致（{'；'.join(diffs)}）"
-                    issue = f"{issue}；{note}" if issue else note
-
             refund = any(omap.get(oid, {}).get("paymentState") in ("REFUNDING", "REFUNDED") for oid in oids)
             channel = methods_for(oids) if state == "1" else ""
-            order_no = (text(order0.get("orderNo")) or text(detail.get("orderNo"))
-                        or next((text(omap[oid].get("orderNo")) for oid in oids[1:]
-                                 if oid in omap and text(omap[oid].get("orderNo"))), ""))
+            order_no = text(order0.get("orderNo")) or text(detail.get("orderNo"))
             result.append(Bill(
                 key, contract, club, no, count, state, trial, payable, first_oid,
                 refund, int(pay_raw) if pay_raw.isdigit() else (-1 if pay_raw else None),
-                issue=issue, channel=channel, order_no=order_no,
+                issue=self._bill_issue(item0, sources), channel=channel, order_no=order_no,
                 order_original=(text(order0.get("originalPrice")) or text(detail.get("originalPrice"))
                                 or text(cinfo.get("totalRent"))),
                 order_price=text(order0.get("price")) or text(detail.get("price")),
-                rent=text(item0.get("rent")), total_rent=text(item0.get("totalRent"))))
+                rent=bill_field("rent"), total_rent=bill_field("totalRent")))
         return result
 
 

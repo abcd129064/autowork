@@ -59,6 +59,7 @@ KEY_DOMAIN = {
     "perf_table_smooth_aftersale": "perf",
     "perf_table_smooth_video": "perf",
     "perf_table_smooth_management": "perf",
+    "perf_table_smooth_payment": "perf",
     "perf_table_smooth_remote": "perf",
     # 以下键由 core.perf 的 _persist 持久化，必须与 get_domain("perf")的读取域一致；此前漏登记导致 set 写入 misc.json 而读 perf.json，重启后开关失效
     # 读取保持只认 perf 域，避免 misc 历史误写值污染运行时表现
@@ -86,6 +87,7 @@ KEY_DOMAIN = {
     "frpc_server": "credentials",
     "tcp_servers": "credentials",
     "api_credentials": "credentials",
+    "lease_credentials": "credentials",
     "ai_vendor": "credentials",
     "ai_model": "credentials",
     "ai_api_keys": "credentials",

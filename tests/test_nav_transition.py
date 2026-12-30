@@ -674,7 +674,7 @@ def test_lazy_hub_coalesces_rapid_clicks_and_skips_intermediate(qapp):
 def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monkeypatch, tmp_path):
     """从主窗口实际点击收款入口，核对导航、历史预填、弹出面板和返回路径。"""
     from core.payment_ledger import Binding, HISTORY, Ledger
-    from windows.management import payment_page as payment
+    from windows.payment import hub as payment
     from main_window.hub_pages import SettingsHubPage
     from qfluentwidgets import ComboBox
 
@@ -748,7 +748,18 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     other.cards[1].click()
     assert other.table.rowCount() == 1 and tables.status_index == 2
     assert all(c.isVisible() and c.title.height() and c.number.height() for c in other.cards)
+    # 再次打开只激活已存在的面板，不能把主窗口的试用页和账期覆盖过来。
+    hub.btn_popout.click()
+    assert w._hub_popouts[key] is popout and popout.stackedWidget.currentWidget() is other
+    assert other.month.currentText() == "2026-11" and other.status_index == 1
+    assert other.table.rowCount() == 1 and other.table.item(0, 1).text() == "001"
     popout.close()
+    qapp.processEvents()
+    hub.btn_popout.click()
+    reopened = w._hub_popouts[key]
+    assert reopened.stackedWidget.currentWidget() is reopened.hub.trial_page
+    assert reopened.hub.trial_page.month.currentText() == "2026-12"
+    reopened.close()
     page = w.management_hub.install_page
     w.switch_to_page(page)
     _wait_outer_settled(w, "managementHub")
@@ -768,12 +779,33 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     _wait_outer_settled(w, "homeInterface")
 
 
+def test_standalone_payment_panel_uses_own_pivot_and_performance_scope(qapp, tmp_path, monkeypatch):
+    from core import perf
+    from PySide6.QtCore import Qt
+    from database import backend
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    from windows.payment_panel import PaymentWindow
+    from windows.pivot_page import PivotPage
+
+    window = PaymentWindow(cache=tmp_path / "empty.json", source=tmp_path / "absent.xlsx")
+    try:
+        assert isinstance(window, PivotPage) and window.isWindow()
+        assert window.objectName() == "paymentHub" and window.btn_popout.isHidden()
+        assert [p.objectName() for p in window.pages()] == ["paymentTables", "paymentRooms", "paymentTrials"]
+        assert all(p.testAttribute(Qt.WidgetAttribute.WA_StyledBackground) for p in [window, *window.pages()])
+        assert perf._window_panel_key(window.tables_page.table) == "payment"
+        assert perf._PANEL_TABLE_KEYS["payment"] == "perf_table_smooth_payment"
+    finally:
+        window.close()
+        window.deleteLater()
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_payment_cards_keep_labels_under_business_qss(qapp, theme):
     """全局原生按钮样式不能将收款卡压到普通按钮的高度。"""
     from pathlib import Path
     from core.design_tokens import UI_V2
-    from windows.management.payment_page import Summary
+    from windows.payment.summary import Summary
     from PySide6.QtWidgets import QVBoxLayout
 
     parent = QWidget()

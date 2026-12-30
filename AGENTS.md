@@ -21,6 +21,7 @@
 | 查项目文档 | `docs/README.md`（分类索引） |
 | 查界面设计稿 | `design/README.md`（索引 + logo 定稿结论） |
 | 查模块接口契约 | `docs/API.md` |
+| 查设备收款主窗口和弹出面板 | `windows/payment/hub.py` 注册三个子页，`windows/payment/session.py` 管理共用快照，独立入口为 `windows/payment_panel.py` |
 | 检查文档/脚本里的路径引用有没有断链 | `python tools/check_refs.py --all`（**必须 rc=0**） |
 | 只读盘点某个目录 | `python tools/inventory.py <目录> [--deep]` |
 | 审计 API.md 与代码是否脱节 | `python tools/api_doc_audit.py` |

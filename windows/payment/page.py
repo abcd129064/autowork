@@ -1,0 +1,749 @@
+"""逐桌明细、催款球房和已付仍试用的查询与导出。"""
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout,
+                               QHeaderView, QLabel, QTableWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon,
+                            PrimaryPushButton, PushButton, SearchLineEdit, TableWidget, ToolButton,
+                            isDarkTheme, qconfig, themeColor)
+
+from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_qss
+from core.flow_widgets import make_flow_toolbar
+from core.payment_ledger import CUTOVER, HISTORY, CollectionView, Ledger, export_xlsx
+from core.perf import apply_table_smooth_mode
+from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
+from database.table_db import natural_sort_key
+from windows.payment.assignment import ConflictDialog
+from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, PAGE_SIZE_OPTIONS,
+                                    DEFAULT_PAGE_SIZE, TABLE_ROW_HEIGHT, TABLE_HEAD_HEIGHT,
+                                    COLUMN_WIDTHS, EXTRA_COL_TIPS, STATUS_SORT_ORDER, available_months,
+                                    _match_kind)
+from windows.payment.details import TableDetailDialog, MonthDetailDialog
+from windows.payment.dialogs import JumpDialog, ReminderDialog
+from windows.payment.login import LeaseLogin
+from windows.payment.summary import Summary
+
+
+class PaymentPage(QWidget):
+    """按逐桌明细、催款球房或试用核对展示同一份收款记录。"""
+
+    def __init__(self, hub, view):
+        super().__init__(hub)
+        self.setObjectName(view)
+        # 子页移到弹出面板后独立绘制背景，避免深色文字主题落在浅色窗口底上。
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.view = view
+        self.session = hub.session
+        self.ledger = Ledger()
+        self.page = 0
+        self.page_size = DEFAULT_PAGE_SIZE
+        self.status_index = 0
+        self.cards = []
+        self.group_rows = []
+        self.filtered_rows = []
+        self.headers = []
+        self._sort_key = ""
+        self._sort_desc = False
+        self._width_signature = None
+        self._setup()
+        self._style()
+        qconfig.themeChangedFinished.connect(self._style)
+        qconfig.themeColorChanged.connect(self._style)
+        self.session.changed.connect(self._set_data)
+        self.session.status.connect(self._status)
+        self.session.login_required.connect(self._resume_sync)
+        self._set_data(self.session.ledger, self.session.model)
+        if self.session.message:
+            self._status(self.session.message)
+
+    @property
+    def task(self):
+        return self.session.task
+
+    def apply_smooth_mode(self):
+        apply_table_smooth_mode(self.table, panel="payment")
+
+    def _setup(self):
+        root = QVBoxLayout(self)
+        root.setSpacing(SPACE["sm"])
+        root.setContentsMargins(*([SPACE["md"]] * 4))
+        head = QHBoxLayout()
+        head.setSpacing(SPACE["xs"])
+        self.heading = QLabel("账期", self)
+        head.addWidget(self.heading)
+        self.before = ToolButton(FluentIcon.LEFT_ARROW, self)
+        self.before.setToolTip("上月")
+        self.month = ComboBox(self)
+        self.month.setAccessibleName("账期")
+        self.month.setFixedWidth(SIZE["field_narrow"])
+        self.after = ToolButton(FluentIcon.RIGHT_ARROW, self)
+        self.after.setToolTip("下月")
+        self.before.clicked.connect(lambda: self.month.setCurrentIndex(self.month.currentIndex() - 1))
+        self.after.clicked.connect(lambda: self.month.setCurrentIndex(self.month.currentIndex() + 1))
+        self.month.currentIndexChanged.connect(self._reset)
+        self.origin = CaptionLabel(self)
+        for widget in (self.before, self.month, self.after, self.origin):
+            head.addWidget(widget)
+        head.addStretch()
+        self.import_btn = PushButton(FluentIcon.FOLDER, "预填历史", self)
+        self.import_btn.clicked.connect(self._choose)
+        self.account = ToolButton(FluentIcon.PEOPLE, self)
+        self.account.setToolTip("收款账号")
+        self.account.setAccessibleName("收款账号")
+        self.account.clicked.connect(lambda: self._login())
+        self.sync = PrimaryPushButton(FluentIcon.SYNC, "同步账单", self)
+        self.sync.clicked.connect(self._sync)
+        self.stop = PushButton("取消", self)
+        self.stop.clicked.connect(self.session.cancel)
+        self.stop.hide()
+        for widget in (self.import_btn, self.account, self.sync, self.stop):
+            head.addWidget(widget)
+        root.addLayout(head)
+
+        if self.view == TABLES:
+            cards = QHBoxLayout()
+            cards.setSpacing(SPACE["sm"])
+            for index in range(len(LABELS)):
+                card = Summary(index, self)
+                card.clicked.connect(lambda _, i=index: self._filter_status(i))
+                cards.addWidget(card, 1)
+                self.cards.append(card)
+            root.addLayout(cards)
+
+        scroll, _, toolbar = make_flow_toolbar(self)
+        self.search = SearchLineEdit(self)
+        self.search.setPlaceholderText("球房、桌号、编号")
+        self.search.setFixedWidth(SPACE["lg"] * 10)
+        self.delay = QTimer(self)
+        self.delay.setSingleShot(True)
+        self.delay.setInterval(UI_V2["motion"]["duration_ms"])
+        self.delay.timeout.connect(self._reset)
+        self.search.textChanged.connect(lambda: self.delay.start())
+        self.search.returnPressed.connect(self._reset)
+        self.owner, self.mode = ComboBox(self), ComboBox(self)
+        for box in (self.owner, self.mode):
+            box.setFixedWidth(SIZE["field_narrow"])
+            box.currentIndexChanged.connect(self._reset)
+        self.pay_state = ComboBox(self)
+        self.pay_state.setToolTip("按选月支付状态筛选")
+        self.pay_state.setAccessibleName("支付状态")
+        self.channel = ComboBox(self)
+        self.channel.setToolTip("取自所选账期的支付渠道")
+        self.channel.setAccessibleName("付款渠道")
+        for box in (self.pay_state, self.channel):
+            box.setFixedWidth(SIZE["field_narrow"])
+            box.currentIndexChanged.connect(self._reset)
+        self.bill_state = None
+        if self.view == TABLES:
+            self.bill_state = ComboBox(self)
+            self.bill_state.setToolTip("台账状态取自预填表格")
+            self.bill_state.setAccessibleName("台账状态")
+            self.bill_state.setFixedWidth(SIZE["field_narrow"])
+            self.bill_state.currentIndexChanged.connect(self._reset)
+        reset = PushButton("重置", self)
+        reset.clicked.connect(lambda: self.copy_filters())
+        for widget in (self.search, self.owner, self.mode, self.pay_state, self.channel):
+            toolbar.addWidget(widget)
+        if self.bill_state is not None:
+            toolbar.addWidget(self.bill_state)
+        toolbar.addWidget(reset)
+        if self.view == TABLES:
+            self.wide = CheckBox("全部月份", self)
+            self.wide.toggled.connect(self._reset)
+            toolbar.addWidget(self.wide)
+        elif self.view == TRIALS:
+            self.only = CheckBox("仅选月已付", self)
+            self.only.toggled.connect(self._reset)
+            toolbar.addWidget(self.only)
+        self.pending = PushButton("冲突处理", self)
+        self.pending.clicked.connect(self._show_pending)
+        toolbar.addWidget(self.pending)
+        self.export_btn = PushButton(FluentIcon.SAVE, "导出", self)
+        self.export_btn.clicked.connect(self._export)
+        toolbar.addWidget(self.export_btn)
+        root.addWidget(scroll)
+
+        self.description = CaptionLabel(self)
+        self.description.setWordWrap(True)
+        root.addWidget(self.description)
+        self.table = TableWidget(self)
+        self.apply_smooth_mode()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(TABLE_ROW_HEIGHT)
+        self.table.horizontalHeader().setFixedHeight(TABLE_HEAD_HEIGHT)
+        self.table.horizontalHeader().setSectionsClickable(True)
+        self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
+        self.table.horizontalHeader().sectionDoubleClicked.connect(self._period_header)
+        self.table.cellDoubleClicked.connect(self._open)
+        self.table.itemSelectionChanged.connect(self._selection)
+        bind_table_copy_shortcut(self.table)
+        bind_refresh_shortcut(self, self._sync)
+        root.addWidget(self.table, 1)
+
+        foot = QHBoxLayout()
+        self.info = BodyLabel(self)
+        self.info.setWordWrap(True)
+        foot.addWidget(self.info, 1)
+        detail_text = {TABLES: "查看详情", ROOMS: "催款明细", TRIALS: "核对试用"}
+        self.details = PushButton(detail_text[self.view], self)
+        self.details.clicked.connect(lambda: self._open_summary(self.table.currentRow()))
+        self.prev = ToolButton(FluentIcon.LEFT_ARROW, self)
+        self.prev.setToolTip("上一页")
+        self.prev.clicked.connect(lambda: self._move(-1))
+        self.pager = BodyLabel(self)
+        self.pager.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pager.setMinimumWidth(56)
+        self.next = ToolButton(FluentIcon.RIGHT_ARROW, self)
+        self.next.setToolTip("下一页")
+        self.next.clicked.connect(lambda: self._move(1))
+        self.jump_btn = PushButton("跳页", self)
+        self.jump_btn.setToolTip("输入页码直接跳转")
+        self.jump_btn.clicked.connect(self._jump_page)
+        self.size_combo = ComboBox(self)
+        self.size_combo.addItems([f"{n} 条/页" for n in PAGE_SIZE_OPTIONS])
+        self.size_combo.setCurrentText(f"{self.page_size} 条/页")
+        self.size_combo.setFixedWidth(124)
+        self.size_combo.currentTextChanged.connect(self._on_page_size_changed)
+        for widget in (self.details, self.prev, self.pager, self.next, self.jump_btn, self.size_combo):
+            foot.addWidget(widget)
+        root.addLayout(foot)
+
+    def _style(self):
+        dark = isDarkTheme()
+        self.setStyleSheet(f"QWidget#{self.view}{{background:{ui_color('page', dark)};}}")
+        self.heading.setStyleSheet(ui_qss("title") + f"color:{ui_color('title', dark)};")
+        for card in self.cards:
+            card.restyle()
+        if self.month.count():
+            self._render()
+
+    def _choose(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择设备支付状态表", str(self.session.source.parent),
+                                              "Excel 工作簿 (*.xlsx)")
+        if path:
+            self.session.import_history(Path(path))
+
+    def _sync(self):
+        month = self.month.currentText()
+        if self.task or not self.ledger.bindings or month < CUTOVER:
+            return
+        token = os.environ.get("AUTOWORK_LEASE_TOKEN", "").strip()
+        self.session.sync_month(self, month, token=token)
+
+    def _resume_sync(self, request):
+        if request.page is self:
+            self._login(request)
+
+    def _login(self, request=None):
+        if self.task:
+            return
+        dialog = LeaseLogin(self, manage=request is None,
+                            challenge=request.challenge if request else None,
+                            error=request.message if request else "")
+        accepted = dialog.exec()
+        token = dialog.secret.text().strip() if accepted and not dialog.token else ""
+        dialog.secret.clear()
+        dialog.deleteLater()
+        if not accepted:
+            if request:
+                self.session._notify("已取消登录，保留原数据。")
+            return
+
+        from core.utils import show_info_bar
+        if dialog.save_failed:
+            show_info_bar("账号未能加密保存，当前登录仍可使用。", "warning", title="保存失败", parent=self)
+        elif request is None:
+            show_info_bar("收款后台已登录。", "success", title="登录成功", parent=self)
+        if request:
+            self.session.sync_month(self, request.month, token=token, fresh=True)
+
+    def _status(self, message):
+        running = self.task is not None
+        self.stop.setVisible(running)
+        self.stop.setEnabled(running and not self.task.cancel.is_set())
+        self.month.setEnabled(not running)
+        self.import_btn.setEnabled(not running)
+        self.account.setEnabled(not running)
+        if running:
+            for widget in (self.before, self.after, self.sync):
+                widget.setEnabled(False)
+        elif message:
+            self._render()
+        self.info.setText(message)
+
+    def _set_data(self, ledger, model=None):
+        current = self.month.currentText()
+        initial = not self.ledger.bindings
+        self.ledger = ledger
+        self.model = model or CollectionView(ledger)
+        self.months = available_months(ledger)
+        if initial or current not in self.months:
+            current = max(ledger.snapshots, default=HISTORY[-1])
+        for box, values, selected in (
+                (self.month, self.months, current),
+                (self.owner, ["全部销售"] + sorted({r.owner for r in ledger.bindings if r.owner}), self.owner.currentText()),
+                (self.mode, ["收费模式"] + sorted({r.mode for r in ledger.bindings if r.mode}), self.mode.currentText())):
+            box.blockSignals(True)
+            box.clear()
+            box.addItems(values)
+            box.setCurrentIndex(values.index(selected) if selected in values else 0)
+            box.blockSignals(False)
+        self._reset()
+
+    def _reset(self):
+        self.delay.stop()
+        self.page = 0
+        self._render()
+
+    def copy_filters(self, source=None):
+        # 弹出时带上当前条件，之后两边各自筛选。重置只清本页条件。
+        if source is not None:
+            self.month.setCurrentIndex(source.month.currentIndex())
+        with QSignalBlocker(self.search), QSignalBlocker(self.owner), QSignalBlocker(self.mode):
+            self.search.setText(source.search.text() if source else "")
+            self.owner.setCurrentIndex(source.owner.currentIndex() if source else 0)
+            self.mode.setCurrentIndex(source.mode.currentIndex() if source else 0)
+        for box, other in ((self.pay_state, source.pay_state if source else None),
+                           (self.channel, source.channel if source else None),
+                           (self.bill_state, source.bill_state if source else None)):
+            if box is None:
+                continue
+            text_value = other.currentText() if other else ""
+            with QSignalBlocker(box):
+                index = box.findText(text_value)
+                box.setCurrentIndex(index if index >= 0 else 0)
+        self.status_index = source.status_index if source else 0
+        if self.view == TABLES:
+            with QSignalBlocker(self.wide):
+                self.wide.setChecked(bool(source and source.wide.isChecked()))
+        elif self.view == TRIALS:
+            with QSignalBlocker(self.only):
+                self.only.setChecked(bool(source and source.only.isChecked()))
+        self.page_size = source.page_size if source else self.page_size
+        with QSignalBlocker(self.size_combo):
+            self.size_combo.setCurrentText(f"{self.page_size} 条/页")
+        if source is not None:
+            self._sort_key, self._sort_desc = source._sort_key, source._sort_desc
+            self.page = source.page
+            self.delay.stop()
+            self._render()
+        else:
+            self._reset()
+
+    def _filter_status(self, index):
+        self.status_index = index
+        with QSignalBlocker(self.pay_state):
+            self.pay_state.setCurrentIndex(0)
+        self._reset()
+
+    def _move(self, delta):
+        self.page += delta
+        self._render()
+
+    def _on_page_size_changed(self, text):
+        try:
+            size = int(text.split(" ")[0])
+        except (ValueError, IndexError):
+            return
+        if size > 0 and size != self.page_size:
+            self.page_size = size
+            self.page = 0
+            self._render()
+
+    def _go_page(self, raw):
+        text_value = str(raw).strip()
+        try:
+            number = int(text_value) if text_value.isdecimal() else 0
+        except ValueError:
+            return False
+        if not 1 <= number <= self._total_pages():
+            return False
+        target = number - 1
+        if target != self.page:
+            self.page = target
+            self._render()
+        return True
+
+    def _total_pages(self):
+        return max(1, (len(self.filtered_rows) + self.page_size - 1) // self.page_size)
+
+    def _jump_page(self):
+        dialog = JumpDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _period_header(self, col):
+        # 双击月份表头才切换选中账期；单击留给三态排序，避免排序时把整页月份切走。
+        if col in self.month_columns:
+            self.month.setCurrentIndex(self.months.index(self.month_columns[col]))
+
+    def _on_header_clicked(self, column):
+        """与球房管理一致的三态排序：升序、降序、还原默认桌号自然升序。"""
+        if not 0 <= column < len(self.headers):
+            return
+        key = self.headers[column]
+        if key == self._sort_key and self._sort_desc:
+            self._sort_key = ""
+            self._sort_desc = False
+        else:
+            desc = (not self._sort_desc) if key == self._sort_key else False
+            self._sort_key = key
+            self._sort_desc = desc
+        self._render()
+
+    def _sort_value(self, item, title, month):
+        row = item[0] if self.view == ROOMS else item
+        if title == "球房":
+            return natural_sort_key(row.club)
+        if title == "桌号":
+            return natural_sort_key(row.no)
+        if title == "场地号":
+            return natural_sort_key(row.venue)
+        if title == "销售负责人":
+            text_v = "、".join(sorted({r.owner for r in item if r.owner})) if self.view == ROOMS else row.owner
+            return natural_sort_key(text_v)
+        if title == "未付桌数":
+            return len(item)
+        if title == "未付桌号":
+            return natural_sort_key(row.no)
+        if title == "收费模式":
+            return natural_sort_key(row.mode)
+        if title == "台账状态":
+            return (row.state or "").lower()
+        if title == "台账编号":
+            return natural_sort_key(row.code)
+        if title in ("合同编号", "合同开始时间", "安装时间", "退单日期"):
+            meta = self.model.table_fields(row)
+            key = {"合同编号": "contract_no", "合同开始时间": "contract_start",
+                   "安装时间": "install_time", "退单日期": "cancel_date"}[title]
+            return natural_sort_key(meta[key]) if title == "合同编号" else meta[key]
+        if title == "付款渠道":
+            bill = self.model.matches.get((row.row, month))
+            return (bill.channel_text if bill else "—").lower()
+        if title == "首个已付月":
+            paid = self.model.paid[row.row]
+            return paid[0] if paid else ""
+        if title == "最近已付月":
+            paid = self.model.paid[row.row]
+            return paid[-1] if paid else ""
+        if title == "试用依据":
+            flag = self.model.trial_flags.get(row.row)
+            return flag[0] + " 账单" if flag else "表格收费模式"
+        # 月份列：按业务状态档位排，状态相同时由下面的桌号自然序兜底。
+        return STATUS_SORT_ORDER.get(self.model.payment(row, title), 99)
+
+    def _sort_rows(self, rows, month):
+        title = self._sort_key
+        base_no = (lambda item: natural_sort_key(item[0].no)) if self.view == ROOMS else (
+            lambda item: natural_sort_key(item.no))
+        out = sorted(rows, key=base_no)
+        if title and title in self.headers:
+            out.sort(key=lambda item: self._sort_value(item, title, month), reverse=self._sort_desc)
+        return out
+
+    def _selection(self):
+        self.details.setEnabled(bool(self.table.selectedItems()))
+
+    def _table_rows(self, all_rows, unpaid, month, ready):
+        # 只按选中月份的展示值分组。接口未同步时没有可判断的支付状态。
+        buckets = [all_rows, [], unpaid, []]
+        if ready:
+            for row in all_rows:
+                state = self.model.payment(row, month)
+                if state == "已付":
+                    buckets[1].append(row)
+                elif state != "未付":
+                    buckets[3].append(row)
+        for i, card in enumerate(self.cards):
+            card.setChecked(i == self.status_index)
+            card.count(len(buckets[i]) if not i or ready else None)
+        return buckets[self.status_index]
+
+    def _fill_combo(self, box, values):
+        selected = box.currentText()
+        box.blockSignals(True)
+        box.clear()
+        box.addItems(values)
+        box.setCurrentIndex(values.index(selected) if selected in values else 0)
+        box.blockSignals(False)
+
+    def _render(self):
+        month = self.month.currentText()
+        live = month >= CUTOVER
+        ready = not live or month in self.ledger.snapshots
+        self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(
+            {self.model.payment(r, month) for r in self.ledger.bindings}))
+        channels = sorted({b.channel_text for b in self.ledger.snapshots.get(month, [])
+                           if b.channel} - {"—"})
+        self._fill_combo(self.channel, ["全部渠道"] + channels)
+        if self.bill_state is not None:
+            self._fill_combo(self.bill_state, ["全部台账状态"] + sorted(
+                {r.state for r in self.ledger.bindings if r.state}))
+        updated = self.ledger.updated.get(month) or ""
+        origin = f"接口账单　{updated}".rstrip() if ready else "接口待同步"
+        self.origin.setText(origin if live else "表格预填")
+        index = self.month.currentIndex()
+        self.before.setEnabled(not self.task and index > 0)
+        self.after.setEnabled(not self.task and index < len(self.months) - 1)
+        self.sync.setEnabled(live and bool(self.ledger.bindings) and not self.task)
+        unmatched_count = len(self.model.unmatched.get(month, []))
+        has_manual = any(period == month for _, period in self.model.manual_matched)
+        self.pending.setVisible(bool(unmatched_count) or has_manual)
+        self.pending.setText(f"冲突处理 ({unmatched_count})" if unmatched_count else "人工归属")
+        all_rows, unpaid, rooms, trials = self.model.groups(
+            month, self.search.text(),
+            self.owner.currentText() if self.owner.currentIndex() > 0 else "",
+            self.mode.currentText() if self.mode.currentIndex() > 0 else "",
+            pay_state=self.pay_state.currentText() if self.pay_state.currentIndex() > 0 else "",
+            channel=self.channel.currentText() if self.channel.currentIndex() > 0 else "",
+            bill_state=(self.bill_state.currentText()
+                        if self.bill_state is not None and self.bill_state.currentIndex() > 0 else ""))
+        if self.view == TABLES:
+            rows = self._table_rows(all_rows, unpaid, month, ready)
+            note = (
+                "每条桌台绑定分别统计。2026 年 12 月起，支付状态以接口账单为准。",
+                "按所选账期的已付状态统计，零元账单不作为收款凭证。",
+                "选月未付含试用等记录，催款球房仅汇总符合催款条件的桌台。",
+                "含买断、未填、待核对等状态。"
+            )[self.status_index]
+        elif self.view == ROOMS:
+            rows = rooms
+            note = "同一场地只列一次。催款前请核实当期应付、减免与到账情况。"
+        else:
+            rows = [r for r in trials if month in self.model.paid[r.row]] if self.only.isChecked() else trials
+            note = "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
+        self.description.setText(note)
+        self.headers = self._column_headers(index)
+        self.filtered_rows = self._sort_rows(list(rows), month)
+        count = len(self.filtered_rows)
+        pages = max(1, (count + self.page_size - 1) // self.page_size)
+        self.page = max(0, min(self.page, pages - 1))
+        self.group_rows = (self.filtered_rows[self.page * self.page_size:(self.page + 1) * self.page_size])
+        self.pager.setText(f"{self.page + 1} / {pages}")
+        self.pager.setToolTip(f"第 {self.page + 1} / {pages} 页，每页 {self.page_size} 条")
+        self.prev.setEnabled(self.page > 0)
+        self.next.setEnabled(self.page + 1 < pages)
+        self._fill_table(index)
+        if self.task:
+            return
+        if not self.ledger.bindings:
+            message = "暂无绑定，请预填历史。"
+        elif not ready and (self.status_index or self.view == ROOMS
+                            or self.view == TRIALS and self.only.isChecked()):
+            message = "该月尚未同步，未计算收款结果。"
+        elif self.view == ROOMS:
+            message = f"共 {count} 家球房　{sum(map(len, rows))} 桌待核实"
+        else:
+            message = f"共 {count:,} 条　{len({r.venue for r in rows if r.venue})} 家球房"
+            if self.view == TABLES and live and ready:
+                message += f"　当期已关联 {sum((r.row, month) in self.model.matches for r in rows)} 条"
+        if self.model.unmatched.get(month):
+            message += f"　{len(self.model.unmatched[month])} 笔账单待核"
+        if self.ledger.table_meta.get("warning"):
+            message += "　退单日期获取不完整"
+        self.info.setText(message)
+
+    def _column_headers(self, index):
+        if self.view == ROOMS:
+            return ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
+        headers = ["球房", "桌号", "销售负责人", "收费模式", "付款渠道"]
+        if self.view == TRIALS:
+            return headers + ["首个已付月", "最近已付月", "试用依据", "台账状态", "台账编号"]
+        start = min(max(index - 3, 0), len(self.months) - 5)
+        months = self.months if self.wide.isChecked() else self.months[start:start + 5]
+        return headers + ["合同编号", "合同开始时间", "安装时间", "退单日期"] + list(reversed(months))
+
+    def _fill_table(self, index):
+        table = self.table
+        table.clearSelection()
+        table.setCurrentCell(-1, -1)
+        headers = self.headers or self._column_headers(index)
+        self.headers = list(headers)
+        self.month_columns = {}
+        self.current_months = []
+        if self.view == TABLES:
+            current_months = [h for h in headers if h in self.months]
+            self.current_months = current_months
+            self.month_columns = {len(headers) - len(current_months) + i: m
+                                  for i, m in enumerate(current_months)}
+
+        table.setUpdatesEnabled(False)
+        try:
+            table.clearContents()
+            table.setColumnCount(len(headers))
+            table.setHorizontalHeaderLabels(headers)
+            table.setRowCount(len(self.group_rows))
+            header = table.horizontalHeader()
+            header.setMinimumSectionSize(64)
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+            header.setStretchLastSection(False)
+            signature = (self.view, tuple(headers))
+            if signature != self._width_signature:
+                for col, title in enumerate(headers):
+                    table.setColumnWidth(col, COLUMN_WIDTHS.get(title, 88))
+                self._width_signature = signature
+            for col, key in enumerate(headers):
+                item = table.horizontalHeaderItem(col)
+                if col in self.month_columns:
+                    source = "表格预填" if key < CUTOVER else "接口账单"
+                    item.setToolTip(f"{key}　{source}")
+                    if key == self.month.currentText():
+                        item.setForeground(themeColor())
+                elif key in EXTRA_COL_TIPS:
+                    item.setToolTip(EXTRA_COL_TIPS[key])
+            sort_col = headers.index(self._sort_key) if self._sort_key in headers else -1
+            if sort_col >= 0:
+                header.setSortIndicatorShown(True)
+                order = Qt.SortOrder.DescendingOrder if self._sort_desc else Qt.SortOrder.AscendingOrder
+                header.setSortIndicator(sort_col, order)
+            else:
+                header.setSortIndicatorShown(False)
+            for i, value in enumerate(self.group_rows):
+                if self.view == ROOMS:
+                    row = value[0]
+                    owners = "、".join(sorted({r.owner for r in value if r.owner}))
+                    cells = [row.club, row.venue, owners, str(len(value)), "、".join(r.no for r in value)]
+                else:
+                    row = value
+                    bill = self.model.matches.get((row.row, self.month.currentText()))
+                    cells = [row.club, row.no, row.owner, row.mode, bill.channel_text if bill else "—"]
+                    if self.view == TRIALS:
+                        paid = self.model.paid[row.row]
+                        source = self.model.trial_flags.get(row.row)
+                        cells.extend([paid[0], paid[-1], source[0] + " 账单" if source else "表格收费模式",
+                                      row.state, row.code])
+                    else:
+                        meta = self.model.table_fields(row)
+                        cells.extend([meta["contract_no"], meta["contract_start"],
+                                      meta["install_time"], meta["cancel_date"]])
+                        cells.extend(self.model.payment(row, m) for m in self.month_columns.values())
+                for col, label in enumerate(cells):
+                    item = QTableWidgetItem(label or "—")
+                    if self.view == ROOMS and col == 3:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    if col in self.month_columns:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        item.setToolTip(f"双击查看 {self.month_columns[col]} 支付详情")
+                        role = {"已付": "success", "未付": "warning", "待核对": "danger"}.get(label)
+                        if role:
+                            color = QColor(SEMANTIC[role])
+                            item.setForeground(color.lighter(135) if isDarkTheme() else color.darker(128))
+                        elif label in ("待同步", "无合同", "/"):
+                            item.setForeground(QColor(ui_color("secondary", isDarkTheme())))
+                        if self.month_columns[col] == self.month.currentText():
+                            shade = themeColor()
+                            shade.setAlpha(28)
+                            item.setBackground(shade)
+                    if col == 0 or headers[col] in ("未付桌号", "台账编号"):
+                        item.setToolTip(label)
+                    table.setItem(i, col, item)
+                table.setRowHeight(i, TABLE_ROW_HEIGHT)
+            table.scrollToTop()
+            table.horizontalScrollBar().setValue(0)
+        finally:
+            table.setUpdatesEnabled(True)
+        self._selection()
+
+    def _show_pending(self):
+        dialog = ConflictDialog(self, self.month.currentText())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _export(self):
+        from core.utils import show_info_bar
+        month = self.month.currentText()
+        view_name = {TABLES: "逐桌明细", ROOMS: "催款球房", TRIALS: "已付仍试用"}[self.view]
+        default = str(Path.home() / "Desktop" / f"设备收款_{view_name}_{month}.xlsx")
+        if not Path(default).parent.is_dir():
+            default = f"设备收款_{view_name}_{month}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "导出设备收款", default, "Excel 工作簿 (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        data = self.filtered_rows
+        if self.view == ROOMS:
+            header = ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
+            rows = [[g[0].club, g[0].venue, "、".join(sorted({r.owner for r in g if r.owner})),
+                     str(len(g)), "、".join(r.no for r in g)] for g in data]
+        elif self.view == TRIALS:
+            header = ["球房", "场地号", "桌号", "销售负责人", "收费模式", "首个已付月", "最近已付月",
+                      "试用依据", "台账状态", "台账编号", f"{month}付款渠道"]
+            rows = []
+            for r in data:
+                paid = self.model.paid[r.row]
+                source = self.model.trial_flags.get(r.row)
+                bill = self.model.matches.get((r.row, month))
+                rows.append([r.club, r.venue, r.no, r.owner, r.mode, paid[0], paid[-1],
+                             source[0] + " 账单" if source else "表格收费模式", r.state, r.code,
+                             bill.channel_text if bill else "—"])
+        else:
+            months = list(self.current_months or self.month_columns.values())
+            header = (["球房", "场地号", "桌号", "销售负责人", "收费模式", "台账状态", "台账编号"]
+                      + months + [f"{month}支付状态", "付款渠道", "系统合同号", "账单 ID", "减免后金额",
+                                  "收费设备数", "归属方式", "合同编号", "合同开始时间", "安装时间", "退单日期"])
+            rows = []
+            for r in data:
+                bill = self.model.matches.get((r.row, month))
+                meta = self.model.table_fields(r)
+                rows.append([r.club, r.venue, r.no, r.owner, r.mode, r.state, r.code]
+                            + [self.model.payment(r, m) for m in months]
+                            + [self.model.payment(r, month),
+                               bill.channel_text if bill else "—",
+                               bill.contract if bill else "—", bill.id if bill else "—",
+                               bill.payable if bill else "—",
+                               str(bill.pay_count) if bill and bill.pay_count is not None else "—",
+                               _match_kind(self.model, r.row, month) if bill else "—",
+                               meta["contract_no"], meta["contract_start"],
+                               meta["install_time"], meta["cancel_date"]])
+        try:
+            count = export_xlsx(path, header, rows, sheet_title=view_name)
+        except (OSError, PermissionError) as error:
+            show_info_bar(f"导出失败：{error}", "error", title="导出失败", parent=self)
+            return
+        show_info_bar(f"已导出 {count} 条到 {os.path.basename(path)}", "success",
+                      title="导出成功", parent=self, duration=5000)
+
+    def _show_table_dialog(self, row):
+        dialog = TableDetailDialog(self, self.model, row, self.months)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _open_summary(self, index):
+        if not 0 <= index < len(self.group_rows):
+            return
+        if self.view == ROOMS:
+            self._open(index, -1)
+            return
+        self._show_table_dialog(self.group_rows[index])
+
+    def _open(self, index, column):
+        if not 0 <= index < len(self.group_rows):
+            return
+        row = self.group_rows[index]
+        if self.view == ROOMS:
+            month = self.month_columns.get(column, self.month.currentText())
+            tables = "、".join(r.no for r in row)
+            name = row[0].club
+            draft = (f"{name}，您好！{month} 的 {tables} 暂未查到缴费记录，"
+                     "麻烦核对一下。如已付款，请告知付款时间，谢谢。")
+            bills = sorted({r.code if month < CUTOVER else self.model.matches[r.row, month].id for r in row})
+            lines = [f"{name}　{len(row)} 桌", f"未付桌号　{tables}", "账单编号　" + "、".join(bills),
+                     "", "催款文案", draft]
+            dialog = ReminderDialog(self, "催款明细", "\n".join(lines), draft, "复制文案")
+        elif self.view == TABLES and column in self.month_columns:
+            dialog = MonthDetailDialog(
+                self, self.model, row, self.month_columns[column],
+                on_open_table=self._show_table_dialog)
+        else:
+            dialog = TableDetailDialog(self, self.model, row, self.months)
+        dialog.exec()
+        dialog.deleteLater()

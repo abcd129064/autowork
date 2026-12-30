@@ -407,7 +407,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             from windows.component_gallery import ComponentGalleryHub
             return ComponentGalleryHub(parent)
         if key == "paymentHub":
-            from windows.management.payment_page import PaymentHub
+            from windows.payment import PaymentHub
             return PaymentHub(parent)
         if key == "aftersaleHub":
             from main_window.hub_pages import AftersaleHub
@@ -511,7 +511,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     def _apply_all_table_smooth(self, scope: str = "all"):
         """统一设置页平滑滚动开关变更 → 刷新受影响 Hub + 已打开顶层窗口表格。"""
         hub_map = {"aftersale": ("aftersaleHub",),
-                   "management": ("managementHub", "paymentHub"),
+                   "management": ("managementHub",),
+                   "payment": ("paymentHub",),
                    "video": ("ledgerHub",)}
         target_keys = None
         if scope and scope != "all" and scope in hub_map:
@@ -550,6 +551,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                     # 这段连续算出几个关键变量备用，后面几步直接引用结果
                     cls = type(w).__name__
                     ok = (scope in cls
+                          or (scope == "payment" and (cls == "PaymentWindow" or
+                              (cls == "HubPopoutWindow" and w.hub.objectName() == "paymentHub")))
                           or (scope == "aftersale" and cls in (
                               "AftersalePanelWindow", "AfterSaleStatsDialog"))
                           or (scope == "management" and cls == "ManagementPanelWindow"))

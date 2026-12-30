@@ -424,7 +424,7 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
-    from windows.management import payment_page as mod
+    from windows.payment import PaymentHub, PaymentSession, page as mod
 
     row = replace(binding(), club="147斯诺克俱乐部", no="40-09", code="HT001")
     bill = entry(id="202", contract="HT001", state="1", order="36", count=5, pay_count=5,
@@ -461,7 +461,7 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
     assert hist.value_of("支付状态") == "未付" and hist.value_of("订单编号（orderNo）") == ""
 
     # 主表双击月份格直接进单月详情，点「查看详情」按钮进整台详情
-    hub = mod.PaymentHub(session=mod.PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx"))
+    hub = PaymentHub(session=PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx"))
     try:
         tables = hub.tables_page
         tables.ledger = ledger
@@ -503,15 +503,15 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
-    from windows.management import payment_page as mod
+    from windows.payment import PaymentHub, PaymentSession, page as mod
 
     unbound = replace(binding(), code="", state="未绑合同")
     neighbor = replace(binding(), row=3, no="002", code="B2", state="生效中")
     bill = entry(state="1", channel="WX_PAY")
-    session = mod.PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
+    session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
     session.ledger = Ledger([unbound, neighbor]).synced(CUTOVER, [bill])
     session.model = CollectionView(session.ledger)
-    hub = mod.PaymentHub(session=session)
+    hub = PaymentHub(session=session)
     try:
         tables = hub.tables_page
         tables._set_data(session.ledger, session.model)
@@ -527,10 +527,15 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
             item = dialog.candidates.item(i)
             if item.data(Qt.ItemDataRole.UserRole) == unbound.row:
                 item.setCheckState(Qt.CheckState.Checked)
+        assert "已选 1 桌" in dialog.target_label.text()
         dialog._save_link()
         assert session.ledger.manual_links == {bill.id: [unbound.row]}
         assert tables.model.payment(unbound, CUTOVER) == "已付"
         assert dialog.bill_table.rowCount() == 0
+        assert not tables.pending.isHidden() and tables.pending.text() == "人工归属"
+        assert not dialog.export_btn.isEnabled()
+        dialog.scope.setCurrentIndex(1)
+        assert dialog.current_bill() == bill and dialog.clear_btn.isEnabled()
 
         saved = []
         target = tmp_path / "export.xlsx"
@@ -553,8 +558,70 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
         assert ws.max_row == 2 and "微信" in [c.value for c in ws[2]]
         wb.close()
         dialog.close()
+
+        # 最后一笔归属保存后仍能重新打开、改绑和清除，恢复到待核清单。
+        reopened = mod.ConflictDialog(tables, CUTOVER)
+        assert reopened.current_bill() == bill
+        for i in range(reopened.candidates.count()):
+            item = reopened.candidates.item(i)
+            checked = item.data(Qt.ItemDataRole.UserRole) == neighbor.row
+            item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        reopened.save_btn.click()
+        assert session.ledger.manual_links[bill.id] == [neighbor.row]
+        reopened.clear_btn.click()
+        assert bill.id not in Ledger.load(session.cache).manual_links
+        assert reopened.export_btn.isEnabled()
+        reopened.scope.setCurrentIndex(0)
+        assert reopened.current_bill() == bill
+        reopened.close()
         dialog.deleteLater()
     finally:
+        hub.close()
+        hub.deleteLater()
+
+
+def test_existing_assignment_cannot_be_overwritten_and_errors_stay_in_dialog(tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from database import backend
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    QApplication.instance() or QApplication([])
+    from windows.payment import PaymentHub, PaymentSession
+    from windows.payment.assignment import ConflictDialog
+
+    # 旧快照缺更新时间，退单日期接口降级，已归属行和另一个待核账单应能同时管理。
+    row = binding()
+    other = replace(row, no="002", row=3)
+    linked, pending = entry(), entry(id="203", issue="支付状态不一致")
+    session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "absent.xlsx")
+    session.ledger = Ledger([row, other], {CUTOVER: [linked, pending]},
+                            manual_links={linked.id: [row.row]}, table_meta={"warning": "HTTP 500"})
+    session.model = CollectionView(session.ledger)
+    hub = PaymentHub(session=session)
+    page = hub.tables_page
+    dialog = ConflictDialog(page, CUTOVER)
+    try:
+        assert page.origin.text() == "接口账单"
+        assert "退单日期" in page.info.text() and "HTTP" not in page.info.text()
+        assert dialog.current_bill() == pending
+        items = {dialog.candidates.item(i).data(Qt.ItemDataRole.UserRole): dialog.candidates.item(i)
+                 for i in range(dialog.candidates.count())}
+        assert not (items[row.row].flags() & Qt.ItemFlag.ItemIsEnabled)
+        dialog._apply(pending.id, [row.row], "已保存")
+        assert "已人工归属" in dialog.message.text()
+        assert session.ledger.manual_links == {linked.id: [row.row]}
+
+        # 模拟本地文件不可写，错误应保留在对话框，方便原地重试。
+        def denied(*_):
+            raise PermissionError
+
+        monkeypatch.setattr(session, "_save", denied)
+        items[other.row].setCheckState(Qt.CheckState.Checked)
+        dialog.save_btn.click()
+        assert "保存失败" in dialog.message.text()
+        assert dialog.checked_rows == {other.row} and pending.id not in session.ledger.manual_links
+    finally:
+        dialog.close()
         hub.close()
         hub.deleteLater()
 
@@ -607,7 +674,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QHeaderView
     QApplication.instance() or QApplication([])
-    from windows.management import payment_page as mod
+    from windows.payment import PaymentHub, PaymentSession, page as mod
 
     rows, bills = [], []
     for i in range(120):
@@ -621,10 +688,10 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
         elif i < 60:
             bills.append(entry(id=str(500 + i), contract=code, club=club, state="1", count=1, pay_count=1))
 
-    session = mod.PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx")
+    session = PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx")
     session.ledger = Ledger(rows).synced(CUTOVER, bills)
     session.model = CollectionView(session.ledger)
-    hub = mod.PaymentHub(session=session)
+    hub = PaymentHub(session=session)
     try:
         tables = hub.tables_page
         tables._set_data(session.ledger, session.model)
@@ -680,7 +747,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
                                     "小王", "月收", "生效中", "普通", {m: "未付" for m in HISTORY}))
         many_bills = [entry(id=f"M{i}", contract=r.code, club=r.club, count=1, pay_count=1)
                       for i, r in enumerate(many)]
-        r_session = mod.PaymentSession(None, tmp_path / "rc.json", tmp_path / "x.xlsx")
+        r_session = PaymentSession(None, tmp_path / "rc.json", tmp_path / "x.xlsx")
         r_session.ledger = Ledger(many).synced(CUTOVER, many_bills)
         r_session.model = CollectionView(r_session.ledger)
         rooms_page = hub.rooms_page
@@ -694,7 +761,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
 
 
 def test_december_interface_first_auto_match():
-    from windows.management.payment_page import _match_kind
+    from windows.payment.common import _match_kind
 
     # 合同号一致即可按接口写入：球房名错字（康熙/康溪）与台账标注桌数多于设备数都不拦截。
     rows = [
@@ -748,15 +815,16 @@ def test_payment_pager_size_options_and_jump(tmp_path, monkeypatch):
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QDialog
+    from qfluentwidgets import CaptionLabel, LineEdit, PrimaryPushButton
     QApplication.instance() or QApplication([])
-    from windows.management import payment_page as mod
+    from windows.payment import PaymentHub, PaymentSession
 
     rows = [replace(binding(), row=100 + i, no=f"T{i:03}", club=f"分页球房{i:03}", code=f"C{i:03}")
             for i in range(205)]
-    session = mod.PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
+    session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
     session.ledger = Ledger(rows)
     session.model = CollectionView(session.ledger)
-    hub = mod.PaymentHub(session=session)
+    hub = PaymentHub(session=session)
     try:
         tables = hub.tables_page
         tables._set_data(session.ledger, session.model)
@@ -779,12 +847,13 @@ def test_payment_pager_size_options_and_jump(tmp_path, monkeypatch):
         tables._move(1)
         assert tables.page == 6
 
+        assert not tables._go_page("²") and not tables._go_page("9" * 5000)
         # 跳页弹窗：非法输入留在弹窗内提示，合法输入跳页并关闭。
         real_exec = QDialog.exec
         def fake_exec(dlg):
-            edit = dlg.findChild(mod.LineEdit)
-            ok = next(b for b in dlg.findChildren(mod.PrimaryPushButton) if b.text() == "跳转")
-            error = dlg.findChild(mod.CaptionLabel, "jumpError")
+            edit = dlg.findChild(LineEdit)
+            ok = next(b for b in dlg.findChildren(PrimaryPushButton) if b.text() == "跳转")
+            error = dlg.findChild(CaptionLabel, "jumpError")
             assert error.isHidden()
             edit.setText("99")
             ok.click()
@@ -849,8 +918,8 @@ def test_buyout_and_return_states_carry_forward_when_unmatched(tmp_path, monkeyp
     assert m2.payment(rebind_tui, "2027-01") == "待同步"
 
     # 4) 单月详情弹窗明确标注为「前月自动延续」，不误标为接口状态。
-    from windows.management import payment_page as mod
-    dlg = mod.MonthDetailDialog(None, model, r_mai, CUTOVER)
+    from windows.payment.details import MonthDetailDialog
+    dlg = MonthDetailDialog(None, model, r_mai, CUTOVER)
     try:
         assert dlg.value_of("支付状态") == "买断"
         assert "自动延续" in dlg.value_of("来源")
@@ -918,8 +987,8 @@ def test_free_grant_carries_forward_and_venue_blank_row_still_matches():
     # 2027-01 未匹配：上一月 12 月 r_mz_paid 是已付而非免赠，延续中断显示待同步
     assert model.payment(r_mz_paid, "2027-01") == "待同步"
 
-    from windows.management import payment_page as mod
-    dlg = mod.MonthDetailDialog(None, model, r_mz, CUTOVER)
+    from windows.payment.details import MonthDetailDialog
+    dlg = MonthDetailDialog(None, model, r_mz, CUTOVER)
     try:
         assert dlg.value_of("支付状态") == "免赠" and "自动延续" in dlg.value_of("来源")
     finally:
@@ -999,7 +1068,8 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
     assert loaded.synced("2027-01", [entry()]).table_meta == loaded.table_meta
     assert loaded.with_manual_link("b1", [10]).table_meta == loaded.table_meta
 
-    from windows.management import payment_page as mod
+    from qfluentwidgets import TextEdit
+    from windows.payment import PaymentHub, PaymentSession, page as mod
     model = CollectionView(loaded)
     f1 = model.table_fields(r1)
     assert f1 == {"install_time": "2026-10-01", "contract_start": "2026-04-01",
@@ -1010,10 +1080,10 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
     f3 = model.table_fields(r3)
     assert f3["cancel_date"] == "2026-11-20" and f3["contract_start"] == "2026-08-01"
 
-    session = mod.PaymentSession(None, tmp_path / "c.json", tmp_path / "none.xlsx")
+    session = PaymentSession(None, tmp_path / "c.json", tmp_path / "none.xlsx")
     session.ledger = loaded
     session.model = model
-    hub = mod.PaymentHub(session=session)
+    hub = PaymentHub(session=session)
     try:
         tables = hub.tables_page
         tables._set_data(loaded, model)
@@ -1041,7 +1111,7 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
 
         dlg = mod.TableDetailDialog(hub, model, r3, ["2026-12"])
         try:
-            summary = dlg.findChild(mod.TextEdit).toPlainText()
+            summary = dlg.findChild(TextEdit).toPlainText()
             assert "安装时间" in summary and "2026-11-20" in summary and "2026-08-01" in summary
         finally:
             dlg.close()
@@ -1064,19 +1134,11 @@ def test_lease_client_table_meta_and_fetch_bills_with_meta(monkeypatch):
         "contract/list": {"code": 200, "total": 1, "rows": [
             {"id": 139, "contractNo": "C-139", "clubName": "甲球房", "startTime": "2026-04-01"}]},
         "contract/500": {"code": 200, "data": {"id": 500, "contractNo": "C-500", "startTime": "2026-05-01"}},
-        "listext": lambda params: (
-            {"code": 200, "data": {"count": 2, "lists": [
-                {"name": "10-01", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": "2026-11-01"}]}}
-            if params["pageNo"] == 1 else
-            {"code": 200, "data": {"count": 2, "lists": [
-                {"name": "10-02", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": None}]}}),
+        "listext": {"code": 200, "data": {"count": 3, "lists": [
+            {"name": "10-01", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": "2026-11-01"},
+            {"name": "10-03", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": "2026-11-02"},
+            {"name": "10-04", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": None}]}},
     })
-    # 将 listext 翻页设为每页 1 条以便测试分页：直接调 _listext_cancel_dates 时 pageSize 固定 1000，
-    # 改为 count=2 且第一页只返回 1 条不会触发翻页（page*1000 >= count），因此单独测 count=2 返回 2 条场景。
-    session.mapping["listext"] = {"code": 200, "data": {"count": 2, "lists": [
-        {"name": "10-01", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": "2026-11-01"},
-        {"name": "10-03", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": "2026-11-02"},
-        {"name": "10-04", "roomName": "甲球房", "roomCode": "10号", "cancelOrderDate": None}]}}
     monkeypatch.setattr(wmod.requests, "Session", lambda: session)
 
     client_ = wmod.LeaseClient(service_url(), "tok", session, lambda: False)
@@ -1132,7 +1194,7 @@ def test_contract_bridge_matches_unrecorded_code_and_keeps_no_equipment_fallback
     assert all(view.payment(rows[4 + i], CUTOVER) == "已付" for i in range(5))
     assert all((r.row, CUTOVER) in view.club_matched for r in rows[4:])
 
-    from windows.management.payment_page import _match_kind
+    from windows.payment.common import _match_kind
     assert _match_kind(view, 1421, CUTOVER) == "合同设备匹配"
     assert _match_kind(view, 1421, CUTOVER, detailed=True) == "合同绑定设备自动归属"
 

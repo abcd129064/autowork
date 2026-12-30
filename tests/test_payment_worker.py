@@ -1,0 +1,258 @@
+"""用离线接口响应核对设备收款的账单合并、渠道和退单日期。"""
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from core.payment_ledger import Binding, CollectionView, CUTOVER, HISTORY, Ledger
+from workers.payment_worker import LeaseClient, LISTEXT_URL
+
+
+def page(*rows):
+    return {"code": 200, "total": len(rows), "rows": list(rows)}
+
+
+def data(*rows):
+    return {"code": 200, "data": list(rows)}
+
+
+def bill(**changes):
+    return {"id": 101, "year": 2026, "month": 12, "contractNo": "A", "clubName": "甲球房",
+            "equipmentNum": 1, "payNum": 1, "paymentState": 0, "isTrial": False,
+            "price": 350, "leaseOrderId": 7, **changes}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    # 所有请求都按路由返回内存数据，未声明的接口会让用例直接失败。
+    monkeypatch.delattr(requests.sessions.Session, "request")
+    routes = {
+        "contractInfo/list": page(bill()),
+        "contract/list": page(),
+        "equipment/list": page(),
+        "leaseOrder/list": page({"id": 7}),
+        "leaseOrder/contractInfoList/7": data(bill()),
+        "leaseOrder/paymentRecords/7": data(),
+    }
+    calls = []
+
+    def get(url, **kwargs):
+        key = "listext" if url == LISTEXT_URL else url.split("/system/")[1]
+        calls.append(key)
+        body = routes[key]
+        if callable(body):
+            body = body(kwargs["params"])
+        if isinstance(body, Exception):
+            raise body
+        return SimpleNamespace(status_code=body.get("http", 200), json=lambda: body)
+
+    session = SimpleNamespace(get=get, routes=routes, calls=calls)
+    return LeaseClient("https://lease.invalid", "example", session, lambda: False)
+
+
+def fetch(client):
+    return client.fetch(CUTOVER, lambda *_: None)
+
+
+@pytest.mark.parametrize("change, label", [
+    ({"paymentState": 1}, "支付状态"),
+    ({"isTrial": 1}, "试用标记"),
+    ({"equipmentNum": 2}, "设备数"),
+    ({"payNum": 0}, "收费设备数"),
+    ({"payableAmount": 0}, "减免后金额"),
+])
+def test_main_and_order_disagreement_cannot_trigger_collection(client, change, label):
+    client.session.routes["contractInfo/list"] = page(bill(payableAmount=350))
+    client.session.routes["leaseOrder/contractInfoList/7"] = data(bill(**change))
+    result, = fetch(client)
+    assert "主表" in result.issue and label in result.issue and "7" in result.issue
+
+    row = Binding(1, "甲球房", "01", "001", "A", "", "月收", "生效中", "", dict.fromkeys(HISTORY, ""))
+    model = CollectionView(Ledger([row]).synced(CUTOVER, [result]))
+    assert model.payment(row, CUTOVER) == "待核对"
+    assert model.unmatched[CUTOVER] == [result]
+    assert not model.groups(CUTOVER)[2]
+
+
+def test_order_enrichment_only_uses_same_month_and_same_order(client):
+    # 主表缺合同与应付额，两笔订单的金额写法不同，明细还包含上一账期。
+    item = bill(contractNo=None, clubName=None, isTrial=None, payableAmount=None)
+    entry = dict(item, payableAmount=350, rent=350, totalRent=350, isTrial=0)
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "leaseOrder/list": page({"id": 7, "orderNo": "DD7"}, {"id": 8, "orderNo": "DD8"}),
+        "leaseOrder/contractInfoList/7": data(dict(entry, month=11, rent=420), entry),
+        "leaseOrder/contractInfoList/8": data(dict(entry, payableAmount="350.00")),
+        "leaseOrder/7": {"code": 200, "data": {"id": 7, "contractNoList": ["A"], "clubName": "甲球房", "price": 700}},
+    })
+    result, = fetch(client)
+    assert not result.issue and result.trial is False
+    assert (result.rent, result.total_rent, result.payable) == ("350", "350", "350")
+    assert (result.contract, result.club, result.order, result.order_no, result.order_price) == (
+        "A", "甲球房", "7", "DD7", "700")
+    assert "leaseOrder/8" not in client.session.calls
+
+
+def test_other_order_cannot_supply_first_order_amount_or_number(client):
+    item = bill(contractNo=None)
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "leaseOrder/list": page({"id": 7}, {"id": 8, "orderNo": "DD8"}),
+        "leaseOrder/contractInfoList/7": data(item),
+        "leaseOrder/contractInfoList/8": data(item),
+        "leaseOrder/7": {"code": 500},
+        "leaseOrder/8": {"code": 200, "data": {"id": 8, "contractNo": "A", "price": 900}},
+    })
+    result, = fetch(client)
+    assert result.contract == "A" and result.order == "7"
+    assert result.order_price == result.order_no == ""
+
+
+def test_order_fallback_cannot_restore_deleted_monthly_bills(client):
+    client.session.routes.update({
+        "contractInfo/list": page(bill(delFlag=2), bill(id=102, contractNo="B", leaseOrderId=None)),
+        "leaseOrder/contractInfoList/7": data(bill(), bill(id=103, delFlag="2"), bill(id=104, contractNo="C")),
+    })
+    assert [b.id for b in fetch(client)] == ["102", "104"]
+
+
+@pytest.mark.parametrize("failure", [
+    {"code": 403}, {"http": 401}, {"code": 500},
+])
+def test_contract_lookup_failure_cannot_drop_one_bill_silently(client, failure):
+    client.session.routes.update({
+        "contractInfo/list": page(bill(contractId=42, contractNo=None, clubName=None, leaseOrderId=None),
+                                  bill(id=102, contractNo="B", leaseOrderId=None)),
+        "contract/42": failure,
+        "leaseOrder/list": page(),
+    })
+    with pytest.raises(ValueError):
+        fetch(client)
+
+
+@pytest.mark.parametrize("response", [
+    {"code": 200}, {"code": 200, "data": None}, {"code": 200, "data": {}},
+    {"code": 200, "data": []}, {"code": 200, "data": ""},
+    {"code": 200, "data": {"id": 99, "contractNo": "OTHER", "clubName": "乙球房"}},
+])
+def test_missing_or_wrong_contract_does_not_block_other_bills(client, response):
+    # 同一缺档合同下，一笔没有归属线索，另一笔还能从订单找到球房和合同。
+    item = bill(contractId=42, contractNo=None, clubName=None)
+    client.session.routes.update({
+        "contractInfo/list": page(item, dict(item, id=102, leaseOrderId=None),
+                                  bill(id=103, contractNo="B", leaseOrderId=None)),
+        "contract/42": response,
+        "leaseOrder/contractInfoList/7": data(item),
+        "leaseOrder/7": {"code": 200, "data": {"id": 7, "contractNo": "A", "clubName": "甲球房"}},
+    })
+    got = {b.id: (b.contract, b.club) for b in fetch(client)}
+    assert got == {"101": ("A", "甲球房"), "103": ("B", "甲球房")}
+    assert client.session.calls.count("contract/42") == 1
+
+
+@pytest.mark.parametrize("fields", [{}, {"id": None}, {"id": ""}, {"id": 42}, {"id": "42"}])
+def test_single_contract_can_supply_fields_without_echoing_id(client, fields):
+    client.session.routes.update({
+        "contractInfo/list": page(bill(contractId=42, contractNo=None, clubName=None, leaseOrderId=None)),
+        "leaseOrder/list": page(),
+        "contract/42": {"code": 200, "data": {"contractNo": "C42", "clubName": "甲球房", **fields}},
+    })
+    result, = fetch(client)
+    assert result.contract == "C42" and result.club == "甲球房"
+
+
+def test_device_contract_gaps_do_not_overwrite_other_contracts(client, monkeypatch):
+    # 34 错回主合同 12，35 缺档，36 没有回传 ID，37 正常。四笔补查不能互相影响。
+    replies = {
+        "34": {"code": 200, "data": {"id": 12, "contractNo": "OTHER"}},
+        "35": {"code": 200},
+        "36": {"code": 200, "data": {"contractNo": "C36"}},
+        "37": {"code": 200, "data": {"id": 37, "contractNo": "C37"}},
+    }
+    client.session.routes.update({
+        "contract/list": page({"id": 12, "contractNo": "C12"}),
+        "equipment/list": page(*({"id": n, "tableNo": cid, "contractId": cid}
+                                 for n, cid in enumerate(replies, 1))),
+        "listext": listext(0),
+    })
+
+    def get(url, **kwargs):
+        return SimpleNamespace(status_code=200, json=lambda: replies[url.rsplit("/", 1)[-1]])
+
+    monkeypatch.setattr(requests, "Session", lambda: SimpleNamespace(headers={}, get=get))
+    meta = client.table_meta()
+    assert {k: v["contractNo"] for k, v in meta["contracts"].items()} == {
+        "12": "C12", "36": "C36", "37": "C37"}
+    assert len(meta["equipments"]) == 4
+
+
+@pytest.mark.parametrize("code", [401, 403, 500])
+def test_device_contract_request_failure_still_aborts(client, monkeypatch, code):
+    reply = SimpleNamespace(status_code=200, json=lambda: {"code": code})
+    monkeypatch.setattr(requests, "Session", lambda: SimpleNamespace(headers={}, get=lambda *a, **kw: reply))
+    with pytest.raises(ValueError):
+        client._contract_details(["34"])
+
+
+@pytest.mark.parametrize("failure", [{"code": 401}, {"http": 403}, {"code": "403"}])
+@pytest.mark.parametrize("route", ["leaseOrder/7", "leaseOrder/paymentRecords/7"])
+def test_optional_lease_endpoints_propagate_access_errors(client, route, failure):
+    item = bill(contractNo=None if route == "leaseOrder/7" else "A", paymentState=1)
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "leaseOrder/contractInfoList/7": data(item),
+        route: failure,
+    })
+    reason = "登录已失效" if failure.get("code") == 401 else "没有账单权限"
+    with pytest.raises(ValueError, match=reason):
+        fetch(client)
+
+
+@pytest.mark.parametrize("records", [data(), {"code": 500}, requests.Timeout()])
+def test_pending_attempt_is_not_a_second_payment_channel(client, records):
+    paid = bill(paymentState=1)
+    success = {"id": 7, "paymentState": "PAY_SUCCESS", "paymentMethod": "WX_PAY"}
+    pending = {"id": 8, "paymentState": "WAIT_PAY", "paymentMethod": "ALI_PAY"}
+    client.session.routes.update({
+        "contractInfo/list": page(paid),
+        "leaseOrder/list": page(success, pending),
+        "leaseOrder/contractInfoList/7": data(paid),
+        "leaseOrder/contractInfoList/8": data(paid),
+        "leaseOrder/paymentRecords/7": records,
+        "leaseOrder/paymentRecords/8": data(pending),
+    })
+    result, = fetch(client)
+    assert result.channel == "WX_PAY"
+
+
+def listext(count, *rows):
+    return {"code": 200, "data": {"count": count, "lists": list(rows)}}
+
+
+def test_cancel_dates_count_rows_without_dates_and_continue_after_short_page(client):
+    pages = [listext(2, {"name": "01"}),
+             listext(2, {"name": "02", "cancelOrderDate": "2026-12-05"})]
+    client.session.routes["listext"] = lambda params: pages[params["pageNo"] - 1]
+    meta = client.table_meta()
+    assert not meta["warning"] and client.session.calls.count("listext") == 2
+    cancel, = meta["cancel_dates"]
+    assert cancel["name"] == "02"
+
+
+def test_cancellation_does_not_become_a_missing_cancel_date_warning(client):
+    client.session.routes["listext"] = InterruptedError()
+    with pytest.raises(InterruptedError):
+        client.table_meta()
+
+
+@pytest.mark.parametrize("second", [
+    listext(2), listext(2, {"id": 1}), listext(1, {"id": 2}), listext(2, {"id": 2}, {"id": 3}),
+    {"code": 200, "data": {"lists": []}}, {"code": 500},
+])
+def test_partial_cancel_data_degrades_with_warning_and_keeps_equipment(client, second):
+    first = listext(2, {"id": 1, "name": "01", "cancelOrderDate": "2026-12-05"})
+    client.session.routes["equipment/list"] = page({"id": 1, "tableNo": "01"})
+    client.session.routes["listext"] = lambda params: first if params["pageNo"] == 1 else second
+    meta = client.table_meta()
+    assert not meta["cancel_dates"] and meta["warning"]
+    assert meta["equipments"][0]["tableNo"] == "01"

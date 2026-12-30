@@ -225,7 +225,7 @@ class InstallPage(QWidget):
             open_payments()
             return
 
-        from windows.management.payment_page import PaymentWindow
+        from windows.payment import PaymentWindow
         if not hasattr(self, "_payment_window"):
             self._payment_window = PaymentWindow(self)
         self._payment_window.showNormal()

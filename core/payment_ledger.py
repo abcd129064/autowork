@@ -1,6 +1,6 @@
 """设备收款按账期分源，历史标签与接口账单各自保留。"""
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import json
@@ -230,6 +230,25 @@ def read_history(path):
         book.close()
 
 
+def _contract_tables(meta):
+    """只保留当期匹配需要的合同号和桌号。"""
+    if not isinstance(meta, dict):
+        return {}
+    contracts = meta.get("contracts") or {}
+    tables = defaultdict(set)
+    for eq in meta.get("equipments") or []:
+        if not isinstance(eq, dict):
+            continue
+        contract = text(eq.get("contractNo"))
+        if not contract:
+            info = contracts.get(str(eq.get("contractId"))) or {}
+            contract = text(info.get("contractNo"))
+        no = text(eq.get("tableNo")).upper()
+        if contract and no:
+            tables[contract].add(no)
+    return {key: sorted(numbers) for key, numbers in tables.items()}
+
+
 @dataclass
 class Ledger:
     bindings: list[Binding] = field(default_factory=list)
@@ -237,28 +256,68 @@ class Ledger:
     updated: dict[str, str] = field(default_factory=dict)
     manual_links: dict[str, list[int]] = field(default_factory=dict)
     table_meta: dict = field(default_factory=dict)
+    bridge_by_month: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+    def __post_init__(self):
+        # 旧缓存只有一份设备资料。先按原有资料固定每个月的归属，避免下次同步改写旧月份。
+        missing = self.snapshots.keys() - self.bridge_by_month.keys()
+        if missing:
+            tables = _contract_tables(self.table_meta)
+            self.bridge_by_month = {**self.bridge_by_month, **dict.fromkeys(missing, tables)}
 
     def imported(self, rows):
-        return Ledger(rows, self.snapshots, self.updated, self.manual_links, self.table_meta)
+        if not self.manual_links:
+            return replace(self, bindings=rows)
+
+        # 表格排序、插行后，只有新旧两边都唯一的绑定才能沿用人工归属。
+        old = {r.row: (r.club, r.key) for r in self.bindings}
+        counts = Counter(old.values())
+        targets = defaultdict(list)
+        for row in rows:
+            targets[row.club, row.key].append(row.row)
+        moved = {n: targets[key][0] for n, key in old.items()
+                 if counts[key] == 1 and len(targets[key]) == 1}
+
+        # 空列表保留待核记录。丢掉账单 ID 会让这笔账单重新参与自动匹配。
+        links = {key: sorted(moved[n] for n in nums) if all(n in moved for n in nums) else []
+                 for key, nums in self.manual_links.items()}
+        return replace(self, bindings=rows, manual_links=links)
 
     def synced(self, period, bills, table_meta=None):
         if month_key(*period.split("-")) != period or period < CUTOVER:
             raise ValueError("历史月份仅使用表格预填。")
         if not bills and self.snapshots.get(period):
             raise ValueError("本次返回空账单，保留原有快照。")
-        return Ledger(self.bindings, {**self.snapshots, period: bills},
-                      {**self.updated, period: datetime.now().strftime("%Y-%m-%d %H:%M")},
-                      self.manual_links,
-                      self.table_meta if table_meta is None else table_meta)
+        # 设备安装信息按最新资料展示，参与账单归属的合同和桌号按账期保存。
+        meta = self.table_meta if table_meta is None else table_meta
+        tables = self.bridge_by_month.get(period) if table_meta is None else None
+        if tables is None:
+            tables = _contract_tables(meta)
+        return replace(self, snapshots={**self.snapshots, period: bills},
+                       updated={**self.updated, period: datetime.now().strftime("%Y-%m-%d %H:%M")},
+                       table_meta=meta, bridge_by_month={**self.bridge_by_month, period: tables})
 
     def with_manual_link(self, bill_id, rows):
-        links = {k: list(v) for k, v in self.manual_links.items()}
-        rows = sorted({int(r) for r in rows})
-        if bill_id and rows:
-            links[bill_id] = rows
-        else:
+        links = self.manual_links.copy()
+        wanted = {int(r) for r in rows}
+        if not bill_id or not wanted:
             links.pop(bill_id, None)
-        return Ledger(self.bindings, self.snapshots, self.updated, links, self.table_meta)
+            return replace(self, manual_links=links)
+
+        # 同桌可跨月收款，同月只能人工指定给一笔账单。
+        if wanted.difference(r.row for r in self.bindings):
+            raise ValueError("选中的桌台行已不存在，请重新选择。")
+        for month, bills in self.snapshots.items():
+            if not any(b.id == bill_id for b in bills):
+                continue
+            for other in bills:
+                if other.id == bill_id or is_test_bill(other) or not (other.contract or other.club):
+                    continue
+                overlap = wanted.intersection(links.get(other.id, ()))
+                if overlap:
+                    raise ValueError(f"{month} 第 {min(overlap)} 行已人工归属到账单 {other.id}。")
+        links[bill_id] = sorted(wanted)
+        return replace(self, manual_links=links)
 
     def save(self, path):
         """同目录替换，写入失败时旧快照保持完整。"""
@@ -280,10 +339,14 @@ class Ledger:
             raise ValueError("历史快照月份不完整。")
         snapshots = {m: [Bill(**item) for item in items]
                      for m, items in data["snapshots"].items() if m >= CUTOVER}
-        links = {str(k): [int(x) for x in v if str(x).lstrip("-").isdigit()]
-                 for k, v in (data.get("manual_links") or {}).items() if isinstance(v, list)}
+        # 旧缓存中只要有一个无效行号就整笔待核，不能只取剩下的行。
+        links = {}
+        for key, nums in (data.get("manual_links") or {}).items():
+            valid = isinstance(nums, list) and all(str(n).isdecimal() for n in nums)
+            links[str(key)] = sorted({int(n) for n in nums}) if valid else []
         meta = data.get("table_meta")
-        return cls(rows, snapshots, data.get("updated", {}), links, meta if isinstance(meta, dict) else {})
+        return cls(rows, snapshots, data.get("updated", {}), links, meta if isinstance(meta, dict) else {},
+                   data.get("bridge_by_month") or {})
 
 
 def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
@@ -317,6 +380,65 @@ def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
     return len(rows)
 
 
+class _BindingIndex:
+    """按人工、合同号、合同设备、球房的顺序查找候选桌台。"""
+
+    def __init__(self, bindings):
+        self.by_row = {r.row: r for r in bindings}
+        self.by_contract = defaultdict(list)
+        self.by_no = defaultdict(list)
+        self.by_club = defaultdict(list)
+        for row in bindings:
+            self.by_no[row.no.upper()].append(row)
+            self.by_club[row.club].append(row)
+            for code in {s.strip() for s in re.split("[、,，]", row.code)}:
+                if code:
+                    self.by_contract[code].append(row)
+
+    def candidates(self, bills, links, tables):
+        # 人工归属先占用对应行，失效的人工记录留在结果里等待重新指定。
+        plans = {b.id: ("manual", [self.by_row[n] for n in links[b.id] if n in self.by_row])
+                 for b in bills if b.id in links}
+        manual = {r.row for _, rows in plans.values() for r in rows}
+        for bill in bills:
+            if bill.id in plans:
+                continue
+            direct = [r for r in self.by_contract.get(bill.contract, ())
+                      if not bill.no or r.no.upper() == bill.no.upper()]
+            if direct:
+                plans[bill.id] = "contract", [r for r in direct if r.row not in manual]
+
+        # 同一优先级的账单共用一份可用行。两笔合同都指向同一设备时交给后面统一判重。
+        # 指定设备已有人工或合同归属时，不能再把账单转给同球房的其他桌台。
+        reserved = {r.row for _, rows in plans.values() for r in rows}
+        for bill in bills:
+            if bill.id in plans or bill.issue:
+                continue
+            numbers = tables.get(bill.contract)
+            if not numbers or len(numbers) != bill.count:
+                continue
+            rows = [r for no in numbers for r in self.by_no.get(no, ())
+                    if not bill.no or r.no.upper() == bill.no.upper()]
+            if any(r.row in reserved for r in rows):
+                plans[bill.id] = "bridge", []
+            elif len(rows) == bill.count and len({r.venue for r in rows}) == 1:
+                plans[bill.id] = "bridge", rows
+
+        # 设备未绑定时可用同球房、同场地的空闲桌兜底。账单指定的桌号仍须一致。
+        reserved.update(r.row for _, rows in plans.values() for r in rows)
+        for bill in bills:
+            if bill.id in plans:
+                continue
+            rows = []
+            if bill.club and not bill.issue:
+                rows = [r for r in self.by_club.get(bill.club, ())
+                        if r.row not in reserved and (not bill.no or r.no.upper() == bill.no.upper())]
+                if len(rows) != bill.count or len({r.venue for r in rows}) != 1:
+                    rows = []
+            plans[bill.id] = "club", rows
+        return plans
+
+
 class CollectionView:
     """按绑定生成逐桌视图。合同号优先自动匹配，无法确定归属的单据保留在待核清单。"""
 
@@ -334,149 +456,38 @@ class CollectionView:
         self.table_fields_cache = self._build_table_fields(ledger.table_meta)
         self.repeats = Counter(r.no.upper() for r in ledger.bindings)
         self.rooms = defaultdict(set)
-        codes = defaultdict(list)
-        by_number = {r.row: r for r in ledger.bindings}
+        index = _BindingIndex(ledger.bindings)
         for row in ledger.bindings:
             self.rooms[row.venue].add(row.club)
-            for key in set(re.split("[、,，]", row.code)):
-                if key.strip():
-                    codes[key.strip()].append(row)
 
-        # 合同编号 → 接口绑定设备桌号：Excel 没填合同号或球房名与接口不一致（如 MK台球/星秀台球房）时，
-        # 按合同绑定的桌号定位到具体桌台。没有绑定设备或桌数对不上时留给后面的球房兜底。
-        meta = ledger.table_meta if isinstance(ledger.table_meta, dict) else {}
-        contracts_meta = meta.get("contracts") or {}
-        cno_to_tns = defaultdict(set)
-        for eq in meta.get("equipments") or []:
-            if not isinstance(eq, dict):
-                continue
-            cno = text(eq.get("contractNo"))
-            if not cno:
-                info = contracts_meta.get(str(eq.get("contractId"))) or {}
-                cno = text(info.get("contractNo"))
-            tn = text(eq.get("tableNo")).upper()
-            if cno and tn:
-                cno_to_tns[cno].add(tn)
-        rows_by_no = defaultdict(list)
-        for r in ledger.bindings:
-            rows_by_no[r.no.strip().upper()].append(r)
-
-        # 12 月起状态直接按接口账单：合同号在 Excel 编号里能命中就直接挂这些行，不再因球房名错字
-        # （如康熙/康溪）或台账标注桌数与 equipmentNum 差几台而隔离。合同号未录入 Excel 时，用同球房
-        # 未被其他合同认领、行数恰好等于设备数且同场地的行兜底；都不行才进冲突处理。
-        # 人工确认过的账单与目标行退出自动匹配，避免重复争用。
+        # 按账期顺序更新试用标记。测试账单和已删合同的孤立账单不占用桌台。
         for month, bills in sorted(ledger.snapshots.items()):
-            # 旧缓存里残留的测试账单与无合同号无球房名的孤儿账单直接跳过（多为后台已删合同的残留账单，
-            # 挂任何桌台都不安全），不进待核也不占用人工归属行。
             bills = [b for b in bills if not is_test_bill(b) and (b.contract or b.club)]
-            manual_bills = {b.id: b for b in bills if b.id in ledger.manual_links}
-            manual_rows = {n for b_id in manual_bills for n in ledger.manual_links[b_id]
-                           if n in by_number}
-            auto_bills = [b for b in bills if b.id not in manual_bills]
-            contract_pool = {
-                b.id: [r for r in codes.get(b.contract, []) if r.row not in manual_rows
-                       and (not b.no or r.no.upper() == b.no.upper())]
-                for b in auto_bills
-            }
-            contract_claimed = {r.row for rows in contract_pool.values() for r in rows}
-            bridge_pool = {}
-            bridge_claimed = set()
-            for bill in auto_bills:
-                if contract_pool[bill.id] or not bill.contract or bill.issue:
-                    continue
-                tns = cno_to_tns.get(bill.contract)
-                if not tns or len(tns) != bill.count:
-                    continue
-                b_rows, seen_rows = [], set()
-                for tn in sorted(tns):
-                    for r in rows_by_no.get(tn, []):
-                        if (r.row in seen_rows or r.row in manual_rows or r.row in contract_claimed
-                                or r.row in bridge_claimed or (bill.no and r.no.upper() != bill.no.upper())):
-                            continue
-                        seen_rows.add(r.row)
-                        b_rows.append(r)
-                if len(b_rows) == bill.count and len({r.venue for r in b_rows}) == 1:
-                    bridge_pool[bill.id] = b_rows
-                    bridge_claimed.update(r.row for r in b_rows)
-            by_row = defaultdict(list)
-            by_contract_flag = {}
-            by_bridge_flag = {}
-            for bill in auto_bills:
-                candidates = contract_pool[bill.id]
-                by_contract = bool(candidates)
-                by_contract_flag[bill.id] = by_contract
-                by_bridge_flag[bill.id] = bill.id in bridge_pool
-                rows = candidates or bridge_pool.get(bill.id, [])
-                if not by_contract and bill.id not in bridge_pool and bill.club and not bill.issue:
-                    same_club = [r for r in ledger.bindings
-                                 if r.club == bill.club and r.row not in manual_rows
-                                 and r.row not in contract_claimed and r.row not in bridge_claimed]
-                    if (same_club and len(same_club) == bill.count
-                            and len({r.venue for r in same_club}) == 1):
-                        rows = same_club
-                blockers = []
-                if bill.issue:
-                    blockers.append(bill.issue)
-                if not rows:
-                    if not bill.contract and not by_contract:
-                        blockers.append("接口账单未提供合同号")
-                    elif by_contract:
-                        blockers.append("合同号匹配行已被人工归属占用")
-                    else:
-                        blockers.append("Excel 未录入此合同号，且同球房空闲桌数与设备数对不上")
-                # payNum 是收费设备数而非实付桌数（常有赠送台导致 payNum < equipmentNum），不影响状态显示。
-                # 场地号为空只影响自动催款（strict_matched / eligible），不拦截接口状态写到对应合同行。
-                if rows and any(self.repeats[r.no.upper()] > 1 for r in rows):
-                    blockers.append("桌号重复")
-                if blockers:
+            plans = index.candidates(bills, ledger.manual_links, ledger.bridge_by_month[month])
+            claims = Counter(r.row for _, rows in plans.values() for r in rows)
+            for bill in bills:
+                kind, rows = plans[bill.id]
+                reason = self._conflict_reason(bill, kind, rows, claims)
+                if reason:
+                    # 部分争用时，余下的桌数可能恰好等于设备数。整笔待核，避免误入催款。
                     self.unmatched[month].append(bill)
-                    self.reasons[bill.id] = "；".join(dict.fromkeys(blockers))
-                    if by_contract:
-                        self.ambiguous.update((r.row, month) for r in candidates)
+                    self.reasons[bill.id] = reason
+                    self.ambiguous.update((r.row, month) for r in rows)
                     continue
+
                 for row in rows:
-                    by_row[row.row].append((bill, by_contract))
-            settled = set()
-            for key, choices in by_row.items():
-                if len(choices) != 1 or (key, month) in self.ambiguous:
-                    self.ambiguous.add((key, month))
-                    for b, _ in choices:
-                        if id(b) not in settled:
-                            self.unmatched[month].append(b)
-                            settled.add(id(b))
-                        prev = self.reasons.get(b.id, "")
-                        self.reasons[b.id] = (prev + "；" if prev else "") + f"桌台 {key} 匹配到多笔账单或存在归属歧义"
-                    continue
-                bill, _ = choices[0]
-                self.matches[key, month] = bill
-                if bill.trial is not None:
-                    self.trial_flags[key] = month, bill.trial
-
-            month_matches = {k: b for k, b in self.matches.items() if k[1] == month}
-            matched_per_bill = Counter(b.id for b in month_matches.values())
-            for (row_no, _), bill in month_matches.items():
-                row_obj = by_number.get(row_no)
-                if by_bridge_flag.get(bill.id):
-                    self.bridge_matched.add((row_no, month))
-                elif by_contract_flag.get(bill.id):
-                    if (matched_per_bill[bill.id] == bill.count and row_obj is not None
-                            and row_obj.club and row_obj.club == bill.club and row_obj.venue):
-                        self.strict_matched.add((row_no, month))
-                else:
-                    self.club_matched.add((row_no, month))
-
-            for b_id, bill in manual_bills.items():
-                wanted = {n for n in ledger.manual_links[b_id] if n in manual_rows}
-                if not wanted:
-                    self.unmatched[month].append(bill)
-                    self.reasons[bill.id] = "人工归属的行号在当前台账中不存在，请重新指定"
-                    continue
-                for n in wanted:
-                    self.matches[n, month] = bill
-                    self.ambiguous.discard((n, month))
-                    self.manual_matched.add((n, month))
+                    key = row.row, month
+                    self.matches[key] = bill
                     if bill.trial is not None:
-                        self.trial_flags[n] = month, bill.trial
+                        self.trial_flags[row.row] = month, bill.trial
+                    if kind == "manual":
+                        self.manual_matched.add(key)
+                    elif kind == "bridge":
+                        self.bridge_matched.add(key)
+                    elif kind == "club":
+                        self.club_matched.add(key)
+                    elif len(rows) == bill.count and row.club and row.club == bill.club and row.venue:
+                        self.strict_matched.add(key)
 
         # 首次出现接口账单或归属冲突后，历史买断、退单和免赠不再延续。
         self._carry_end = {}
@@ -489,6 +500,34 @@ class CollectionView:
         for row in ledger.bindings:
             self.paid[row.row] = [m for m in periods if self.payment(row, m) == "已付"
                                   and (m < CUTOVER or self.matches[row.row, m].positive)]
+
+    def _conflict_reason(self, bill, kind, rows, claims):
+        # 旧缓存可能有重叠归属，或一笔账单指向的桌台只有部分还在表中。
+        shared = [str(r.row) for r in rows if claims[r.row] > 1]
+        if kind == "manual":
+            if not rows or len(rows) != len(self.ledger.manual_links[bill.id]):
+                return "人工归属的桌台已变更或无法唯一对应，请重新指定"
+            if shared:
+                return f"第 {'、'.join(shared)} 行重复人工归属，请重新指定"
+            return ""
+
+        if bill.issue:
+            return bill.issue
+        if not rows:
+            if kind == "contract":
+                return "合同号匹配行已被人工归属占用"
+            if kind == "bridge":
+                return "合同绑定设备已归属其他账单"
+            if bill.no:
+                return f"账单指定的桌号 {bill.no} 无法唯一对应空闲桌台"
+            if not bill.contract:
+                return "接口账单未提供合同号"
+            return "Excel 未录入此合同号，且同球房空闲桌数与设备数对不上"
+        if any(self.repeats[r.no.upper()] > 1 for r in rows):
+            return "桌号重复"
+        if shared:
+            return f"第 {'、'.join(shared)} 行匹配到多笔账单"
+        return ""
 
     def _build_table_fields(self, meta):
         """预计算每台桌的安装时间、绑定合同编号/开始时间与 listext 退单日期。"""

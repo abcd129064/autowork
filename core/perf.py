@@ -15,6 +15,7 @@ _lean_delegate_enabled: bool | None = None
 _PANEL_TABLE_KEYS = {
     "aftersale": "perf_table_smooth_aftersale",   # 售后面板
     "video":     "perf_table_smooth_video",       # 跑视频面板
+    "payment": "perf_table_smooth_payment",
     "management": "perf_table_smooth_management", # 管理面板
     "remote":    "perf_table_smooth_remote",      # 远程会话
 }
@@ -34,6 +35,8 @@ _PANEL_WINDOW_CLASSES = {
     "AftersalePanelWindow": "aftersale",
     "LedgerPanelWindow": "video",
     "ManagementPanelWindow": "management",
+    "PaymentWindow": "payment",
+    "PaymentHub": "payment",
     "TunnelPanelWindow": "remote",
     "ConnDiagPanel": "remote",
 }
@@ -43,6 +46,7 @@ _HUB_POPOUT_PANEL_KEYS = {
     "aftersaleHub": "aftersale",
     "ledgerHub": "video",
     "managementHub": "management",
+    "paymentHub": "payment",
 }
 
 

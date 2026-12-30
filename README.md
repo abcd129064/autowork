@@ -2,7 +2,7 @@
 
 基于 PySide6 + qfluentwidgets 开发的台球追踪业务工具集，用于台球追踪视频播放控制、日志管理、数据记录、运维管理、售后登记与统计及 P2P 远程文件传输；配套**售后面板 Web 端**（FastAPI 后端 + Vue 前端 v1/v2 双版本并行部署），与桌面端共用同一 MySQL 数据源。
 
-桌面主窗口为 FluentWindow 单窗口结构（2026-09 重构）：左侧导航 **工作台 / 运维管理 / 组件画廊 / 售后 / 跑视频 / 远程 / 工具**，底部 **设置 / 关于**。工作台为四列并列布局（会话列表 / 设备 / 日志文件 / 日志输出，列间可拖动）；运维/组件画廊/售后/跑视频/远程/工具均为「Pivot 二级导航 + 工作区」容器页，原独立面板窗口降层嵌入主窗口。
+桌面主窗口使用 FluentWindow。左侧导航包括工作台、运维管理、组件画廊、设备收款、售后、跑视频、远程、相机（可用时）、工具和工作留痕，底部为设置和关于。工作台按会话列表、设备、日志文件、日志输出分四列，列间可拖动。各业务模块使用 Pivot 二级导航，支持弹出面板。
 
 ## 文档导航
 
@@ -58,6 +58,10 @@ tools/stress_test/README.md   压测套件说明
 - **qfw 组件**：qfluentwidgets 组件库 13 类（按钮/输入/显示/反馈/容器/导航/日期时间/窗口与设置/菜单与命令/提示与弹层/对话框/翻页与布局/多媒体）共 120 项，全部可直接交互；SettingCard 演示使用内存态隔离，不读写真实配置
 - **自定义控件**：项目自研控件与共享组件 7 类（输入增强、设置卡片体系、状态标签与分隔、指标与展示、表格与委托、异步反馈、工具栏与容器），含 `FittedSpinBox`、`SettingRow`、`YesNoSegment`、`LeanTableDelegate`、`install_ops_links`（可真实点击命中）、`TableSkeleton`、`TaskFeedback`、`FlowToolbarScrollArea` 等
 
+### 设备收款页
+
+左侧“设备收款”打开三个子页。逐桌明细按月核对支付状态，催款球房按场地汇总需要核实的未付桌台，已付仍试用列出有付款记录且仍标为试用的桌台。主窗口与弹出面板共用快照，分别保留查询条件。独立启动使用 `python -m windows.payment_panel`。
+
 ### 跑视频页（左侧导航「跑视频」；原「跑视频面板」按钮降层嵌入）
 - **会话预填**：打开面板自动带入当前球桌会话（球房/视频名/帧数/署名），未选设备也可打开（球房预填空，面板内手填），表单确认后提交
 - **字段对齐在线模板**：分类（问题/未复现/精度/使用）→ 类别 → 球房 → 视频名 → 帧数 → 日期 → 描述/备注 → 复现 → 新程序 → 署名，类别候选预置模板历史取值 + 自由输入；复现/新程序为是/否开关，日期为视频日期（默认当天可翻历史）
@@ -111,7 +115,7 @@ tools/stress_test/README.md   压测套件说明
 - **日志高亮规则**：设置中可配置多条正则高亮规则（颜色 + 通知开关），日志区实时匹配着色，命中可弹窗提醒
 - **统一提示条**：所有 InfoBar 提示统一走 `core.utils.show_info_bar()`（右下角、标题按类型自动映射），各模块不再各自直调
 - **自定义快捷键**：12 个可配置快捷键
-- **默认启动页面**：设置 → 应用配置「启动」组可指定打开程序时展示的界面（工作台/运维管理/组件画廊/售后/跑视频/远程/工具，下次启动生效）
+- **默认启动页面**：设置 → 应用配置「启动」组可指定打开程序时展示的界面（含设备收款，下次启动生效）
 - **设备搜索**：Ctrl+F 实时过滤设备列表
 - **双布局模式**：默认/经典布局一键切换
 - **自动版本号**：基于 git 提交数自动计算（`core/version.py`），标题栏展示 `主.次.提交数`
@@ -194,6 +198,7 @@ autowork/
 │   ├── theme_qss.py           #   窗口级 QSS 应用（apply_window_qss/current_accent_hex）
 │   ├── updater.py             #   程序内自动更新（检查/下载/校验/staging/移交 updater）
 │   ├── utils.py               #   错误分类、自然排序、统一提示 show_info_bar
+│   ├── payment_ledger.py      #   设备收款分月快照、桌台归属和催款核对
 │   ├── newlog.py              #   视频/日志批量整理主流程（Excel 驱动，可 CLI 独立运行；2026-11-30 由 windows/tools 下沉）
 │   ├── single_shot_video.py   #   单杆视频渲染（比分条模板 + PIL 水印合成；2026-11-30 由 windows/tools 下沉）
 │   ├── single_video_tool.py   #   单杆 json 生成（日志解析/开球局提取；2026-11-30 由 windows/tools 下沉）
@@ -217,6 +222,7 @@ autowork/
 │   ├── newlog_worker.py       #   NewLog 批量整理 Worker（日志逐行转发 GUI）
 │   ├── kd_status_worker.py    #   kd 记录分类后台反查（B4 从主窗口迁出）
 │   ├── single_video_worker.py #   单杆视频生成 Worker（日志解析 + 计分水印）
+│   ├── payment_worker.py      #   设备收款只读同步和账单核对
 │   ├── worklog_worker.py      #   工作留痕后台 Worker（复用通用 DB Worker，error 强制接）
 │   └── table_worker.py        #   球桌/设备数据 API Worker（拉取/迁移/登录测试）
 │
@@ -241,6 +247,8 @@ autowork/
 │   └── tables.db              #   SQLite 数据库文件
 │
 ├── windows/                   # 独立窗口与面板层（大面板按子包拆分 + re-export shim）
+│   ├── payment_panel.py       #   设备收款独立启动入口
+│   ├── payment/               #   设备收款 Hub、列表、详情、归属和双窗口会话
 │   ├── management_panel.py    #   运维管理面板（re-export shim）
 │   ├── management/            #   运维管理拆分包（球桌/设备/健康度/趋势/摸鱼等页面）
 │   ├── aftersale_panel.py     #   售后面板（re-export shim）
