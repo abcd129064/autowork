@@ -6,7 +6,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentI
                             PushButton, SearchLineEdit, TableWidget)
 
 from core.design_tokens import DIALOG_SIZE
-from core.payment_ledger import export_xlsx
+from core.payment_ledger import export_xlsx, money_text
 from core.payment_roster import row_label
 from windows.payment.common import SIZE
 from windows.payment.dialogs import PaymentDialog
@@ -110,18 +110,21 @@ class ConflictDialog(PaymentDialog):
         pending = model.unmatched.get(self.month, [])
         assigned = {model.matches[key].id for key in model.manual_matched if key[1] == self.month}
         manual = self.scope.currentIndex() == 1
-        self.bills = ([b for b in self.session.ledger.snapshots.get(self.month, []) if b.id in assigned]
-                      if manual else list(pending))
         term = self.bill_search.text().strip().casefold()
-        if term:
-            self.bills = [b for b in self.bills if any(term in field.casefold()
-                          for field in (b.contract, b.club, b.id, b.order_no))]
+
+        def matches(bill):
+            return not term or any(term in field.casefold()
+                                   for field in (bill.contract, bill.club, bill.id, bill.order_no))
+
+        self.pending = [b for b in pending if matches(b)]
+        self.bills = ([b for b in self.session.ledger.bills_for(self.month) if b.id in assigned and matches(b)]
+                      if manual else self.pending)
         self.hint.setText(f"待核 {len(pending)} 笔　人工归属 {len(assigned)} 笔")
-        self.export_btn.setEnabled(bool(pending))
+        self.export_btn.setEnabled(bool(self.pending))
         reasons = model.reasons
         self.bill_table.blockSignals(True)
         self.bill_table.clearContents()
-        headers = ["合同号", "球房", "已归属桌台" if manual else "待核原因", "账单状态", "设备数", "收费设备数",
+        headers = ["合同号", "球房", "已归属桌台" if manual else "待核原因", "账单支付", "设备数", "收费设备数",
                    "本期实际应收", "本期优惠", "本期实际付款", "付款渠道", "订单号", "账单 ID"]
         self.bill_table.setColumnCount(len(headers))
         self.bill_table.setHorizontalHeaderLabels(headers)
@@ -180,7 +183,7 @@ class ConflictDialog(PaymentDialog):
             size = len(self.checked_rows)
             self.target_label.setText(
                 f"{bill.club or '未知球房'}　合同 {bill.contract or '未填'}　账单{bill.payment}　"
-                f"本期应付 {bill.payable or '—'}　最多归属 {bill.allocation_limit} 桌　已选 {size} 桌")
+                f"本期应付 {money_text(bill.payable)}　最多归属 {bill.allocation_limit} 桌　已选 {size} 桌")
             error = bill.allocation_error(size, manual=True)
             self.save_btn.setEnabled(bool(size) and not error)
             self.message.setText(error or "人工归属仅保存在本机，不修改后台合同和设备绑定。")
@@ -260,7 +263,7 @@ class ConflictDialog(PaymentDialog):
 
     def _export_pending(self):
         from core.utils import show_info_bar
-        pending = self.session.model.unmatched.get(self.month, [])
+        pending = self.pending
         if not pending:
             self.message.setText("当前没有可导出的待核账单。")
             return
@@ -279,7 +282,7 @@ class ConflictDialog(PaymentDialog):
                  b.channel_text, b.order, "是" if b.id in linked_ids else "",
                  self.session.model.reasons.get(b.id) or b.issue, b.order_no,
                  b.bill_price, b.discount_amount, b.bill_payable,
-                 "、".join(r.no for r in self.session.model.current
+                 "、".join(r.no for r in self.session.model.rows_for(self.month)
                           if b in self.session.model.conflicts.get((r.row, self.month), ()))] for b in pending]
         try:
             count = export_xlsx(path, header, rows, sheet_title=f"{self.month}待核")

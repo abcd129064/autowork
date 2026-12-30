@@ -188,6 +188,7 @@ class LeaseClient:
         self.headers = {**DEFAULT_HEADERS, "Authorization": "Bearer " + token}
         self.cancelled = cancelled
         self._cmap_cache = None
+        self.related_bills: dict[str, list[Bill]] = {}
 
     def get(self, route, **params):
         return self._get_url(self.base + route, **params)
@@ -232,16 +233,15 @@ class LeaseClient:
         return self._paged(self.base + "list", "订单")
 
     @staticmethod
-    def _in_scope(order, month):
-        # 逗号串只用于跳过能明确排除的订单。归属仍按账单年月，不能按下单时间。
-        parts = re.split(r"[,，、]", text(order.get("months")))
-        explicit = set()
-        for part in parts:
-            match = re.fullmatch(r"(\d{4})[-/]?(0?[1-9]|1[0-2])", part.strip())
-            if not match:
+    def _in_scope(order, month, *, include_unknown=True):
+        # 月份不明的订单仍须查明细，但不能仅凭此认定为本月的跨月结算。
+        for part in re.split(r"[,，、]", text(order.get("months"))):
+            match = re.fullmatch(r"([1-9]\d{3})[-/]?(0?[1-9]|1[0-2])", part.strip())
+            if match and month_key(*match.groups()) == month:
                 return True
-            explicit.add(month_key(*match.groups()))
-        return month in explicit
+            if not match and include_unknown:
+                return True
+        return False
 
     @staticmethod
     def _contract_data(result, cid):
@@ -394,12 +394,11 @@ class LeaseClient:
         return "；".join(notes)
 
     def fetch(self, month, progress):
+        self.related_bills = {}
         if month < CUTOVER or month_key(*month.split("-")) != month:
             raise ValueError("历史月份不请求接口。")
         year, mon = int(month[:4]), int(month[5:7])
-        # 月度账单主表走 contractInfo/list：续租合同当月未付款账单还没生成 leaseOrder，
-        # 只靠 leaseOrder/contractInfoList 会整批漏掉未付账单。订单侧数据只用来补减免后金额、
-        # 订单号、退款态与支付渠道，并交叉核对跨订单返回值是否一致。
+        # 月度主表包含未生成订单的续租账单。跨月订单里的其他账期只作补缴或预付证据。
         main_rows = self._paged(self.api_base + "contractInfo/list", "月度账单", year=year, month=mon)
         deleted = {text(item["id"]) for item in main_rows if text(item.get("delFlag")) == "2"}
         month_bills = [item for item in main_rows if text(item["id"]) not in deleted and period_of(item) == month]
@@ -425,6 +424,7 @@ class LeaseClient:
 
         progress(0, max(1, len(scan_orders)))
         entries_by_bill = {}
+        related_sources = {}
         for index, order in enumerate(scan_orders, 1):
             if self.cancelled():
                 raise InterruptedError
@@ -432,13 +432,32 @@ class LeaseClient:
             entries = self.get("contractInfoList/" + order_id).get("data")
             if not isinstance(entries, list):
                 raise ValueError("月度账单响应不完整，未更新。")
+            # months 为空的订单也会被扫描。必须有选中账期的关联依据，才能采纳其余月份。
+            linked = order_id in wanted_order_ids or self._in_scope(order, month, include_unknown=False)
+            other = []
             for item in entries:
                 if not isinstance(item, dict):
                     raise ValueError("无法识别月度账单。")
                 key = text(item.get("id"))
                 # 旧订单仍可能带出已删除的月账单，主表的删除标记优先。
-                if key in deleted or text(item.get("delFlag")) == "2" or period_of(item) != month:
+                if key in deleted:
                     continue
+                removed = text(item.get("delFlag")) == "2"
+                try:
+                    period = period_of(item)
+                except ValueError:
+                    if key in base_by_id and not removed:
+                        raise
+                    continue
+                if period != month:
+                    # 跨月不从起始日推断账期，缺少独立账单 ID 的记录也不能改动旧账。
+                    if (key.isdecimal() and int(key) > 0 and re.fullmatch(r"[1-9][0-9]{3}", text(item.get("year")))
+                            and re.fullmatch(r"[0-9]{1,2}", text(item.get("month")))):
+                        other.append(((period, key), item))
+                    continue
+                if removed:
+                    continue
+                linked = True
                 if not key:
                     raise ValueError("账单缺失系统编号，未更新。")
                 base_by_id.setdefault(key, item)
@@ -446,11 +465,14 @@ class LeaseClient:
                 if order_id not in linked_orders[key]:
                     linked_orders[key].append(order_id)
                 entries_by_bill.setdefault(key, []).append((item, order_id))
+            if linked:
+                for identity, item in other:
+                    related_sources.setdefault(identity, []).append((item, order_id))
             progress(index, max(1, len(scan_orders)))
 
         records_cache = {}
 
-        def methods_for(oids):
+        def methods_for(oids, *, cached_only=False):
             chans = set()
             for oid in oids:
                 if oid not in records_cache:
@@ -460,6 +482,10 @@ class LeaseClient:
                     order = omap.get(oid, {})
                     method = text(order.get("paymentMethod"))
                     can_fallback = text(order.get("paymentState")) in ("", "PAY_SUCCESS")
+                    if cached_only:
+                        if can_fallback and method in VALID_METHODS:
+                            chans.add(method)
+                        continue
                     try:
                         found = _channel_set(self.get("paymentRecords/" + oid).get("data"))
                     except _LeaseAccessError:
@@ -487,11 +513,8 @@ class LeaseClient:
                 details_cache[order_id] = data if isinstance(data, dict) and text(data.get("id")) == order_id else {}
             return details_cache[order_id]
 
-        result = []
-        for key, item0 in base_by_id.items():
-            sources = entries_by_bill.get(key, [])
+        def build_bill(key, item0, sources, oids, *, related=False):
             cinfo = cmap.get(text(item0.get("contractId")), {})
-            oids = linked_orders.get(key, [])
             first_oid = oids[0] if oids else ""
             order0 = omap.get(first_oid, {})
 
@@ -506,7 +529,7 @@ class LeaseClient:
             for oid in oids:
                 if contract and club:
                     break
-                candidate = order_detail(oid)
+                candidate = details_cache.get(oid, {}) if related else order_detail(oid)
                 contract = contract or text(candidate.get("contractNo")) or text(omap.get(oid, {}).get("contractNo"))
                 if not contract:
                     nos = {text(n) for n in candidate.get("contractNoList") or [] if text(n)}
@@ -520,14 +543,12 @@ class LeaseClient:
             state = bill_field("paymentState")
             probe = Bill(key, contract, club, no, 0, state, None, "", first_oid)
             if is_test_bill(probe):
-                continue
-            # 已失效（EXPIRED）合同仍会被后台定时任务生成月度未付账单（实测 EXPIRED 无已付账单），
-            # 它们对应已换签/退单/买断的旧合同，挂上桌台只会把已付或买断覆盖成未付，同步时直接丢弃。
-            # 合同档案已删（无合同号且无球房名）的孤儿账单同理，不进快照也不进冲突列表。
-            if text(cinfo.get("contractState")) == "EXPIRED" and state != "1":
-                continue
-            if not contract and not club:
-                continue
+                return None
+            # 失效合同可能继续生成未付账单。保留实际已付记录，合同失效不代表这笔款已退。
+            if not related and text(cinfo.get("contractState")) == "EXPIRED" and state != "1":
+                return None
+            if not contract and not club and not related:
+                return None
 
             count_raw = bill_field("equipmentNum")
             pay_raw = bill_field("payNum")
@@ -542,19 +563,64 @@ class LeaseClient:
                                  if text(it.get("payableAmount"))), text(item0.get("payableAmount")))
             payable = bill_payable or text(item0.get("price"))
 
-            refund = any(omap.get(oid, {}).get("paymentState") in ("REFUNDING", "REFUNDED") for oid in oids)
-            channel = methods_for(oids) if state == "1" else ""
+            refund = any(omap.get(oid, {}).get(field) in ("REFUNDING", "REFUNDED")
+                         for oid in oids for field in ("paymentState", "orderState"))
+            issue = self._bill_issue(item0, sources)
+            if related:
+                refund = refund or state in ("REFUNDING", "REFUNDED")
+                if not refund and state not in ("0", "1"):
+                    return None
+                # 同一账单在不同订单中指向两份合同或两家球房时，不能据此核销历史欠款。
+                if not issue and any(len({text(it.get(f)) for it, _ in sources if text(it.get(f))}) > 1
+                                     for f in ("contractId", "contractNo", "clubName", "tableNo")):
+                    issue = "跨月订单的账单归属不一致"
+                if not issue and state == "1" and not refund:
+                    if not contract and not club:
+                        issue = "跨月账单缺少合同和球房"
+                    elif all(text(omap[oid].get("paymentState")) not in ("", "PAY_SUCCESS") for oid in oids):
+                        issue = "跨月账单与订单支付状态不一致"
+            channel = methods_for(oids, cached_only=related) if state == "1" else ""
             order_no = text(order0.get("orderNo")) or text(detail.get("orderNo"))
-            result.append(Bill(
+            return Bill(
                 key, contract, club, no, count, state, trial, payable, first_oid,
                 refund, int(pay_raw) if pay_raw.isdigit() else (-1 if pay_raw else None),
-                issue=self._bill_issue(item0, sources), channel=channel, order_no=order_no,
+                issue=issue, channel=channel, order_no=order_no,
                 order_original=(text(order0.get("originalPrice")) or text(detail.get("originalPrice"))
                                 or text(cinfo.get("totalRent"))),
                 order_price=text(order0.get("price")) or text(detail.get("price")),
                 rent=bill_field("rent"), total_rent=bill_field("totalRent"),
                 bill_price=bill_field("price"), discount_amount=bill_field("discountAmount"),
-                bill_payable=bill_payable))
+                bill_payable=bill_payable)
+
+        # 先取本期账单，跨月只复用已查询的合同、订单详情和流水，不另发请求。
+        result = []
+        for key, item in base_by_id.items():
+            bill = build_bill(key, item, entries_by_bill.get(key, []), linked_orders.get(key, []))
+            if bill is not None:
+                result.append(bill)
+
+        # 一个系统 ID 只能指向一个账期。当期主表优先，其他账期间互相矛盾的 ID 不采用。
+        periods = {}
+        for period, key in related_sources:
+            periods.setdefault(key, set()).add(period)
+        for (period, key), sources in related_sources.items():
+            if key in base_by_id or len(periods[key]) != 1:
+                continue
+            live = [(item, oid) for item, oid in sources if text(item.get("delFlag")) != "2"
+                    and text(omap[oid].get("delFlag")) != "2"]
+            if not live:
+                for oid in dict.fromkeys(oid for _, oid in sources):
+                    revoked = Bill(key, "", "", "", 0, "deleted", None, "", oid)
+                    self.related_bills.setdefault(period, []).append(revoked)
+                continue
+            else:
+                # 同一账单多次发起支付时优先取成功订单的编号和金额，仍保留全部有效版本交叉核对。
+                live.sort(key=lambda pair: (text(pair[0].get("paymentState")) != "1",
+                                            text(omap[pair[1]].get("paymentState")) != "PAY_SUCCESS"))
+                oids = list(dict.fromkeys(oid for _, oid in live))
+                bill = build_bill(key, live[0][0], live, oids, related=True)
+            if bill is not None:
+                self.related_bills.setdefault(period, []).append(bill)
         return result
 
 
@@ -603,6 +669,8 @@ def fetch_bills(auth, month, cancelled, progress, *, with_meta=False):
         if not with_meta:
             return bills
         meta = client.table_meta()
+        if client.related_bills:
+            meta["related_bills"] = client.related_bills
         if cancelled():
             raise InterruptedError
         return bills, meta

@@ -484,7 +484,8 @@ class PaymentPage(QWidget):
     def _render(self):
         month = self.month.currentText()
         live = month >= CUTOVER
-        ready = not live or month in self.ledger.snapshots
+        related = self.ledger.related_bills.get(month)
+        ready = not live or month in self.ledger.snapshots or bool(related)
         source_rows = self.model.rows_for(month)
         has_roster = bool(self.model.roster.devices)
         if self.view == TABLES:
@@ -504,15 +505,18 @@ class PaymentPage(QWidget):
         self._fill_combo(self.mode, ["收费模式"] + sorted({r.mode for r in source_rows if r.mode}))
         self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(
             {self.model.payment(r, month) for r in source_rows}))
-        channels = sorted({b.channel_text for b in self.ledger.snapshots.get(month, [])
-                           if b.channel} - {"—"})
+        channels = sorted({b.channel_text for b in self.ledger.bills_for(month) if b.channel} - {"—"})
         self._fill_combo(self.channel, ["全部渠道"] + channels)
         if self.bill_state is not None:
             self._fill_combo(self.bill_state, ["全部台账状态"] + sorted(
                 {r.state for r in source_rows if r.state}))
         updated = self.ledger.updated.get(month) or ""
         origin = f"接口账单　{updated}".rstrip() if ready else "接口待同步"
-        self.origin.setText(origin if live else "表格预填")
+        if not live:
+            origin = "表格预填、接口补缴" if related else "表格预填"
+        elif related and month not in self.ledger.snapshots:
+            origin = "跨月订单（部分账单）"
+        self.origin.setText(origin)
         index = self.month.currentIndex()
         self.before.setEnabled(not self.task and index > 0)
         self.after.setEnabled(not self.task and index < len(self.months) - 1)
@@ -621,6 +625,8 @@ class PaymentPage(QWidget):
                 item = table.horizontalHeaderItem(col)
                 if col in self.month_columns:
                     source = "表格预填" if key < CUTOVER else "接口账单"
+                    if key in self.ledger.related_bills:
+                        source = "表格预填、接口补缴" if key < CUTOVER else "含跨月订单"
                     item.setToolTip(f"{key}　{source}")
                     if key == self.month.currentText():
                         item.setForeground(themeColor())
@@ -731,8 +737,11 @@ class PaymentPage(QWidget):
             header = (["球房", "场地号", "桌号", "销售负责人", "收费模式", "台账状态", "台账编号"]
                       + months + [f"{month}支付状态", "付款渠道", "系统合同号", "账单 ID", "减免后金额",
                                   "收费设备数", "归属方式", "合同编号", "合同开始时间", "安装时间", "退单日期"])
-            if month >= CUTOVER:
+            include_bill = month >= CUTOVER or month in self.ledger.related_bills
+            if include_bill:
                 header.extend(["订单号", "本期实际应收", "本期优惠", "本期实际付款", "待核原因"])
+                if month < CUTOVER:
+                    header.extend(["Excel 原值", "来源"])
             include_device = month >= CUTOVER and self.model.roster.devices
             if include_device:
                 header.extend(["设备 ID", "设备差异"])
@@ -750,11 +759,14 @@ class PaymentPage(QWidget):
                                _match_kind(self.model, r.row, month) if bill else "—",
                                meta["contract_no"], meta["contract_start"],
                                meta["install_time"], meta["cancel_date"]])
-                if month >= CUTOVER:
+                if include_bill:
                     pending = self.model.conflicts.get((r.row, month), ())
                     rows[-1].extend([bill.order_no if bill else "", bill.bill_price if bill else "",
                                      bill.discount_amount if bill else "", bill.bill_payable if bill else "",
                                      "；".join(self.model.reasons[b.id] for b in pending)])
+                    if month < CUTOVER:
+                        source = "接口补缴" if bill else "接口补缴待核对" if pending else "表格预填"
+                        rows[-1].extend([r.history.get(month, ""), source])
                 if include_device:
                     rows[-1].extend([self.model.device(r)["id"], self.model.roster.flags.get(r.row, "—")])
         try:

@@ -406,9 +406,13 @@ def test_bill_order_amount_fields_and_per_table_helpers(tmp_path):
     fallback, basis = table_rent(replace(bill, rent=""))
     assert fallback == "350 元" and "折算" in basis
 
-    # 旧缓存没有这 5 个新字段也能正常读取
+    reduced = replace(bill, rent="", count=5, pay_count=4, payable="1400")
+    assert table_share(reduced) == table_rent(reduced)[0] == "350 元"
+
+    # 旧快照不反推账单原值。
     legacy = asdict(bill)
-    for k in ("order_no", "order_original", "order_price", "rent", "total_rent"):
+    for k in ("order_no", "order_original", "order_price", "rent", "total_rent",
+              "bill_price", "discount_amount", "bill_payable"):
         legacy.pop(k)
     ledger = Ledger([binding()]).synced(CUTOVER, [bill])
     import json
@@ -416,7 +420,8 @@ def test_bill_order_amount_fields_and_per_table_helpers(tmp_path):
     raw["snapshots"][CUTOVER] = [legacy]
     (tmp_path / "old.json").write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     loaded = Ledger.load(tmp_path / "old.json")
-    assert loaded.snapshots[CUTOVER][0].order_no == ""
+    saved = loaded.snapshots[CUTOVER][0]
+    assert saved.order_no == saved.bill_price == saved.discount_amount == saved.bill_payable == ""
     assert table_rent(loaded.snapshots[CUTOVER][0])[0] == "350 元"
 
 
@@ -451,9 +456,9 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
     assert md.value_of("支付状态（接口）") == "已付"
     assert md.value_of("订单编号（orderNo）") == "DD202612001"
     assert md.value_of("合同编号（contractNo）") == "HT001"
-    assert md.value_of("合同里的总金额（整份减免前原价）") == "5250 元"
-    assert md.value_of("这台的金额（单台月租）") == "350 元"
-    assert md.value_of("本桌减免后均摊金额") == "350 元"
+    assert md.value_of("订单原价（整笔订单）") == "5250 元"
+    assert md.value_of("单台月租") == "350 元"
+    assert md.value_of("本桌均摊金额（参考）") == "350 元"
     md._copy_contract()
     assert QApplication.clipboard().text() == "HT001"
     assert md.value_of("支付状态") == ""  # 历史月字段不会混进接口月
@@ -1076,7 +1081,7 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
     f1 = model.table_fields(r1)
     assert f1 == {"install_time": "2026-10-01", "contract_start": "2026-04-01",
                   "contract_no": "C-CONTRACT1", "cancel_date": ""}
-    # r2 设备未绑合同，回退按台账编号查不到 startTime 时仍保留安装时间
+    # r2 设备未绑合同，保留安装时间。
     f2 = model.table_fields(r2)
     assert f2["install_time"] == "2026-10-03" and f2["contract_no"] == ""
     f3 = model.table_fields(r3)

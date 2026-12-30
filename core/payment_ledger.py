@@ -184,11 +184,12 @@ def table_rent(bill):
     rent = _decimal(bill.rent)
     if rent is not None and rent >= 0:
         return money_text(rent), "接口 rent 单台月租"
-    if bill.count > 0:
-        for raw, label in ((bill.payable, "按减免后金额均摊"), (bill.total_rent, "按账单总额均摊")):
-            base = _decimal(raw)
-            if base is not None:
-                return money_text(base / bill.count), f"{label}（{bill.count} 桌折算，非接口 rent 原值）"
+    charged = bill.pay_count if bill.pay_count is not None else bill.count
+    for raw, count, label in ((bill.payable, charged, "按减免后金额均摊"),
+                              (bill.total_rent, bill.count, "按账单总额均摊")):
+        base = _decimal(raw)
+        if base is not None and count > 0:
+            return money_text(base / count), f"{label}（{count} 桌折算，非接口 rent 原值）"
     return "—", "接口未返回 rent 单价"
 
 
@@ -280,6 +281,44 @@ class Ledger:
     manual_links: dict[str, list[int]] = field(default_factory=dict)
     table_meta: dict = field(default_factory=dict)
     bridge_by_month: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    related_bills: dict[str, list[Bill]] = field(default_factory=dict)
+
+    def bills_for(self, month):
+        """跨月订单按账单 ID 补充所选月，其他账单仍取原快照。"""
+        bills = {bill.id: bill for bill in self.snapshots.get(month, ())}
+        bills.update((bill.id, bill) for bill in self.related_bills.get(month, ()))
+        return list(bills.values())
+
+    def _merge_related(self, period, incoming):
+        # 完整同步过的当月以主表为准。其他月份只更新订单里明确出现的账单。
+        result = {key: value for key, value in self.related_bills.items() if key != period}
+        for month, entries in incoming.items():
+            if month == period or month < HISTORY[0] or month_key(*month.split("-")) != month:
+                continue
+            base = {b.id: b for b in self.snapshots.get(month, ())}
+            known = {b.id: b for b in result.get(month, ())}
+            for bill in entries:
+                if not bill.id or is_test_bill(bill):
+                    continue
+                previous = known.get(bill.id)
+                if bill.state == "1" and not bill.refund and bill.positive and (bill.contract or bill.club):
+                    known[bill.id] = bill
+                    continue
+                if previous and previous.order != bill.order:
+                    continue
+                known.pop(bill.id, None)
+                # 同一订单已退款或撤销时，不能再次显示整月快照中旧的“已付”。
+                original = base.get(bill.id)
+                if original and original.order == bill.order and original.payment == "已付":
+                    if bill.refund:
+                        known[bill.id] = replace(original, refund=True)
+                    else:
+                        known[bill.id] = replace(original, state="", issue="原订单付款记录已变更，需核对该月账单")
+            if known:
+                result[month] = list(known.values())
+            else:
+                result.pop(month, None)
+        return result
 
     def __post_init__(self):
         # 旧缓存只有一份设备资料。先按原有资料固定每个月的归属，避免下次同步改写旧月份。
@@ -307,17 +346,24 @@ class Ledger:
                 return (text(roster.devices[row.row]["id"]), row.club, row.venue, row.no.upper())
             return row.club, row.key
 
-        old = {r.row: identity(r, previous) for r in previous.rows}
-        counts = Counter(old.values())
-        targets = defaultdict(list)
-        for row in current.rows:
-            targets[identity(row, current)].append(row.row)
-        moved = {n: targets[key][0] for n, key in old.items()
-                 if counts[key] == 1 and len(targets[key]) == 1}
+        def mapping(before, after, historical=False):
+            old = {r.row: (r.club, r.key) if historical else identity(r, previous) for r in before}
+            counts = Counter(old.values())
+            targets = defaultdict(list)
+            for row in after:
+                key = (row.club, row.key) if historical else identity(row, current)
+                targets[key].append(row.row)
+            return {n: targets[key][0] for n, key in old.items()
+                    if counts[key] == 1 and len(targets[key]) == 1}
 
-        # 空列表保留待核记录。丢掉账单 ID 会让这笔账单重新参与自动匹配。
-        updated.manual_links = {key: sorted(moved[n] for n in nums) if all(n in moved for n in nums) else []
-                                for key, nums in self.manual_links.items()}
+        # 历史补缴按原台账行归属，已移出设备清单的桌也能保留。空列表阻止失效记录重新自动匹配。
+        past_ids = {b.id for m, bills in self.related_bills.items() if m < CUTOVER for b in bills}
+        live = mapping(previous.rows, current.rows)
+        past = mapping(self.bindings, rows, True) if past_ids else {}
+        updated.manual_links = {}
+        for key, nums in self.manual_links.items():
+            moved = past if key in past_ids else live
+            updated.manual_links[key] = sorted(moved[n] for n in nums) if all(n in moved for n in nums) else []
         return updated
 
     def imported(self, rows):
@@ -334,10 +380,11 @@ class Ledger:
     def synced(self, period, bills, table_meta=None):
         if month_key(*period.split("-")) != period or period < CUTOVER:
             raise ValueError("历史月份仅使用表格预填。")
-        if not bills and self.snapshots.get(period):
+        if not bills and self.bills_for(period):
             raise ValueError("本次返回空账单，保留原有快照。")
         # 设备安装信息按最新资料展示，参与账单归属的合同和桌号按账期保存。
-        meta = self.table_meta if table_meta is None else table_meta
+        meta = dict(self.table_meta if table_meta is None else table_meta)
+        related = self._merge_related(period, meta.pop("related_bills", {}))
         tables = self.bridge_by_month.get(period) if table_meta is None else None
         if tables is None:
             tables = _contract_tables(meta)
@@ -347,10 +394,15 @@ class Ledger:
         if not meta.get("roster") and self.table_meta.get("roster"):
             meta = {**meta, "roster": self.table_meta["roster"],
                     "roster_updated": self.table_meta.get("roster_updated", self.table_meta.get("updated", ""))}
+        # 首次收到预付月明细时也要核对设备绑定。已核对过的月份保留当时的资料。
+        bridges = {**self.bridge_by_month, period: tables}
+        for month in related:
+            if month >= CUTOVER:
+                bridges.setdefault(month, tables)
         updated = self._replace_sources(self.bindings, meta)
-        return replace(updated, snapshots={**self.snapshots, period: bills},
+        return replace(updated, snapshots={**self.snapshots, period: bills}, related_bills=related,
                        updated={**self.updated, period: datetime.now().strftime("%Y-%m-%d %H:%M")},
-                       bridge_by_month={**self.bridge_by_month, period: tables})
+                       bridge_by_month=bridges)
 
     def with_manual_link(self, bill_id, rows):
         links = self.manual_links.copy()
@@ -360,9 +412,12 @@ class Ledger:
             return replace(self, manual_links=links)
 
         # 同桌可跨月收款，同月只能人工指定给一笔账单。
-        if wanted.difference(r.row for r in self.roster().rows):
+        historical = any(b.id == bill_id for m, group in self.related_bills.items() if m < CUTOVER for b in group)
+        candidates = self.bindings if historical else self.roster().rows
+        if wanted.difference(r.row for r in candidates):
             raise ValueError("选中的桌台行已不存在，请重新选择。")
-        for month, bills in self.snapshots.items():
+        for month in self.snapshots.keys() | self.related_bills.keys():
+            bills = self.bills_for(month)
             bill = next((b for b in bills if b.id == bill_id), None)
             if not bill:
                 continue
@@ -405,8 +460,9 @@ class Ledger:
             valid = isinstance(nums, list) and all(re.fullmatch(r"-?[0-9]+", str(n)) for n in nums)
             links[str(key)] = sorted({int(n) for n in nums}) if valid else []
         meta = data.get("table_meta")
+        related = {m: [Bill(**item) for item in items] for m, items in data.get("related_bills", {}).items()}
         return cls(rows, snapshots, data.get("updated", {}), links, meta if isinstance(meta, dict) else {},
-                   data.get("bridge_by_month") or {})
+                   data.get("bridge_by_month") or {}, related)
 
 
 def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
@@ -457,7 +513,7 @@ class _BindingIndex:
                 if code:
                     self.by_contract[code].append(row)
 
-    def candidates(self, bills, links, tables):
+    def candidates(self, bills, links, tables, *, historical=False):
         # 人工归属先占用对应行，失效的人工记录留在结果里等待重新指定。
         plans = {b.id: ("manual", [self.by_row[n] for n in links[b.id] if n in self.by_row])
                  for b in bills if b.id in links}
@@ -469,6 +525,20 @@ class _BindingIndex:
                       if not bill.no or r.no.upper() == bill.no.upper()]
             if direct:
                 plans[bill.id] = "contract", [r for r in direct if r.row not in manual]
+
+        # 补缴按旧台账核对。没有同号合同时只能采用账单明确指定的桌号，不能按现在的设备清单推算。
+        if historical:
+            for bill in bills:
+                if bill.id in plans:
+                    continue
+                rows = [r for r in self.by_no.get(bill.no.upper(), ()) if r.row not in manual] if bill.no else []
+                # 账单的合同和桌号分别指向不同历史行时，两边都不能直接记为已付。
+                other = self.by_contract.get(bill.contract, ())
+                if bill.no and (other or any(r.code for r in rows)):
+                    plans[bill.id] = "history_conflict", rows + [r for r in other if r.row not in manual]
+                else:
+                    plans[bill.id] = "historical", rows
+            return plans
 
         # 同一优先级的账单共用一份可用行。两笔合同都指向同一设备时交给后面统一判重。
         # 指定设备已有人工或合同归属时，不能再把账单转给同球房的其他桌台。
@@ -515,7 +585,6 @@ class CollectionView:
         self.matches = {}
         self.unmatched = defaultdict(list)
         self.reasons = {}
-        self.ambiguous = set()
         self.conflicts = defaultdict(list)
         self.manual_matched = set()
         self.club_matched = set()
@@ -539,18 +608,22 @@ class CollectionView:
         removed = [r for r in ledger.bindings if self.roster.devices and r.row not in self.roster.devices]
         self._absent_codes = {code.strip() for r in removed for code in re.split("[、,，]", r.code) if code.strip()}
         changed = {r.club for r in removed} | {r.club for r in self.current if r.row < 0}
-        index = _BindingIndex(self.current, changed, self._absent_codes)
+        live_index = _BindingIndex(self.current, changed, self._absent_codes)
+        past_index = _BindingIndex(ledger.bindings) if any(m < CUTOVER for m in ledger.related_bills) else live_index
 
-        # 按账期顺序更新试用标记。测试账单和已删合同的孤立账单不占用桌台。
-        for month, bills in sorted(ledger.snapshots.items()):
-            bills = [b for b in bills if not is_test_bill(b) and (b.contract or b.club)]
-            tables = ledger.bridge_by_month[month]
-            plans = index.candidates(bills, ledger.manual_links, tables)
+        # 补缴只改变对应年月的付款结果，不覆盖设备当前的试用标记。
+        months = ledger.snapshots.keys() | ledger.related_bills.keys()
+        for month in sorted(months):
+            historical = month < CUTOVER
+            index = past_index if historical else live_index
+            bills = [b for b in ledger.bills_for(month) if not is_test_bill(b) and (b.contract or b.club)]
+            tables = ledger.bridge_by_month.get(month, {})
+            plans = index.candidates(bills, ledger.manual_links, tables, historical=historical)
             claims = Counter(r.row for _, rows in plans.values() for r in rows)
             for bill in bills:
                 kind, rows = plans[bill.id]
                 numbers = tables.get(bill.contract, ())
-                reason = self._conflict_reason(bill, kind, rows, claims, numbers)
+                reason = self._conflict_reason(bill, kind, rows, claims, numbers, historical)
                 if reason:
                     # 部分争用时，余下的桌数可能恰好等于设备数。整笔待核，避免误入催款。
                     self.unmatched[month].append(bill)
@@ -561,14 +634,13 @@ class CollectionView:
                         affected.update(r.row for no in numbers for r in index.by_no.get(no, ())
                                         if not claims[r.row])
                     for number in affected:
-                        self.ambiguous.add((number, month))
                         self.conflicts[number, month].append(bill)
                     continue
 
                 for row in rows:
                     key = row.row, month
                     self.matches[key] = bill
-                    if bill.trial is not None:
+                    if not historical and bill.trial is not None:
                         self.trial_flags[row.row] = month, bill.trial
                     if kind == "manual":
                         self.manual_matched.add(key)
@@ -580,13 +652,14 @@ class CollectionView:
                         self.strict_matched.add(key)
 
         # 首次出现接口账单或归属冲突后，历史买断、退单和免赠不再延续。
+        self.ambiguous = set(self.conflicts)
         self._carry_end = {}
         for keys in (self.matches, self.ambiguous):
             for number, period in keys:
                 if period >= CUTOVER:
                     self._carry_end[number] = min(period, self._carry_end.get(number, period))
         self.paid = {}
-        periods = (*HISTORY, *sorted(ledger.snapshots))
+        periods = sorted(set(HISTORY) | months)
         for row in self.all_rows:
             self.paid[row.row] = [m for m in periods if self.payment(row, m) == "已付"
                                   and (m < CUTOVER or self.matches[row.row, m].positive)]
@@ -597,7 +670,7 @@ class CollectionView:
     def device(self, row):
         return self.roster.devices.get(row.row, {})
 
-    def _conflict_reason(self, bill, kind, rows, claims, numbers):
+    def _conflict_reason(self, bill, kind, rows, claims, numbers, historical):
         # 旧缓存可能有重叠归属，或一笔账单指向的桌台只有部分还在表中。
         from core.payment_roster import row_label
         shared = [row_label(r.row) for r in rows if claims[r.row] > 1]
@@ -610,11 +683,19 @@ class CollectionView:
 
         if bill.issue:
             return bill.issue
+        if kind == "history_conflict":
+            return "补缴账单的合同号和桌号与历史台账不符"
         # 合同号命中不代表每桌都计费。拦截整笔，避免把一台的付款分给多台。
         if rows:
             error = bill.allocation_error(len(rows))
             if error:
                 return error
+        if historical:
+            if not rows:
+                return "补缴账单未找到对应的历史合同或桌号"
+            if (not bill.club or any(r.club != bill.club or not r.venue for r in rows)
+                    or len({r.venue for r in rows}) != 1):
+                return "补缴账单与历史球房或场地无法唯一对应"
         if kind == "bridge_conflict":
             return f"合同绑定 {len(numbers)} 台，账单设备 {bill.count} 台，无法唯一对应同一场地"
         if kind == "contract" and rows and numbers and set(numbers) != {r.no.upper() for r in rows}:
@@ -635,7 +716,8 @@ class CollectionView:
             if not bill.contract:
                 return "接口账单未提供合同号"
             return "Excel 未录入此合同号，且同球房空闲桌数与设备数对不上"
-        if any(self.repeats[r.no.upper()] > 1 for r in rows):
+        repeats = self.history_repeats if historical else self.repeats
+        if any(repeats[r.no.upper()] > 1 for r in rows):
             return "桌号重复"
         if shared:
             return f"{'、'.join(shared)}匹配到多笔账单"
@@ -678,12 +760,8 @@ class CollectionView:
             info = contracts.get(str(cid)) if cid is not None else None
             contract_no = (text((info or {}).get("contractNo")) or text(eq.get("contractNo"))) if eq else ""
             contract_start = text((info or {}).get("startTime"))
-            # 设备未绑合同时，用台账填写的合同编号去合同表补合同开始时间与标准编号。
-            if not contract_no and r.code and r.code in by_contract_no:
-                info_by_code = by_contract_no[r.code]
-                contract_no = text(info_by_code.get("contractNo"))
-                contract_start = contract_start or text(info_by_code.get("startTime"))
-            elif contract_no and not contract_start and contract_no in by_contract_no:
+            # 台账编号只供账单核对。设备未绑合同时，不能用历史编号补成当前设备绑定。
+            if contract_no and not contract_start and contract_no in by_contract_no:
                 contract_start = text(by_contract_no[contract_no].get("startTime"))
 
             cands = cancel_by_no.get(r.no.strip().upper(), [])
@@ -709,15 +787,15 @@ class CollectionView:
             "install_time": "", "contract_start": "", "contract_no": "", "cancel_date": ""})
 
     def payment(self, row, month):
-        if month < CUTOVER:
-            return status(row.history.get(month))
-        if self.roster.devices and row.row not in self.roster.devices:
+        if month >= CUTOVER and self.roster.devices and row.row not in self.roster.devices:
             return "/"
         if (row.row, month) in self.ambiguous:
             return "待核对"
         bill = self.matches.get((row.row, month))
         if bill:
             return bill.payment
+        if month < CUTOVER:
+            return status(row.history.get(month))
         device = self.device(row)
         cancelled = text(device.get("cancelOrderDate"))[:7]
         if text(device.get("status")) == "2" and cancelled and cancelled <= month:

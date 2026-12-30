@@ -61,6 +61,81 @@ def test_old_overallocated_manual_link_keeps_selection_pending(pay_count):
     assert not view.matches and view.groups(CUTOVER)[1:] == ([], [], [])
 
 
+@pytest.mark.parametrize("change", [{"refund": True}, {"state": "0"}, {"state": "deleted"}, {"payable": "0"}])
+def test_reversed_settlement_restores_original_history(change):
+    row = replace(OTHER, history=dict.fromkeys(HISTORY, "未付"))
+    paid = replace(PAID, trial=False, order="O2")
+    meta = {"related_bills": {HISTORY[-1]: [paid]}}
+    ledger = Ledger([row]).synced(CUTOVER, [DUE], meta)
+    assert CollectionView(ledger).payment(row, HISTORY[-1]) == "已付"
+    reversed_meta = {"related_bills": {HISTORY[-1]: [replace(paid, **change)]}}
+    view = CollectionView(ledger.synced(CUTOVER, [DUE], reversed_meta))
+    assert view.payment(row, HISTORY[-1]) == "未付"
+    assert view.groups(HISTORY[-1])[2] == [[row]]
+
+
+def test_historical_manual_links_follow_sheet_even_if_devices_have_moved(tmp_path):
+    first = replace(DESK, code="B", history=dict.fromkeys(HISTORY, "未付"))
+    old_month = HISTORY[-1]
+    meta = {"related_bills": {old_month: [PAID]},
+            "roster": [{"id": "9", "name": "NEW", "roomName": "乙", "roomCode": "02"}]}
+    ledger = Ledger([first, OTHER]).synced(CUTOVER, [DUE], meta)
+    view = CollectionView(ledger)
+    assert view.unmatched[old_month] == [PAID]
+    assert view.payment(first, old_month) == "待核对"
+    with pytest.raises(ValueError):
+        ledger.with_manual_link(PAID.id, [-9])
+    resolved = ledger.with_manual_link(PAID.id, [2]).imported([replace(first, row=8), OTHER])
+    resolved.save(tmp_path / "cache.json")
+    saved = CollectionView(Ledger.load(tmp_path / "cache.json"))
+    assert saved.manual_matched == {(8, old_month)}
+    assert saved.paid[8] == [old_month] and not saved.paid[-9]
+    assert saved.payment(OTHER, old_month) == "/"
+
+
+def test_paid_future_month_keeps_equipment_conflict_on_reload(tmp_path):
+    meta = equipment(("B", DESK.no), ("B", OTHER.no))
+    future = replace(PAID, id="3")
+    meta["related_bills"] = {"2027-02": [future]}
+    ledger = Ledger([DESK, OTHER]).synced(CUTOVER, [PAID], meta)
+    ledger.synced("2027-01", [DUE], equipment(("B", OTHER.no))).save(tmp_path / "cache.json")
+    view = CollectionView(Ledger.load(tmp_path / "cache.json"))
+    assert view.unmatched["2027-02"] == [future]
+    assert view.payment(OTHER, "2027-02") == "待核对"
+    assert view.payment(DESK, "2027-02") == "待核对"
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({"refund": True}, "退款待核"), ({"state": "deleted"}, "待核对"), ({"state": "0"}, "待核对")])
+def test_reversed_order_cannot_fall_back_to_paid_month(change, expected):
+    ledger = Ledger([OTHER]).synced(CUTOVER, [PAID])
+    meta = {"related_bills": {CUTOVER: [replace(PAID, **change)]}}
+    view = CollectionView(ledger.synced("2027-01", [DUE], meta))
+    assert view.payment(OTHER, CUTOVER) == expected
+    assert not view.paid[OTHER.row] and not view.groups(CUTOVER)[2]
+
+
+def test_historical_settlement_rejects_contradictory_desk_and_contract():
+    paid = replace(PAID, no=DESK.no)
+    month = HISTORY[-1]
+    meta = {"related_bills": {month: [paid]}}
+    view = CollectionView(Ledger([DESK, OTHER]).synced(CUTOVER, [DUE], meta))
+    assert view.unmatched[month] == [paid]
+    assert view.payment(DESK, month) == view.payment(OTHER, month) == "待核对"
+
+
+def test_ledger_code_does_not_fill_missing_device_contract():
+    rows = [DESK, replace(OTHER, code=DESK.code)]
+    meta = equipment(("A", DESK.no), ("", OTHER.no))
+    meta["contracts"] = {"1": {"contractNo": "A", "startTime": "2026-01-01"}}
+    view = CollectionView(Ledger(rows).synced(CUTOVER, [DUE], meta))
+    assert view.unmatched[CUTOVER] == [DUE]
+    assert view.table_fields(DESK)["contract_no"] == "A"
+    assert view.table_fields(rows[1])["contract_no"] == ""
+    assert view.table_fields(rows[1])["contract_start"] == ""
+    assert rows[1].code == "A"
+
+
 def test_more_bound_devices_than_charges_prevents_single_row_fallback():
     pair = equipment(("B", DESK.no), ("B", OTHER.no))
     view = CollectionView(Ledger([DESK, OTHER]).synced(CUTOVER, [PAID], pair))

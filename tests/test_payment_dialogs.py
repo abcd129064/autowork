@@ -295,6 +295,46 @@ def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, m
     detail.deleteLater()
 
 
+def test_historical_settlement_keeps_excel_value_and_opens_conflict(page):
+    from windows.payment.details import MonthDetailDialog
+
+    # 一月的订单含十一月补缴，订单总额不能当成十一月实付。
+    month = "2026-11"
+    row = replace(page.ledger.bindings[0], code="B1")
+    paid = replace(page.ledger.snapshots[CUTOVER][0], pay_count=1, channel="WX_PAY",
+                   order_no="DD001", order_price="650", payable="300",
+                   bill_price="350", discount_amount="50", bill_payable="300")
+    january = replace(paid, id="102", bill_payable="350", payable="350", discount_amount="0")
+    meta = {"related_bills": {month: [paid]}}
+    assert page.session.apply_local(Ledger([row]).synced("2027-01", [january], meta))
+    detail = MonthDetailDialog(page, page.model, row, month)
+    _show(detail, page.window(), month)
+    assert detail.value_of("支付状态") == "已付"
+    assert detail.value_of("Excel 原值") == row.history[month] == "未付"
+    assert detail.value_of("来源") == "接口补缴"
+    assert detail.value_of("订单编号（orderNo）") == "DD001"
+    assert detail.value_of("合同编号（contractNo）") == "B1"
+    assert detail.value_of("本期实际应收（账单 price）") == "350 元"
+    assert detail.value_of("本期优惠（账单 discountAmount）") == "50 元"
+    assert detail.value_of("本期实际付款（账单 payableAmount）") == "300 元"
+    assert detail.value_of("订单实付金额（整笔订单）") == "650 元"
+    assert detail.value_of("付款渠道") == "微信" and detail.value_of("归属方式")
+    _finish(detail, detail.cancelButton.click, QDialog.DialogCode.Rejected)
+
+    # 同一合同多出一桌后保留原值，冲突处理定位到旧账期的那一笔。
+    other = replace(row, row=3, no="002")
+    assert page.session.apply_local(Ledger([row, other]).synced("2027-01", [january], meta))
+    opened = Mock()
+    conflict = MonthDetailDialog(page, page.model, row, month, on_conflict=opened)
+    _show(conflict, page.window(), month)
+    assert conflict.value_of("支付状态") == "待核对" and conflict.value_of("待核原因")
+    assert conflict.value_of("Excel 原值") == "未付"
+    assert conflict.value_of("候选订单号") == "DD001"
+    assert conflict.yesButton.text() == "冲突处理"
+    _finish(conflict, conflict.yesButton.click, QDialog.DialogCode.Accepted)
+    opened.assert_called_once_with(month, paid.id)
+
+
 def test_standalone_detail_releases_temporary_host(page):
     from windows.payment.details import MonthDetailDialog
 

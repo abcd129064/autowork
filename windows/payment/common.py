@@ -25,7 +25,7 @@ COLUMN_WIDTHS = {
     "合同编号": 152, "合同开始时间": 112, "安装时间": 112, "退单日期": 112,
 }
 EXTRA_COL_TIPS = {
-    "合同编号": "优先取设备绑定合同，其次取台账合同",
+    "合同编号": "设备当前绑定的合同",
     "合同开始时间": "取自合同档案",
     "安装时间": "取自设备档案",
     "退单日期": "取自球桌退单记录",
@@ -37,7 +37,7 @@ STATUS_SORT_ORDER = {"未付": 0, "待核对": 1, "退款待核": 2, "待同步"
 
 def available_months(ledger):
     # 保留表头最近的 2027-01 供预览，跨年后按本地月份自然延长。
-    last = max("2027-01", date.today().strftime("%Y-%m"), *ledger.snapshots)
+    last = max("2027-01", date.today().strftime("%Y-%m"), *ledger.snapshots, *ledger.related_bills)
     return [f"{y}-{m:02}" for y in range(2026, int(last[:4]) + 1)
             for m in range(1, 13) if f"{y}-{m:02}" <= last]
 

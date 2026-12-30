@@ -128,7 +128,7 @@ class MonthDetailDialog(PaymentDialog):
         root.addWidget(self.table, 1)
 
         if self.bill:
-            note = CaptionLabel("本期金额按月账单展示。订单可包含多月、多桌，均摊金额仅供参考。", self.widget)
+            note = CaptionLabel("本期金额取自月账单。订单可含多月、多桌，均摊金额仅供参考，无法据此确认单桌实收。", self.widget)
             note.setWordWrap(True)
             root.addWidget(note)
 
@@ -154,18 +154,28 @@ class MonthDetailDialog(PaymentDialog):
 
     def _build_pairs(self):
         model, row, month, bill = self.model, self.row, self.month, self.bill
+        # 补缴只改变核对结果，台账原值和行号留在同一页方便追溯。
+        pairs = []
         if month < CUTOVER:
             if row.row < 0:
                 return [("支付状态", "/"), ("来源", "历史台账没有可唯一对应的记录。")]
-            return [
+            source = "《设备支付状态.xlsx》支付情况表（预填历史）"
+            if self.pending:
+                source = "接口补缴待核对"
+            elif bill:
+                source = "接口补缴"
+            pairs = [
                 ("支付状态", self.state),
                 ("Excel 原值", row.history.get(month) or "未填"),
-                ("来源", "《设备支付状态.xlsx》支付情况表（预填历史）"),
+                ("来源", source),
                 ("台账行号", str(row.row)),
                 ("台账编号 / 收费模式", f"{row.code or '未填'} / {row.mode or '未填'}"),
             ]
+            if not self.pending and bill is None:
+                return pairs
         if self.pending:
-            pairs = [("支付状态", "待核对")]
+            if not pairs:
+                pairs = [("支付状态", "待核对")]
             for candidate in self.pending:
                 pairs.extend([
                     ("待核原因", model.reasons[candidate.id]),
@@ -203,16 +213,17 @@ class MonthDetailDialog(PaymentDialog):
         rent_display = (rent_value if rent_basis == "接口 rent 单台月租"
                         else f"{rent_value}（{rent_basis}）" if rent_value != "—" else rent_basis)
         no_order_tip = "未生成支付订单（账单未下单支付）"
-        no_order_money = "未支付，暂无订单实付" if bill.state != "1" else "未获取（重新同步账单后显示）"
-        pairs = [
-            ("支付状态（接口）", bill.payment),
+        no_order_money = "退款待核" if bill.refund else "暂无已付订单金额"
+        if not pairs:
+            pairs.append(("支付状态（接口）", bill.payment))
+        pairs.extend([
             ("订单编号（orderNo）", bill.order_no or (no_order_tip if not bill.order else "未获取（重新同步账单后显示）")),
             ("系统订单 ID", bill.order or (no_order_tip if not bill.order else "—")),
             ("合同编号（contractNo）", bill.contract or "未填"),
-            ("合同里的总金额（整份减免前原价）", _missing_money(bill.order_original)),
+            ("订单原价（整笔订单）", _missing_money(bill.order_original)),
             ("订单实付金额（整笔订单）", money_text(bill.order_price) if bill.payment == "已付" else no_order_money),
-            ("这台的金额（单台月租）", rent_display),
-            ("本桌减免后均摊金额", table_share(bill)),
+            ("单台月租", rent_display),
+            ("本桌均摊金额（参考）", table_share(bill)),
             ("本期账单总金额（整笔 totalRent）", _missing_money(bill.total_rent)),
             ("本期实际应收（账单 price）", money_text(bill.bill_price)),
             ("本期优惠（账单 discountAmount）", money_text(bill.discount_amount)),
@@ -222,7 +233,7 @@ class MonthDetailDialog(PaymentDialog):
             ("试用标记（接口 isTrial）", "是（试用）" if bill.trial is True else ("否" if bill.trial is False else "未提供")),
             ("账单 ID", bill.id),
             ("归属方式", _match_kind(model, row.row, month, detailed=True)),
-        ]
+        ])
         if not bill.bill_payable and bill.payable:
             pairs.append(("本期应付参考", money_text(bill.payable)))
         if bill.issue:

@@ -33,25 +33,37 @@
 | `is_test_text(*values)` / `is_test_bill(bill)` | 测试球房判定：合同号或球房名含「测试」、`(test)`/`（test）`、独立 test 词（`(?<![a-z])test(?![a-z])`，避开 Protest 等英文单词）或「多批数据」（如 `1212多批数据` 及其第一批/第二批合同）。 |
 | `month_key(year, month)` / `period_of(record)` | 按合法年月生成 YYYY-MM。账单缺年月时从 startTime 取值，无法判定时拒绝覆盖快照。 |
 | `Binding(row, club, venue, no, code, owner, mode, state, kind, history)` | 原表行号、球房与桌号等绑定信息，history 存放按月原值。 |
-| `Bill(id, contract, club, no, count, state, trial, payable, order, refund=False, pay_count=None, issue="", channel="", order_no="", order_original="", order_price="", rent="", total_rent="")` | 单笔租赁账单。退款、覆盖桌数和实付桌数参与归属核对；`issue` 非空记录跨订单返回值冲突原因；`channel` 存接口支付渠道原值，`channel_text` 转中文；`order_no` 为业务订单编号 `orderNo`（区别于系统主键 `order`），`order_original`/`order_price` 为订单级减免前原价与实付口径金额，`rent`/`total_rent` 为账单级单台单价与本期总额（不取订单详情 `totalRent`）。新字段均有默认值，兼容旧快照 JSON。 |
+| `Bill(id, contract, club, no, count, state, trial, payable, order, refund=False, pay_count=None, issue="", channel="", order_no="", order_original="", order_price="", rent="", total_rent="", bill_price="", discount_amount="", bill_payable="")` | 单笔租赁账单。退款、设备数和收费设备数参与归属核对；`issue` 非空记录跨订单返回值冲突原因；`channel` 存接口支付渠道原值，`channel_text` 转中文；`order_no` 为业务订单编号 `orderNo`（区别于系统主键 `order`），`order_original`/`order_price` 为订单级减免前原价与实付口径金额，`rent`/`total_rent` 为账单级单台单价与本期总额（不取订单详情 `totalRent`）。新字段均有默认值，兼容旧快照 JSON。 |
 | `money_text(value)` | 金额转「350 元」「0.01 元」格式，空值/非法值返回「—」。 |
-| `table_share(bill)` | 本桌当月减免后均摊金额（`payableAmount / count`），无法计算返回「—」。 |
+| `table_share(bill)` | 本期应付参考金额按收费设备数均摊。`payNum` 缺失才按设备数均摊，无法计算返回「—」。均摊值不能视作单桌到账凭证。 |
 | `table_rent(bill)` | 返回 `(本桌金额文本, 口径说明)`：优先接口 `rent` 单价；缺失时按减免后金额或 `totalRent` 均摊折算并在说明中注明「折算」。 |
 | `read_history(path)` | 从“支付情况”按表头读取 2026-01 至 11 月。展开实际纵向合并，排除测试销售、测试球房名称和空桌号。每条绑定保留来源行号，重复桌号不合并。忽略表内 12 月及以后的支付值。 |
-| `Ledger(bindings, snapshots, updated, manual_links, table_meta, bridge_by_month)` | 各参数均可省略。`imported(rows)` 替换历史表和绑定，按球房、场地号、桌号、台账编号在新旧表中唯一对应时迁移人工归属。整笔无法迁移时保留空行号列表，等待重新指定或清除。`synced(period, bills, table_meta)` 只替换所选接口月，保留该月合同到桌号的映射 `bridge_by_month`。桌台附加字段取最新 `table_meta`。旧快照没有分月映射时，按原设备资料初始化历史月份。`with_manual_link(bill_id, rows)` 返回新实例，空行号列表表示主动清除。无效行或同月重复占用会抛 `ValueError`。 |
+| `Ledger(bindings, snapshots, updated, manual_links, table_meta, bridge_by_month, related_bills)` | 各参数均可省略。`imported(rows)` 替换历史表和绑定，按球房、场地号、桌号、台账编号在新旧表中唯一对应时迁移人工归属。整笔无法迁移时保留空行号列表，等待重新指定或清除。`synced(period, bills, table_meta)` 替换所选月的完整快照，保留该月合同到桌号的映射 `bridge_by_month`。同一订单的其他月份存入 `related_bills`。桌台附加字段取最新 `table_meta`。旧快照没有分月映射时，按原设备资料初始化历史月份。`with_manual_link(bill_id, rows)` 返回新实例，空行号列表表示主动清除。无效行、同月重复占用或超出可归属台数会抛 `ValueError`。 |
 | `Ledger.with_roster(devices)` | 只替换球桌管理清单和退单信息，保留各月账单与历史表。清单存放在 `table_meta["roster"]`。已有清单时，更新清单或重新预填按设备 ID、球房、场地号、桌号迁移人工归属。任一桌无法唯一迁移时整笔保留待核。 |
 | `CollectionView(ledger)` | `rows_for(month)` 按月选择统计范围，`device(row)` 返回对应设备资料，`differences` 保留两侧差异。测试单和缺合同号、缺球房名的孤立账单不参与核对。`groups(..., pay_state="", channel="", bill_state="")` 支持按账期支付状态、付款渠道中文名、台账状态筛选。匹配次序和异常处理见下文。 |
 | `export_xlsx(path, header, rows, sheet_title=...)` | 用 openpyxl 导出 xlsx（表头加粗填色、首行冻结、列宽自适应，单元格强制文本格式防公式与编号变形），返回写入行数。 |
 
+**跨月补缴与预付**
+
+`Ledger.bills_for(month)` 按账期和系统账单 ID 合并整月快照和跨月明细，同一条明细反复同步只算一次。完整同步某月后改用该月主表。收到同一订单的明确未付、退款或删除信息时撤回对应补缴。若完整月快照仍将该订单标为已付，退款时显示“退款待核”，其他付款记录变更列入待核，避免沿用已失效的付款状态。没有对应明细的其他月份保持原结果。仅凭订单总额、下单时间或覆盖月数字段不能认定某期已付。
+
+2026 年 1 至 11 月仍按历史表逐行展示。跨月订单中已付、金额为正且归属明确的账单优先显示“已付”，不再计入该月未付和催款。详情与导出保留 Excel 原值、接口补缴来源、订单号和账单金额。原工作簿和 `Binding.history` 保持不变。补缴按历史合同和球房核对，合同未命中时要求订单明细有唯一桌号及对应球房。当前设备清单、同球房空闲台数均不能替代旧账期的归属依据。歧义在对应账期的冲突处理中核对。
+
+2027 年 1 月一次结清上年 9 月到当年 1 月，五条已付明细按各自账期生效。1 月预付至 6 月，仅更新这六个月。只有跨月明细、尚无整月快照的接口月标为“跨月订单（部分账单）”，其余桌台仍按未同步处理。预付月份首次核对时沿用同步时的设备绑定，已存的分月映射保留到该月完整同步。
+
 **接口月按以下顺序核对。**
 
-1. 人工归属使用 `manual_links` 中的账单 ID 和行号。有效归属记入 `manual_matched`，可人工确认有差异的账单。旧快照中的重叠或失效归属回到待核清单。
-2. 按台账编号匹配合同号。球房名或设备数有差异仍展示接口状态。合同号、球房、设备数一致且有场地号时才记入 `strict_matched`。
-3. 合同号未命中时，按当月设备绑定的桌号匹配同一场地的空闲桌，桌数须等于 `equipmentNum`。记入 `bridge_matched`，显示“合同设备匹配”。设备已被占用时该笔待核。
+1. 人工归属使用 `manual_links` 中的账单 ID 和行号。有效归属记入 `manual_matched`。可只确认部分桌台，不能超过设备数和收费设备数中的较小值。旧快照中的重叠、失效或超额归属回到待核清单，原有选择可重新核实。
+2. 按台账编号匹配合同号。自动归属要求候选桌数与 `equipmentNum` 和当月 `payNum` 一致。`payNum` 缺失时只校验设备数，零或非法值不能当缺失处理。合同号、球房、台数一致且有场地号才记入 `strict_matched`。
+3. 合同号未命中时，按当月设备绑定的桌号匹配同一场地的空闲桌，桌数须等于 `equipmentNum`。记入 `bridge_matched`，显示“合同设备匹配”。设备已被占用、绑定台数不符或台账与接口绑定的桌号不同，都要整笔待核，不能转用球房名匹配。
 4. 设备资料不足时，仅在球房清单无增减或换场时按同球房、同场地且空闲桌数等于设备数兜底，记入 `club_matched`。账单明确提供桌号时，所有自动匹配都须符合该桌号。
-5. 同桌同月多单争用、桌号复用、返回字段冲突等按整笔待核，保存在 `unmatched` 和 `reasons[bill_id]`。有关联的歧义行显示“待核对”。无匹配且无歧义时，优先检查已生效的退单日期。未关联历史台账的设备在已同步月显示“待核对”。已关联设备延续历史的“买断”“退单”“免赠”，其余已同步月显示“无合同”，未同步月显示“待同步”。
+5. 台数不一致、同桌同月多单争用、桌号复用、返回字段冲突等按整笔待核，保存在 `unmatched` 和 `reasons[bill_id]`。`conflicts[(行号, 账期)]` 记录候选账单。相关桌台显示“待核对”，该笔不计入已付、未付、催款或首次付款。无匹配且无歧义时，优先检查已生效的退单日期。未关联历史台账的设备在已同步月显示“待核对”。已关联设备延续历史的“买断”“退单”“免赠”，其余已同步月显示“无合同”，未同步月显示“待同步”。
 
-“选月未付”在 2026-11 及以前取表格原值，2026-12 起取接口 `paymentState=0`。“催款球房”按场地号汇总，要求球房和场地号齐全，排除桌号重复。历史月限台账编号齐全、场地唯一、生效中的月收、季收、年收。接口月要求非试用、应付金额为正、无退款标记。球桌管理已退单的设备保留在逐桌明细中，不计入催款。自动催款要求场地唯一且属于 `strict_matched`，接口有 `payNum` 时须与设备数一致，缺失时沿用旧规则。人工确认的行豁免严格匹配与收费设备数限制。复制文案不会发送消息。
+“选月未付”在 2026-11 及以前按补缴核对后的状态统计，2026-12 起取接口 `paymentState=0`。“催款球房”按场地号汇总，要求球房和场地号齐全，排除桌号重复。历史月限台账编号齐全、场地唯一、生效中的月收、季收、年收。接口月要求非试用、应付金额为正、无退款标记。球桌管理已退单的设备保留在逐桌明细中，不计入催款。自动催款要求场地唯一且属于 `strict_matched`，接口有 `payNum` 时须与设备数一致，缺失时沿用旧规则。人工确认可指定具体桌台，仍受收费设备数上限约束。复制文案不会发送消息。
+
+**设备拆除与合同失效**
+
+合同为 `EXPIRED` 时，所选月已付账单保留，未付账单跳过。归属明确时，已付或退款待核优先于退单，整台详情另列退单日期。后续未匹配到有效账单时，若设备 `status=2` 且 `cancelOrderDate` 已生效，显示“退单”。账单本身标记 `delFlag=2` 时从当月有效账单中排除。已有整月数据却返回全月空结果时，同步报错并保留旧快照。
 
 “已付仍试用”列出已付月份非空且试用标记仍为真的绑定。试用依据取最近已匹配账单的明确 isTrial 值，缺失时用原表收费模式。接口月的已付候选要求 paymentState 为 1 且 payableAmount 为正，零元和退款记录不作收款凭证。首个已付月按账期展示，精确到账时间及当前设备状态仍需后台复核。
 
@@ -769,7 +781,7 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 | `fetch_roster(cancelled)` | 只读查询 `listext`，不使用租赁登录凭据。按分页总数和球桌管理的设备 ID 规则校验全量后，排除 `TEST_ROOM_NAMES` 中的公司测试球房。失败或空清单不覆盖上次结果。 |
 | `LeaseClient.table_meta()` | 通过 `system/equipment/list` 和合同档案获取桌号、球房、合同号、安装与合同开始时间。最多 12 个线程补查子合同。缺档或错号的详情不并入合同表，其余设备和合同照常处理。球桌清单 `listext` 按 `pageNo` 翻页，以全部返回行数校验 `count` 后生成 `roster`，并提取非空 `cancelOrderDate`。重复、缺页、总数变化或请求失败时返回 `warning`。清单校验失败时 `Ledger.synced` 沿用上次完整名单，页面提示清单未更新。 |
 | `Ledger.table_meta` | 持久化在 `device_payments.json` 的 `table_meta` 字段（默认 `{}`）。`Ledger.synced(period, bills, table_meta=None)` 传 `None` 时保留旧值；`imported`/`with_manual_link` 同样保留。 |
-| `CollectionView.table_fields(row)` | 返回该桌预计算的 `install_time / contract_start / contract_no / cancel_date`（空给 `""`）。设备按 `tableNo`（忽略大小写）匹配，有清单后要求球房名一致且桌号无重复，多记录取最新 `createTime`。安装时间缺失时取球桌管理的 `createTime`。合同编号与开始时间优先设备绑定合同，设备未绑合同回退台账 `code` 精确匹配合同 `contractNo`。有清单时按设备 ID 取退单日期，旧快照按桌号、场地号和球房名匹配 `cancel_dates`。逐桌明细列表新增「合同编号 / 合同开始时间 / 安装时间 / 退单日期」四列（位于付款渠道与月份列之间，支持三态排序与导出），整台详情摘要同步展示。 |
+| `CollectionView.table_fields(row)` | 返回该桌预计算的 `install_time / contract_start / contract_no / cancel_date`（空给 `""`）。设备按 `tableNo`（忽略大小写）匹配，有清单后要求球房名一致且桌号无重复，多记录取最新 `createTime`。安装时间缺失时取球桌管理的 `createTime`。合同编号与开始时间取设备实际绑定的合同，未绑定时留空。台账编号只作为历史参考和账单归属候选。有清单时按设备 ID 取退单日期，旧快照按桌号、场地号和球房名匹配 `cancel_dates`。逐桌明细列表新增「合同编号 / 合同开始时间 / 安装时间 / 退单日期」四列（位于付款渠道与月份列之间，支持三态排序与导出），整台详情摘要同步展示。 |
 | `merge_channel(*values)` | 合并多个渠道字符串，按 `+` 拆分去重排序后重新连接。 |
 | `LeaseClient(base, token, session, cancelled)` | 只读请求，取消时抛出 `InterruptedError`。按 `leaseOrder/list` 中的月份或账单指定订单 ID 读取 `contractInfoList/{orderId}`。同账期的额外账单可以并入，排除主表或明细标有 `delFlag=2` 的记录、测试单、失效合同的未付账单、合同号及球房名均空的孤立账单。 |
 | `PaymentSignals()` | `progress` 报告进度，`done` 返回本轮完整数据，`failed` 返回可展示的错误消息。 |
@@ -777,8 +789,10 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 
 **同一账单的合并规则**
 
+- `LeaseClient.fetch` 仍返回所选月份的账单。主表不为空时，通过当月账单引用、覆盖月份或有效当月明细识别相关订单。跨月仅采用有独立账单 ID 和明确 `year`、`month` 的订单明细，复用已请求的合同、订单详情和渠道信息。结果由 `fetch_bills(..., with_meta=True)` 随 `table_meta["related_bills"]` 交给 `Ledger.synced`。本次未查询到的订单不会更新其他账期。
 - 对照月度主表和订单明细均已提供的设备数、支付状态、试用标记、减免后金额和收费设备数。跨订单也核对这些字段。金额按数值比较，差异记入 `Bill.issue` 并隔离待核。订单退款中或已退款时显示“退款待核”。
-- 账单应付金额优先取订单侧 `payableAmount`，再取主表同名字段和 `price`。账单 `rent`、`totalRent` 可由同月同账单明细补齐。订单级编号、金额跟随主订单 ID。订单详情仅用于补缺，非权限类请求失败时保留已有字段。
+- `Bill.bill_price`、`discount_amount`、`bill_payable` 分别保存月账单的 `price`（本期实际应收）、`discountAmount`（本期优惠）、`payableAmount`（本期实际付款，账单字段）。缺值留空，零元保留。旧快照需重新同步才有原始字段。账单金额不能单独证明收款成功。订单可跨月、跨桌，订单实付金额不能整笔分给每桌。
+- `Bill.payable` 用于本期应付参考和既有付款条件，优先取订单明细侧 `payableAmount`，再取主表同名字段和 `price`。账单 `rent`、`totalRent` 可由同月同账单明细补齐。订单级编号、金额跟随主订单 ID。订单详情仅用于补缺，非权限类请求失败时保留已有字段。
 - 仅已付账单查询 `paymentRecords/{leaseOrder.id}`，按订单缓存成功流水的渠道并去重。流水缺失或非权限类错误时，只有订单成功或状态缺失才回退到该订单的 `paymentMethod`。
 
 ### workers.kd_status_worker
@@ -1883,14 +1897,14 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 ### windows.payment.assignment
 
-“冲突处理”打开 `ConflictDialog(page, month)`。待核账单列出原因，人工归属列出已保存的行号。全部处理完毕后入口显示“人工归属”，可以重新指定或清除。候选默认限定同球房，可按球房、桌号、场地号或台账编号搜索，已被其他账单人工占用的桌台不可选。保存失败在对话框内提示并保留勾选。导出待核只含尚未解决的账单。人工归属只写入本地快照。
+“冲突处理”打开 `ConflictDialog(page, month, bill_id=...)`。支持按合同号、球房、订单号或账单 ID 搜索。待核账单列出原因、设备数和收费设备数，候选行区分设备接口绑定和台账参考。人工归属列出已保存的行号。全部处理完毕后入口显示“人工归属”，可以重新指定或清除。候选默认限定同球房，可按球房、桌号、场地号或台账编号搜索，已被其他账单人工占用的桌台不可选。保存失败在对话框内提示并保留勾选。导出待核只含筛选后尚未解决的账单和对应候选桌号。人工归属只写入本地快照，不修改后台合同。
 
 ### windows.payment.details
 
 | 详情弹窗 | 入口与内容 |
 | --- | --- |
 | `TableDetailDialog(parent, model, row, months, initial_month=None)` | 整台详情：上方整台汇总，下方逐月列表（账期、支付状态、操作）。每行提供「查看详情」按钮，双击月份行也可打开 `MonthDetailDialog`（`month_buttons` 暴露各月按钮）。逐桌明细点底部「查看详情」按钮打开。 |
-| `MonthDetailDialog(parent, model, row, month, *, back_to_table=False, on_open_table=None)` | 单桌单月详情（如 `40-09` 的 `2026-12`）：接口月展示支付状态、`orderNo` 订单编号与系统订单 ID、`contractNo` 合同编号、合同总金额（`originalPrice`）、订单实付金额、`totalRent` 本期账单总额、本桌金额（`rent` 单价或折算）、本桌减免后均摊金额、付款渠道、实付桌数与归属方式；历史月展示表格原值与来源。单元格双击或 Ctrl+C 复制内容，支持一键复制合同编号；从整台详情进入时可「返回整台详情」。逐桌明细双击月份格直接进入当月详情，也可经「整台详情」按钮跳转。 |
+| `MonthDetailDialog(parent, model, row, month, *, back_to_table=False, on_open_table=None, on_conflict=None)` | 单桌单月详情（如 `40-09` 的 `2026-12`）：接口月展示支付状态、`orderNo` 订单编号与系统订单 ID、`contractNo` 合同编号、订单原价（`originalPrice`）、订单实付金额、本期总额、实际应收、优惠、实际付款、单台月租和均摊参考、付款渠道、收费设备数与归属方式。待核桌台展示候选账单及待核原因，可从逐桌明细的单月详情直接进入对应冲突；历史月并列展示表格原值和核对结果，有补缴时展示对应账单依据。单元格双击或 Ctrl+C 复制内容，支持一键复制合同编号；从整台详情进入时可「返回整台详情」。逐桌明细双击月份格直接进入当月详情，也可经「整台详情」按钮跳转。 |
 
 ### windows.payment.login
 

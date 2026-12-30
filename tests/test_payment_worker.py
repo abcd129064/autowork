@@ -96,6 +96,168 @@ def test_monthly_amounts_keep_raw_values_separate_from_order_price(client, main,
     assert (result.bill_price, result.discount_amount, result.bill_payable, result.payable) == expected
 
 
+@pytest.mark.parametrize("state, deleted, order_state, expected", [
+    (1, 0, "PAY_SUCCESS", "已付"),
+    (1, 0, "REFUNDED", "退款待核"),
+    (1, 2, "PAY_SUCCESS", "退单"),
+    (0, 0, "WAIT_PAY", "退单"),
+])
+def test_expired_contract_after_removal_preserves_valid_payment(client, state, deleted, order_state, expected):
+    row = Binding(2, "甲球房", "01", "001", "A", "", "月收", "生效中", "", dict.fromkeys(HISTORY, ""))
+    item = bill(contractId=123, paymentState=state, delFlag=deleted, payableAmount=350)
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "contract/list": page({"id": 123, "contractState": "EXPIRED", "contractNo": "A"}),
+        "leaseOrder/list": page({"id": 7, "paymentState": order_state}),
+        "leaseOrder/contractInfoList/7": data(item),
+    })
+    meta = {"roster": [{"id": "9", "name": row.no, "roomCode": row.venue, "roomName": row.club,
+                        "status": "2", "cancelOrderDate": "2026-12-18"}]}
+    view = CollectionView(Ledger([row]).synced(CUTOVER, fetch(client), meta))
+    assert view.payment(row, CUTOVER) == expected
+    assert view.payment(row, "2027-01") == "退单"
+    assert view.paid[row.row] == ([CUTOVER] if expected == "已付" else [])
+    assert not view.groups(CUTOVER)[2] and not view.groups("2027-01")[2]
+
+
+def test_january_settlement_updates_covered_months_without_rewriting_excel(client):
+    # 一月订单补缴十一、十二月。归属按各自的账期更新，保留原始表格值。
+    row = Binding(2, "甲球房", "01", "001", "A", "销售", "月收", "生效中", "", {HISTORY[-1]: "未付"})
+    original = fetch(client)
+    ledger = Ledger([row]).synced(CUTOVER, original)
+    paid = [bill(id=100, month=11, paymentState=1, payableAmount=350),
+            bill(paymentState=1, payableAmount=350),
+            bill(id=102, year=2027, month=1, paymentState=1, payableAmount=350)]
+    client.session.routes.update({
+        "contractInfo/list": lambda params: page(*(item for item in paid if item["month"] == params["month"])),
+        "leaseOrder/list": page({"id": 7, "orderNo": "O7", "price": 1050,
+                                 "months": "2026-11,2026-12,2027-01", "orderTime": "2027-01-03"}),
+        "leaseOrder/contractInfoList/7": data(*paid),
+    })
+    january = "2027-01"
+    bills = client.fetch(january, lambda *_: None)
+    assert [b.id for b in bills] == ["102"]
+    assert set(client.related_bills) == {HISTORY[-1], CUTOVER}
+    current = ledger.synced(january, bills, {"related_bills": client.related_bills})
+    view = CollectionView(current)
+    periods = [HISTORY[-1], CUTOVER, january]
+    assert [view.payment(row, m) for m in periods] == ["已付"] * 3
+    assert view.paid[row.row] == periods
+    assert not view.groups(CUTOVER)[2] and not view.groups(HISTORY[-1])[2]
+    assert view.matches[row.row, CUTOVER].bill_payable == "350"
+    assert view.matches[row.row, january].order_price == "1050"
+    assert current.bindings[0].history[HISTORY[-1]] == "未付"
+    assert client.session.calls.count("leaseOrder/paymentRecords/7") == 1
+
+
+@pytest.mark.parametrize("periods", [
+    ("2026-09", "2026-10", "2026-11", "2026-12", "2027-01"),
+    ("2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"),
+])
+def test_january_order_affects_only_explicit_months(client, periods, tmp_path):
+    # 同一付款日，分别付清上年九月至当年一月，或预付当年一至六月。
+    january = "2027-01"
+    rows = [Binding(n, "甲球房", "01", str(n), code, "", "月收", "生效中", "", dict.fromkeys(HISTORY, "未付"))
+            for n, code in ((2, "A"), (3, "B"))]
+    items = [bill(id=int(m.replace("-", "")), year=int(m[:4]), month=int(m[5:]), paymentState=1,
+                  payableAmount=350) for m in periods]
+    client.session.routes.update({
+        "contractInfo/list": page(next(item for item in items if item["month"] == 1)),
+        "leaseOrder/list": page({"id": 7, "months": ",".join(periods), "paymentState": "PAY_SUCCESS",
+                                 "price": len(periods) * 350, "orderNo": "O7", "orderTime": "2027-01-02"}),
+        "leaseOrder/contractInfoList/7": data(*items),
+    })
+    current = client.fetch(january, lambda *_: None)
+    meta = {"related_bills": client.related_bills}
+    ledger = Ledger(rows).synced(january, current, meta).synced(january, current, meta)
+    ledger.save(tmp_path / "cache.json")
+    view = CollectionView(Ledger.load(tmp_path / "cache.json"))
+    assert view.paid[2] == list(periods) and view.paid[3] == []
+    assert set(view.ledger.snapshots) == {january}
+    assert "related_bills" not in view.ledger.table_meta
+    assert view.payment(rows[0], "2026-08") == "未付"
+    assert view.payment(rows[1], periods[-1]) == ("待同步" if periods[-1] != january else "无合同")
+    for month in HISTORY[-3:]:
+        assert view.payment(rows[0], month) == ("已付" if month in periods else "未付")
+        assert view.groups(month)[2] == ([rows[1:]] if month in periods else [rows])
+        assert view.ledger.bindings[0].history[month] == "未付"
+    assert all(view.matches[2, m].bill_payable == "350" for m in periods)
+
+
+def test_cross_month_prepayment_has_own_bill_fields_and_no_extra_requests(client):
+    # 十二月尚未付款，一月的明细只能使用订单已返回的数据。
+    future = bill(id=102, year=2027, month="01", paymentState=1, price=350, discountAmount=50, payableAmount=300)
+    client.session.routes.update({
+        "leaseOrder/list": page({"id": 7, "price": 650, "paymentState": "PAY_SUCCESS", "paymentMethod": "MANUAL"}),
+        "leaseOrder/contractInfoList/7": data(bill(), future, future),
+    })
+    assert [b.id for b in fetch(client)] == ["101"]
+    related, = client.related_bills["2027-01"]
+    assert (related.id, related.order_price, related.channel) == ("102", "650", "MANUAL")
+    assert (related.bill_price, related.discount_amount, related.bill_payable) == ("350", "50", "300")
+    assert client.session.calls == ["contractInfo/list", "contract/list", "leaseOrder/list",
+                                    "leaseOrder/contractInfoList/7"]
+
+    # 复用客户端遇到空主表时不能沿用上一次补缴结果。
+    client.session.routes["contractInfo/list"] = page()
+    assert fetch(client) == [] and client.related_bills == {}
+
+
+def test_cross_month_requires_explicit_period_and_unique_id(client):
+    past = bill(id=100, month=11, paymentState=1)
+    client.session.routes["leaseOrder/contractInfoList/7"] = data(
+        bill(), dict(past, id=101), dict(past, id=None), dict(past, id=102, month=13),
+        dict(past, id=103, year=None, startTime="2026-11-01"), past, dict(past, month=10))
+    assert [b.id for b in fetch(client)] == ["101"]
+    assert not client.related_bills
+
+
+def test_cross_month_revocations_are_distinct_from_paid_bills(client):
+    past = bill(id=100, month=11, paymentState=1)
+    client.session.routes["leaseOrder/contractInfoList/7"] = data(
+        bill(), dict(past, delFlag=2), dict(past, id=99, paymentState=0),
+        dict(past, id=98, delFlag=2), dict(past, id=98))
+    fetch(client)
+    history = {b.id: b for b in client.related_bills[HISTORY[-1]]}
+    assert {key: b.state for key, b in history.items()} == {"100": "deleted", "99": "0", "98": "1"}
+
+    client.session.routes["leaseOrder/list"] = page({"id": 7, "paymentState": "REFUNDED"})
+    client.session.routes["leaseOrder/contractInfoList/7"] = data(bill(), past)
+    fetch(client)
+    old, = client.related_bills[HISTORY[-1]]
+    assert old.refund and old.payment == "退款待核"
+
+
+def test_cross_month_prefers_success_order_but_keeps_conflicts(client):
+    past = bill(id=100, month=11, paymentState=1, payableAmount=350)
+    client.session.routes.update({
+        "leaseOrder/list": page({"id": 7, "paymentState": "WAIT_PAY"},
+                                 {"id": 8, "paymentState": "PAY_SUCCESS", "months": "2026-11,2026-12"}),
+        "leaseOrder/contractInfoList/7": data(bill(), past),
+        "leaseOrder/contractInfoList/8": data(past),
+    })
+    fetch(client)
+    old, = client.related_bills[HISTORY[-1]]
+    assert old.order == "8" and not old.issue
+    client.session.routes["leaseOrder/contractInfoList/7"] = data(bill(), dict(past, payableAmount=0))
+    fetch(client)
+    old, = client.related_bills[HISTORY[-1]]
+    assert "减免后金额" in old.issue
+
+
+def test_related_bills_only_attached_to_nonempty_metadata(client, monkeypatch):
+    from contextlib import nullcontext
+    from workers import payment_worker as worker
+
+    monkeypatch.setattr(worker.requests, "Session", lambda: nullcontext(client.session))
+    monkeypatch.setattr(worker.LeaseClient, "table_meta", lambda self: {"contracts": {}})
+    _, meta = worker.fetch_bills("example", CUTOVER, lambda: False, lambda *_: None, with_meta=True)
+    assert "related_bills" not in meta
+    client.session.routes["leaseOrder/contractInfoList/7"] = data(bill(), bill(id=100, month=11, paymentState=1))
+    _, meta = worker.fetch_bills("example", CUTOVER, lambda: False, lambda *_: None, with_meta=True)
+    assert [b.id for b in meta["related_bills"][HISTORY[-1]]] == ["100"]
+
+
 def test_order_enrichment_only_uses_same_month_and_same_order(client):
     # 主表缺合同与应付额，两笔订单的金额写法不同，明细还包含上一账期。
     item = bill(contractNo=None, clubName=None, isTrial=None, payableAmount=None)
