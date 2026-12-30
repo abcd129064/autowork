@@ -2,12 +2,14 @@
 
 import os
 
-from PySide6.QtCore import QObject, QPointF, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QDate, QObject, QPointF, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QStyledItemDelegate
 from qfluentwidgets import isDarkTheme, themeColor
 
 from core.design_tokens import UI_V2, ui_color
+
+SKIP_EMPTY_DATES = "home_skip_empty_dates"
 
 
 def _has_log(path):
@@ -20,33 +22,136 @@ def _has_log(path):
         return False
 
 
-def _log_dates(directory, month_start):
-    """查当前日历六周内的日志，包含月首和月末露出的相邻月份。"""
-    first = month_start.addDays(1 - month_start.dayOfWeek())
-    dates = [first.addDays(i) for i in range(6 * 7)]
-    folders = {d.toString("yyyy-MM-dd"): d for d in dates}
-    prefixes = {d.toString("yyyyMMdd_"): d for d in dates}
-    found = set()
+def _iter_log_dates(directory, start=None, end=None, reverse=False):
+    """按日期顺序查日志，箭头命中最近一天后无需检查更远的子目录。"""
+    lower = start.toString("yyyyMMdd") if start else ""
+    upper = end.toString("yyyyMMdd") if end else "99991231"
+    folders = {}
+    files = set()
 
-    # 新日志在日期目录，旧日志直接放在设备根目录。只查文件名，不读取日志内容。
+    # 根目录只枚举一次。旧版日期前缀文件已能证明当天有日志，日期目录还要排除空目录和纯视频目录。
     try:
         with os.scandir(directory) as entries:
             for entry in entries:
                 name = entry.name
                 try:
-                    if name in folders and entry.is_dir() and _has_log(entry.path):
-                        found.add(folders[name])
-                    elif name[:9] in prefixes and name.endswith((".txt", ".log")) and entry.is_file():
-                        found.add(prefixes[name[:9]])
+                    if len(name) == 10 and name[4] == name[7] == "-":
+                        stamp = name.replace("-", "")
+                        if lower <= stamp <= upper and entry.is_dir():
+                            folders[stamp] = entry.path
+                    elif name[8:9] == "_" and name.endswith((".txt", ".log")):
+                        stamp = name[:8]
+                        if lower <= stamp <= upper and stamp not in files and entry.is_file():
+                            files.add(stamp)
                 except OSError:
                     continue
     except OSError:
-        pass
-    return found
+        return
+
+    for stamp in sorted(files | folders.keys(), reverse=reverse):
+        date = QDate.fromString(stamp, "yyyyMMdd")
+        if date.isValid() and (stamp in files or _has_log(folders[stamp])):
+            yield date
+
+
+def _log_dates(directory, month_start):
+    """查当前日历六周内的日志，包含月首和月末露出的相邻月份。"""
+    first = month_start.addDays(1 - month_start.dayOfWeek())
+    return set(_iter_log_dates(directory, first, first.addDays(6 * 7 - 1)))
+
+
+def _adjacent_date(directory, current, direction):
+    if direction < 0:
+        dates = _iter_log_dates(directory, end=current.addDays(-1), reverse=True)
+    else:
+        dates = _iter_log_dates(directory, start=current.addDays(1))
+    return next(dates, None)
+
+
+def _device_directory(host):
+    item = host.ui.id_list.currentItem()
+    if item and host.videos_dir:
+        return os.path.join(host.videos_dir, item.text())
+    return None
 
 
 class _ScanResults(QObject):
     ready = Signal(int, object)
+
+
+class LogDateStepper(QObject):
+    """仅日期箭头受开关控制，手选日期和下载后定位仍可到达任意一天。"""
+
+    def __init__(self, host):
+        super().__init__(host.ui.date)
+        self.host = host
+        self._day_step = host._step_date
+        self._serial = 0
+        self._results = _ScanResults()
+        self._results.ready.connect(self._apply)
+        host.ui.date.dateChanged.connect(self._cancel)
+        host.ui.id_list.currentItemChanged.connect(self._cancel)
+        host.ui.id_list.currentItemChanged.connect(self._update_labels)
+        self.set_enabled(host._load_settings().get(SKIP_EMPTY_DATES, False))
+
+    def set_enabled(self, enabled):
+        # 主窗口的左右箭头在点击时取 _step_date，关闭时恢复原来的逐日切换。
+        self._cancel()
+        self.enabled = bool(enabled)
+        self.host._step_date = self.step if self.enabled else self._day_step
+        self._update_labels()
+
+    def _update_labels(self):
+        ui = self.host.ui
+        if self.enabled and _device_directory(self.host):
+            labels = ("上一个有日志的日期", "下一个有日志的日期")
+        else:
+            labels = ("前一天", "后一天")
+        for button, label in zip((ui.date_prev, ui.date_next), labels):
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+
+    def _cancel(self):
+        self._serial += 1
+        self._pending = 0
+
+    def step(self, direction):
+        directory = _device_directory(self.host)
+        if not directory:
+            self._day_step(direction)
+            return
+
+        # 连点时逐次从上次命中的日期继续找，反向点击可抵消尚未完成的步进。
+        if self._pending:
+            self._pending += direction
+            if not self._pending:
+                self._cancel()
+            return
+        self._pending = direction
+        self._directory = directory
+        current = self.host.ui.date.date
+        results, serial = self._results, self._serial
+        delta = -1 if direction < 0 else 1
+        QThreadPool.globalInstance().start(
+            lambda: results.ready.emit(serial, _adjacent_date(directory, current, delta)))
+
+    @Slot(int, object)
+    def _apply(self, serial, date):
+        if serial != self._serial:
+            return
+        pending = self._pending
+        self._cancel()
+        if self._directory != _device_directory(self.host):
+            return
+        if date is None:
+            text = "没有更早的日志" if pending < 0 else "没有更晚的日志"
+            self.host._show_status_message(text, 2000)
+            return
+
+        # 只对命中的日期触发一次原有的日志加载流程。
+        self.host.ui.date.setDate(date)
+        if abs(pending) > 1:
+            self.step(pending - (1 if pending > 0 else -1))
 
 
 class _LogDays(QStyledItemDelegate):
@@ -74,11 +179,10 @@ class _LogDays(QStyledItemDelegate):
         self._serial += 1
         self.marked.clear()
         self.days.viewport().update()
-        item = self.host.ui.id_list.currentItem()
-        if not item or not self.host.videos_dir:
+        directory = _device_directory(self.host)
+        if not directory:
             return
 
-        directory = os.path.join(self.host.videos_dir, item.text())
         first, _ = self.days.currentPageRange()
         results, serial = self._results, self._serial
         QThreadPool.globalInstance().start(lambda: results.ready.emit(serial, _log_dates(directory, first)))

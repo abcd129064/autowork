@@ -18,6 +18,31 @@ from main_window import MainWindow
 from main_window.ui import log_calendar
 
 
+def test_adjacent_log_dates_search_past_visible_weeks(tmp_path, monkeypatch):
+    # 相邻的目录没有日志，旧版根目录文件和跨年的日期目录都能命中。
+    for name in ("20240229_record.log", "20240230_bad.txt", "2025-01-02/a.mp4",
+                 "2025-05-11/run.txt", "20250511_copy.log", "2025-05-13/b.log",
+                 "2025-06-01/record.txt", "20250229_invalid.log", "20250510.log"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (tmp_path / "2025-05-09").mkdir()
+    find = log_calendar._adjacent_date
+    start = QDate(2025, 1, 1)
+    assert find(tmp_path, start, -1) == QDate(2024, 2, 29)
+    assert find(tmp_path, QDate(2024, 2, 29), -1) is None
+    assert find(tmp_path, QDate(2025, 6, 1), 1) is None
+    assert find(tmp_path / "missing", start, 1) is None
+
+    # 根目录已有当天的文件就无需再打开同日目录或更晚的目录。
+    checked = []
+    has_log = log_calendar._has_log
+    monkeypatch.setattr(log_calendar, "_has_log", lambda p: checked.append(os.path.basename(p)) or has_log(p))
+    assert find(tmp_path, start, 1) == QDate(2025, 5, 11)
+    assert checked == ["2025-01-02", "2025-05-09"]
+    assert find(tmp_path, QDate(2025, 5, 11), 1) == QDate(2025, 5, 13)
+
+
 def test_dates_cover_only_visible_logs(tmp_path):
     # 二月首尾的跨月日期可见，同一天在两个位置有日志只标一次。
     for name in ("2024-01-30/a.log", "2024-02-11/b.txt", "20240211_b.txt",

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """统一设置页的卡片式设置组件：SettingGroup：组标题+ 纵向容器，组内每项设置一张独立圆角卡片，卡片间距 10px。"""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame,
                                QLabel, QSizePolicy)
 from qfluentwidgets import (CardWidget, CaptionLabel, BodyLabel,
@@ -100,7 +100,10 @@ class SettingRow(CardWidget):
         text_col = QVBoxLayout()
         text_col.setSpacing(4)
         t = BodyLabel(title, self)
-        t.setStyleSheet("font-weight: 600;")
+        # 单独设置字重，保留 BodyLabel 随亮暗主题切换的文字颜色。
+        font = t.font()
+        font.setWeight(QFont.DemiBold)
+        t.setFont(font)
         text_col.addWidget(t)
         if desc:
             # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完

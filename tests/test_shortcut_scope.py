@@ -502,6 +502,86 @@ def test_workbench_column_search_survives_layout_switch(real_win, qapp):
         assert not any(view.item(i).isHidden() for i in range(view.count()))
 
 
+def test_workbench_date_arrows_follow_saved_switch(real_win, tmp_path, monkeypatch):
+    from PySide6.QtCore import QDate
+    from qfluentwidgets import SwitchButton
+    from main_window.hub_pages import SettingsHubPage
+    from main_window.ui import log_calendar
+
+    # 保留真实的设置行、按钮和日期加载链，单独控制后台查找的完成时机。
+    w, ui = real_win, real_win.ui
+    tasks, messages = [], []
+    pool = SimpleNamespace(start=tasks.append)
+    monkeypatch.setattr(log_calendar, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
+    monkeypatch.setattr(w, "_show_status_message", lambda msg, timeout: messages.append(msg))
+    monkeypatch.setattr(w, "_show_info_bar", lambda *args, **kwargs: None)
+    w.videos_dir = str(tmp_path / "videos")
+    for name in ("A/20260830_old.log", "A/2026-12-11/match.txt", "A/20261214_x.log", "B/20261212_b.log"):
+        path = tmp_path / "videos" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    w._load_device_list()
+    group = SettingsHubPage._group_paths(SimpleNamespace(_win=w), w)
+    switch = group.findChild(SwitchButton)
+    assert not switch.isChecked()
+    ui.date.setDate(QDate(2026, 12, 10))
+    ui.id_list.setCurrentRow(0)
+    ui.date_prev.click()
+    assert ui.date.date == QDate(2026, 12, 9) and not tasks
+
+    # 开关即时生效，读回持久值后仍然开启。只在目标日期加载一次文件。
+    switch.setChecked(True)
+    w._reload_settings_cache()
+    assert w._load_settings()[log_calendar.SKIP_EMPTY_DATES] is True
+    assert ui.date_next.toolTip() == "下一个有日志的日期"
+    changes = []
+    ui.date.dateChanged.connect(changes.append)
+    ui.date_next.click()
+    tasks.pop()()
+    assert changes == [QDate(2026, 12, 11)]
+    assert ui.local_video_list.item(0).text() == "match.txt"
+    ui.date_prev.click()
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 8, 30)
+    ui.date_prev.click()
+    tasks.pop()()
+    assert messages[-1] == "没有更早的日志" and len(changes) == 2
+    ui.date_next.click()
+    ui.date_next.click()
+    tasks.pop()()
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 12, 14)
+
+    # 手选、换设备和关闭开关都要撤销尚未返回的查找。
+    ui.date_prev.click()
+    ui.date.setDate(QDate(2026, 12, 13))
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 12, 13)
+    ui.date_prev.click()
+    ui.id_list.setCurrentRow(1)
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 12, 13)
+    ui.date_prev.click()
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 12, 12)
+    ui.id_list.setCurrentRow(-1)
+    ui.date_next.click()
+    assert not tasks and ui.date.date == QDate(2026, 12, 13)
+    ui.id_list.setCurrentRow(0)
+    ui.date_next.click()
+    switch.setChecked(False)
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 12, 13)
+    ui.date_prev.click()
+    assert not tasks and ui.date.date == QDate(2026, 12, 12)
+    assert ui.date_prev.toolTip() == "前一天"
+
+    # 写盘失败后开关回到已生效的值。
+    monkeypatch.setattr(w, "_save_settings", lambda _: False)
+    switch.setChecked(True)
+    assert not switch.isChecked() and not ui.log_date_stepper.enabled
+
+
 def test_workbench_playback_stays_next_to_frame_input(real_win, qapp):
     from PySide6.QtCore import QPoint, QRect
     from core.design_tokens import UI_V2

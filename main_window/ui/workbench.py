@@ -6,7 +6,7 @@ from qfluentwidgets import Action, CommandBar, FluentIcon, TransparentToolButton
 from qfluentwidgets.common.style_sheet import CustomStyleSheet, setStyleSheet
 
 from core.design_tokens import UI_V2, ui_color, ui_qss
-from .log_calendar import bind_log_calendar
+from .log_calendar import LogDateStepper, bind_log_calendar
 
 _SPACE = UI_V2["space"]
 _SIZE = UI_V2["size"]
@@ -175,6 +175,7 @@ def _toolbar(host):
     # 第一行保留四个页面入口，第二行把播放操作紧跟在帧数后。
     ui = host.ui
     bind_log_calendar(host)
+    ui.log_date_stepper = LogDateStepper(host)
     gap = _SPACE["xs"]
     pad = _SPACE["md"]
     layout = ui.toolbar_widget.layout()
