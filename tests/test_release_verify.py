@@ -5,9 +5,11 @@
 此时不能把它判成发布失败并提示回滚，但也不能把「版本前进」校验一并放宽，
 否则线上没切换成功这类真故障会被静默放过。
 """
-import os
+import sys
 
 import pytest
+
+import release
 
 
 class _HeadResp:
@@ -20,16 +22,7 @@ class _HeadResp:
 
 @pytest.fixture
 def release_mod():
-    """导入 release 会设置 Qt 插件环境变量；测完还原，避免污染同批用例"""
-    keys = ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH")
-    saved = {k: os.environ.get(k) for k in keys}
-    import release
-    yield release
-    for k, v in saved.items():
-        if v is None:
-            os.environ.pop(k, None)
-        else:
-            os.environ[k] = v
+    return release
 
 
 def _entry(version="3.14.409", mode="full", size=123):
@@ -111,3 +104,72 @@ def test_package_size_mismatch_still_fails(release_mod, monkeypatch, capsys):
         release_mod.verify_online("3.14.409", "full", "3.14.409",
                                   allow_same=True)
     assert "[FAIL] 包体大小一致" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("local,force", [
+    ("3.14.408", True), ("3.14.409", False), ("bad-3.14.410", True),
+])
+def test_version_rejected_before_upload(local, force):
+    with pytest.raises(SystemExit):
+        release.check_version(local, "3.14.409", force)
+
+
+def test_server_failure_stops_release(monkeypatch):
+    def unavailable(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr("core.updater.fetch_latest", unavailable)
+    with pytest.raises(SystemExit):
+        release.read_server_version()
+
+
+def test_failed_build_restores_previous_dir(tmp_path, monkeypatch):
+    app = tmp_path / "AutoWork"
+    app.mkdir()
+    (app / "version.json").write_bytes(b"previous")
+
+    def fail_build(cmd):
+        app.mkdir()
+        (app / "version.json").write_bytes(b"partial")
+        return 1
+
+    monkeypatch.setattr(release, "DIST", str(app))
+    monkeypatch.setattr(release, "run", fail_build)
+    with pytest.raises(SystemExit):
+        release.build()
+    assert (app / "version.json").read_bytes() == b"previous"
+
+
+def test_preview_skips_network_and_checks_local_version(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(release, "preflight", lambda **kw: None)
+    monkeypatch.setattr(release, "validate_autowork", lambda path: None)
+    monkeypatch.setattr(release, "read_local_version", lambda: "3.14.409-feature/test")
+    monkeypatch.setattr(release, "read_server_version", lambda: pytest.fail("演练访问了线上版本"))
+    monkeypatch.setattr(release, "publish", lambda *args: calls.append(args))
+    monkeypatch.setattr(release, "OUT_DIR", str(tmp_path))
+    options = ["release.py", "--skip-build", "--pack-only"]
+    monkeypatch.setattr(sys, "argv", options)
+    assert release.main() == 0
+    assert calls[0][0] == "3.14.409"
+
+    # 跳过构建时禁止改包外版本，否则客户端安装后还会提示同一更新。
+    monkeypatch.setattr(sys, "argv", options + ["--version", "3.14.410"])
+    with pytest.raises(SystemExit):
+        release.main()
+    assert len(calls) == 1
+
+    preview = tmp_path / "preview" / "update_manifest_3.14.408.json"
+    preview.parent.mkdir()
+    preview.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", options + ["--incremental", "--base-version", "3.14.408"])
+    assert release.main() == 0
+    assert calls[-1][2:5] == ("incremental", str(preview), "3.14.408")
+
+
+def test_same_version_rejects_old_zip_digest(tmp_path, monkeypatch):
+    _patch_net(monkeypatch, _entry())
+    package = tmp_path / "test.zip"
+    package.write_bytes(b"new")
+    with pytest.raises(SystemExit):
+        release.verify_online("3.14.409", "full", "3.14.409", True, package)

@@ -6,8 +6,7 @@
 
 单文件模式（onefile）：
 - 产物：dist/aftersale.exe（单个 exe，内置全部依赖，可独立分发）
-- 首次运行自解压到临时目录，settings.json 由 build_exe.py 复制到 exe 旁，
-  无 settings 时默认 SQLite 本地模式
+- 首次运行自解压到临时目录，未配置时默认使用本地 SQLite
 - 数据库持久化：onefile 下 sys._MEIPASS 为临时目录，aftersale_panel.py
   入口会把 table_db 的 DB 路径重定向到 exe 旁 database/tables.db，
   首启从 _MEIPASS 复制种子库（见 aftersale_panel.py 顶部）
@@ -15,6 +14,12 @@
 """
 
 import os
+import sys
+
+sys.path.insert(0, SPECPATH)
+import build_exe
+
+build_exe.prefer_system_icu()
 
 # ---- Qt 运行时引导 ----
 # 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL（qtbase/qtwebengine 等，位于
@@ -42,7 +47,7 @@ try:
 except Exception:
     pass
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 # ---- 沙箱环境兼容：禁用 PyInstaller 隔离子进程（同 AutoWork.spec） ----
 from PyInstaller import isolated as _pyi_isolated
@@ -84,10 +89,8 @@ _QGA.__init__ = _make_idempotent_app_init(_QGA.__init__)
 _QWA.__init__ = _make_idempotent_app_init(_QWA.__init__)
 
 # 自动收集 qfluentwidgets 全部子模块（排除未使用的 multimedia）
-qfw_hiddenimports = [
-    m for m in collect_submodules('qfluentwidgets')
-    if 'multimedia' not in m
-]
+qfw_hiddenimports = collect_submodules(
+    'qfluentwidgets', filter=lambda name: 'multimedia' not in name)
 
 # ---- conda 环境适配（同 AutoWork.spec：两类问题分开处理） ----
 # 1) Python C 扩展依赖的运行时原生 DLL 位于 {env}/Library/bin（如 libexpat.dll
@@ -95,7 +98,6 @@ qfw_hiddenimports = [
 #    收集——否则打包版运行时 import 这些模块会 DLL load failed（本次即 pyexpat）。
 # 2) Qt 配套：conda 版 PySide6 的 Qt DLL/插件在 {env}/Library 下需显式收集；
 #    PyPI 版则在包内 Qt6/，由 PyInstaller 的 PySide6 hook 自动处理。
-import sys
 _conda_binaries = []
 _conda_datas = []
 _conda_lib_bin = os.path.join(sys.prefix, 'Library', 'bin')
@@ -144,10 +146,8 @@ a = Analysis(
         ('styles', 'styles'),
         ('app_icon.ico', '.'),
         # 球桌库种子：录入页桌号关联搜索依赖（table_db 用 __file__ 定位）
-        ('database/tables.db', 'database'),
-        # 资源目录（字体/头像/底图，单杆视频等工具共用，随包分发保险）
-        ('resource', 'resource'),
-    ] + _conda_datas,
+        build_exe.table_seed(workpath),
+    ] + collect_data_files('pygwalker') + _conda_datas,
     hiddenimports=[
         'PySide6.QtWidgets',
         'PySide6.QtCore',
@@ -159,6 +159,7 @@ a = Analysis(
         # 双后端依赖：MySQL 驱动 + Excel 导入导出
         'pymysql',
         'openpyxl',
+        'pygwalker',
     ] + qfw_hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -166,16 +167,16 @@ a = Analysis(
     # simplejson：jedi 自带的 typeshed 存根目录无 __init__.py，会被误收为
     # 命名空间包，导致 requests 回退导入时命中空壳报 ImportError（排除后
     # requests 自动回退标准库 json，零功能损失）
-    excludes=['qfluentwidgets.multimedia', 'scipy', 'simplejson'],
+    excludes=build_exe.EXCLUDES,
     noarchive=False,
     optimize=0,
 )
 
 # babel 语言数据裁剪（trafilatura 链不需要，但 darkdetect/qfw 可能带入少量）
-_babel_keep = {'en.dat', 'zh.dat', 'zh_Hans.dat', 'zh_Hant.dat'}
+_babel_keep = {'root.dat', 'en.dat', 'en_US.dat', 'zh.dat', 'zh_Hans_CN.dat', 'zh_Hans.dat', 'zh_Hant.dat'}
 a.datas = [
     _d for _d in a.datas
-    if not (_d[0].replace('\\', '/').startswith('babel/locale-data/')
+    if build_exe.keep_data(_d[0]) and not (_d[0].replace('\\', '/').startswith('babel/locale-data/')
             and os.path.basename(_d[0]) not in _babel_keep)
 ]
 

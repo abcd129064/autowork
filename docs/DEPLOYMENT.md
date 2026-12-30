@@ -22,8 +22,9 @@
 
 ## 2. 桌面端分发（离线安装包）
 
-```bash
-python build_exe.py
+```powershell
+$py = Join-Path $HOME '.workbuddy/binaries/python/envs/default/Scripts/python.exe'
+& $py build_exe.py
 ```
 
 产出两个**相互独立**的分发物：
@@ -31,8 +32,10 @@ python build_exe.py
 1. **完整版** `dist/AutoWork/`（onedir，`autowork.exe`）：内置售后/运维/远程/工具全部面板。
 2. **单文件售后面板** `dist/aftersale.exe`（onefile）：仅售后面板，数据落 exe 旁 `database/tables.db`。
 
-构建脚本自动复制 `config/` 到产物旁（旧 `settings.json` 一并复制作迁移源）、
-复制 `frpc.exe` 到完整版目录。分发 = 整目录拷贝，无安装器。
+完整版整目录分发，包含 FRP 工具和大华 NetSDK。两份产物均不再复制开发机配置。
+首启种子库只从本地 SQLite 读取球桌 ID、桌号、球房、SNK、城市和桌型，不含相机密码、备注和其他业务表。
+本地没有球桌库时会创建空种子。种子仍含球房和设备标识，仅适用于有权使用这些数据的接收方。
+请勿直接分发旧构建目录中遗留的配置。自动更新排除数据库，沿用客户端已有数据。
 
 ## 3. 售后面板 Web 部署（v1/v2 并行）
 
@@ -70,12 +73,21 @@ AFT_SSH_PASS='...' python tools/deploy/deploy_aftersale_api.py
   → 重启主程序 → 回执消费(update_result.log，防死循环，绝不自动重试)
 ```
 
-发布：
+正式发布前按 AGENTS.md §3.4 确认目标、范围和回滚方式，在环境中提供 AFT_SSH_PASS。
+以下命令沿用第 2 节的 PowerShell 解释器。
 
-```bash
-AFT_SSH_PASS='...' python tools/deploy/publish_update.py
-# latest.json 走 .tmp + mv 原子切换；服务器保留最近 3 版
+```powershell
+& $py release.py --pack-only --skip-build
+& $py release.py --notes "更新说明"
 ```
+
+- 全量演练不联网，产物写入 out/preview。正式基线留在 out 根目录。增量演练可用
+  `--pack-only --incremental --base-version 3.14.500` 指定本地基线，省略基线版本会查询线上版本。
+- `--version` 会写入构建产物，搭配 `--skip-build` 时必须与已有版本一致。
+  `--force` 只允许同号全量重发，已经安装该版本的客户端不会自动升级。
+- 增量模式会上传完整回退 ZIP 和变更文件。同基线客户端按差异清单下载，跨版本客户端使用完整 ZIP。
+  客户端增量合并不会删除旧文件，精简依赖后首次发布请用全量。
+- 服务器先接收包体再切换清单。切换后核验失败时先核对线上状态，再决定重发或回滚。
 
 - 更新源地址 = 配置 `update_base_url`（misc 域），默认 `http://49.235.34.253/update`；
   自动检查开关 `update_auto_check`。

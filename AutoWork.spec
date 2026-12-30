@@ -1,6 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 import os
+import sys
+
+sys.path.insert(0, SPECPATH)
+import build_exe
+
+build_exe.prefer_system_icu()
 
 # ---- Qt 运行时引导 ----
 # 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL（qtbase/qtwebengine 等，位于
@@ -81,17 +87,11 @@ _QWA.__init__ = _make_idempotent_app_init(_QWA.__init__)
 
 # 自动收集 qfluentwidgets 全部子模块（含 _rc.resource 图标/QSS 资源）
 # 排除 multimedia（需要 PySide6.QtMultimedia，本项目未使用）
-qfw_hiddenimports = [
-    m for m in collect_submodules('qfluentwidgets')
-    if 'multimedia' not in m
-]
+qfw_hiddenimports = collect_submodules(
+    'qfluentwidgets', filter=lambda name: 'multimedia' not in name)
 
-# ---- pygwalker 统计图表（windows/stat_charts.py 延迟 import） ----
-# pyg.to_html 需要包内 HTML 模板与 graphic-walker 前端资源，
-# collect_data_files 收集；collect_submodules 防延迟 import 漏检。
-# 体积影响：pygwalker + pandas + graphic-walker 前端 ~+60MB（体积换交互）
+# 统计页只调用 pygwalker.to_html，依赖由静态导入追踪，模板另行收集。
 pygwalker_datas = collect_data_files('pygwalker')
-pygwalker_hiddenimports = collect_submodules('pygwalker')
 
 # ---- 本地售后面板 Web（core/local_web_server.py）----
 # 前端构建产物随包分发到 _internal/web_dist/，运行时本地端口托管；
@@ -108,7 +108,6 @@ if os.path.isdir('web/aftersale_front/dist'):
 #    import 这些模块会 DLL load failed（本次正是 pyexpat 缺 libexpat.dll）。
 # 2) Qt 配套：conda 版 PySide6 的 Qt DLL/插件在 {env}/Library 下需显式收集；
 #    PyPI 版则在包内 Qt6/，由 PyInstaller 的 PySide6 hook 自动处理。
-import sys
 _conda_binaries = []
 _conda_datas = []
 # 运行时原生库：无论 PySide6 为何种版本，只要 {env}/Library/bin 存在即收集
@@ -158,27 +157,32 @@ if _qt_prefix and os.path.basename(os.path.normpath(_qt_prefix)) == 'Library':
             _conda_datas.append(
                 (os.path.join(_qt_plugins, _d), f'PySide6/plugins/{_d}'))
 
+# bootstrap 在磁盘上查找 NetSDK.py，SDK 再按相对路径加载 DLL。
+# 逐个声明依赖，缺文件时让 PyInstaller 在构建阶段报出文件名。
+_dahua_datas = [
+    ('vendor/dahua/NetSDK/' + name, 'dahua/NetSDK')
+    for name in build_exe.DAHUA_PY
+]
+_dahua_binaries = [
+    ('vendor/dahua/NetSDK/Libs/win64/' + name, 'dahua/NetSDK/Libs/win64')
+    for name in build_exe.DAHUA_DLL
+]
+
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=list(_conda_binaries),
+    binaries=_conda_binaries + _dahua_binaries,
     datas=[
         # styles/ 为只读主题资源，打包后位于 _internal/styles/，
         # 运行时通过 get_resource_dir()（sys._MEIPASS）读取
         ('styles', 'styles'),
         # 应用图标（窗口/任务栏图标，运行时经 get_resource_dir() 读取）
         ('app_icon.ico', '.'),
-        # 球桌数据库种子：table_db.py 用 __file__ 定位 database/tables.db，
-        # 打包后 __file__ 位于 _internal/database/，必须随包分发，
-        # 否则打包版首次运行自建空库，球桌库搜索永远无候选。
-        # 打包前由 build_exe.py 执行 WAL checkpoint，保证主库文件含全部数据
-        ('database/tables.db', 'database'),
+        # 只打包首启搜索需要的球桌字段。
+        build_exe.table_seed(workpath),
         # 单杆视频资源（字体/头像/底图/logo，工具菜单「单杆视频」）
         ('resource', 'resource'),
-        # 注意：settings.json / frpc.exe / frpc_xtcp.toml 由 build_exe.py
-        # 构建后复制到 dist 根目录（exe 旁边），不放入 datas；
-        # autowork_with_table.py / p2p.py 已被 import 追踪编译进 PYZ，无需重复打包
-    ] + _web_dist_datas + pygwalker_datas + _conda_datas,
+    ] + _dahua_datas + _web_dist_datas + pygwalker_datas + _conda_datas,
     hiddenimports=[
         'PySide6.QtWidgets',
         'PySide6.QtCore',
@@ -200,14 +204,15 @@ a = Analysis(
         # 单杆视频（core/single_shot_video.py 延迟导入，显式声明保险）
         'cv2',
         'numpy',
-    ] + pygwalker_hiddenimports + qfw_hiddenimports,
+        'pygwalker',
+    ] + qfw_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     # simplejson：jedi 自带的 typeshed 存根目录无 __init__.py，会被误收为
     # 命名空间包，导致 requests 回退导入时命中空壳报 ImportError（本环境
     # 未安装 simplejson，排除后 requests 自动回退标准库 json，零功能损失）
-    excludes=['qfluentwidgets.multimedia', 'scipy', 'simplejson'],
+    excludes=build_exe.EXCLUDES,
     noarchive=False,
     optimize=0,
 )
@@ -216,14 +221,14 @@ a = Analysis(
 # babel 语言数据裁剪：trafilatura 链（摸鱼中心小说阅读器）仅需中英及常用语言，
 # 全量 1084 个 locale 数据约 28MB，白名单外全部剔除
 _babel_keep = {
-    'en.dat', 'zh.dat', 'zh_Hans.dat', 'zh_Hant.dat',
+    'root.dat', 'en.dat', 'en_US.dat', 'zh.dat', 'zh_Hans_CN.dat', 'zh_Hans.dat', 'zh_Hant.dat',
     'ja.dat', 'ko.dat', 'fr.dat', 'de.dat', 'es.dat', 'it.dat',
     'pt.dat', 'pt_BR.dat', 'ru.dat', 'ar.dat', 'hi.dat',
     'vi.dat', 'th.dat', 'id.dat', 'ms.dat', 'tr.dat',
 }
 a.datas = [
     _d for _d in a.datas
-    if not (_d[0].replace('\\', '/').startswith('babel/locale-data/')
+    if build_exe.keep_data(_d[0]) and not (_d[0].replace('\\', '/').startswith('babel/locale-data/')
             and os.path.basename(_d[0]) not in _babel_keep)
 ]
 # qpdf.dll 插件依赖已排除的 Qt6Pdf.dll，剔除避免运行时插件加载警告；

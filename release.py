@@ -5,7 +5,7 @@
 
 用法（项目根目录执行）：
   # 标准全流程（构建 + 发布 + 验证），发布前会显示摘要并要确认
-  set AFT_SSH_PASS=***          # bash: AFT_SSH_PASS='***'
+  # 先在环境中设置 AFT_SSH_PASS
   python release.py --notes "修复xxx；新增yyy"
 
   # 免确认（CI / 脚本化）
@@ -20,21 +20,12 @@
   # 增量热修：自动以线上当前版本为基线（找 out/update_manifest_<线上版>.json）
   python release.py --notes "热修xxx" --incremental
 
-流程与安全检查（每步失败即中止，线上不受影响）：
-  1. 预检：AFT_SSH_PASS 已设置（--pack-only 除外）、工作区 git 状态提示
-  2. 构建：旧 dist/AutoWork 先改名挪开（规避批量删除守卫，见 SOP 坑位说明），
-     跑 build_exe.py，校验 7 项产物；成功后清理挪开的备份
-  3. 版本：读 dist/AutoWork/version.json，与线上 latest.json 比较，
-     新版本必须更大（--force 可跳过，用于重发同号）
-  4. 发布：调 tools/deploy/publish_update.py（远端 sha256 复核 + latest.json 原子切换）
-  5. 验证：公网 fetch_latest 解析 + 版本比较 + 包体 HEAD 可达性/大小一致
-     （--force 同号重发时线上版本不前进，跳过「旧客户端需更新」断言）
- 命令：$env:AFT_SSH_PASS='Password'; python release.py; Remove-Item Env:AFT_SSH_PASS
- 例如：$env:AFT_SSH_PASS='Password';
- python release.py --notes "修复运维面板搜索/翻页10秒卡死；导航更新状态图标；售后操作列UI对齐"
+全量演练不访问服务器，增量演练可用 --base-version 指定本地基线。
+--force 只允许同号重发。线上清单切换后验证失败时，须核对实际发布状态。
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -42,38 +33,11 @@ import shutil
 import subprocess
 import sys
 import time
-# $env:AFT_SSH_PASS='Password';C:\Users\shen_zhe\.workbuddy\binaries\python\envs\default\Scripts\python.exe  release.py --notes “卡死修复;conda构建守卫，解决深色主题下售后记录状态显示问题及conda构建安全防护”
-#
-# 本脚本位于项目根目录（2026-09-20 从 tools/ 移出）；若在 tools/ 下运行则回退旧推导
-_here = os.path.dirname(os.path.abspath(__file__))
-ROOT = _here if os.path.isfile(os.path.join(_here, "build_exe.py")) \
-    else os.path.dirname(_here)
-sys.path.insert(0, ROOT)
-from core.endpoints import DEFAULT_UPDATE_BASE_URL as _DEFAULT_UPDATE_URL
 
-# ---- Qt 运行时引导（conda base 下步骤5 from core.updater import 经
-# core/__init__ → conn_logger 拉起 PySide6.QtCore，conda 自带 Qt DLL 与
-# PySide6 冲突 → DLL load failed；见 docs/Qt内联引导说明.md）。----
-import importlib.util as _qt_iu
-_qt_handles = []
-try:
-    _qt_spec = _qt_iu.find_spec('PySide6')
-    if _qt_spec is not None:
-        _qt_locs = list(getattr(_qt_spec, 'submodule_search_locations', None) or [])
-        if _qt_locs:
-            _qt_pkg = _qt_locs[0]
-            for _d in (_qt_pkg, os.path.dirname(_qt_pkg),
-                       os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')):
-                if os.path.isdir(_d):
-                    try:
-                        _qt_handles.append(os.add_dll_directory(_d))
-                    except OSError:
-                        pass
-            os.environ['QT_PLUGIN_PATH'] = os.path.join(_qt_pkg, 'plugins')
-            os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH',
-                                  os.path.join(_qt_pkg, 'plugins', 'platforms'))
-except Exception:
-    pass
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+from build_exe import validate_autowork
+from core.endpoints import DEFAULT_UPDATE_BASE_URL as _DEFAULT_UPDATE_URL
 
 PY = sys.executable
 DIST = os.path.join(ROOT, "dist", "AutoWork")
@@ -106,12 +70,9 @@ def preflight(need_pass):
              "         cmd: set AFT_SSH_PASS=*** 后再运行")
     if not os.path.isfile(os.path.join(ROOT, "build_exe.py")):
         fail("build_exe.py 不存在，请在项目根目录运行")
-    # 解释器秒级自检：① build_exe.py 内置 conda 守卫（conda 的 PySide6 插件
-    # 来自 conda qtbase，打包会与 pip Qt DLL 混装 → 产物启动即崩，2026-09-21
-    # 教训）② 构建收尾 import core.version 经 conn_logger 拉起 QtCore。
-    # 两者都要在烧 6 分钟构建前拦住。
+    # 在移动旧产物前加载 Qt，构建环境缺依赖时保留原目录。
     chk = subprocess.run([PY, "build_exe.py", "--qt-check"], cwd=ROOT,
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, errors="replace", timeout=60)
     if chk.returncode != 0 or "qt-ok" not in (chk.stdout or ""):
         detail = ((chk.stdout or "").strip().splitlines()
                   + (chk.stderr or "").strip().splitlines())
@@ -136,25 +97,30 @@ def preflight(need_pass):
 
 # ==================== 2. 构建 ====================
 
-def build():
+def build(version=""):
     log("==== 步骤 2/5：构建（约 6 分钟，AutoWork + AfterSale）====")
-    # 坑位：PyInstaller COLLECT 前要整删旧 dist/AutoWork（8000+ 文件），
-    # 沙箱环境会触发批量删除守卫导致构建失败。改名挪开是单次操作、不触发。
+    # 构建失败时把半成品移开，原目录仍能用于下一次发布。
     stale = ""
     if os.path.isdir(DIST):
         stale = DIST.rstrip("\\/") + "_stale_" + time.strftime("%Y%m%d_%H%M%S")
         os.rename(DIST, stale)
         log(f"旧产物已挪开 → {os.path.basename(stale)}")
 
-    rc = run([PY, "build_exe.py"])
-    if rc != 0:
+    try:
+        cmd = [PY, "build_exe.py"]
+        if version:
+            cmd += ["--version", version]
+        rc = run(cmd)
+        if rc:
+            fail(f"build_exe.py 失败（exit={rc}）")
+        validate_autowork(DIST)
+    except (OSError, SystemExit, KeyboardInterrupt):
         if stale:
-            log(f"构建失败；旧产物保留在 {os.path.basename(stale)}，"
-                f"可改名回 AutoWork 应急：mv {stale} {DIST}")
-        fail(f"build_exe.py 失败（exit={rc}），见上方输出定位")
-
-    if not os.path.isfile(VERSION_JSON):
-        fail("构建成功但 dist/AutoWork/version.json 缺失（S1 落盘失效）")
+            if os.path.exists(DIST):
+                os.rename(DIST, stale + "_failed")
+            os.rename(stale, DIST)
+            log("已恢复旧版 AutoWork 目录")
+        raise
 
     if stale:
         try:
@@ -184,44 +150,51 @@ def numeric_version(v):
     return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
 
 
+def release_number(value):
+    """分支后缀只用于显示，文件名和线上比较只用数字三段。"""
+    match = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)(?:-.+)?", value)
+    if not match:
+        fail(f"版本号格式错误：{value!r}")
+    return match[1]
+
+
 def read_server_version():
-    """拉线上 latest.json，返回 (version, entry)；拉不到返回 ('', None)"""
+    """读取失败时停止发布，避免把网络故障当成首次发布。"""
+    from core.updater import fetch_latest
+
     try:
-        import requests
-        r = requests.get(PUBLIC_BASE_URL + "/latest.json", timeout=10)
-        r.raise_for_status()
-        if "json" not in str(r.headers.get("Content-Type") or "").lower():
-            log("警告：线上 latest.json 返回非 JSON（疑似 nginx 回退），"
-                "按无线上版本处理")
-            return "", None
-        data = r.json()
-        entry = (data.get("channels") or {}).get("autowork") or {}
-        return str(entry.get("version") or ""), entry
-    except Exception as e:
-        log(f"警告：读取线上版本失败（{e}），按无线上版本处理")
-        return "", None
+        entry = fetch_latest(PUBLIC_BASE_URL, "autowork")
+    except Exception as exc:
+        fail(f"读取线上版本失败，已停止发布：{exc}")
+    return release_number(str(entry.get("version") or ""))
 
 
 def check_version(local_v, server_v, force):
     log("==== 步骤 3/5：版本校验 ====")
-    log(f"线上当前版本：{server_v or '(无法获取/未发布)'}")
-    lv, sv = numeric_version(local_v), numeric_version(server_v)
-    if sv and lv <= sv:
-        msg = (f"本地版本 {local_v} 不高于线上 {server_v}，"
-               f"客户端不会触发更新")
+    version = release_number(local_v)
+    if not server_v:
+        return version
+    log(f"线上或演练基线版本：{server_v}")
+    lv, sv = numeric_version(version), numeric_version(release_number(server_v))
+    if lv < sv:
+        fail(f"本地版本 {local_v} 低于基线 {server_v}，已停止发布")
+    if lv == sv:
         if not force:
-            fail(msg + "。若确要重发同号请加 --force")
-        log("警告（--force）：" + msg)
-    elif sv:
-        log(f"版本前进：{server_v} → {local_v}  OK")
-    return local_v.split("-")[0]  # 发布号取数字三段（分支后缀不参与比较）
+            fail("版本号未前进，同号重发仅支持全量发布并加 --force")
+        log("同号重发，已安装该版本的客户端不会自动更新")
+    return version
 
 
 # ==================== 4. 发布 ====================
 
-def find_base_manifest(server_v):
+def find_base_manifest(server_v, preview=False):
     """增量模式：找上一版（线上版）的 manifest 作基线"""
-    p = os.path.join(OUT_DIR, f"update_manifest_{server_v.split('-')[0]}.json")
+    name = f"update_manifest_{release_number(server_v)}.json"
+    if preview:
+        candidate = os.path.join(OUT_DIR, "preview", name)
+        if os.path.isfile(candidate):
+            return candidate
+    p = os.path.join(OUT_DIR, name)
     if os.path.isfile(p):
         return p
     cands = sorted(glob.glob(os.path.join(OUT_DIR, "update_manifest_*.json")))
@@ -235,7 +208,7 @@ def find_base_manifest(server_v):
 def publish(version, notes, mode, base_manifest, min_version,
             pack_only, yes):
     log("==== 步骤 4/5：发布 ====")
-    zip_guess = os.path.join(OUT_DIR, f"autowork-{version}-{mode}.zip")
+    output = os.path.join(OUT_DIR, "preview") if pack_only else OUT_DIR
     print("-" * 62)
     print(f"  发布版本   : {version}")
     print(f"  发布模式   : {mode}"
@@ -263,17 +236,16 @@ def publish(version, notes, mode, base_manifest, min_version,
         cmd.append("--pack-only")
     rc = run(cmd)
     if rc != 0:
-        fail(f"publish_update.py 失败（exit={rc}）。"
-             f"若失败发生在上传阶段，线上 latest.json 未被改动，可修复后重跑")
-    return zip_guess
+        fail(f"publish_update.py 失败（exit={rc}），重试前请核对发布状态")
+    return os.path.join(output, f"autowork-{version}-{mode}.zip")
 
 
 # ==================== 5. 线上验证 ====================
 
-def verify_online(version, mode, server_v_old, allow_same=False):
+def verify_online(version, mode, server_v_old, allow_same=False, package_path=None):
     """核对线上 latest.json 与包体；同号重发时不要求客户端判定需更新。
 
-    --force / --version 重发同号时线上版本没有前进，is_newer 必然为 False，
+    --force 重发同号时线上版本没有前进，is_newer 必然为 False，
     这是预期结果而非发布失败。此时改为 SKIP 并显式提示业务后果，避免把
     已完成的发布误判成需要回滚。
     """
@@ -282,8 +254,7 @@ def verify_online(version, mode, server_v_old, allow_same=False):
         from core.updater import fetch_latest, is_newer, resolve_package_url
         import requests
     except Exception as e:
-        log(f"警告：验证模块导入失败（{e}），请手动 curl 验证")
-        return
+        fail(f"无法验证线上版本：{e}")
 
     same_version = bool(server_v_old) and \
         numeric_version(server_v_old) == numeric_version(version)
@@ -297,7 +268,12 @@ def verify_online(version, mode, server_v_old, allow_same=False):
     ok &= _assert(got == version, f"线上版本 = {got}（期望 {version}）")
     pkg = entry.get("package") or {}
     ok &= _assert(pkg.get("mode") == mode, f"发布模式 = {pkg.get('mode')}")
-    if server_v_old and numeric_version(server_v_old)[0]:
+    # 同号重发时，版本和文件大小都可能相同，核对包摘要才能发现旧清单。
+    if package_path:
+        with open(package_path, "rb") as package:
+            digest = hashlib.file_digest(package, "sha256").hexdigest()
+        ok &= _assert(digest == pkg.get("sha256"), "线上清单与本地 ZIP 摘要一致")
+    if server_v_old:
         if same_version and allow_same:
             print(f"  [SKIP] 同号重发：线上 {server_v_old} → {got}，"
                   f"客户端不触发更新（预期行为）", flush=True)
@@ -324,7 +300,7 @@ def verify_online(version, mode, server_v_old, allow_same=False):
         log("线上验证通过（同号重发）：包体已上线，但已装该版本的客户端不会自动更新")
         log("  若需让客户端升级，请先让版本号前进（提交代码 → 重新构建 → 发布）")
     else:
-        log("线上验证全部通过 ✅")
+        log("线上验证全部通过")
     log(f"客户端更新源：{PUBLIC_BASE_URL}/latest.json")
 
 
@@ -340,7 +316,7 @@ def main():
         description="AutoWork 一键发布：构建 → 校验 → 上传 → 线上验证")
     ap.add_argument("--notes", default="", help="更新说明（客户端弹窗展示）")
     ap.add_argument("--version", default="",
-                    help="覆盖发布号（默认取 dist/AutoWork/version.json 的数字三段）")
+                    help="指定构建版本，跳过构建时须与产物版本一致")
     ap.add_argument("--skip-build", action="store_true",
                     help="跳过构建，直接发布现有 dist/AutoWork")
     ap.add_argument("--incremental", action="store_true",
@@ -349,13 +325,16 @@ def main():
     ap.add_argument("--pack-only", action="store_true",
                     help="只本地打包不上传（演练/自查）")
     ap.add_argument("--force", action="store_true",
-                    help="允许发布不高于线上的版本（重发同号等场景）")
+                    help="允许全量重发同号版本")
     ap.add_argument("--yes", "-y", action="store_true", help="免确认直接发布")
+    ap.add_argument("--base-version", default="", help="增量演练使用的本地基线版本")
     args = ap.parse_args()
 
-    if args.incremental and args.pack_only:
-        # pack-only 也允许增量演练，但需要基线；下方统一处理
-        pass
+    if args.base_version and not (args.pack_only and args.incremental):
+        ap.error("--base-version 仅限 --pack-only --incremental")
+    for value in (args.version, args.base_version):
+        if value and not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+            ap.error("版本号须为三段数字")
     if not args.notes and not args.pack_only and not args.yes:
         log("提示：未提供 --notes，客户端更新弹窗将没有说明文案")
 
@@ -364,38 +343,28 @@ def main():
     preflight(need_pass=not args.pack_only)
 
     if not args.skip_build:
-        build()
+        build(args.version)
     else:
-        log("==== 步骤 2/5：构建（--skip-build 已跳过）====")
-        if not os.path.isfile(VERSION_JSON):
-            fail(f"--skip-build 但 {VERSION_JSON} 不存在，无法确定版本，"
-                 f"请先构建")
+        log("==== 步骤 2/5：检查现有构建 ====")
+        validate_autowork(DIST)
 
     local_v = read_local_version()
-    server_v, _entry = read_server_version()
-    version = args.version.strip() or check_version(local_v, server_v, args.force)
-    if args.version.strip():
-        log(f"使用 --version 指定的发布号：{version}（跳过自动比较）")
+    if args.version and args.version != release_number(local_v):
+        fail("--version 与产物 version.json 不一致，请重新构建")
 
+    # 正式发布总是读取线上版本，演练可指定本地基线离线完成。
+    server_v = args.base_version
+    if not args.pack_only or (args.incremental and not server_v):
+        server_v = read_server_version()
+    version = check_version(local_v, server_v, args.force and not args.incremental)
     mode = "incremental" if args.incremental else "full"
-    base_manifest, min_version = "", ""
-    if args.incremental:
-        if not server_v or not numeric_version(server_v)[0]:
-            fail("增量发布需要线上已有版本作基线，当前线上无有效版本；"
-                 "请先发全量")
-        base_manifest = find_base_manifest(server_v)
-        min_version = server_v.split("-")[0]
-        log(f"增量基线：{base_manifest}，min_version={min_version}")
-
-    publish(version, args.notes, mode, base_manifest, min_version,
-            args.pack_only, args.yes)
-
+    base_manifest = find_base_manifest(server_v, preview=bool(args.base_version)) if args.incremental else ""
+    package = publish(version, args.notes, mode, base_manifest,
+                      server_v if args.incremental else "", args.pack_only, args.yes)
     if args.pack_only:
-        log(f"--pack-only 完成，本地产物在 out/（未上传，未做线上验证）")
+        log(f"演练完成，未上传：{package}")
     else:
-        # --force 与显式 --version 都可能是同号重发，此时不要求客户端判定更新
-        verify_online(version, mode, server_v,
-                      allow_same=args.force or bool(args.version.strip()))
+        verify_online(version, mode, server_v, allow_same=args.force, package_path=package)
 
     log(f"全部完成，用时 {time.time() - t0:.0f}s")
     return 0

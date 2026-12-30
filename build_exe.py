@@ -1,212 +1,142 @@
-"""PyInstaller 打包包装脚本 - 构建 AutoWork（完整版）+ AfterSale（单文件）
+"""构建 AutoWork 目录版和 AfterSale 单文件版，--qt-check 只检查构建环境。"""
 
-产物（两者相互独立，互不关联）：
-1. dist/AutoWork/   完整应用（onedir）：主程序 autowork.exe，售后面板/运维
-   面板均内置（打开不调用任何外部 exe）；需整目录分发
-2. dist/aftersale.exe  售后面板（单文件 onefile）：内置全部依赖，独立分发；
-   数据落在 exe 旁 database/tables.db（aftersale_panel 入口重定向），
-   与 AutoWork 的数据相互独立
-
-构建完成后自动将运行时需要位于 exe 旁边的文件复制到各产物目录：
-- settings.json：用户可编辑配置（应用从 exe 目录读写），两份产物各一份
-- frpc.exe：P2P 外部工具（完整版主程序的远程会话从 exe 目录启动）
-- LICENSE / NOTICE / licenses/：GPLv3 授权全文与第三方许可证原文，随包分发
-- 旧版 exe 命名（AutoWork.exe）清理，避免与新名混淆
-"""
+import argparse
+from contextlib import closing
+from datetime import datetime
+import json
 import os
+import re
+from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
-os.chdir(ROOT)
+ROOT = Path(__file__).resolve().parent
 
-# ---- 构建解释器守卫：conda 环境禁止打包（2026-09-21 产物启动崩溃教训）----
-# conda-forge 的 PySide6 把 Qt 插件目录指向 conda qtbase（<conda>\Library\lib\
-# qt6\plugins），PyInstaller 会收集 conda 编译的 qwindows.dll 等插件，与 pip
-# PySide6 的 Qt6Core/Qt6Gui 混装进产物 → 启动报 "no Qt platform plugin could
-# be initialized"。运行端 conda 没问题（有内联引导），构建端必须用 venv。
-# 确要在 conda 构建时设环境变量 AUTOWORK_ALLOW_CONDA_BUILD=1 放行。
-if (os.path.isdir(os.path.join(sys.prefix, 'conda-meta'))
-        and not os.environ.get("AUTOWORK_ALLOW_CONDA_BUILD")):
-    print("[build_exe] ERROR: 检测到 conda 解释器（%s）。" % sys.executable)
-    print("[build_exe] conda 的 PySide6 插件来自 conda qtbase，打包会与 pip Qt DLL")
-    print("[build_exe] 混装导致产物启动失败（no Qt platform plugin）。请改用 venv：")
-    print("[build_exe]   C:\\Users\\...\\.workbuddy\\binaries\\python\\envs\\default\\Scripts\\python.exe build_exe.py")
-    sys.exit(1)
-
-# ---- Qt 运行时引导（conda base 下 import core.version 经 conn_logger 拉起
-# PySide6.QtCore，PATH 注入的 conda 自带 Qt DLL 与 PySide6 冲突 → DLL load
-# failed；见 docs/Qt内联引导说明.md）。必须在任何项目模块 import 之前执行。----
-import importlib.util as _qt_iu
-_qt_handles = []
-try:
-    _qt_spec = _qt_iu.find_spec('PySide6')
-    if _qt_spec is not None:
-        _qt_locs = list(getattr(_qt_spec, 'submodule_search_locations', None) or [])
-        if _qt_locs:
-            _qt_pkg = _qt_locs[0]
-            for _d in (_qt_pkg, os.path.dirname(_qt_pkg),
-                       os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32')):
-                if os.path.isdir(_d):
-                    try:
-                        _qt_handles.append(os.add_dll_directory(_d))
-                    except OSError:
-                        pass
-            os.environ['QT_PLUGIN_PATH'] = os.path.join(_qt_pkg, 'plugins')
-            os.environ.setdefault('QT_QPA_PLATFORM_PLUGIN_PATH',
-                                  os.path.join(_qt_pkg, 'plugins', 'platforms'))
-except Exception:
-    pass
-
-# ---- --qt-check：解释器自检短路（release.py 预检调用，见 docs/Qt内联引导说明.md）----
-# 与真实构建相同的导入链（core/__init__ → conn_logger → PySide6.QtCore），
-# 秒级验证「当前解释器 + 上方引导」能加载 Qt——2026-09-21 事故：裸 conda python
-# 跑 release.py，引导缺失下在构建收尾 import 处崩，白烧 6 分钟且 dist 已被挪走。
-if "--qt-check" in sys.argv[1:]:
-    sys.path.insert(0, ROOT)
-    from core.version import get_app_version  # noqa: E402
-    print("qt-ok", get_app_version())
-    sys.exit(0)
-
-# ---- 打包前：球桌库 WAL checkpoint ----
-# database/tables.db 以 WAL 模式运行，未合并的增量数据在 tables.db-wal 中；
-# spec 只分发主库文件，打包前必须 checkpoint 将 WAL 全部合入主库，
-# 否则打包版种子库可能缺少最新同步数据（球桌库搜索候选不全）
-db_path = os.path.join(ROOT, 'database', 'tables.db')
-if os.path.isfile(db_path):
-    import sqlite3
-    _c = sqlite3.connect(db_path)
-    try:
-        _c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        _c.commit()
-        print('[build_exe] 已 checkpoint database/tables.db（WAL 合入主库）')
-    finally:
-        _c.close()
-
-
-def _build(spec_name):
-    """构建单个 spec，失败则终止整个流程"""
-    print(f'\n[build_exe] ==== 开始构建 {spec_name} ====')
-    result = subprocess.run(
-        [sys.executable, "-m", "PyInstaller", "--noconfirm", spec_name],
-        stderr=subprocess.STDOUT
-    )
-    if result.returncode != 0:
-        sys.exit(result.returncode)
-
-
-_build('AutoWork.spec')   # 完整应用（onedir，aftersale/管理面板内置）
-_build('AfterSale.spec')  # 售后面板（onefile 单文件，独立分发）
-
-# ---- 构建期版本落盘：version.json 写到 exe 旁 ----
-# 打包环境无 .git，core/version.py 会回退 {BASE}.0；构建机（有 .git）
-# 在此算好完整版本号落盘，客户端「检查更新」的版本比较依赖它
-import json
-from datetime import datetime
-sys.path.insert(0, ROOT)
-from core.version import get_app_version, get_branch_name  # noqa: E402
-
-_version_info = {
-    "version": get_app_version(),
-    "branch": get_branch_name(),
-    "built_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-}
-for _vdest in (os.path.join(ROOT, 'dist', 'AutoWork'), os.path.join(ROOT, 'dist')):
-    if os.path.isdir(_vdest):
-        with open(os.path.join(_vdest, 'version.json'), 'w', encoding='utf-8') as _vf:
-            json.dump(_version_info, _vf, ensure_ascii=False, indent=2)
-        print(f'[build_exe] 已写 version.json -> {os.path.relpath(_vdest, ROOT)}/ '
-              f'({_version_info["version"]})')
-
-# ---- 构建后处理：复制 exe 旁边的运行时文件 ----
-# 完整版目录：config/（分域配置）+ frpc.exe（P2P 远程会话）
-# 单文件售后面板：config/ 复制到 dist/（aftersale.exe 旁）
-# settings.json 已迁移为 settings.json.bak；若仓库根仍存在旧版 settings.json
-#（如旧版升级包构建场景），一并复制作为首启自动迁移的迁移源
-dist_dir = os.path.join(ROOT, 'dist', 'AutoWork')
-root_config = os.path.join(ROOT, 'config')
-if os.path.isdir(root_config):
-    for dest in (dist_dir, os.path.join(ROOT, 'dist')):
-        dst_config = os.path.join(dest, 'config')
-        if os.path.isdir(dst_config):
-            shutil.rmtree(dst_config)
-        shutil.copytree(root_config, dst_config)
-        print(f'[build_exe] 已复制 config/ -> {os.path.relpath(dest, ROOT)}/')
-else:
-    print('[build_exe] 跳过 config/（目录不存在，首次构建后产物将走首启迁移）')
-
-root_settings = os.path.join(ROOT, 'settings.json')
-if os.path.isfile(root_settings):
-    # 旧版 settings.json 保留场景：复制为迁移源（应用首启自动分拣到 config/）
-    for dest in (dist_dir, os.path.join(ROOT, 'dist')):
-        shutil.copy2(root_settings, os.path.join(dest, 'settings.json'))
-    print('[build_exe] 已复制 settings.json（迁移源）-> dist/AutoWork/ 与 dist/')
-
-frpc_src = os.path.join(ROOT, 'frpc.exe')
-if os.path.isfile(frpc_src):
-    shutil.copy2(frpc_src, os.path.join(dist_dir, 'frpc.exe'))
-    print('[build_exe] 已复制 frpc.exe -> dist/AutoWork/')
-else:
-    print('[build_exe] 跳过 frpc.exe（源文件不存在）')
-
-# ---- 许可证随包分发 ----
-# 理由：整件作品按 GPLv3 分发（qfluentwidgets 是 GPL），拿到 exe 的人应当同时
-# 拿到授权全文与第三方许可证原文。走 build_exe.py 而不是 spec 的 datas，是因为
-# onedir 下 datas 会落进 _internal/，放在 exe 旁边才看得见；这两份产物各一份，
-# publish_update.py 打包更新 zip 时按目录整体收录，会自动带上
-for _lic in ('LICENSE', 'NOTICE'):
-    _src = os.path.join(ROOT, _lic)
-    if os.path.isfile(_src):
-        for dest in (dist_dir, os.path.join(ROOT, 'dist')):
-            shutil.copy2(_src, os.path.join(dest, _lic))
-        print(f'[build_exe] 已复制 {_lic} -> dist/AutoWork/ 与 dist/')
-_lic_dir_src = os.path.join(ROOT, 'licenses')
-if os.path.isdir(_lic_dir_src):
-    for dest in (dist_dir, os.path.join(ROOT, 'dist')):
-        _dst = os.path.join(dest, 'licenses')
-        if os.path.isdir(_dst):
-            shutil.rmtree(_dst)
-        shutil.copytree(_lic_dir_src, _dst)
-    print('[build_exe] 已复制 licenses/ -> dist/AutoWork/ 与 dist/')
-
-# ---- 旧产物清理 ----
-# 旧版 exe 命名清理（历史产物，避免与新名混淆）。注意：Windows 文件系统
-# 大小写不敏感，os.path.isfile('.../AutoWork.exe') 会命中新命名的
-# autowork.exe；必须用 listdir 的真实文件名精确比较，只删旧名
-out_dir = os.path.join(ROOT, 'dist', 'AutoWork')
-if os.path.isdir(out_dir):
-    for f in os.listdir(out_dir):
-        if f == 'AutoWork.exe':
-            os.remove(os.path.join(out_dir, f))
-            print(f'[build_exe] 已清理旧版命名 AutoWork/{f}')
-            break
-# 旧 onedir 售后面板目录与运维面板目录（已改单文件 / 不再独立打包）
-for stale in ('AfterSale', 'Management'):
-    stale_dir = os.path.join(ROOT, 'dist', stale)
-    if os.path.isdir(stale_dir):
-        shutil.rmtree(stale_dir, ignore_errors=True)
-        print(f'[build_exe] 已清理旧产物目录 dist/{stale}/')
-
-# ---- 产物校验 ----
-print('\n[build_exe] 产物校验：')
-expected = [
-    ('dist/AutoWork/autowork.exe', '主程序（完整版，aftersale/管理面板内置）'),
-    ('dist/AutoWork/frpc.exe', 'P2P 工具（与主程序同目录）'),
-    ('dist/AutoWork/config', '主程序分域配置目录'),
-    ('dist/AutoWork/version.json', '构建期版本落盘（自动更新版本比较依赖）'),
-    ('dist/aftersale.exe', '售后面板（单文件独立版，与主程序互不关联）'),
-    ('dist/config', '售后面板分域配置目录（exe 旁）'),
-    ('dist/version.json', '售后面板版本落盘（自动更新版本比较依赖）'),
+# 两种产物只用 pandas 内存表生成独立 HTML，不读 Parquet，也不启动测试或绘图工具。
+EXCLUDES = [
+    'qfluentwidgets.multimedia', 'scipy', 'simplejson', 'pyarrow', 'plotly',
+    'tkinter', 'pytest', '_pytest', 'numpy.tests', 'pandas.tests',
 ]
-all_ok = True
-for rel, desc in expected:
-    p = os.path.join(ROOT, rel)
-    ok = os.path.isdir(p) if os.path.isdir(p) else os.path.isfile(p)
-    all_ok = all_ok and ok
-    print(f'  [{"OK" if ok else "缺失"}] {rel}（{desc}）')
+DAHUA_PY = ('NetSDK.py', 'SDK_Callback.py', 'SDK_Enum.py', 'SDK_Struct.py')
+DAHUA_DLL = (
+    'ImageAlg.dll', 'Infra.dll', 'IvsDrawer.dll', 'RenderEngine.dll',
+    'StreamConvertor.dll', 'avnetsdk.dll', 'dhconfigsdk.dll', 'dhnetsdk.dll',
+    'libeay32.dll', 'play.dll', 'ssleay32.dll',
+)
 
-if not all_ok:
-    sys.exit(1)
-print('[build_exe] 打包完成！')
-sys.exit(0)
+
+def prefer_system_icu():
+    """让 Qt 优先解析 Windows 自带的 ICU，避开 PATH 中其他软件的同名 DLL。"""
+    system = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32'
+    if (system / 'icuuc.dll').is_file():
+        os.environ['PATH'] = str(system) + os.pathsep + os.environ.get('PATH', '')
+
+
+def keep_data(name):
+    """PyInstaller 的 pygwalker hook 会补收整个包，收集结束后再过滤前端开发文件。"""
+    path = name.replace('\\', '/')
+    # IPython 会引入 Jedi，浏览器里的统计页不需要编辑器补全用的类型声明。
+    if path.startswith('jedi/third_party/') and path.endswith('.pyi'):
+        return False
+    return not (path.startswith('pygwalker/templates/') and
+                path.endswith(('/pygwalker-app.es.js', '.d.ts')))
+
+
+def table_seed(workpath):
+    """从只读快照提取球桌搜索字段，跳过密码、备注和其他业务表。"""
+    from database.schema import to_sqlite_ddl
+
+    # 用新库重建，原库的空闲页和 WAL 里也可能有历史数据。
+    source = ROOT / 'database' / 'tables.db'
+    dest = Path(workpath) / 'tables.db'
+    fields = 'id, name, roomName, snk_code, city, tableType'
+    with closing(sqlite3.connect(':memory:')) as seed:
+        seed.executescript(to_sqlite_ddl('billiard_tables'))
+        if source.is_file():
+            with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as db:
+                rows = db.execute(f'SELECT {fields} FROM billiard_tables')
+                seed.executemany(f'INSERT INTO billiard_tables ({fields}) VALUES (?,?,?,?,?,?)', rows)
+        seed.commit()
+        dest.write_bytes(seed.serialize())
+    return str(dest), 'database'
+
+
+def check_environment():
+    """在构建前加载 Qt 并检查 Windows 平台插件。"""
+    if (Path(sys.prefix) / 'conda-meta').is_dir() and not os.environ.get('AUTOWORK_ALLOW_CONDA_BUILD'):
+        raise SystemExit('conda 的 Qt 插件可能和 PySide6 混用，请用 WorkBuddy venv 构建')
+
+    # 先固定插件目录，避免从 PATH 中加载另一套 Qt。
+    import PySide6
+    plugins = Path(PySide6.__file__).parent / 'plugins'
+    os.environ['QT_PLUGIN_PATH'] = str(plugins)
+    os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(plugins / 'platforms')
+    from PySide6.QtCore import qVersion
+    from PySide6.QtWidgets import QApplication
+    from core.version import get_app_version
+
+    if not (plugins / 'platforms' / 'qwindows.dll').is_file():
+        raise SystemExit(f'缺少 Qt Windows 平台插件，检查 {plugins}')
+    print('qt-ok', qVersion(), QApplication.__name__, get_app_version(), flush=True)
+
+
+def validate_autowork(directory):
+    """构建和跳过构建的发布都要检查完整的相机依赖。"""
+    root = Path(directory)
+    sdk = root / '_internal' / 'dahua' / 'NetSDK'
+    files = [root / name for name in ('autowork.exe', 'frpc.exe', 'version.json', 'LICENSE', 'NOTICE')]
+    files.extend(sdk / name for name in DAHUA_PY)
+    files.extend(sdk / 'Libs' / 'win64' / name for name in DAHUA_DLL)
+    files.append(root / '_internal' / 'PySide6' / 'plugins' / 'platforms' / 'qwindows.dll')
+    missing = [str(p.relative_to(root)) for p in files if not p.is_file() or not p.stat().st_size]
+    # python3.dll 只提供稳定 ABI，启动器还要加载带次版本号的解释器。
+    if not any(p.is_file() and p.stat().st_size for p in (root / '_internal').glob('python3[0-9]*.dll')):
+        missing.append('Python DLL')
+    if not (root / 'licenses').is_dir():
+        missing.append('licenses/')
+    if missing:
+        raise SystemExit('AutoWork 产物缺失或为空：' + ', '.join(missing))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--qt-check', action='store_true')
+    parser.add_argument('--version', help='指定写入两份产物的三段版本号')
+    args = parser.parse_args()
+    if args.version and not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version):
+        parser.error('版本号须为三段数字')
+    check_environment()
+    if args.qt_check:
+        return
+
+    # 打包前固定版本，避免两次构建之间的提交改变产物版本号。
+    from core.version import get_app_version, get_branch_name
+    version = args.version or get_app_version()
+    branch = get_branch_name()
+    dist = ROOT / 'dist'
+    app = dist / 'AutoWork'
+    for spec in ('AutoWork.spec', 'AfterSale.spec'):
+        print(f'[build_exe] 开始构建 {spec}', flush=True)
+        subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', spec],
+                       cwd=ROOT, check=True)
+
+    # 配置由客户端首启创建，分发目录不复制开发机的 config 和旧 settings.json。
+    shutil.copy2(ROOT / 'frpc.exe', app / 'frpc.exe')
+    info = dict(version=version, branch=branch, built_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+    for dest in (app, dist):
+        for name in ('LICENSE', 'NOTICE'):
+            shutil.copy2(ROOT / name, dest / name)
+        shutil.copytree(ROOT / 'licenses', dest / 'licenses', dirs_exist_ok=True)
+        (dest / 'version.json').write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    validate_autowork(app)
+    standalone = dist / 'aftersale.exe'
+    if not standalone.is_file() or not standalone.stat().st_size:
+        raise SystemExit('售后独立版缺失或为空')
+    print(f'[build_exe] 打包完成 {version}')
+
+
+if __name__ == '__main__':
+    main()

@@ -9,13 +9,14 @@
   AFT_SSH_PASS='***' python tools/deploy/publish_update.py \
       --source dist/AutoWork --version 3.11.280 --notes "修复xxx；新增yyy"
 
-  # 3) 发增量（只发变更文件；需要先有上一版的 manifest 作为基线）
+  # 3) 发增量（差异清单及完整回退包，需要上一版 manifest）
   AFT_SSH_PASS='***' python tools/deploy/publish_update.py \
       --source dist/AutoWork --version 3.11.281 --mode incremental \
       --base-manifest out/update_manifest_3.11.280.json --notes "热修"
 
 发布语义（关键，避免用户下到半个包）：
-  - 包体先上传到 <remote>/packages/AutoWork-<version>-<mode>.zip
+  - 全量和增量都上传完整 ZIP，跨版本客户端可直接回退到全量安装
+  - 增量客户端按 files 清单下载本次变更，完整基线保存在本地
   - latest.json **最后**上传（一次性覆盖），客户端要么看到旧版要么看到新版，
     绝不会看到「指向还没传完的包」的中间态
   - 旧包保留最近 KEEP_PACKAGES 份，超出的删除（回滚需要）
@@ -23,13 +24,15 @@
 远端目录（nginx 静态，零 nginx 改动）：
   /opt/aftersale-web/dist/update/latest.json
   /opt/aftersale-web/dist/update/packages/*.zip
-  /opt/aftersale-web/dist/update/files/<rel>      增量模式的散文件
+  /opt/aftersale-web/dist/update/files/<包标识>/<rel>      增量模式的散文件
 """
 import argparse
 import hashlib
 import json
 import os
 import posixpath
+import re
+import shlex
 import stat
 import sys
 import time
@@ -46,7 +49,10 @@ CHUNK_LOG_EVERY = 50 * 1024 * 1024
 
 # 发布时排除的本地产物（用户数据/临时物，不该进更新包）
 EXCLUDE_DIR_NAMES = {"config", "logs", "database", "_update_staging", "__pycache__"}
-EXCLUDE_FILE_NAMES = {".update-pending", "update_result.log", "moyu_state.json"}
+EXCLUDE_FILE_NAMES = {
+    ".update-pending", "update_result.log", "moyu_state.json",
+    "settings.json", "settings.json.bak",
+}
 
 
 def sha256_file(path, chunk=1024 * 1024):
@@ -65,9 +71,10 @@ def walk_files(root):
     root = os.path.abspath(root)
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIR_NAMES]
+        dirnames[:] = [d for d in dirnames if d.casefold() not in EXCLUDE_DIR_NAMES]
         for fn in filenames:
-            if fn in EXCLUDE_FILE_NAMES:
+            name = fn.casefold()
+            if name in EXCLUDE_FILE_NAMES or name.startswith("frpc_xtcp"):
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root).replace("\\", "/")
@@ -106,6 +113,81 @@ def diff_manifest(old_files, new_files):
         if old.get(f["path"]) != f["sha256"]:
             changed.append(f["path"])
     return sorted(changed)
+
+
+def output_dir(root, explicit, preview):
+    """演练产物默认与正式发布基线分开存放。"""
+    if explicit:
+        return os.path.abspath(explicit)
+    return os.path.join(root, "out", "preview") if preview else os.path.join(root, "out")
+
+
+def prepare_package(source, out_dir, channel, version, mode, base_manifest="", min_version=""):
+    """生成完整回退包和客户端清单，保留下一次计算差异所需的完整基线。"""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", channel) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("渠道名或版本号格式无效")
+    all_files = walk_files(source)
+    if not all_files:
+        raise ValueError(f"产物目录为空或全被排除: {source}")
+    manifest = build_manifest(source, all_files)
+    manifest_path = os.path.join(out_dir, f"update_manifest_{version}.json")
+
+    # 低于基线的客户端会把 package.url 当完整安装包，只有 files 可以裁成差异清单。
+    changes = []
+    if mode == "incremental":
+        if not base_manifest or not os.path.isfile(base_manifest):
+            raise ValueError("增量发布需要 --base-manifest 指向上一版 manifest")
+        if (os.path.basename(base_manifest).casefold() == os.path.basename(manifest_path).casefold()
+                or (os.path.exists(manifest_path) and os.path.samefile(base_manifest, manifest_path))):
+            raise ValueError("增量发布不能覆盖同号基线")
+        match = re.fullmatch(r"update_manifest_(\d+\.\d+\.\d+)\.json", os.path.basename(base_manifest))
+        if match:
+            if min_version and min_version != match[1]:
+                raise ValueError("--min-version 与增量基线版本不一致")
+            min_version = match[1]
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", min_version):
+            raise ValueError("无法确定增量基线版本，请提供 --min-version")
+        if tuple(map(int, min_version.split("."))) >= tuple(map(int, version.split("."))):
+            raise ValueError("增量版本必须高于基线版本")
+        with open(base_manifest, encoding="utf-8") as f:
+            base = json.load(f)
+        # 老客户端只合并文件，已移除的 DLL 留在安装目录仍可能被优先加载。
+        current = {name.casefold() for name in all_files}
+        if any(item["path"].lower().endswith((".dll", ".pyd"))
+               and item["path"].casefold() not in current for item in base):
+            raise ValueError("新版移除了 DLL 或扩展模块，请改用全量发布")
+        changed = set(diff_manifest(base, manifest))
+        if not changed:
+            raise ValueError("无文件变更，未生成增量包")
+        changes = [item for item in manifest if item["path"] in changed]
+
+    # 同号重发时旧清单仍在使用，先把新包及散文件传到独立地址。
+    stem = f"{channel}-{version}-{mode}"
+    zip_local = os.path.join(out_dir, stem + ".zip")
+    make_zip(source, zip_local, all_files)
+    sha = sha256_file(zip_local)
+    remote_stem = f"{stem}-{sha[:16]}"
+    entries = [dict(item, url=f"files/{remote_stem}/{item['path']}") for item in changes]
+    return {
+        "pkg_local": zip_local,
+        "pkg_remote": posixpath.join(REMOTE_UPDATE_DIR, "packages", remote_stem + ".zip"),
+        "size": os.path.getsize(zip_local),
+        "sha256": sha,
+        "manifest": entries if mode == "incremental" else manifest,
+        "baseline": manifest,
+        "manifest_path": manifest_path,
+        "min_version": min_version,
+        "latest_local": os.path.join(out_dir, f"latest_{channel}.json"),
+        "files_local": {item["url"]: os.path.join(source, item["path"]) for item in entries},
+    }
+
+
+def save_baseline(payload):
+    """只在打包或发布成功后替换旧基线。"""
+    path = payload["manifest_path"]
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(payload["baseline"], f, ensure_ascii=False, indent=2)
+    os.replace(path + ".tmp", path)
 
 
 # ==================== 上传 ====================
@@ -160,79 +242,75 @@ def _put(sftp, local, remote, label=""):
 
 
 def _remote_sha256(ssh, remote_path):
-    rc, o, e = _run(ssh, f"sha256sum {remote_path!r} 2>/dev/null | cut -d' ' -f1")
+    rc, o, e = _run(ssh, f"sha256sum {shlex.quote(remote_path)} 2>/dev/null | cut -d' ' -f1")
     return o.strip() if rc == 0 else ""
 
 
-def upload(ssh, sftp, payload, channel, version, mode, notes, dry_run=False):
-    """上传包体/散文件，最后原子覆盖 latest.json；返回 latest 内容"""
-    pkg_remote = payload["pkg_remote"]
-    local_sha = payload["sha256"]
+def _replace_remote(ssh, path):
+    """同目录切换临时文件，避免客户端下载到未传完的内容。"""
+    rc, _, error = _run(ssh, f"mv -f {shlex.quote(path + '.tmp')} {shlex.quote(path)}")
+    if rc != 0:
+        raise RuntimeError(f"{path} 切换失败: {error}")
 
-    if dry_run:
-        print(f"[dry-run] 将上传 {pkg_remote}（{payload['size'] / 1048576:.1f} MB，"
-              f"sha256={local_sha[:16]}…）")
-    else:
-        print(f"上传包体 → {pkg_remote}")
-        _put(sftp, payload["pkg_local"], pkg_remote, label="pkg")
-        remote_sha = _remote_sha256(ssh, pkg_remote)
-        if remote_sha and remote_sha.lower() != local_sha.lower():
-            raise RuntimeError(
-                f"上传后 sha256 不一致：本地 {local_sha[:16]}… 远端 {remote_sha[:16]}…")
-        print(f"  远端校验通过 sha256={remote_sha[:16]}…")
 
-    # 增量模式：散文件也要上传（客户端按 manifest 逐个下载）
-    if mode == "incremental" and payload.get("files_local"):
-        base_remote = posixpath.join(REMOTE_UPDATE_DIR, "files")
-        n = 0
-        for rel, local_path in payload["files_local"].items():
-            remote = posixpath.join(base_remote, rel)
-            if dry_run:
-                n += 1
-                continue
-            _put(sftp, local_path, remote, label=rel)
-            n += 1
-        print(f"  增量散文件 {n} 个已上传")
-
-    entry = {
+def make_entry(payload, version, mode, notes, preview=False):
+    """演练用本地 ZIP 文件名，线上用包体相对更新源的路径。"""
+    url = (os.path.basename(payload["pkg_local"]) if preview
+           else posixpath.relpath(payload["pkg_remote"], REMOTE_UPDATE_DIR))
+    return {
         "version": version,
         "released_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "notes": notes or "",
         "min_version": payload.get("min_version", ""),
         "package": {
             "mode": mode,
-            "url": posixpath.relpath(pkg_remote, REMOTE_UPDATE_DIR),
-            "sha256": local_sha,
+            "url": url,
+            "sha256": payload["sha256"],
             "size": payload["size"],
         },
         "files": payload.get("manifest", []),
     }
 
-    # latest.json 原子切换：先传 .tmp 再 mv（同目录 rename，nginx 不会读到半截）
+
+def upload(ssh, sftp, payload, channel, version, mode, notes):
+    """校验远端包体后原子替换 latest.json，保留其他渠道。"""
+    pkg_remote = payload["pkg_remote"]
+    local_sha = payload["sha256"]
+    print(f"上传包体 → {pkg_remote}")
+    _put(sftp, payload["pkg_local"], pkg_remote + ".tmp", label="pkg")
+    remote_sha = _remote_sha256(ssh, pkg_remote + ".tmp")
+    if not remote_sha or remote_sha.lower() != local_sha.lower():
+        raise RuntimeError(
+            f"上传后 sha256 校验失败：本地 {local_sha[:16]}… 远端 {remote_sha[:16] or '未读到'}")
+    _replace_remote(ssh, pkg_remote)
+    print(f"  远端校验通过 sha256={remote_sha[:16]}…")
+
+    # 内容相同的重发可能命中相同 URL，散文件也先写临时路径再切换。
+    for rel, local_path in payload["files_local"].items():
+        remote = posixpath.join(REMOTE_UPDATE_DIR, rel)
+        _put(sftp, local_path, remote + ".tmp", label=rel)
+        _replace_remote(ssh, remote)
+
+    # 仅首次发布允许清单不存在，其他读取错误须中止，防止丢失其他渠道。
     latest_remote = posixpath.join(REMOTE_UPDATE_DIR, "latest.json")
-    existing = {}
-    if not dry_run:
-        try:
-            with sftp.open(latest_remote, "r") as f:
-                existing = json.loads(f.read().decode("utf-8", "replace") or "{}")
-        except Exception:
-            existing = {}
-    channels = dict(existing.get("channels") or {})
+    try:
+        with sftp.open(latest_remote, "r") as f:
+            channels = json.loads(f.read())["channels"]
+        if not isinstance(channels, dict):
+            raise ValueError("线上 latest.json 的 channels 格式错误")
+    except FileNotFoundError:
+        channels = {}
+    entry = make_entry(payload, version, mode, notes)
     channels[channel] = entry
     latest = {"updated_at": entry["released_at"], "channels": channels}
 
     local_latest = payload["latest_local"]
     with open(local_latest, "w", encoding="utf-8") as f:
         json.dump(latest, f, ensure_ascii=False, indent=2)
-    if dry_run:
-        print(f"[dry-run] 将覆盖 {latest_remote}（channel={channel}）")
-    else:
-        tmp_remote = latest_remote + ".tmp"
-        _put(sftp, local_latest, tmp_remote, label="latest.json")
-        rc, o, e = _run(ssh, f"mv -f {tmp_remote!r} {latest_remote!r}")
-        if rc != 0:
-            raise RuntimeError(f"latest.json 切换失败: {e}")
-        print(f"latest.json 已切换（channel={channel} → {version}）")
+    tmp_remote = latest_remote + ".tmp"
+    _put(sftp, local_latest, tmp_remote, label="latest.json")
+    _replace_remote(ssh, latest_remote)
+    print(f"latest.json 已切换（channel={channel} → {version}）")
     return latest
 
 
@@ -271,13 +349,13 @@ def main():
     ap.add_argument("--channel", default="autowork",
                     help="渠道名（autowork / aftersale），默认 autowork")
     ap.add_argument("--mode", default="full", choices=["full", "incremental"],
-                    help="full=整包 zip（默认）；incremental=只发变更文件")
+                    help="full=整包 zip（默认）；incremental=提供差异清单和全量回退包")
     ap.add_argument("--base-manifest", default="",
                     help="增量模式必填：上一版 manifest json 路径（算差异基线）")
     ap.add_argument("--min-version", default="",
                     help="低于此版本的客户端强制走全量（增量模式建议填上一版）")
     ap.add_argument("--notes", default="", help="更新说明（客户端弹窗展示）")
-    ap.add_argument("--out-dir", default="", help="本地打包输出目录，默认 out/")
+    ap.add_argument("--out-dir", default="", help="输出目录，正式发布默认 out/，演练默认 out/preview/")
     ap.add_argument("--pack-only", action="store_true",
                     help="只在本地生成 zip/manifest/latest.json，不上传")
     ap.add_argument("--dry-run", action="store_true",
@@ -289,77 +367,27 @@ def main():
         print(f"ERROR: 产物目录不存在: {source}")
         return 2
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    out_dir = os.path.abspath(args.out_dir) if args.out_dir else \
-        os.path.join(root, "out")
-    os.makedirs(out_dir, exist_ok=True)
-
-    all_files = walk_files(source)
-    if not all_files:
-        print(f"ERROR: 产物目录为空（或全被排除）: {source}")
+    preview = args.pack_only or args.dry_run
+    out_dir = output_dir(root, args.out_dir, preview)
+    try:
+        payload = prepare_package(source, out_dir, args.channel, args.version,
+                                  args.mode, args.base_manifest, args.min_version)
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: {exc}")
         return 2
-    manifest = build_manifest(source, all_files)
-    manifest_path = os.path.join(out_dir, f"update_manifest_{args.version}.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
-    print(f"产物文件 {len(all_files)} 个，manifest → {manifest_path}")
+    print(f"打包完成 → {payload['pkg_local']}（{len(payload['baseline'])} 个文件，"
+          f"{payload['size'] / 1048576:.1f} MB，sha256={payload['sha256'][:16]}…）")
 
-    # 增量：与基线 manifest 求差
-    mode = args.mode
-    target_files = all_files
-    if mode == "incremental":
-        if not args.base_manifest or not os.path.isfile(args.base_manifest):
-            print("ERROR: --mode incremental 需要 --base-manifest 指向上一版 manifest")
-            return 2
-        with open(args.base_manifest, encoding="utf-8") as f:
-            base = json.load(f)
-        changed = diff_manifest(base, manifest)
-        if not changed:
-            print("无文件变更，无需发布增量包")
-            return 0
-        target_files = changed
-        print(f"增量变更文件 {len(changed)} 个（基线 {os.path.basename(args.base_manifest)}）")
-        if not args.min_version:
-            print("提示：增量发布建议同时给 --min-version（上一版本号），"
-                  "让跨多版的旧客户端自动降级为全量")
-
-    zip_name = f"{args.channel}-{args.version}-{mode}.zip"
-    zip_local = os.path.join(out_dir, zip_name)
-    n = make_zip(source, zip_local, target_files)
-    size = os.path.getsize(zip_local)
-    sha = sha256_file(zip_local)
-    print(f"打包完成 → {zip_local}（{n} 个文件，{size / 1048576:.1f} MB，"
-          f"sha256={sha[:16]}…）")
-
-    payload = {
-        "pkg_local": zip_local,
-        "pkg_remote": posixpath.join(REMOTE_UPDATE_DIR, "packages", zip_name),
-        "size": size,
-        "sha256": sha,
-        "manifest": manifest,
-        "min_version": args.min_version,
-        "latest_local": os.path.join(out_dir, f"latest_{args.channel}.json"),
-        "files_local": {},
-    }
-    if mode == "incremental":
-        payload["files_local"] = {
-            rel: os.path.join(source, rel.replace("/", os.sep))
-            for rel in target_files
-        }
-
-    if args.pack_only:
-        # 本地也生成一份 latest.json 供联调（本地 http 服务可直接用）
-        latest = {"updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                  "channels": {args.channel: {
-                      "version": args.version,
-                      "released_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                      "notes": args.notes,
-                      "min_version": args.min_version,
-                      "package": {"mode": mode, "url": zip_name,
-                                  "sha256": sha, "size": size},
-                      "files": manifest}}}
+    # 演练只生成本地文件，连 SSH 前退出。
+    if preview:
+        entry = make_entry(payload, args.version, args.mode, args.notes, preview=True)
+        latest = {"updated_at": entry["released_at"], "channels": {args.channel: entry}}
         with open(payload["latest_local"], "w", encoding="utf-8") as f:
             json.dump(latest, f, ensure_ascii=False, indent=2)
-        print(f"--pack-only：本地 latest.json → {payload['latest_local']}")
+        save_baseline(payload)
+        print(f"本地清单 → {payload['latest_local']}")
+        if args.dry_run:
+            print(f"[dry-run] 预计上传 {payload['pkg_remote']} 和 {len(payload['files_local'])} 个散文件")
         return 0
 
     pw = os.environ.get("AFT_SSH_PASS")
@@ -370,25 +398,13 @@ def main():
     ssh = _ssh_connect(pw)
     sftp = ssh.open_sftp()
     try:
-        rc, o, e = _run(ssh, f"mkdir -p {REMOTE_UPDATE_DIR}/packages "
-                             f"{REMOTE_UPDATE_DIR}/files && ls -ld {REMOTE_UPDATE_DIR}")
-        print("远端目录:", o or e)
-        upload(ssh, sftp, payload, args.channel, args.version, mode,
-               args.notes, dry_run=args.dry_run)
-        if not args.dry_run:
-            prune_old_packages(ssh, args.channel, args.version, mode)
-            rc, o, e = _run(ssh, f"cat {REMOTE_UPDATE_DIR}/latest.json")
-            if rc == 0:
-                try:
-                    d = json.loads(o)
-                    ch = (d.get("channels") or {}).get(args.channel) or {}
-                    print("线上校验:", ch.get("version"),
-                          (ch.get("package") or {}).get("mode"),
-                          f"{(ch.get('package') or {}).get('size', 0) / 1048576:.1f} MB")
-                except Exception:
-                    print("线上 latest.json 解析失败:", o[:200])
-            rc, o, e = _run(ssh, f"ls -lh {REMOTE_UPDATE_DIR}/packages/ | tail -8")
-            print(o)
+        latest = upload(ssh, sftp, payload, args.channel, args.version, args.mode, args.notes)
+        # 清单可能超过 SSH 通道窗口，用 SFTP 直接读回，避免等待 cat 退出时互相阻塞。
+        with sftp.open(posixpath.join(REMOTE_UPDATE_DIR, "latest.json"), "r") as f:
+            if json.loads(f.read()) != latest:
+                raise RuntimeError("远端 latest.json 与本次发布内容不一致")
+        save_baseline(payload)
+        prune_old_packages(ssh, args.channel, args.version, args.mode)
     finally:
         sftp.close()
         ssh.close()

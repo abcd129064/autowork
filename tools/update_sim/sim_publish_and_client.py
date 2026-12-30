@@ -128,10 +128,9 @@ def main():
     check("v2 增量 zip 生成", os.path.isfile(v2_zip))
     with zipfile.ZipFile(v2_zip) as zf:
         inc_names = set(zf.namelist())
-    check("v2 增量只含变更文件（exe+version.json+a.dll）",
-          inc_names == {"AutoWork.exe", "version.json", "_internal/a.dll"},
-          str(sorted(inc_names)))
-    check("v2 增量不含未变更的 b.pyd", "_internal/b.pyd" not in inc_names)
+    check("v2 全量回退包包含未变更的 b.pyd", inc_names == names, str(sorted(inc_names)))
+    with open(os.path.join(out_dir, "update_manifest_3.11.281.json"), encoding="utf-8") as f:
+        check("v2 本地基线保留完整清单", {item["path"] for item in json.load(f)} == names)
 
     # 增量模式缺 base-manifest 必须报错（防误发全量清单为增量）
     rc = run_publish(["--source", src2, "--version", "3.11.999",
@@ -144,17 +143,16 @@ def main():
     latest = json.load(open(os.path.join(out_dir, "latest_autowork.json"),
                             encoding="utf-8"))
     entry2 = latest["channels"]["autowork"]
+    check("v2 增量清单只含变更文件",
+          {item["path"] for item in entry2["files"]} == {"AutoWork.exe", "version.json", "_internal/a.dll"})
     # 为 full 场景准备一份指向 v1 全量包的 latest（带顶级目录，模拟 onedir zip）
     shutil.copy(v1_zip, os.path.join(serve_dir, "packages",
                                      os.path.basename(v1_zip)))
-    shutil.copy(v2_zip, os.path.join(serve_dir, "packages",
-                                     os.path.basename(v2_zip)))
-    for rel, meta in [(f["path"], f) for f in entry2["files"]]:
-        srcf = os.path.join(src2, rel.replace("/", os.sep))
-        if os.path.isfile(srcf):
-            dst = os.path.join(serve_dir, "files", rel.replace("/", os.sep))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy(srcf, dst)
+    shutil.copy(v2_zip, os.path.join(serve_dir, entry2["package"]["url"]))
+    for item in entry2["files"]:
+        dst = os.path.join(serve_dir, item["url"])
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy(os.path.join(src2, item["path"]), dst)
     # 再造一个「带顶级目录」的全量包（PyInstaller onedir zip 的常见形态）
     nested_zip = os.path.join(serve_dir, "packages", "autowork-3.11.282-full.zip")
     with zipfile.ZipFile(nested_zip, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -312,6 +310,11 @@ def main():
               updater.resolve_mode(inc_entry, "3.11.280") == "incremental")
         check("resolve_mode: 低于 min_version → full",
               updater.resolve_mode(inc_entry, "3.11.100") == "full")
+        # 跨版本更新整目录换位，缺少未变化的运行库也会导致启动失败。
+        fallback = updater.prepare_update(base_url, inc_entry, inc_install,
+                                          main_exe="AutoWork.exe", local_version="3.11.100")
+        check("跨版本回退包含未变更的 b.pyd",
+              os.path.isfile(os.path.join(fallback["staging_dir"], "_internal", "b.pyd")))
         check("resolve_mode: 无 min_version → incremental",
               updater.resolve_mode({"package": {"mode": "incremental"}}, "1.0.0")
               == "incremental")
