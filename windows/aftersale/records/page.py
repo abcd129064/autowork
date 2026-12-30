@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QLabel, QFileDialog, QApplication, QStackedWidget,
-    QDialog, QPushButton as _QPushButton, QStyle, QFrame,
+    QBoxLayout, QDialog, QPushButton as _QPushButton, QStyle, QFrame, QSizePolicy,
 )
 from PySide6.QtCore import (
     Qt, QTimer, QPoint, QEvent, QUrl, QRectF, QRect,
@@ -22,7 +22,7 @@ from qfluentwidgets import (
     CaptionLabel, TitleLabel, CardWidget, MessageBox, MessageBoxBase, CheckBox,
     FluentWindow, MenuAnimationType, setCustomStyleSheet, qconfig, isDarkTheme,
     RadioButton, SpinBox, SegmentedWidget, ProgressBar, FlowLayout, ComboBox,
-    EditableComboBox,
+    EditableComboBox, IconWidget, TransparentPushButton,
 )
 from qfluentwidgets.components.widgets.menu import (
     CheckableMenu, CheckIndicatorMenuItemDelegate, MenuIndicatorType)
@@ -30,7 +30,7 @@ from qfluentwidgets.components.widgets.menu import (
 import json
 
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC, lighten
+from core.design_tokens import SEMANTIC, UI_V2, darken, lighten, ui_color, with_alpha
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import (
@@ -79,11 +79,17 @@ def _web_entry_url():
 
 
 def _web_link_html():
-    """超链接富文本：显示主机:端口，主题色无下划线，点击由 QLabel.openExternalLinks 用系统浏览器打开。"""
+    """网页入口只显示用途，保留本地服务或线上站点的实际链接。"""
     url = _web_entry_url().rstrip("/")
-    host = url.split("//", 1)[-1]
-    return (f'<a href="{url}" style="color: {current_accent_hex()}; '
-            f'text-decoration: none;">网页 {host}</a>')
+    accent = current_accent_hex()
+    color = lighten(accent, 0.35) if isDarkTheme() else darken(accent, 0.25)
+    return (f'<a href="{url}" style="color: {color}; '
+            f'text-decoration: none;">网页版</a>')
+
+
+_SPACE = UI_V2["space"]
+_SIZE = UI_V2["size"]
+_LINE = UI_V2["line"]["width"]
 
 # 板块二：记录与统计页
 
@@ -449,51 +455,11 @@ class RecordsPage(QWidget):
                       parent=self, duration=4000)
 
     def _init_ui(self):
-        """搭界面：概览卡行、工具栏、批量条、表格、底部分页，自上而下排。只有表格拿伸缩因子 1 吃剩余高度，其余固定高：窗口拉高时该变长的是表格，工具栏跟着长会让首屏少显示好几行记录。"""
+        """周期和概览共用一行，余下高度优先留给记录表。"""
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 14, 20, 12)
-        root.setSpacing(8)
-
-        # 周期概览指标卡
-        # 概览标题行：概览+ 网页入口/数据源指示
-        # 网页链接与数据源从独立页头行下移合并到本行、与概览齐平
-        ov_head = QHBoxLayout()
-        ov_head.setSpacing(8)
-        self._lbl_overview = BodyLabel("概览", self)
-        ov_head.addWidget(self._lbl_overview)
-        ov_head.addStretch(1)
-        # 网页版入口：浏览器打开售后面板网页。用富文本 QLabel 而非 HyperlinkButton：与数据源标签同字体族渲染，天然基线对齐，无按钮内边距导致的文字顶部裁切
-        self._btn_web = CaptionLabel("", self)
-        self._btn_web.setTextFormat(Qt.TextFormat.RichText)
-        self._btn_web.setOpenExternalLinks(True)
-        self._btn_web.setText(_web_link_html())
-        self._btn_web.setToolTip("在浏览器中打开售后面板网页（与下方表格数据源无关）")
-        ov_head.addWidget(self._btn_web)
-        sep_lbl = CaptionLabel("|", self)
-        sep_lbl.setStyleSheet("background: transparent;")
-        ov_head.addWidget(sep_lbl)
-        # 数据源指示：MySQL / 本地 SQLite / 降级兜底
-        self._lbl_source = CaptionLabel("", self)
-        ov_head.addWidget(self._lbl_source)
-        root.addLayout(ov_head)
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(8)
-        self._card_total = self._make_stats_card(cards_row)
-        self._card_unresolved = self._make_stats_card(cards_row)
-        self._card_initiative = self._make_stats_card(cards_row)
-        self._card_our_problem = self._make_stats_card(cards_row)
-        root.addLayout(cards_row)
-        # 「未解决」卡可点击：一键联动「是否解决=否」筛选，展示未解决条目再次点击恢复全部
-        unr_card = self._card_unresolved[0]
-        unr_card.setCursor(Qt.CursorShape.PointingHandCursor)
-        unr_card.setToolTip("点击查看未解决条目（再次点击恢复全部）")
-        unr_card.clicked.connect(self._on_unresolved_card_clicked)
-        # 「售后总数」卡可点击：打开详细统计弹窗
-        total_card = self._card_total[0]
-        total_card.setCursor(Qt.CursorShape.PointingHandCursor)
-        total_card.setToolTip(
-            "详细统计")
-        total_card.clicked.connect(self._on_total_card_clicked)
+        root.setContentsMargins(_SPACE["lg"], _SPACE["sm"], _SPACE["lg"], _SPACE["sm"])
+        root.setSpacing(_SPACE["xs"])
+        root.addWidget(self._make_overview())
 
         # 工具栏用库版 FlowLayout 加滚动容器锁高：窄宽自动换行不重叠，隐藏的任务反馈由 is_tight 跳过不占高度
         self._toolbar_scroll, self._toolbar_widget, self._toolbar = \
@@ -502,17 +468,13 @@ class RecordsPage(QWidget):
         toolbar_widget = self._toolbar_widget
         toolbar = self._toolbar
 
-        # 周期筛选录入页周期为只读芯片，筛选需可选项列表，故保持下拉形态不复用录入页组件
-        self._cycle_combo = ComboBox(self)
-        self._cycle_combo.setFixedWidth(210)
-        self._cycle_combo.currentIndexChanged.connect(
-            lambda _i: self._on_filter_changed())
-        toolbar.addWidget(self._cycle_combo)
+        toolbar.setHorizontalSpacing(_SPACE["xs"])
+        toolbar.setContentsMargins(0, 0, 0, 0)
 
         # 关键词搜索
         self._search_edit = SearchLineEdit(self)
         self._search_edit.setPlaceholderText("搜索")
-        self._search_edit.setFixedWidth(180)
+        self._search_edit.setFixedWidth(_SIZE["field_mid"] + _SPACE["lg"])
         self._search_edit.textChanged.connect(self._on_search_input)
         toolbar.addWidget(self._search_edit)
 
@@ -538,7 +500,7 @@ class RecordsPage(QWidget):
         self._btn_add.clicked.connect(self._on_add)
         toolbar.addWidget(self._btn_add)
 
-        self._btn_import = PushButton(FluentIcon.ADD, "导入", self)
+        self._btn_import = TransparentPushButton(FluentIcon.FOLDER, "导入", self)
         self._btn_import.setToolTip("一次性导入 售后问题汇总 xlsx 历史数据")
         self._btn_import.clicked.connect(self._on_import)
         toolbar.addWidget(self._btn_import)
@@ -546,21 +508,20 @@ class RecordsPage(QWidget):
         self._import_feedback = TaskFeedback(toolbar_widget)
         toolbar.addWidget(self._import_feedback)
 
-        self._btn_export = PushButton(FluentIcon.DOWNLOAD, "导出", self)
+        self._btn_export = TransparentPushButton(FluentIcon.DOWNLOAD, "导出", self)
         self._btn_export.setToolTip("按当前筛选条件导出")
         self._btn_export.clicked.connect(self._on_export)
         toolbar.addWidget(self._btn_export)
         self._export_feedback = TaskFeedback(toolbar_widget)
         toolbar.addWidget(self._export_feedback)
 
-        self._btn_refresh = PushButton(FluentIcon.SYNC, "刷新", self)
+        self._btn_refresh = TransparentPushButton(FluentIcon.SYNC, "刷新", self)
         self._btn_refresh.setToolTip("重新查询数据库")
         self._btn_refresh.clicked.connect(self._on_refresh)
         toolbar.addWidget(self._btn_refresh)
 
         # pygwalker 自助分析入口
-        self._btn_stats_chart = PushButton(
-            FluentIcon.HISTORY, "统计", self)
+        self._btn_stats_chart = TransparentPushButton(FluentIcon.PIE_SINGLE, "统计", self)
         self._btn_stats_chart.setToolTip(
             "打开 pygwalker 自助分析窗口")
         self._btn_stats_chart.clicked.connect(self._on_open_stats_chart)
@@ -575,15 +536,36 @@ class RecordsPage(QWidget):
                          self._stats_feedback):
             feedback.layout_changed.connect(self._refresh_toolbar_geometry)
 
-        root.addWidget(toolbar_scroll)
+        # 查询和操作从左侧换行，右侧只显示数据来源和独立的网页入口。
+        tools = QHBoxLayout()
+        tools.setSpacing(_SPACE["md"])
+        tools.addWidget(toolbar_scroll, 1)
+        self._lbl_source = CaptionLabel("", self)
+        tools.addWidget(self._lbl_source, 0, Qt.AlignTop)
+        self._btn_web = CaptionLabel(_web_link_html(), self)
+        self._btn_web.setTextFormat(Qt.TextFormat.RichText)
+        self._btn_web.setOpenExternalLinks(True)
+        self._btn_web.setToolTip("售后网页独立连接数据源")
+        tools.addWidget(self._btn_web, 0, Qt.AlignTop)
+        for label in (self._lbl_source, self._btn_web):
+            label.setFixedHeight(_SIZE["control"])
+        root.addLayout(tools)
 
-        # 高级筛选面板
-        # 12+ 控件全铺在工具栏会把首屏挤到 3 行并压缩表格；折叠后常用筛选仍一键可达，其余点「筛选」展开，生效数写在按钮上
+        # 每组筛选条件一起换行，避免窄窗口里标签留在上一行。
         self._filter_panel = QWidget(self)
         fp_lay = FlowLayout(self._filter_panel)
-        fp_lay.setContentsMargins(2, 2, 2, 4)
-        fp_lay.setHorizontalSpacing(8)
-        fp_lay.setVerticalSpacing(4)
+        fp_lay.setContentsMargins(0, 0, 0, 0)
+        fp_lay.setHorizontalSpacing(_SPACE["lg"])
+        fp_lay.setVerticalSpacing(_SPACE["xs"])
+
+        def add_filter(title, control):
+            pair = QWidget(self._filter_panel)
+            row = QHBoxLayout(pair)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(_SPACE["xs"])
+            row.addWidget(CaptionLabel(title, pair))
+            row.addWidget(control)
+            fp_lay.addWidget(pair)
 
         # 类型筛选
         self._type_combo = EditableComboBox(self._filter_panel)
@@ -595,31 +577,27 @@ class RecordsPage(QWidget):
         # 手输时无 index 变化，走防抖搜索
         self._type_combo.currentTextChanged.connect(
             lambda _t: self._search_timer.start())
-        fp_lay.addWidget(CaptionLabel("类型：", self._filter_panel))
-        fp_lay.addWidget(self._type_combo)
+        add_filter("类型", self._type_combo)
 
         # 是否解决筛选
         self._resolved_seg = YesNoSegment("", self._filter_panel, include_all=True)
         self._resolved_seg.currentItemChanged.connect(
             lambda _k: self._on_filter_changed())
-        fp_lay.addWidget(CaptionLabel("已解决：", self._filter_panel))
-        fp_lay.addWidget(self._resolved_seg)
+        add_filter("已解决", self._resolved_seg)
 
         # 是否是我们的问题筛选
         self._our_problem_seg = YesNoSegment("", self._filter_panel, include_all=True)
         self._our_problem_seg.setToolTip("我方问题")
         self._our_problem_seg.currentItemChanged.connect(
             lambda _k: self._on_filter_changed())
-        fp_lay.addWidget(CaptionLabel("我方问题：", self._filter_panel))
-        fp_lay.addWidget(self._our_problem_seg)
+        add_filter("我方问题", self._our_problem_seg)
 
         # 是否我们主动发起筛选
         self._initiative_seg = YesNoSegment("", self._filter_panel, include_all=True)
         self._initiative_seg.setToolTip("主动发起")
         self._initiative_seg.currentItemChanged.connect(
             lambda _k: self._on_filter_changed())
-        fp_lay.addWidget(CaptionLabel("主动发起：", self._filter_panel))
-        fp_lay.addWidget(self._initiative_seg)
+        add_filter("主动发起", self._initiative_seg)
 
         self._filter_panel.setVisible(False)
         root.addWidget(self._filter_panel)
@@ -657,7 +635,7 @@ class RecordsPage(QWidget):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.verticalHeader().setVisible(False)
         # 行高放宽到 40：双行单元格需要两行文字空间
-        self._table.verticalHeader().setDefaultSectionSize(40)
+        self._table.verticalHeader().setDefaultSectionSize(_SIZE["table_row"])
         self._table.setAlternatingRowColors(True)
         self._table.setWordWrap(False)
         self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -669,7 +647,13 @@ class RecordsPage(QWidget):
         self._table.itemChanged.connect(self._on_item_changed)
         header = self._table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        # 其他列保持 Interactive；最后一列 stretch 拉伸填满剩余宽度，使表格铺满面板右侧不留白；操作列按钮仍靠左
+        # 表头跟随数据的对齐方式，操作列拉伸时标题仍靠近行内链接。
+        for index, (key, _title, _width) in enumerate(TABLE_COLUMNS, start=_COL_CHECK + 1):
+            if key not in _YES_NO_COLORS:
+                self._table.horizontalHeaderItem(index).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._apply_record_theme()
+        qconfig.themeChanged.connect(self._apply_record_theme)
+        qconfig.themeColorChanged.connect(self._apply_record_theme)
         header.setStretchLastSection(True)
         self._table.setColumnWidth(_COL_CHECK, 36)
         for i, (_k, _h, w) in enumerate(TABLE_COLUMNS):
@@ -703,7 +687,7 @@ class RecordsPage(QWidget):
 
         # 分页 + 状态栏
         bottom = QHBoxLayout()
-        bottom.setSpacing(4)
+        bottom.setSpacing(_SPACE["xs"])
         self._lbl_stats = CaptionLabel("正在查询…", self)
         bottom.addWidget(self._lbl_stats)
         self._btn_columns = ToolButton(FluentIcon.VIEW, self)
@@ -738,7 +722,7 @@ class RecordsPage(QWidget):
         self._page_jump_edit.returnPressed.connect(self._on_jump_page)
         bottom.addWidget(self._page_jump_edit)
         self._page_size_combo = ComboBox(self)
-        self._page_size_combo.setFixedWidth(92)
+        self._page_size_combo.setFixedWidth(_SIZE["button_min_w"] + _SPACE["lg"])
         for size in (30, 60, 100, 200):
             self._page_size_combo.addItem(f"{size} 条/页", userData=size)
         cur_idx = self._page_size_combo.findData(self._page_size)
@@ -748,7 +732,20 @@ class RecordsPage(QWidget):
         self._page_size_combo.activated.connect(self._on_page_size_activated)
         bottom.addWidget(self._page_size_combo)
         root.addLayout(bottom)
+
+        # 主窗口会给按钮加最小内容高度，和画廊一样扣除上下边框再对齐搜索框。
+        inner = _SIZE["control"] - 2 * _LINE
+        height_qss = (f"ComboBox, PushButton[hasIcon=true], PrimaryPushButton {{"
+                      f" min-height: {inner}px; padding-top: 0; padding-bottom: 0; }}"
+                      f"TransparentPushButton[hasIcon=true] {{ min-height: {_SIZE['control']}px;"
+                      f" padding-top: 0; padding-bottom: 0; }}")
+        self._search_edit.setFixedHeight(_SIZE["control"])
+        for control in (self._cycle_combo, self._btn_filter, self._btn_add, self._btn_import,
+                        self._btn_export, self._btn_refresh, self._btn_stats_chart, self._page_size_combo):
+            control.setFixedHeight(_SIZE["control"])
+            setCustomStyleSheet(control, height_qss, height_qss)
         self._update_filter_badge()
+        self._card_total[0].installEventFilter(self)
 
     def _refresh_toolbar_geometry(self):
         """任务条显隐会改变流式工具栏的宽度需求，立即重排并回写滚动区高度。"""
@@ -763,9 +760,125 @@ class RecordsPage(QWidget):
 
     # 概览卡与批量条构造
 
-    def _make_stats_card(self, layout) -> tuple:
-        """造一张指标卡并返回 (卡片, 标题, 数字, 说明) 四元组。"""
-        return make_overview_card(self, layout)
+    def _make_overview(self):
+        """周期选择决定统计范围，四个指标共享同一条基线。"""
+        self._overview = QFrame(self)
+        self._overview.setObjectName("recordsOverview")
+        row = QHBoxLayout(self._overview)
+        row.setContentsMargins(_SPACE["sm"], _SPACE["xs"], _SPACE["xs"], _SPACE["xs"])
+        row.setSpacing(_SPACE["xs"])
+
+        # 周期始终与概览相邻，翻页和收起筛选都不改变范围。
+        scope = QVBoxLayout()
+        scope.setSpacing(_SPACE["2xs"])
+        self._lbl_overview = QLabel("概览", self._overview)
+        self._lbl_overview.setToolTip("按周期、类型和关键词统计，不随判定项变化")
+        self._cycle_combo = ComboBox(self._overview)
+        self._cycle_combo.setFixedWidth(_SIZE["date"])
+        self._cycle_combo.currentIndexChanged.connect(lambda _i: self._on_filter_changed())
+        scope.addWidget(self._lbl_overview)
+        scope.addWidget(self._cycle_combo)
+        row.addLayout(scope)
+
+        # 只有前两项能操作，用原生按钮保留键盘焦点和空格触发。
+        self._metric_layouts = []
+        self._card_total = self._make_stats_card(row, "售后总数", FluentIcon.CHEVRON_RIGHT)
+        self._card_unresolved = self._make_stats_card(row, "未解决", FluentIcon.FILTER)
+        self._card_initiative = self._make_stats_card(row, "主动发起")
+        self._card_our_problem = self._make_stats_card(row, "我方问题")
+        total, unresolved = self._card_total[0], self._card_unresolved[0]
+        total.setToolTip("详细统计")
+        total.clicked.connect(self._on_total_card_clicked)
+        unresolved.setToolTip("仅筛选未解决记录")
+        unresolved.setCheckable(True)
+        unresolved.clicked.connect(self._on_unresolved_card_clicked)
+        return self._overview
+
+    def _make_stats_card(self, layout, title, icon=None) -> tuple:
+        """标题与来源数量靠近主值，只有可操作项显示图标。"""
+        divider = QFrame(self._overview)
+        divider.setObjectName("metricDivider")
+        divider.setFixedSize(_LINE, _SIZE["table_row"])
+        layout.addWidget(divider, 0, Qt.AlignVCenter)
+        cell = _QPushButton(self._overview) if icon else QWidget(self._overview)
+        cell.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.addWidget(cell, 1)
+        body = QVBoxLayout(cell)
+        body.setContentsMargins(_SPACE["xs"], _SPACE["2xs"], _SPACE["xs"], _SPACE["2xs"])
+        body.setSpacing(0)
+
+        # 标题和图标都属于同一点击区域，读屏使用完整指标名。
+        heading = QHBoxLayout()
+        heading.setSpacing(_SPACE["xs"])
+        label = QLabel(title, cell)
+        heading.addWidget(label)
+        if icon:
+            cell.setObjectName("metricButton")
+            cell.setAccessibleName(title)
+            cell.setCursor(Qt.PointingHandCursor)
+            mark = IconWidget(icon, cell)
+            mark.setFixedSize(_SPACE["sm"], _SPACE["sm"])
+            heading.addWidget(mark)
+        heading.addStretch(1)
+        body.addLayout(heading)
+
+        values = QHBoxLayout()
+        values.setSpacing(_SPACE["xs"])
+        num = QLabel("—", cell)
+        num.setObjectName("metricValue")
+        sub = QLabel("—", cell)
+        sub.setObjectName("metricDetail")
+        values.addWidget(num)
+        values.addWidget(sub, 1, Qt.AlignVCenter)
+        body.addLayout(values)
+        self._metric_layouts.append(values)
+        return cell, label, num, sub
+
+    def _fit_overview(self):
+        """任一指标放不下分母时，整行说明移到数字下方，保持数值对齐。"""
+        cells = (self._card_total, self._card_unresolved, self._card_initiative,
+                 self._card_our_problem)
+        needed = max(num.sizeHint().width() + sub.sizeHint().width()
+                     for _, _, num, sub in cells)
+        # 窄窗口在查询返回前就给说明预留一行，首批结果不会把表格往下推。
+        stacked = max(needed, _SIZE["field_mid"]) + 3 * _SPACE["xs"] > cells[0][0].width()
+        direction = QBoxLayout.TopToBottom if stacked else QBoxLayout.LeftToRight
+        if self._metric_layouts[0].direction() == direction:
+            return
+        for values in self._metric_layouts:
+            values.setDirection(direction)
+            values.setSpacing(0 if stacked else _SPACE["xs"])
+
+    def _apply_record_theme(self):
+        """只刷新当前页的概览和表头，切换主题时不重新查询记录。"""
+        dark = isDarkTheme()
+        accent = current_accent_hex()
+        line = ui_color("line", dark)
+        number = UI_V2["type"]["number"]
+        radius = UI_V2["radius"]
+        self._overview.setStyleSheet(
+            f"QFrame#recordsOverview {{ background: {ui_color('card' if dark else 'control', dark)};"
+            f" border: {_LINE}px solid {line}; border-radius: {radius['card']}px; }}"
+            f"QFrame#metricDivider {{ background: {line}; }}"
+            f"QLabel {{ color: {ui_color('body', dark)}; background: transparent; }}"
+            f"QLabel#metricValue {{ color: {ui_color('number', dark)};"
+            f" font-size: {number['size']}px; font-weight: {number['weight']}; }}"
+            f"QLabel#metricDetail {{ color: {ui_color('secondary', dark)};"
+            f" font-size: {UI_V2['type']['caption']['size']}px; }}"
+            f"QPushButton#metricButton {{ background: transparent; border: {_LINE}px solid transparent;"
+            f" border-radius: {radius['control']}px; }}"
+            f"QPushButton#metricButton:hover {{ background: {ui_color('hover', dark)}; }}"
+            f"QPushButton#metricButton:focus {{ border-color: {accent}; }}"
+            f"QPushButton#metricButton:checked {{ background: {with_alpha(accent, 0.14)}; }}")
+
+        # 文字列与行内文案对齐，三列判定值居中。
+        header = self._table.horizontalHeader()
+        header.setStyleSheet(
+            f"QHeaderView::section {{ background: transparent; color: {ui_color('body', dark)};"
+            f" border: none; border-bottom: {_LINE}px solid {line};"
+            f" padding: 0 {_SPACE['md']}px; height: {_SIZE['control']}px; }}"
+            f"QHeaderView::section:hover {{ background: {ui_color('hover', dark)}; }}")
+        self._btn_web.setText(_web_link_html())
 
     def _make_batch_bar(self) -> QWidget:
         """批量操作条：勾选后浮现的实底卡片。"""
@@ -1041,13 +1154,11 @@ class RecordsPage(QWidget):
         card_info = getattr(self, "_card_unresolved", None)
         if not card_info:
             return
-        sub = card_info[3]
-        if self._resolved_seg.value() == "否":
-            sub.setText("筛选中")
-            sub.setStyleSheet("color: %s;" % current_accent_hex())
-        else:
-            sub.setText("")
-            sub.setStyleSheet("")
+        card, _, _, sub = card_info
+        active = self._resolved_seg.value() == "否"
+        sub.setText("筛选中" if active else "")
+        if card is not None:
+            card.setChecked(active)
 
     def apply_external_filter(self, payload: dict):
         """外部结构化筛选入口。"""
@@ -1159,7 +1270,7 @@ class RecordsPage(QWidget):
             text, color = ("数据源: 本地 SQLite 原因：服务器 MySQL 连接不可达",
                            SEMANTIC["warning"])
         self._lbl_source.setText(text)
-        self._lbl_source.setStyleSheet(f"color: {color};")
+        self._lbl_source.setTextColor(color, lighten(color, 0.45))
         self._lbl_source.setToolTip("MySQL 断开时改用本地库，恢复后自动合并")
         # 同步刷新网页入口
         self._btn_web.setText(_web_link_html())
@@ -1504,12 +1615,8 @@ class RecordsPage(QWidget):
         self._stats_dirty = False
         self._update_overview(stats if stats is not None else (self._last_stats or {}))
         cycle = self._current_filters().get("cycle_start") or ""
-        if cycle:
-            self._lbl_cycle.setText(f"周期: {aftersale_db.cycle_label(cycle)}")
-            self._lbl_overview.setText("概览")
-        else:
-            self._lbl_cycle.setText("周期: 全部")
-            self._lbl_overview.setText("概览")
+        period = aftersale_db.cycle_label(cycle) if cycle else "全部"
+        self._lbl_cycle.setText(f"周期: {period}")
         # 成功即收掉失败条并切回表格/空态占位
         self._refresh_table_state()
         if self._manual_refresh:
@@ -1548,47 +1655,24 @@ class RecordsPage(QWidget):
     # 概览指标卡
 
     def _update_overview(self, stats: dict):
-        """统计 → 四张指标卡。"""
+        """判定筛选只收窄表格，概览中的比例沿用同一分母。"""
         total = int(stats.get("total") or 0)
         resolved = int(stats.get("resolved") or 0)
         unresolved = int(stats.get("unresolved") or 0)
-        initiative = int(stats.get("initiative") or 0)
-        our_problem = int(stats.get("our_problem") or 0)
-        base = "font-size: 24px; font-weight: 500; background: transparent;"
-
-        _card, _lbl, num, sub = self._card_total
-        _lbl.setText("售后总数")
-        num.setText(str(total))
-        num.setStyleSheet(base)
-        sub.setText(f"已解决 {resolved}　未解决 {unresolved}")
-
-        _card, _lbl, num, sub = self._card_unresolved
-        _lbl.setText("未解决")
-        num.setText(str(unresolved))
-        # 未解决为 0 时用常规字色，有积压时用危险红提醒
-        color = SEMANTIC["danger"] if unresolved > 0 else ""
-        num.setStyleSheet(base + (f" color: {color};" if color else ""))
-        sub.setText("")
+        self._card_total[2].setText(str(total))
+        self._card_total[3].setText(f"已解决 {resolved}")
+        self._card_unresolved[2].setText(str(unresolved))
+        pending = self._card_unresolved[2]
+        style = f"color: {SEMANTIC['danger']};" if unresolved else ""
+        if pending.styleSheet() != style:
+            pending.setStyleSheet(style)
         self._sync_unresolved_card_state()
 
-        _card, _lbl, num, sub = self._card_initiative
-        _lbl.setText("主动发起")
-        num.setText(qs.format_rate_pct(initiative, total))
-        num.setStyleSheet(base)
-        sub.setText(f"{initiative} / {total} 条" if total else "—")
-
-        _card, _lbl, num, sub = self._card_our_problem
-        _lbl.setText("我方问题")
-        num.setText(qs.format_rate_pct(our_problem, total))
-        num.setStyleSheet(base)
-        sub.setText(f"{our_problem} / {total} 条" if total else "—")
-
-        # 概览卡统计口径刻意不含 resolved/is_*，用 tooltip 明示，避免用户把卡片当成「当前列表筛选后」的占比
-        tip = ("概览口径：按当前周期/类型/关键词统计全部记录，"
-               "不随「已解决/我方问题/主动发起」筛选收窄。")
-        self._lbl_overview.setToolTip(tip)
-        _card, _lbl, _n, _s = self._card_unresolved
-        _card.setToolTip("点击查看未解决条目（再次点击恢复全部）。\n" + tip)
+        for key, card in (("initiative", self._card_initiative), ("our_problem", self._card_our_problem)):
+            count = int(stats.get(key) or 0)
+            card[2].setText(qs.format_rate_pct(count, total))
+            card[3].setText(f"{count} / {total} 条" if total else "—")
+        self._fit_overview()
 
     # 表格渲染
 
@@ -1720,6 +1804,8 @@ class RecordsPage(QWidget):
         """表格区尺寸变化时贴齐悬浮批量条；记录滚轮时间供静默刷新避让。"""
         if obj is self._table.viewport() and event.type() == QEvent.Type.Wheel:
             self._last_wheel_ts = time.monotonic()
+        elif obj is self._card_total[0] and event.type() == QEvent.Type.Resize:
+            self._fit_overview()
         elif (obj is getattr(self, "_table_stack", None)
                 and event.type() == QEvent.Type.Resize):
             self._position_batch_bar()

@@ -10,25 +10,21 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, PushB
 from core.design_tokens import DIALOG_SIZE
 from core.payment_ledger import export_xlsx, text
 from core.table_shortcuts import bind_table_copy_shortcut
+from database.table_db import natural_sort_key
 from windows.payment.common import COLUMN_WIDTHS, SIZE, SPACE
 from windows.payment.dialogs import PaymentDialog
 
 
-KINDS = ("仅球桌管理", "仅历史台账", "场地不符", "重复桌号", "场地缺失")
+KINDS = ("仅历史台账", "场地不符", "重复桌号", "场地缺失")
 HEADERS = ("差异类型", "桌号", "设备 ID", "当前球房", "当前场地号", "历史球房", "历史场地号", "台账行号")
 DEVICE_FIELDS = (("设备状态", "status"), ("球桌类型", "tableType"), ("安装时间", "createTime"))
 DEVICE_LABELS = {"status": {"0": "正常启动", "2": "退单"}, "tableType": {"2": "手动版本"}}
 
 
 def _summary(model):
-    # 分项按差异行计数。重号两侧可能各有多条，台数净差只能从两份完整清单计算。
+    # 固定的历史台账不随新装设备更新，台数净差不能作为待核数量。
     counts = Counter(entry.kind for entry in model.differences)
-    parts = [f"{kind} {counts[kind]:,}" for kind in KINDS]
-    roster = getattr(model, "roster", None)
-    if roster and roster.devices:
-        delta = len(roster.devices) - len(model.ledger.bindings)
-        parts.append(f"台数净差 {delta:+,}（球桌管理减历史台账）" if delta else "两侧台数相同")
-    return "　".join(parts)
+    return "　".join(f"{kind} {counts[kind]:,}" for kind in KINDS)
 
 
 def _device_label(key, value):
@@ -203,6 +199,13 @@ class ReconciliationDialog(PaymentDialog):
                                   for (title, _), value in zip(DEVICE_FIELDS, self._device(entry))))
         if entry.history:
             lines.append("历史台账　" + _history_text(entry.history))
+        if entry.kind == "仅历史台账":
+            row = entry.history
+            lines.append("球桌管理中没有同号设备，历史收款记录保留。")
+            if row.club and row.venue:
+                numbers = {r.no for r in self.model.current if r.club == row.club and r.venue == row.venue and r.no}
+                if numbers:
+                    lines.append("同场地桌号　" + "、".join(sorted(numbers, key=natural_sort_key)))
         if entry.candidates:
             lines.append("候选历史行　" + _candidate_text(entry))
         self.details.setPlainText("\n".join(lines))

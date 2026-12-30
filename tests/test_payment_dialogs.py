@@ -226,11 +226,29 @@ def test_reminder_copies_only_draft_and_cancel_closes(page, monkeypatch):
     _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
 
 
+def _show_assignment(dialog, page):
+    from qfluentwidgets.window.fluent_window import FluentTitleBar
+
+    dialog.show()
+    QApplication.processEvents()
+    assert dialog.isWindow() and dialog.window() is not page.window()
+    assert isinstance(dialog.titleBar, FluentTitleBar)
+    assert dialog.titleBar.maxBtn.isVisible() and "账单归属" in dialog.windowTitle()
+    dialog.resize(dialog.minimumSize())
+    QApplication.processEvents()
+    assert dialog.size() == dialog.minimumSize()
+    assert dialog.splitter.count() == dialog.compare.count() == 2
+    assert dialog.bill_table.isVisible() and dialog.candidates.isVisible()
+    assert dialog.bill_table.horizontalScrollBar().maximum() == 0
+    assert dialog.candidates.horizontalScrollBar().maximum() == 0
+    assert dialog.save_btn.isVisible()
+
+
 def test_assignment_saves_without_dismissing_list(page):
     from windows.payment.assignment import ConflictDialog
 
     dialog = ConflictDialog(page, CUTOVER)
-    _show(dialog, page.window(), "归属")
+    _show_assignment(dialog, page)
     candidates = dialog.findChild(ListWidget)
     assert candidates.isVisible() and candidates.count() == 2
     target = candidates.item(0)
@@ -241,11 +259,121 @@ def test_assignment_saves_without_dismissing_list(page):
     check = candidates.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, candidates)
     QTest.mouseClick(candidates.viewport(), Qt.MouseButton.LeftButton, pos=check.center())
     assert target.checkState() == Qt.CheckState.Checked
-    dialog.yesButton.click()
-    _stay_open(dialog)
+    dialog.save_btn.click()
+    assert dialog.isVisible()
     assert Ledger.load(page.session.cache).manual_links == {"101": [number]}
     assert (number, CUTOVER) in page.model.manual_matched
-    _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+    dialog.cancelButton.click()
+    assert not dialog.isVisible()
+
+
+def test_conflict_window_resizes_preserves_drafts_and_skips_occupied_desks(page):
+    source = page.ledger.snapshots[CUTOVER][0]
+    other = replace(source, id="102", contract="B2")
+    # 留三桌，两笔各收一桌。保存一笔后另一笔仍有两张候选桌，不能自动归属。
+    rows = [*page.ledger.bindings, replace(page.ledger.bindings[0], row=4, no="003")]
+    assert page.session.apply_local(Ledger(rows).synced(CUTOVER, [source, other]))
+    dialog = page._open_conflict(CUTOVER)
+    _show_assignment(dialog, page)
+    assert page._open_conflict(CUTOVER) is dialog
+    dialog.showMaximized()
+    QApplication.processEvents()
+    assert dialog.isMaximized()
+    dialog.showNormal()
+    QApplication.processEvents()
+    assert not dialog.isMaximized() and not page.window().isMaximized()
+    dialog.resize(1260, 700)
+    dialog.splitter.setSizes([380, 860])
+    dialog.compare.setSizes([340, 500])
+    QApplication.processEvents()
+    assert dialog.splitter.sizes()[0] == 380 and dialog.compare.sizes()[0] == 340
+
+    # 同一张桌暂时存在两笔草稿里。保存一笔后，另一笔不能残留无法取消的勾选。
+    item = dialog.candidates.item(0)
+    QTest.mouseClick(dialog.candidates.viewport(), Qt.MouseButton.LeftButton,
+                     pos=dialog.candidates.visualItemRect(item).center())
+    number = item.data(Qt.ItemDataRole.UserRole)
+    assert dialog.checked_rows == {number}
+    dialog.next_btn.click()
+    assert dialog.current_bill() == other and not dialog.checked_rows
+    dialog.prev_btn.click()
+    assert dialog.checked_rows == {number}
+    assert page._open_conflict(CUTOVER, other.id) is dialog
+    dialog.candidates.item(0).setCheckState(Qt.CheckState.Checked)
+    dialog.save_btn.click()
+    assert dialog.current_bill() == source and not dialog.checked_rows
+    assert not dialog.save_btn.isEnabled()
+    assert page.session.ledger.manual_links == {other.id: [number]}
+    dialog.close()
+
+
+def test_conflict_scopes_and_confirmed_billing_start_in_detail(page):
+    from windows.payment.details import MonthDetailDialog
+
+    row, other = page.ledger.bindings
+    third = replace(row, no="003", row=4, club="乙球房", venue="02")
+    rows = [row, other, third]
+    roster = [dict(id=str(r.row), name=r.no, roomName=r.club, roomCode=r.venue) for r in rows]
+    bill = page.ledger.snapshots[CUTOVER][0]
+    meta = {"roster": roster, "equipments": [{"contractNo": bill.contract, "tableNo": row.no}]}
+    ledger = Ledger(rows).synced(CUTOVER, [replace(bill, count=2)], meta)
+    assert page.session.apply_local(ledger)
+    dialog = page._open_conflict(CUTOVER)
+    for index, expected in enumerate((1, 2, 3)):
+        dialog.desk_scope.setCurrentIndex(index)
+        assert dialog.candidates.count() == expected
+    dialog.candidates.item(0).setCheckState(Qt.CheckState.Checked)
+    dialog.keyword.setText("003")
+    assert dialog.candidates.count() == 1 and dialog.checked_rows == {row.row}
+    assert page.session.apply_local(ledger.with_billing_start(
+        row.club, row.venue, "B1", "2027-01", {row.row: row.no}))
+    assert not dialog.checked_rows and "重置" in dialog.message.text()
+    for month in (HISTORY[-1], CUTOVER):
+        detail = MonthDetailDialog(page, page.session.model, row, month)
+        assert detail.value_of("起收月") == "2027-01"
+        assert detail.value_of("支付状态") == "/"
+        if month < CUTOVER:
+            assert detail.value_of("Excel 原值") == "未付"
+        detail.deleteLater()
+    dialog.close()
+
+
+def test_conflict_window_closes_when_host_detaches(page):
+    from windows.payment.hub import PaymentHub
+
+    hub = PaymentHub(session=page.session)
+    window = hub.tables_page._open_conflict(CUTOVER)
+    assert window.isVisible()
+    hub.detach_workers()
+    assert not window.isVisible()
+    hub.deleteLater()
+
+
+def test_version_change_details_and_assignment_only_offer_new_table(page):
+    from windows.payment.assignment import ConflictDialog
+    from windows.payment.details import MonthDetailDialog
+
+    row = page.ledger.bindings[0]
+    old = replace(row, mode="退单", state="未绑账单")
+    new = replace(row, row=3, mode="试用", code="C")
+    common = {"name": row.no, "roomName": row.club, "roomCode": row.venue}
+    meta = {"roster": [dict(common, id="1", tableType="2", status="2", createTime="2025-12-18"),
+                       dict(common, id="2", tableType="1", status="0", createTime="2026-12-04")],
+            "contracts": {"1": {"contractNo": "C", "startTime": "2027-01-01"}},
+            "equipments": [{"tableNo": row.no, "clubName": row.club, "contractId": 1}]}
+    ledger = Ledger([old, new]).synced(CUTOVER, [], meta)
+    assert page.session.apply_local(ledger)
+    for desk, field, expected in [(old, "退单日期", "未提供"), (new, "合同开始时间", "2027-01-01")]:
+        detail = MonthDetailDialog(page, page.model, desk, CUTOVER)
+        assert detail.value_of("支付状态") == desk.mode and detail.value_of(field) == expected
+        detail.deleteLater()
+
+    other = Bill("102", "B", row.club, "", 1, "1", False, "350", "36")
+    assert page.session.apply_local(ledger.synced(CUTOVER, [other]))
+    dialog = ConflictDialog(page, CUTOVER, bill_id=other.id)
+    assert not dialog.checked_rows and dialog.candidates.count() == 1
+    assert dialog.candidates.item(0).data(Qt.ItemDataRole.UserRole) == new.row
+    dialog.deleteLater()
 
 
 def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, monkeypatch):
@@ -273,7 +401,7 @@ def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, m
     assert opened == [(CUTOVER, bill.id, False)]
 
     dialog = assignment.ConflictDialog(page, CUTOVER, bill_id=bill.id)
-    _show(dialog, page.window(), "归属")
+    _show_assignment(dialog, page)
     assert dialog.current_bill() == bill
     dialog.bill_search.setText("dd001")
     assert dialog.bill_table.rowCount() == 1
@@ -286,7 +414,8 @@ def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, m
     dialog.save_btn.click()
     assert [page.model.payment(r, CUTOVER) for r in rows] == ["无合同", "已付"]
     assert page.model.unmatched[CUTOVER] == [other]
-    _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+    dialog.cancelButton.click()
+    assert not dialog.isVisible()
     detail = MonthDetailDialog(page, page.model, rows[1], CUTOVER)
     assert detail.value_of("本期实际应收（账单 price）") == "350 元"
     assert detail.value_of("本期优惠（账单 discountAmount）") == "0 元"

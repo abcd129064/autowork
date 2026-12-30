@@ -3,6 +3,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from qfluentwidgets import FluentIcon, isDarkTheme, qconfig
 
 from core.design_tokens import ui_color
+from windows.payment.assignment import ConflictDialog
 from windows.payment.common import TABLES, ROOMS, TRIALS
 from windows.payment.page import PaymentPage
 from windows.payment.session import PaymentSession
@@ -60,6 +61,11 @@ class PaymentHub(PivotPage):
             page.apply_smooth_mode()
 
     def detach_workers(self):
+        # 弹出面板关闭时会缓存子页，独立的核对窗口需要随宿主一起关闭。
+        for page in self.pages():
+            for window in page.findChildren(ConflictDialog):
+                if window.isVisible():
+                    window.close()
         # 关闭弹出面板时主窗口仍在使用同一任务。
         if self.session.parent() is self:
             self.session.cancel()

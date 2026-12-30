@@ -18,7 +18,7 @@ pytest.importorskip("qfluentwidgets")
 from PySide6.QtCore import QPoint, QDate, Qt
 from PySide6.QtWidgets import QApplication
 
-from database import aftersale_db
+from database import aftersale_db, backend
 from windows.aftersale.common import TABLE_COLUMNS, _COL_CHECK
 from windows.aftersale.records import query_state as qs
 from windows.aftersale.records.page import RecordsPage
@@ -53,6 +53,54 @@ def _make_records_page(monkeypatch):
     page = RecordsPage()
     page._auto_timer.stop()
     return page
+
+
+def test_overview_actions_keep_filter_and_selection_in_sync(qapp, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    # 用记录页自己的按钮和筛选控件，跳过弹窗与数据库查询。
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    opened = []
+    monkeypatch.setattr(RecordsPage, "_on_total_card_clicked", lambda self: opened.append(self))
+    page = _make_records_page(monkeypatch)
+    try:
+        page._update_overview({"total": 120, "resolved": 103, "unresolved": 17})
+        page._card_total[0].click()
+        assert opened == [page]
+
+        # 快捷筛选和高级筛选共用同一状态，清空后不能留下选中底色。
+        button, _, value, detail = page._card_unresolved
+        QTest.keyClick(button, Qt.Key_Space)
+        assert button.isChecked() and page._resolved_seg.value() == "否"
+        assert value.text() == "17" and detail.text() == "筛选中"
+        page._clear_filters()
+        assert not button.isChecked() and not detail.text()
+        button.click()
+        button.click()
+        assert not button.isChecked() and page._resolved_seg.value() == ""
+    finally:
+        page.deleteLater()
+
+
+def test_overview_preserves_counts_when_window_narrows(qapp, monkeypatch):
+    # 窄窗口里分母移到数字下方，拉宽后再并排。
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    page = _make_records_page(monkeypatch)
+    try:
+        page._update_overview({"total": 186, "resolved": 169, "unresolved": 17,
+                               "initiative": 62, "our_problem": 39})
+        page.show()
+        for width in (1500, 956, 1500):
+            page.resize(width, 700)
+            qapp.processEvents()
+            _, _, value, detail = page._card_initiative
+            assert detail.text() == "62 / 186 条"
+            assert detail.width() >= detail.sizeHint().width()
+            assert value.width() >= value.sizeHint().width()
+            assert (detail.y() >= value.geometry().bottom()) == (width == 956)
+    finally:
+        page.close()
+        page.deleteLater()
 
 
 def test_a1_footer_total_uses_filtered_total_not_stats_total(qapp, monkeypatch):

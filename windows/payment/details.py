@@ -34,8 +34,17 @@ class TableDetailDialog(PaymentDialog):
             f"已付月份　{'、'.join(paid) or '暂无'}",
         ]
         device = model.device(row)
+        if model.billing_start(row):
+            lines.insert(1, f"起收月　{model.billing_start(row)}")
+        if row.remark:
+            lines.insert(1, f"备注　{row.remark}")
         if device:
-            lines.insert(1, f"设备 ID　{device['id']}　{model.roster.flags.get(row.row, '台账一致')}")
+            identity = model.roster.flags.get(row.row, "球桌管理清单" if row.row < 0 else "台账一致")
+            if row.row in model.roster.replaced:
+                identity = "手动版已退单"
+            elif row.row in model.roster.upgraded:
+                identity = "自动版"
+            lines.insert(1, f"设备 ID　{device['id']}　{identity}")
         if latest:
             lines.append(f"{latest[0]} 接口试用标记　{'是' if latest[1] else '否'}")
         if model.trial(row) and paid:
@@ -100,6 +109,8 @@ class MonthDetailDialog(PaymentDialog):
         self.resolve = False
         self.state = model.payment(row, month)
         self.pairs = self._build_pairs()
+        if row.remark:
+            self.pairs.append(("备注", row.remark))
         root = self.viewLayout
         head = BodyLabel(f"{row.club or '未知球房'}　{self.state}", self.widget)
         head.setWordWrap(True)
@@ -154,6 +165,12 @@ class MonthDetailDialog(PaymentDialog):
 
     def _build_pairs(self):
         model, row, month, bill = self.model, self.row, self.month, self.bill
+        start = model.billing_start(row)
+        if month < start:
+            pairs = [("支付状态", "/"), ("起收月", start), ("说明", "起收月之前不计费。")]
+            if month < CUTOVER and row.row > 0:
+                pairs.append(("Excel 原值", row.history.get(month) or "未填"))
+            return pairs
         # 补缴只改变核对结果，台账原值和行号留在同一页方便追溯。
         pairs = []
         if month < CUTOVER:
@@ -189,10 +206,22 @@ class MonthDetailDialog(PaymentDialog):
             return pairs
         if bill is None:
             if row.row < 0:
-                return [("支付状态", self.state), ("设备 ID", str(-row.row)),
-                        ("设备差异", model.roster.flags[row.row]), ("来源", "球桌管理清单")]
+                pairs = [("支付状态", self.state), ("设备 ID", str(-row.row)), ("来源", "球桌管理清单")]
+                if row.row in model.roster.flags:
+                    pairs.append(("设备差异", model.roster.flags[row.row]))
+                elif self.state == "待核对":
+                    pairs.append(("说明", "当月没有匹配到该桌的账单。"))
+                return pairs
             if model.roster.devices and not model.device(row):
                 return [("支付状态", "/"), ("来源", "历史台账与当前清单没有唯一对应关系。")]
+            if self.state == "退单" and row.row in model.roster.replaced:
+                return [("支付状态", self.state), ("来源", "球桌管理手动版退单标识"),
+                        ("设备 ID", str(model.device(row)["id"])),
+                        ("退单日期", model.table_fields(row)["cancel_date"] or "未提供")]
+            if self.state == "试用":
+                fields = model.table_fields(row)
+                return [("支付状态", self.state), ("来源", "台账标记试用，当月尚未起租且无对应账单。"),
+                        ("合同编号", fields["contract_no"]), ("合同开始时间", fields["contract_start"])]
             if self.state in ("买断", "退单", "免赠"):
                 return [
                     ("支付状态", self.state),

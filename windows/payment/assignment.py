@@ -1,111 +1,367 @@
-"""账单冲突核对、人工归属与待核清单导出。"""
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView,
-                               QListWidgetItem, QTableWidgetItem)
-from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, ListWidget,
-                            PushButton, SearchLineEdit, TableWidget)
+"""在独立窗口对照租赁账单和候选桌台，人工归属只写入本地快照。"""
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QSize
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout,
+                               QHeaderView, QListWidgetItem, QSizePolicy, QSplitter,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, ListWidget,
+                            PrimaryPushButton, PushButton, SearchLineEdit, StrongBodyLabel,
+                            SubtitleLabel, TableWidget, TransparentPushButton, TransparentToolButton,
+                            isDarkTheme, qconfig, themeColor)
+from qfluentwidgets.components.widgets.list_view import ListItemDelegate
+from qfluentwidgets.components.widgets.table_view import TableItemDelegate
+from qfluentwidgets.window.fluent_window import FluentTitleBar
+from qframelesswindow import FramelessWindow
 
-from core.design_tokens import DIALOG_SIZE
-from core.payment_ledger import export_xlsx, money_text
+from core.design_tokens import DIALOG_SIZE, SEMANTIC, UI_V2, ui_color, with_alpha
+from core.payment_ledger import CUTOVER, export_xlsx, money_text
 from core.payment_roster import row_label
-from windows.payment.common import SIZE
-from windows.payment.dialogs import PaymentDialog
+from core.table_shortcuts import bind_table_copy_shortcut
+from windows.payment.common import SIZE, SPACE
 
 
-class ConflictDialog(PaymentDialog):
-    """待核与已归属账单共用同一弹窗，每次保存后继续核对下一笔。"""
+_LINES = Qt.ItemDataRole.UserRole + 1
+_HEIGHT = SIZE["table_row"] + SIZE["chip"]
+
+
+class _CompareRows:
+    """账单和桌台共用两行排版，保留 Fluent 的复选框与选中标记。"""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.text = ""
+
+    def sizeHint(self, option, index):
+        return QSize(SIZE["field_mid"], _HEIGHT)
+
+    def paint(self, painter, option, index):
+        lines = index.data(_LINES)
+        if not lines:
+            return
+        super().paint(painter, option, index)
+        # 右侧状态和金额始终可见，超长名称在剩余宽度内省略。
+        primary, secondary, state, extra = lines
+        dark = isDarkTheme()
+        enabled = bool(index.flags() & Qt.ItemFlag.ItemIsEnabled)
+        checked = index.data(Qt.ItemDataRole.CheckStateRole)
+        inset = SPACE["md"] if checked is None else SPACE["2xl"]
+        rect = option.rect.adjusted(inset, 0, -SPACE["md"], 0)
+        line = rect.height() // 2
+        main = rect.adjusted(0, SPACE["xs"], 0, -line)
+        sub = rect.adjusted(0, line, 0, -SPACE["xs"])
+        color = {"已付": "success", "未付": "danger", "待核对": "warning"}.get(state)
+        painter.save()
+        painter.setClipRect(rect)
+        for box, left, right, heading in ((main, primary, state, True), (sub, secondary, extra, False)):
+            font = QFont(option.font)
+            font.setPixelSize(UI_V2["type"]["body" if heading else "caption"]["size"])
+            font.setWeight(QFont.Weight.DemiBold if heading else QFont.Weight.Normal)
+            painter.setFont(font)
+            fm = QFontMetrics(font)
+            role = ("title" if heading else "secondary") if enabled else "caption"
+            ink = ui_color(role, dark)
+            painter.setPen(QColor(SEMANTIC[color] if heading and enabled and color else ink))
+            painter.drawText(box, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, right)
+            painter.setPen(QColor(ink))
+            space = max(0, box.width() - fm.horizontalAdvance(right) - SPACE["xs"])
+            painter.drawText(box, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                             fm.elidedText(left, Qt.TextElideMode.ElideRight, space))
+        painter.restore()
+
+
+class _BillDelegate(_CompareRows, TableItemDelegate):
+    pass
+
+
+class _DeskDelegate(_CompareRows, ListItemDelegate):
+    def _drawBackground(self, painter, option, index):
+        # 勾选后整行着色，即使焦点移回左侧账单也保留选中的桌台。
+        if index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value:
+            color = themeColor()
+            color.setAlphaF(.14)
+            painter.setBrush(color)
+        super()._drawBackground(painter, option, index)
+
+    def editorEvent(self, event, model, option, index):
+        # 允许整行切换，空格键仍交给 Qt 的复选项处理。
+        if event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            if not index.flags() & Qt.ItemFlag.ItemIsEnabled:
+                return False
+            checked = index.data(Qt.ItemDataRole.CheckStateRole) == Qt.CheckState.Checked.value
+            state = Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked
+            return model.setData(index, state.value, Qt.ItemDataRole.CheckStateRole)
+        return super().editorEvent(event, model, option, index)
+
+
+def _panel(parent, minimum):
+    pane = QWidget(parent)
+    pane.setMinimumWidth(minimum)
+    layout = QVBoxLayout(pane)
+    layout.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], 0)
+    layout.setSpacing(SPACE["xs"])
+    return pane, layout
+
+
+def _splitter(parent):
+    splitter = QSplitter(Qt.Orientation.Horizontal, parent)
+    splitter.setChildrenCollapsible(False)
+    splitter.setHandleWidth(UI_V2["line"]["width"])
+    return splitter
+
+
+def _plain(label):
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return label
+
+
+class ConflictDialog(FramelessWindow):
+    """左侧逐笔定位，右侧对照账单与候选桌台，保存后继续下一笔。"""
 
     def __init__(self, page, month, *, bill_id=None):
-        width, height = DIALOG_SIZE["L"]
-        super().__init__(page, f"{month} 账单归属", "保存归属", width=width, height=height)
+        super().__init__(page)
+        self.setWindowFlag(Qt.WindowType.Window, True)
+        if hasattr(self, "updateFrameless"):
+            self.updateFrameless()
+        self.setTitleBar(FluentTitleBar(self))
+        self.setWindowIcon(page.window().windowIcon())
+        self.setWindowTitle(f"设备收款    {month} 账单归属")
+        self.setMinimumSize(SIZE["window_min_w"], SIZE["window_min_h"])
+        area = page.screen().availableGeometry()
+        self.resize(min(area.width(), DIALOG_SIZE["L"][0] + SIZE["field_mid"]),
+                    min(area.height(), DIALOG_SIZE["L"][1] + SIZE["overview_card"]))
+        self.move(area.center() - self.rect().center())
         self.session = page.session
         self.month = month
         self.bills = []
         self.checked_rows = set()
-        root = self.viewLayout
+        self.drafts = {}
+        self._applying = False
 
-        top = QHBoxLayout()
-        self.scope = ComboBox(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(SPACE["2xs"], self.titleBar.height(), SPACE["2xs"], SPACE["sm"])
+        root.setSpacing(SPACE["sm"])
+        self.splitter = _splitter(self)
+        root.addWidget(self.splitter, 1)
+        self._setup_queue()
+        body, layout = _panel(self.splitter, SIZE["dialog_min_w"])
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._setup_heading(layout)
+        self.compare = _splitter(body)
+        layout.addWidget(self.compare, 1)
+        self._setup_facts()
+        self._setup_desks()
+        self._setup_actions(root)
+        self.splitter.setSizes([SIZE["field_wide"], self.width() - SIZE["field_wide"]])
+        self.compare.setSizes([SIZE["field_wide"], self.width() - 2 * SIZE["field_wide"]])
+        for split in (self.splitter, self.compare):
+            split.setStretchFactor(0, 0)
+            split.setStretchFactor(1, 1)
+
+        self._style()
+        qconfig.themeChangedFinished.connect(self._style)
+        self.bill_search.textChanged.connect(self._reload)
+        self.scope.currentIndexChanged.connect(self._reload)
+        self.session.changed.connect(self._data_changed)
+        self._reload()
+        if bill_id:
+            self.locate(bill_id)
+
+    def _setup_queue(self):
+        pane, layout = _panel(self.splitter, SIZE["field_mid"] + SIZE["button_min_w"])
+        bar = QHBoxLayout()
+        self.scope = ComboBox(pane)
         self.scope.addItems(["待核账单", "人工归属"])
         self.scope.setAccessibleName("账单范围")
-        if not self.session.model.unmatched.get(month):
+        if not self.session.model.unmatched.get(self.month):
             self.scope.setCurrentIndex(1)
-        top.addWidget(self.scope)
-        self.bill_search = SearchLineEdit(self)
+        bar.addWidget(self.scope, 1)
+        self.export_btn = TransparentPushButton(FluentIcon.SAVE, "导出待核", pane)
+        self.export_btn.clicked.connect(self._export_pending)
+        bar.addWidget(self.export_btn)
+        layout.addLayout(bar)
+        self.bill_search = SearchLineEdit(pane)
         self.bill_search.setPlaceholderText("合同号、球房")
         self.bill_search.setAccessibleName("合同号、球房、订单号、账单 ID")
-        self.bill_search.setMaximumWidth(SIZE["field_wide"])
-        top.addWidget(self.bill_search)
-        self.hint = CaptionLabel(self)
-        self.hint.setWordWrap(True)
-        top.addWidget(self.hint, 1)
-        self.export_btn = PushButton(FluentIcon.SAVE, "导出待核", self)
-        self.export_btn.clicked.connect(self._export_pending)
-        top.addWidget(self.export_btn)
-        root.addLayout(top)
-
-        self.bill_table = TableWidget(self)
+        layout.addWidget(self.bill_search)
+        self.bill_table = TableWidget(pane)
+        self.bill_table.setItemDelegate(_BillDelegate(self.bill_table))
+        self.bill_table.setColumnCount(1)
+        self.bill_table.setAccessibleName("账单列表")
         self.bill_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.bill_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.bill_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.bill_table.verticalHeader().hide()
-        self.bill_table.verticalHeader().setDefaultSectionSize(SIZE["table_row"])
-        self.bill_table.setWordWrap(False)
-        self.bill_table.setMaximumHeight(SIZE["overview_card"] * 3)
+        self.bill_table.verticalHeader().setDefaultSectionSize(_HEIGHT)
+        self.bill_table.horizontalHeader().hide()
+        self.bill_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.bill_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.bill_table.itemSelectionChanged.connect(self._bill_selected)
-        root.addWidget(self.bill_table, 1)
+        bind_table_copy_shortcut(self.bill_table)
+        layout.addWidget(self.bill_table, 1)
+        self.hint = CaptionLabel(pane)
+        layout.addWidget(self.hint)
 
-        self.target_label = BodyLabel(self)
-        self.target_label.setWordWrap(True)
-        root.addWidget(self.target_label)
+    def _setup_heading(self, layout):
+        row = QHBoxLayout()
+        row.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], 0)
+        self.club = _plain(SubtitleLabel(self))
+        row.addWidget(self.club, 1)
+        self.prev_btn = TransparentToolButton(FluentIcon.UP, self)
+        self.next_btn = TransparentToolButton(FluentIcon.DOWN, self)
+        self.position = CaptionLabel(self)
+        for button, step, title in ((self.prev_btn, -1, "上一笔"), (self.next_btn, 1, "下一笔")):
+            button.setAccessibleName(title)
+            button.setToolTip(title)
+            button.clicked.connect(lambda _, d=step: self.bill_table.setCurrentCell(
+                self.bill_table.currentRow() + d, 0))
+        row.addWidget(self.prev_btn)
+        row.addWidget(self.position)
+        row.addWidget(self.next_btn)
+        layout.addLayout(row)
+        self.reason = _plain(BodyLabel(self))
+        self.reason.setWordWrap(True)
+        self.reason.setMinimumHeight(SIZE["control"])
+        layout.addWidget(self.reason)
+
+    def _setup_facts(self):
+        pane, layout = _panel(self.compare, SIZE["field_mid"] + SIZE["overview_card"])
+        heading = QHBoxLayout()
+        title = StrongBodyLabel("接口账单", pane)
+        title.setFixedHeight(SIZE["control"])
+        heading.addWidget(title, 1)
+        self.state = StrongBodyLabel(pane)
+        heading.addWidget(self.state)
+        layout.addLayout(heading)
+        self.facts = {}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(SPACE["xs"])
+        grid.setVerticalSpacing(SPACE["xs"])
+        grid.setColumnStretch(1, 1)
+        for index, name in enumerate(("合同号", "账单 ID", "订单号", "付款渠道", "设备数", "收费设备数",
+                                      "本期应收", "本期优惠", "本期实付", "应付参考")):
+            label = CaptionLabel(name, pane)
+            value = _plain(BodyLabel("—", pane))
+            value.setMinimumHeight(SIZE["chip"])
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.facts[name] = value
+            grid.addWidget(label, index, 0)
+            grid.addWidget(value, index, 1)
+        layout.addLayout(grid)
+        layout.addStretch(1)
+
+    def _setup_desks(self):
+        pane, layout = _panel(self.compare, SIZE["field_wide"] + SPACE["xl"])
         bar = QHBoxLayout()
-        self.keyword = SearchLineEdit(self)
-        self.keyword.setPlaceholderText("桌号、球房、编号")
-        self.same_club = CheckBox("仅看同球房", self)
-        self.same_club.setChecked(True)
-        self.same_club.toggled.connect(self._fill_candidates)
+        self.desk_title = StrongBodyLabel("桌台核对", pane)
+        bar.addWidget(self.desk_title)
+        self.keyword = SearchLineEdit(pane)
+        self.keyword.setPlaceholderText("桌号、球房")
+        self.keyword.setAccessibleName("桌号、球房、场地号、台账编号")
+        self.keyword.setMinimumWidth(SIZE["button_min_w"])
+        self.keyword.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.desk_scope = ComboBox(pane)
+        self.desk_scope.setAccessibleName("桌台范围")
+        self.desk_scope.addItems(["待核候选", "同球房", "全部桌台"])
+        self.desk_scope.currentIndexChanged.connect(self._fill_candidates)
         self.keyword.textChanged.connect(self._fill_candidates)
         bar.addWidget(self.keyword, 1)
-        bar.addWidget(self.same_club)
-        root.addLayout(bar)
-
-        self.candidates = ListWidget(self)
+        bar.addWidget(self.desk_scope)
+        layout.addLayout(bar)
+        self.candidates = ListWidget(pane)
+        self.candidates.setItemDelegate(_DeskDelegate(self.candidates))
         self.candidates.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.candidates.setUniformItemSizes(True)
+        self.candidates.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.candidates.setAlternatingRowColors(True)
         self.candidates.itemChanged.connect(self._item_toggled)
-        root.addWidget(self.candidates, 1)
-        self.message = CaptionLabel(self)
+        layout.addWidget(self.candidates, 1)
+        self.no_desks = BodyLabel("暂无匹配桌台", pane)
+        self.no_desks.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.no_desks, 1)
+        self.target_label = StrongBodyLabel(pane)
+        self.chosen = _plain(CaptionLabel(pane))
+        layout.addWidget(self.target_label)
+        layout.addWidget(self.chosen)
+
+    def _setup_actions(self, layout):
+        bar = QHBoxLayout()
+        bar.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], 0)
+        bar.setSpacing(SPACE["xs"])
+        self.message = _plain(CaptionLabel(self))
         self.message.setWordWrap(True)
-        root.addWidget(self.message)
-
-        self.clear_btn = PushButton("清除归属", self.buttonGroup)
+        bar.addWidget(self.message, 1)
+        self.clear_btn = TransparentPushButton("清除归属", self)
         self.clear_btn.clicked.connect(self._clear_link)
-        self.buttonLayout.insertWidget(0, self.clear_btn)
-        self.save_btn = self.yesButton
+        self.cancelButton = PushButton("关闭", self)
+        self.cancelButton.clicked.connect(self.close)
+        self.save_btn = PrimaryPushButton(FluentIcon.SAVE, "保存归属", self)
+        self.save_btn.clicked.connect(self._save_link)
+        for button in (self.clear_btn, self.cancelButton, self.save_btn):
+            button.setMinimumWidth(SIZE["button_min_w"])
+            bar.addWidget(button)
+        layout.addLayout(bar)
 
-        self.bill_search.textChanged.connect(self._reload)
-        self.scope.currentIndexChanged.connect(self._reload)
-        self.session.changed.connect(self._reload)
-        self.finished.connect(self._disconnect)
-        self._reload()
-        if bill_id:
-            index = next((i for i, b in enumerate(self.bills) if b.id == bill_id), None)
-            if index is not None:
-                self.bill_table.setCurrentCell(index, 0)
+    def _style(self):
+        dark = isDarkTheme()
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Window, QColor(ui_color("page", dark)))
+        palette.setColor(QPalette.ColorRole.WindowText, QColor(ui_color("title", dark)))
+        self.setPalette(palette)
+        self.splitter.setStyleSheet(f"QSplitter::handle {{background: {ui_color('line', dark)};}}")
+        self._style_facts()
 
-    def _disconnect(self, *_):
-        try:
-            self.session.changed.disconnect(self._reload)
-        except (RuntimeError, TypeError):
-            pass
+    def _style_facts(self):
+        bill = self.current_bill()
+        if not bill:
+            return
+        pending = self.scope.currentIndex() == 0
+        tone = SEMANTIC["warning" if pending else "success"]
+        self.reason.setStyleSheet(f"background: {with_alpha(tone, .12)};"
+                                  f"color: {ui_color('title', isDarkTheme())};"
+                                  f"padding: {SPACE['2xs']}px {SPACE['sm']}px;")
+        different = bill.pay_count is not None and bill.count != bill.pay_count
+        foreground = ui_color("title", isDarkTheme())
+        for name in ("设备数", "收费设备数"):
+            highlight = f"background: {with_alpha(tone, .12)};" if different and pending else ""
+            self.facts[name].setStyleSheet(f"color: {foreground}; {highlight}")
+
+    def closeEvent(self, event):
+        self.session.changed.disconnect(self._data_changed)
+        super().closeEvent(event)
+
+    def locate(self, bill_id):
+        # 从单月详情跳转时，原有筛选可能把指定账单挡在列表外。
+        self.scope.setCurrentIndex(0)
+        self.bill_search.clear()
+        index = next((i for i, b in enumerate(self.bills) if b.id == bill_id), None)
+        if index is not None:
+            self.bill_table.setCurrentCell(index, 0)
 
     def current_bill(self):
         row = self.bill_table.currentRow()
         return self.bills[row] if 0 <= row < len(self.bills) else None
 
+    def _data_changed(self, *_):
+        # 其他窗口可能已换过整份清单，旧行号不能继续作为待保存的选择。
+        discarded = bool(self.drafts) and not self._applying
+        if not self._applying:
+            self.drafts.clear()
+        else:
+            # 同桌可能暂时出现在多笔草稿中，保存一笔后从其余草稿中取消勾选。
+            model = self.session.model
+            taken = {n: model.matches[n, m].id for n, m in model.manual_matched if m == self.month}
+            for bill_id, numbers in self.drafts.items():
+                numbers.difference_update(n for n in taken if taken[n] != bill_id)
+        self._reload()
+        if discarded:
+            self.message.setText("收款数据已更新，未保存的勾选已重置。")
+
     def _reload(self, *_):
+        # 保存后原行从待核列表移除。优先保留当前账单，否则选中相同位置的下一笔。
         previous = self.current_bill()
-        previous_id = previous.id if previous else None
-        # 多桌账单只列一次。已归属和待核分开，避免导出时把已处理的账单带进去。
+        position = max(self.bill_table.currentRow(), 0)
         model = self.session.model
         pending = model.unmatched.get(self.month, [])
         assigned = {model.matches[key].id for key in model.manual_matched if key[1] == self.month}
@@ -121,84 +377,105 @@ class ConflictDialog(PaymentDialog):
                       if manual else self.pending)
         self.hint.setText(f"待核 {len(pending)} 笔　人工归属 {len(assigned)} 笔")
         self.export_btn.setEnabled(bool(self.pending))
-        reasons = model.reasons
-        self.bill_table.blockSignals(True)
-        self.bill_table.clearContents()
-        headers = ["合同号", "球房", "已归属桌台" if manual else "待核原因", "账单支付", "设备数", "收费设备数",
-                   "本期实际应收", "本期优惠", "本期实际付款", "付款渠道", "订单号", "账单 ID"]
-        self.bill_table.setColumnCount(len(headers))
-        self.bill_table.setHorizontalHeaderLabels(headers)
-        self.bill_table.setRowCount(len(self.bills))
-        self.bill_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.bill_table.horizontalHeader().setStretchLastSection(True)
-        for i, b in enumerate(self.bills):
-            why = ("、".join(map(row_label, self.session.ledger.manual_links[b.id])) if manual else
-                   reasons.get(b.id) or b.issue or "无法唯一对应桌台")
-            fields = [b.contract or "未填", b.club or "未知", why, b.payment, str(b.count),
-                      str(b.pay_count) if b.pay_count is not None and b.pay_count >= 0 else "—",
-                      b.bill_price or "—", b.discount_amount or "—", b.bill_payable or "—",
-                      b.channel_text, b.order_no or "—", b.id]
-            for j, value in enumerate(fields):
-                item = QTableWidgetItem(value)
-                if 4 <= j <= 8:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if len(value) > 40:
-                    item.setToolTip(value)
-                self.bill_table.setItem(i, j, item)
-        index = next((i for i, b in enumerate(self.bills) if b.id == previous_id), 0)
-        self.bill_table.setCurrentCell(index if self.bills else -1, 0 if self.bills else -1)
-        self.bill_table.blockSignals(False)
+        with QSignalBlocker(self.bill_table):
+            self.bill_table.clearContents()
+            self.bill_table.setRowCount(len(self.bills))
+            for i, bill in enumerate(self.bills):
+                fields = [bill.club or "未知球房", bill.contract or "未填合同号",
+                          bill.payment, money_text(bill.payable)]
+                item = QTableWidgetItem("　".join(fields))
+                item.setData(_LINES, fields)
+                item.setToolTip(item.text())
+                self.bill_table.setItem(i, 0, item)
+            index = next((i for i, b in enumerate(self.bills) if previous and b.id == previous.id),
+                         min(position if self._applying else 0, len(self.bills) - 1))
+            self.bill_table.setCurrentCell(index, 0)
+        self.bill_table.updateSelectedRows()
         self._bill_selected()
 
     def _bill_selected(self):
         bill = self.current_bill()
+        row = self.bill_table.currentRow()
+        self.position.setText(f"{row + 1} / {len(self.bills)}")
+        self.prev_btn.setEnabled(row > 0)
+        self.next_btn.setEnabled(0 <= row < len(self.bills) - 1)
         self.message.clear()
-        for widget in (self.keyword, self.same_club, self.candidates, self.save_btn):
+        for widget in (self.keyword, self.desk_scope, self.candidates, self.save_btn):
             widget.setEnabled(bill is not None)
         links = self.session.ledger.manual_links
+        self.clear_btn.setVisible(bill is not None and bill.id in links)
         self.clear_btn.setEnabled(bill is not None and bill.id in links)
         self.checked_rows.clear()
+        self.compare.setVisible(bill is not None)
+        self.reason.setVisible(bill is not None)
         if bill is None:
             self.candidates.clear()
-            self.target_label.setText("未找到符合条件的账单。" if self.bill_search.text().strip()
-                                      else f"本月暂无{self.scope.currentText()}。")
+            self.club.setText("未找到符合条件的账单" if self.bill_search.text().strip()
+                              else f"本月暂无{self.scope.currentText()}")
             return
 
-        # 跨球房人工归属也要能看到原有选择，不能让默认筛选把它藏起来。
-        self.checked_rows.update(links.get(bill.id, []))
         model = self.session.model
+        self.club.setText(bill.club or "未知球房")
+        self.club.setToolTip(self.club.text())
+        self.state.setText(bill.payment)
+        color = SEMANTIC[{"已付": "success", "未付": "danger"}.get(bill.payment, "warning")]
+        self.state.setTextColor(color, color)
+        self.reason.setText(model.reasons.get(bill.id) or bill.issue or
+                            f"已人工归属 {len(links.get(bill.id, []))} 桌")
+        self._style_facts()
+        fields = [bill.contract, bill.id, bill.order_no, bill.channel_text, f"{bill.count} 台",
+                  f"{bill.pay_count} 台" if bill.pay_count is not None and bill.pay_count >= 0 else "",
+                  *[money_text(v) if v else "" for v in (
+                      bill.bill_price, bill.discount_amount, bill.bill_payable, bill.payable)]]
+        for label, value in zip(self.facts.values(), fields):
+            label.setText(value or "—")
+            label.setToolTip(value or "")
+
+        # 优先只列涉及冲突的桌台。没有候选时显示同球房，跨球房的选择也要可见。
+        self.checked_rows.update(self.drafts.get(bill.id, links.get(bill.id, [])))
         self.related_rows = {n for (n, month), bills in model.conflicts.items()
                              if month == self.month and bill in bills}
-        with QSignalBlocker(self.keyword), QSignalBlocker(self.same_club):
+        with QSignalBlocker(self.keyword), QSignalBlocker(self.desk_scope):
             self.keyword.clear()
-            visible = self.checked_rows | self.related_rows
-            if any(r.club != bill.club and r.row in visible for r in model.rows_for(self.month)):
-                self.same_club.setChecked(False)
+            scope = 0 if self.related_rows and not bill.issue and self.checked_rows <= self.related_rows else 1
+            if not bill.club or any(r.club != bill.club and r.row in self.checked_rows
+                                    for r in model.rows_for(self.month)):
+                scope = 2
+            self.desk_scope.setCurrentIndex(scope)
         self._update_selection()
         self._fill_candidates()
 
     def _update_selection(self):
         bill = self.current_bill()
-        if bill is not None:
-            size = len(self.checked_rows)
-            self.target_label.setText(
-                f"{bill.club or '未知球房'}　合同 {bill.contract or '未填'}　账单{bill.payment}　"
-                f"本期应付 {money_text(bill.payable)}　最多归属 {bill.allocation_limit} 桌　已选 {size} 桌")
-            error = bill.allocation_error(size, manual=True)
-            self.save_btn.setEnabled(bool(size) and not error)
-            self.message.setText(error or "人工归属仅保存在本机，不修改后台合同和设备绑定。")
+        if not bill:
+            return
+        size = len(self.checked_rows)
+        self.target_label.setText(f"已选 {size} 桌　最多归属 {bill.allocation_limit} 桌")
+        numbers = [r.no for r in self.session.model.rows_for(self.month) if r.row in self.checked_rows]
+        names = "、".join(numbers)
+        self.chosen.setText(names or "尚未选择桌台")
+        self.chosen.setToolTip(names)
+        error = bill.allocation_error(size, manual=True)
+        self.save_btn.setEnabled(bool(size) and not error)
+        self.message.setText(error or "人工归属仅保存在本机，不修改后台合同和设备绑定。")
 
     def _fill_candidates(self):
         bill = self.current_bill()
-        self.candidates.blockSignals(True)
-        self.candidates.clear()
         if bill is None:
-            self.candidates.blockSignals(False)
             return
         term = self.keyword.text().strip().casefold()
-        only_club = self.same_club.isChecked() and bool(bill.club)
-        ledger_rows = self.session.model.rows_for(self.month)
-        pool = [r for r in ledger_rows if not only_club or r.club == bill.club]
+        model = self.session.model
+        ledger_rows = model.rows_for(self.month)
+        # 原来人工指定给手动版的账单仍能查看和清除，新归属只能选择自动版。
+        replaced = model.roster.replaced if self.month >= CUTOVER else {}
+        linked = self.session.ledger.manual_links.get(bill.id, ())
+        pool = [r for r in ledger_rows if r.row in linked or
+                (r.row not in replaced and self.month >= model.billing_start(r))]
+        scopes = ([r for r in pool if r.row in self.related_rows], [r for r in pool if r.club == bill.club], pool)
+        for i, title in enumerate(("待核候选", "同球房", "全部桌台")):
+            self.desk_scope.setItemText(i, f"{title} {len(scopes[i])}")
+        pool = scopes[self.desk_scope.currentIndex()]
+        only_club = all(r.club == bill.club for r in pool)
         if term:
             pool = [r for r in pool if any(term in s.casefold()
                                          for s in (r.no, r.club, r.venue, r.code))]
@@ -206,24 +483,35 @@ class ConflictDialog(PaymentDialog):
         bound = self.session.ledger.bridge_by_month.get(self.month, {}).get(bill.contract, ())
         pool.sort(key=lambda r: (r.row not in self.checked_rows, r.row not in self.related_rows,
                                  r.no.upper() not in bound, r.club != bill.club, r.state != "生效中",
-                                 state_rank.get(self.session.model.payment(r, self.month), 4), r.no))
-        for r in pool:
-            state = self.session.model.payment(r, self.month)
-            key = (r.row, self.month)
-            assigned = self.session.model.matches[key] if key in self.session.model.manual_matched else None
-            manual = f"　人工归属 {assigned.id}" if assigned else ""
-            source = "接口绑定　" if r.no.upper() in bound else "待核候选　" if r.row in self.related_rows else ""
-            label = (f"{source}{row_label(r.row)}　{r.no}　{r.club or '未填球房'}　场地 {r.venue or '—'}　"
-                     f"当月接口 {state}{manual}　台账参考 {r.state} / {r.code or '无编号'}")
-            item = QListWidgetItem(label)
-            if assigned and assigned.id != bill.id:
-                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-            else:
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setData(Qt.ItemDataRole.UserRole, r.row)
-            item.setCheckState(Qt.CheckState.Checked if r.row in self.checked_rows else Qt.CheckState.Unchecked)
-            self.candidates.addItem(item)
-        self.candidates.blockSignals(False)
+                                 state_rank.get(model.payment(r, self.month), 4), r.no))
+        self.candidates.setVisible(bool(pool))
+        self.no_desks.setVisible(not pool)
+        with QSignalBlocker(self.candidates):
+            self.candidates.clear()
+            for r in pool:
+                state = model.payment(r, self.month)
+                key = (r.row, self.month)
+                assigned = model.matches[key] if key in model.manual_matched else None
+                source = "接口绑定" if r.no.upper() in bound else "待核候选" if r.row in self.related_rows else ""
+                if r.row in replaced:
+                    source = "手动版已退单"
+                elif assigned:
+                    source = f"人工归属 {assigned.id}"
+                place = f"{r.club or '未填球房'}　场地 {r.venue or '—'}"
+                reference = f"台账参考　{r.state}　{r.code or '无编号'}"
+                label = f"{source}　{row_label(r.row)}　{r.no}　{place}　当月接口 {state}　{reference}"
+                item = QListWidgetItem(label)
+                item.setToolTip(label)
+                title = "　".join(s for s in (r.no, source, r.venue if only_club else place) if s)
+                item.setData(_LINES, [title, reference, state, row_label(r.row)])
+                if assigned and assigned.id != bill.id:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+                else:
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setData(Qt.ItemDataRole.UserRole, r.row)
+                item.setCheckState(Qt.CheckState.Checked if r.row in self.checked_rows else Qt.CheckState.Unchecked)
+                self.candidates.addItem(item)
+            self.candidates.scrollToTop()
 
     def _item_toggled(self, item):
         number = item.data(Qt.ItemDataRole.UserRole)
@@ -231,21 +519,25 @@ class ConflictDialog(PaymentDialog):
             self.checked_rows.add(number)
         else:
             self.checked_rows.discard(number)
+        self.drafts[self.current_bill().id] = set(self.checked_rows)
         self._update_selection()
 
     def _apply(self, bill_id, rows, message):
-        # 会话成功保存后通过 changed 刷新两窗和本对话框，失败时保留当前勾选。
         try:
             ledger = self.session.ledger.with_manual_link(bill_id, rows)
         except ValueError as error:
             self.message.setText(str(error))
             return
-        saved = self.session.apply_local(ledger, message)
+        # 会话同步发出 changed。先撤下本笔草稿，保存失败再恢复，其他账单的选择保持不变。
+        draft = self.drafts.pop(bill_id, None)
+        self._applying = True
+        try:
+            saved = self.session.apply_local(ledger, message)
+        finally:
+            self._applying = False
+        if not saved and draft is not None:
+            self.drafts[bill_id] = draft
         self.message.setText(message if saved else self.session.message)
-
-    def validate(self):
-        self._save_link()
-        return False
 
     def _save_link(self):
         bill = self.current_bill()

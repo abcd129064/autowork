@@ -426,6 +426,8 @@ class PaymentPage(QWidget):
             return (row.state or "").lower()
         if title == "台账编号":
             return natural_sort_key(row.code)
+        if title == "备注":
+            return natural_sort_key(row.remark)
         if title in ("合同编号", "合同开始时间", "安装时间", "退单日期"):
             meta = self.model.table_fields(row)
             key = {"合同编号": "contract_no", "合同开始时间": "contract_start",
@@ -551,6 +553,8 @@ class PaymentPage(QWidget):
             note = "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
         self.description.setText(note)
         self.headers = self._column_headers(index)
+        if self.view == TABLES and any(r.remark for r in rows):
+            self.headers.append("备注")
         self.filtered_rows = self._sort_rows(list(rows), month)
         count = len(self.filtered_rows)
         pages = max(1, (count + self.page_size - 1) // self.page_size)
@@ -601,10 +605,8 @@ class PaymentPage(QWidget):
         self.month_columns = {}
         self.current_months = []
         if self.view == TABLES:
-            current_months = [h for h in headers if h in self.months]
-            self.current_months = current_months
-            self.month_columns = {len(headers) - len(current_months) + i: m
-                                  for i, m in enumerate(current_months)}
+            self.month_columns = {i: h for i, h in enumerate(headers) if h in self.months}
+            self.current_months = list(self.month_columns.values())
 
         table.setUpdatesEnabled(False)
         try:
@@ -619,7 +621,8 @@ class PaymentPage(QWidget):
             signature = (self.view, tuple(headers))
             if signature != self._width_signature:
                 for col, title in enumerate(headers):
-                    table.setColumnWidth(col, COLUMN_WIDTHS.get(title, 88))
+                    width = COLUMN_WIDTHS["球房"] if title == "备注" else COLUMN_WIDTHS.get(title, 88)
+                    table.setColumnWidth(col, width)
                 self._width_signature = signature
             for col, key in enumerate(headers):
                 item = table.horizontalHeaderItem(col)
@@ -658,6 +661,8 @@ class PaymentPage(QWidget):
                         cells.extend([meta["contract_no"], meta["contract_start"],
                                       meta["install_time"], meta["cancel_date"]])
                         cells.extend(self.model.payment(row, m) for m in self.month_columns.values())
+                        if "备注" in headers:
+                            cells.append(row.remark)
                 for col, label in enumerate(cells):
                     item = QTableWidgetItem(label or "—")
                     if self.view == ROOMS and col == 3:
@@ -676,8 +681,10 @@ class PaymentPage(QWidget):
                             shade.setAlpha(28)
                             item.setBackground(shade)
                     if headers[col] == "桌号" and self.model.device(row):
-                        item.setToolTip(f"设备 ID {self.model.device(row)['id']}")
-                    if col == 0 or headers[col] in ("未付桌号", "台账编号"):
+                        item.setToolTip(f"设备 ID {self.model.device(row)['id']}\n{row.remark}".rstrip())
+                    if headers[col] == "退单日期" and not label and row.row in self.model.roster.replaced:
+                        item.setToolTip("手动版已退单，日期未提供")
+                    if col == 0 or headers[col] in ("未付桌号", "台账编号", "备注"):
                         item.setToolTip(label)
                     table.setItem(i, col, item)
                 table.setRowHeight(i, TABLE_ROW_HEIGHT)
@@ -700,9 +707,20 @@ class PaymentPage(QWidget):
         self._open_conflict(self.month.currentText())
 
     def _open_conflict(self, month, bill_id=None):
-        dialog = ConflictDialog(self, month, bill_id=bill_id)
-        dialog.exec()
-        dialog.deleteLater()
+        # 同一账期只开一扇核对窗口。回到详情再打开时保留分栏宽度和勾选。
+        dialog = next((w for w in self.findChildren(ConflictDialog)
+                       if w.month == month and w.isVisible()), None)
+        if dialog is None:
+            dialog = ConflictDialog(self, month, bill_id=bill_id)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.show()
+        elif bill_id:
+            dialog.locate(bill_id)
+        if dialog.isMinimized():
+            dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
 
     def _export(self):
         from core.utils import show_info_bar
@@ -745,6 +763,8 @@ class PaymentPage(QWidget):
             include_device = month >= CUTOVER and self.model.roster.devices
             if include_device:
                 header.extend(["设备 ID", "设备差异"])
+            if "备注" in self.headers:
+                header.append("备注")
             rows = []
             for r in data:
                 bill = self.model.matches.get((r.row, month))
@@ -769,6 +789,8 @@ class PaymentPage(QWidget):
                         rows[-1].extend([r.history.get(month, ""), source])
                 if include_device:
                     rows[-1].extend([self.model.device(r)["id"], self.model.roster.flags.get(r.row, "—")])
+                if "备注" in self.headers:
+                    rows[-1].append(r.remark)
         try:
             count = export_xlsx(path, header, rows, sheet_title=view_name)
         except (OSError, PermissionError) as error:
