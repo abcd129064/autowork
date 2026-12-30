@@ -11,6 +11,7 @@
 """
 import os
 import sys
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -308,6 +309,45 @@ def paged_host(clean_qconfig, qapp):
         host.close()
         host.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_appearance_preview_follows_change_and_reset_immediately(paged_host, monkeypatch, mode):
+    from core.theme_policy import DEFAULT_THEME_COLOR
+    from main_window.hub_pages import SettingsHubPage
+    from main_window.ui import settings_dialogs
+
+    # 只构建外观分组，按钮沿用真实的保存和换色流程。
+    host = paged_host
+    host._settings.update(theme_mode=mode, font_size=11)
+    host._apply_theme()
+    host._act_theme_auto = host._act_theme_light = host._act_theme_dark = None
+    host._set_font_size_inline = lambda value: None
+    host._on_theme_color = lambda: settings_dialogs.theme_color(host)
+    host._on_theme_color_reset = lambda: settings_dialogs.theme_color_reset(host)
+    page = SimpleNamespace(_win=host)
+    group = SettingsHubPage._group_appearance(page, host.visible_page)
+    host.visible_page.layout().addWidget(group)
+    QStackedWidget.setCurrentWidget(host.stackedWidget.view, host.visible_page)
+    buttons = {btn.text(): btn for btn in group.findChildren(PushButton)}
+    chip = page._color_chip
+    chip.ensurePolished()
+    assert chip.palette().window().color() == QColor(DEFAULT_THEME_COLOR)
+
+    # 按钮回调返回时就检查色块，不能依赖下一轮事件循环或重新显示页面。
+    dialog = SimpleNamespace(color=QColor("#186746"), exec=lambda: True)
+    monkeypatch.setattr(settings_dialogs, "ColorDialog", lambda *args: dialog)
+    buttons["更改…"].click()
+    assert chip.palette().window().color() == dialog.color
+
+    # 取消选择应保留上次确认的颜色，还原默认则立即回到配置默认值。
+    confirmed = dialog.color
+    dialog.color = QColor(DEFAULT_THEME_COLOR)
+    dialog.exec = lambda: False
+    buttons["更改…"].click()
+    assert chip.palette().window().color() == confirmed
+    buttons["还原默认"].click()
+    assert chip.palette().window().color() == QColor(DEFAULT_THEME_COLOR)
 
 
 def _module(host):

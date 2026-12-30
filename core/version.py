@@ -9,7 +9,7 @@ import sys
 from core.app_paths import get_app_dir
 
 # 主.次版本：手工维护
-BASE_VERSION = "3.14"
+BASE_VERSION = "3.17"
 
 # 视为"主分支"的名称：主分支版本号不带分支后缀
 _MAIN_BRANCHES = {"main", "master"}

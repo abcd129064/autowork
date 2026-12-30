@@ -873,7 +873,7 @@ class AboutView(QWidget):
         try:
             return str(_version.APP_VERSION)
         except Exception:
-            return f"{getattr(_version, 'BASE_VERSION', '3.14')}.0"
+            return f"{getattr(_version, 'BASE_VERSION', '3.17')}.0"
 
     def _toggle_details(self) -> None:
         # 先把运行字段收进实例字段，后面的方法直接读这些成员

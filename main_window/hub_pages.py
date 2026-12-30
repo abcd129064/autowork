@@ -7,8 +7,9 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame,
                                QStackedWidget)
 from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, CardWidget,
                             FluentIcon, SegmentedWidget, CheckableMenu,
-                            ComboBox, LineEdit, SwitchButton, PushButton)
+                            ComboBox, LineEdit, SwitchButton, PushButton, qconfig)
 
+from core.design_tokens import UI_V2
 from core.theme_qss import set_transparent_bg
 from core.endpoints import DEFAULT_SERVER_HOST
 from windows.pivot_page import PivotPage
@@ -209,6 +210,21 @@ class _PersistentCheckableMenu(CheckableMenu):
         action.trigger()  # 翻转勾选 + 发 toggled；不隐藏菜单
 
 
+class _ThemeColorChip(QFrame):
+    """显示用户选定的原色，深色模式下也不调亮。"""
+
+    def __init__(self, color, parent):
+        super().__init__(parent)
+        # 更改和还原默认都会发出同一个信号，色块随本次主题刷新一起重绘。
+        self._set_color(QColor(color))
+        qconfig.themeColorChanged.connect(self._set_color)
+
+    def _set_color(self, color):
+        self.setStyleSheet(
+            f"border-radius: {UI_V2['radius']['control']}px; background: {color.name()};"
+            f" border: {UI_V2['line']['width']}px solid rgba(128,128,128,0.5);")
+
+
 class SettingsHubPage(QWidget):
     """统一设置页：左标题 + 右 SegmentedWidget 分页切换。"""
 
@@ -317,12 +333,9 @@ class SettingsHubPage(QWidget):
                        list(acts).index(mode if mode in acts else "auto"),
                        lambda m: win._on_theme_selected(acts[m]))))
 
-        # 主题色用「色块 + 按钮」而非内联控件：选色必须弹系统取色器，色块只负责回显，避免用户改完看不到结果
-        self._color_chip = QFrame(parent)
+        # 预览沿用已保存的颜色，取消选色时保持原样。
+        self._color_chip = _ThemeColorChip(win._theme_color, parent)
         self._color_chip.setFixedSize(22, 22)
-        self._color_chip.setStyleSheet(
-            f"border-radius: 4px; background: {win._theme_color}; border: 1px"
-            f" solid rgba(128,128,128,0.5);")
         g.addRow(SettingRow(
             FluentIcon.PALETTE, "主题颜色",
             "按钮、选中态和进度条的强调色，即时生效",
