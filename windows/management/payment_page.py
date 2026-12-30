@@ -46,7 +46,7 @@ EXTRA_COL_TIPS = {
     "退单日期": "listext 的 cancelOrderDate（退单/取消订单日期，同步后显示）；单击排序",
 }
 # 月份状态列升序优先展示催款关注的未付与待核状态，降序则先看已付。
-STATUS_SORT_ORDER = {"未付": 0, "待核对": 1, "退款待核": 2, "待同步": 3, "未匹配": 4,
+STATUS_SORT_ORDER = {"未付": 0, "待核对": 1, "退款待核": 2, "待同步": 3, "无合同": 4,
                      "未填": 5, "试用": 6, "已付": 7, "/": 8}
 
 
@@ -979,7 +979,7 @@ class PaymentPage(QWidget):
                         if role:
                             color = QColor(SEMANTIC[role])
                             item.setForeground(color.lighter(135) if isDarkTheme() else color.darker(128))
-                        elif label in ("待同步", "未匹配", "/"):
+                        elif label in ("待同步", "无合同", "/"):
                             item.setForeground(QColor(ui_color("secondary", isDarkTheme())))
                         if self.month_columns[col] == self.month.currentText():
                             shade = themeColor()
@@ -1336,7 +1336,7 @@ class MonthDetailDialog(QDialog):
             why = {
                 "待同步": "该账期尚未同步接口账单，点「同步账单」后再查看。",
                 "待核对": "该桌当月匹配到多笔候选账单或存在归属歧义，请到「冲突处理」确认归属。",
-                "未匹配": "当月已同步的接口账单未自动对应到该桌（合同编号未填或需在冲突处理中人工指定）。",
+                "无合同": "当月已同步的接口账单中无该桌对应合同账单（合同编号未填或需在冲突处理中人工指定）。",
             }.get(self.state, "该月暂无对应接口账单。")
             return [("支付状态（接口）", self.state), ("说明", why)]
 
@@ -1535,7 +1535,7 @@ class ConflictDialog(QDialog):
         if term:
             pool = [r for r in pool if any(term in s.casefold()
                                          for s in (r.no, r.club, r.venue, r.code))]
-        state_rank = {"未付": 0, "未匹配": 1, "待核对": 2, "已付": 3}
+        state_rank = {"未付": 0, "无合同": 1, "待核对": 2, "已付": 3}
         pool.sort(key=lambda r: (r.club != bill.club, r.state != "生效中",
                                  state_rank.get(self.session.model.payment(r, self.month), 4), r.no))
         for r in pool[:600]:

@@ -336,7 +336,7 @@ def test_manual_link_binds_unbound_row_and_persists(tmp_path):
     bill = entry(state="1", issue="订单 866 与 836 返回值不一致（减免后金额 0.01 / 0.0）")
     ledger = Ledger([row]).synced(CUTOVER, [bill])
     model = CollectionView(ledger)
-    assert model.payment(row, CUTOVER) == "未匹配"
+    assert model.payment(row, CUTOVER) == "无合同"
     assert model.unmatched[CUTOVER] == [bill]
 
     linked = ledger.with_manual_link(bill.id, [row.row])
@@ -666,7 +666,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
         header.sectionClicked.emit(col_dec)
         assert tables.month.currentText() == CUTOVER and tables._sort_key == CUTOVER
         states = [tables.model.payment(r, CUTOVER) for r in tables.filtered_rows]
-        assert states == ["未付"] * 30 + ["未匹配"] * 60 + ["已付"] * 30
+        assert states == ["未付"] * 30 + ["无合同"] * 60 + ["已付"] * 30
 
         col_nov = next(c for c, m in tables.month_columns.items() if m == "2026-11")
         header.sectionDoubleClicked.emit(col_nov)
@@ -733,8 +733,8 @@ def test_december_interface_first_auto_match():
     # 球房兜底行展示接口状态，但未进 strict_matched，不自动进催款组。
     assert all((r.row, CUTOVER) not in view.strict_matched for r in unbound[:2])
     # FY 1 台账单对应 2 个空编号空闲行，保持待核；两行显示未匹配而非误标已付。
-    assert view.payment(unbound[2], CUTOVER) == "未匹配"
-    assert view.payment(unbound[3], CUTOVER) == "未匹配"
+    assert view.payment(unbound[2], CUTOVER) == "无合同"
+    assert view.payment(unbound[3], CUTOVER) == "无合同"
 
     # 同一球房只有 1 笔账单且空闲桌数对得上时，即使状态是未付也直接按接口显示未付。
     unpaid_ub = CollectionView(Ledger(unbound[:2]).synced(
@@ -832,7 +832,7 @@ def test_buyout_and_return_states_carry_forward_when_unmatched(tmp_path, monkeyp
     model = CollectionView(ledger)
     assert model.payment(r_tui, CUTOVER) == "退单"
     assert model.payment(r_mai, CUTOVER) == "买断"
-    assert model.payment(r_paid, CUTOVER) == "未匹配"
+    assert model.payment(r_paid, CUTOVER) == "无合同"
     assert model.payment(r_tui, "2027-01") == "退单" and model.payment(r_paid, "2027-01") == "待同步"
     all_rows, unpaid, rooms, _ = model.groups(CUTOVER)
     assert unpaid == [] and rooms == []
@@ -1126,7 +1126,7 @@ def test_contract_bridge_matches_unrecorded_code_and_keeps_no_equipment_fallback
     assert (1421, CUTOVER) in view.bridge_matched
     assert (1421, CUTOVER) not in view.strict_matched
     assert view.eligible(rows[3], CUTOVER) is False
-    assert view.payment(rows[0], CUTOVER) == "未匹配"
+    assert view.payment(rows[0], CUTOVER) == "无合同"
     assert view.payment(rows[1], CUTOVER) == "买断"
     assert view.payment(rows[2], CUTOVER) == "买断"
     assert all(view.payment(rows[4 + i], CUTOVER) == "已付" for i in range(5))

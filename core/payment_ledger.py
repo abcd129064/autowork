@@ -558,7 +558,7 @@ class CollectionView:
         prior = self.payment(row, _prev_month(month))
         if prior in ("买断", "退单", "免赠"):
             return prior
-        return "未匹配" if month in self.ledger.snapshots else "待同步"
+        return "无合同" if month in self.ledger.snapshots else "待同步"
 
     def trial(self, row):
         return self.trial_flags.get(row.row, ("表格", row.mode == "试用"))[1]
