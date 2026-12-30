@@ -3,26 +3,28 @@ import os
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QColor, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFileDialog,
-                               QHBoxLayout, QHeaderView, QLabel, QPushButton,
+from PySide6.QtCore import QObject, QSignalBlocker, QStandardPaths, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication,
+                               QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QSizePolicy, QTableWidgetItem, QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon,
                             LineEdit, PasswordLineEdit, PrimaryPushButton, PushButton,
                             SearchLineEdit, TableWidget, TextEdit, ToolButton,
                             isDarkTheme, qconfig, themeColor)
 
-from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_qss, with_alpha
+from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_hover_colors, ui_qss
 from core.flow_widgets import make_flow_toolbar
 from core.payment_ledger import CUTOVER, HISTORY, CollectionView, Ledger, read_history
 from core.perf import apply_table_smooth_mode
 from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
+from windows.pivot_page import PivotPage
 from workers.payment_worker import PaymentTask, captcha, fetch_bills, service_url
 
 SPACE = UI_V2["space"]
 SIZE = UI_V2["size"]
-LABELS = ("逐桌明细", "选月未付", "催款球房", "已付仍试用")
+TABLES, ROOMS, TRIALS = "paymentTables", "paymentRooms", "paymentTrials"
+LABELS = ("全部桌台", "选月已付", "选月未付", "其他状态")
 PAGE_SIZE = 50
 
 
@@ -33,11 +35,13 @@ def available_months(ledger):
             for m in range(1, 13) if f"{y}-{m:02}" <= last]
 
 
-class Summary(QPushButton):
+class Summary(QAbstractButton):
     def __init__(self, index, parent):
         super().__init__(parent)
         self.setObjectName("paymentCard")
         self.setCheckable(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(SIZE["overview_card"])
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -58,24 +62,34 @@ class Summary(QPushButton):
             child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.restyle()
 
-    def restyle(self):
+    def paintEvent(self, event):
+        # 按组件画廊的整卡按钮绘制，避开主窗口给普通按钮设置的最小内容高度。
         dark = isDarkTheme()
         accent = themeColor()
-        tint = with_alpha(accent.name(), 0.12)
-        radius = UI_V2["radius"]["card"]
-        line = UI_V2["line"]["width"]
-        self.setStyleSheet(
-            f"QPushButton#paymentCard{{background:{ui_color('control', dark)};"
-            f"border:{line}px solid {ui_color('line', dark)};border-radius:{radius}px;}}"
-            f"QPushButton#paymentCard:hover{{border-color:{ui_color('disabled', dark)};}}"
-            f"QPushButton#paymentCard:checked{{background:{tint};"
-            f"border-color:{accent.name()};}}")
+        border = ui_hover_colors(dark)["line"] if self.underMouse() else ui_color("line", dark)
+        fill = QColor(ui_color("control", dark))
+        if self.isChecked():
+            fill = QColor(accent)
+            fill.setAlphaF(0.12)
+        if self.isChecked() or self.hasFocus():
+            border = accent
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            line = UI_V2["line"]["width"]
+            radius = UI_V2["radius"]["card"]
+            painter.setPen(QPen(QColor(border), line))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(self.rect().adjusted(line, line, -line, -line), radius, radius)
+
+    def restyle(self):
+        dark = isDarkTheme()
+        self.update()
         self.title.setStyleSheet(ui_qss("body") + f"color:{ui_color('body', dark)};")
         style = UI_V2["type"]["number"]
         self.number.setStyleSheet(f"font-size:{style['size']}px;font-weight:{style['weight']};"
                                   f"color:{ui_color('number', dark)};")
-        icon = (FluentIcon.LIBRARY, FluentIcon.HISTORY, FluentIcon.HOME, FluentIcon.INFO)[self.index]
-        color = SEMANTIC[("info", "warning", "success", "danger")[self.index]]
+        icon = (FluentIcon.LIBRARY, FluentIcon.ACCEPT, FluentIcon.HISTORY, FluentIcon.MORE)[self.index]
+        color = SEMANTIC[("info", "success", "warning", "info")[self.index]]
         self.glyph.setPixmap(icon.icon(color=QColor(color)).pixmap(SPACE["lg"]))
 
     def count(self, value):
@@ -204,9 +218,22 @@ class PaymentSession(QObject):
         self.source = source or Path(QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.DesktopLocation)) / "设备支付状态.xlsx"
 
-    def run(self, action, message):
+    def start(self):
+        if self.cache.is_file():
+            self.run(lambda *_: Ledger.load(self.cache), "正在读取本地快照", persist=False)
+        elif self.source.is_file():
+            self.import_history(self.source)
+        else:
+            self._notify("未找到设备支付状态表，请选择预填历史。")
+
+    def import_history(self, path):
+        ledger = self.ledger
+        self.run(lambda *_: ledger.imported(read_history(path)), "正在预填 2026 年 1 至 11 月")
+
+    def run(self, action, message, *, persist=True):
         if self.task:
             return
+        self._persist = persist
         self.task = PaymentTask(action)
         self.task.signals.failed.connect(self._failed)
         self.task.signals.done.connect(self._done)
@@ -237,7 +264,7 @@ class PaymentSession(QObject):
             return
         try:
             model = CollectionView(result)
-            if result.bindings and result != self.ledger:
+            if self._persist and result.bindings and result != self.ledger:
                 result.save(self.cache)
         except (ValueError, KeyError, OSError, TypeError):
             self._failed("快照无法保存或校验失败，保留原数据。")
@@ -248,17 +275,70 @@ class PaymentSession(QObject):
         self.changed.emit(result, model)
 
 
-class PaymentHub(QWidget):
-    """侧栏直达逐桌明细，四个视图共享账期和筛选条件。"""
+class PaymentHub(PivotPage):
+    """设备收款的三个子页共用账期，查询条件在各页独立保留。"""
 
     def __init__(self, parent=None, *, cache=None, source=None, session=None):
         super().__init__(parent)
         self.setObjectName("paymentHub")
         self.setWindowTitle("设备收款")
         self.session = session or PaymentSession(self, cache, source)
+
+        self.tables_page = self.addPage(PaymentPage(self, TABLES), "逐桌明细", FluentIcon.LIBRARY)
+        self.rooms_page = self.addPage(PaymentPage(self, ROOMS), "催款球房", FluentIcon.HOME)
+        self.trial_page = self.addPage(PaymentPage(self, TRIALS), "已付仍试用", FluentIcon.INFO)
+        self.lock_pivot_width()
+        for page in self.pages():
+            page.month.currentIndexChanged.connect(self._sync_month)
+        if session is None:
+            QTimer.singleShot(0, self, self.session.start)
+
+    def _sync_month(self, index):
+        # 弹出面板会把子页移出 stack，仍按注册列表同步账期。
+        for page in self.pages():
+            if page.month.currentIndex() != index:
+                with QSignalBlocker(page.month):
+                    page.month.setCurrentIndex(index)
+                page._reset()
+
+    def create_popout(self, parent):
+        return PaymentHub(parent, session=self.session)
+
+    def _on_popout(self):
+        window = self.window().open_hub_popout(self)
+        if window is None:
+            return
+        current = self.stack.currentWidget()
+        target = window.hub.pages()[self.stack.currentIndex()]
+        target.copy_filters(current)
+        window.hub.switchTo(target)
+
+    def _apply_table_smooth_all(self):
+        for page in self.pages():
+            page.apply_smooth_mode()
+
+    def detach_workers(self):
+        # 关闭弹出面板时主窗口仍在使用同一任务。
+        if self.session.parent() is self:
+            self.session.cancel()
+
+    def closeEvent(self, event):
+        self.detach_workers()
+        super().closeEvent(event)
+
+
+class PaymentPage(QWidget):
+    """按逐桌明细、催款球房或试用核对展示同一份收款记录。"""
+
+    def __init__(self, hub, view):
+        super().__init__(hub)
+        self.setObjectName(view)
+        self.view = view
+        self.session = hub.session
         self.ledger = Ledger()
         self.page = 0
-        self.tab = 0
+        self.status_index = 0
+        self.cards = []
         self.group_rows = []
         self._setup()
         self._style()
@@ -267,19 +347,14 @@ class PaymentHub(QWidget):
         self.session.changed.connect(self._set_data)
         self.session.status.connect(self._status)
         self._set_data(self.session.ledger, self.session.model)
-        if session is None:
-            QTimer.singleShot(0, self, self._start)
-        elif session.message:
-            self._status(session.message)
+        if self.session.message:
+            self._status(self.session.message)
 
     @property
     def task(self):
         return self.session.task
 
-    def create_popout(self, parent):
-        return PaymentHub(parent, session=self.session)
-
-    def _apply_table_smooth_all(self):
+    def apply_smooth_mode(self):
         apply_table_smooth_mode(self.table, panel="management")
 
     def _setup(self):
@@ -288,7 +363,7 @@ class PaymentHub(QWidget):
         root.setContentsMargins(*([SPACE["md"]] * 4))
         head = QHBoxLayout()
         head.setSpacing(SPACE["xs"])
-        self.heading = QLabel("设备收款", self)
+        self.heading = QLabel("账期", self)
         head.addWidget(self.heading)
         self.before = ToolButton(FluentIcon.LEFT_ARROW, self)
         self.before.setToolTip("上月")
@@ -311,22 +386,19 @@ class PaymentHub(QWidget):
         self.stop = PushButton("取消", self)
         self.stop.clicked.connect(self.session.cancel)
         self.stop.hide()
-        self.btn_popout = ToolButton(FluentIcon.FIT_PAGE, self)
-        self.btn_popout.setToolTip("弹出面板")
-        self.btn_popout.setAccessibleName("弹出面板")
-        self.btn_popout.clicked.connect(lambda: self.window().open_hub_popout(self))
-        self.btn_popout.setVisible(callable(getattr(self.window(), "open_hub_popout", None)))
-        for widget in (self.import_btn, self.sync, self.stop, self.btn_popout):
+        for widget in (self.import_btn, self.sync, self.stop):
             head.addWidget(widget)
         root.addLayout(head)
 
-        cards = QHBoxLayout()
-        cards.setSpacing(SPACE["sm"])
-        self.cards = [Summary(i, self) for i in range(len(LABELS))]
-        for i, card in enumerate(self.cards):
-            cards.addWidget(card, 1)
-            card.clicked.connect(lambda _, index=i: self._switch(index))
-        root.addLayout(cards)
+        if self.view == TABLES:
+            cards = QHBoxLayout()
+            cards.setSpacing(SPACE["sm"])
+            for index in range(len(LABELS)):
+                card = Summary(index, self)
+                card.clicked.connect(lambda _, i=index: self._filter_status(i))
+                cards.addWidget(card, 1)
+                self.cards.append(card)
+            root.addLayout(cards)
 
         scroll, _, toolbar = make_flow_toolbar(self)
         self.search = SearchLineEdit(self)
@@ -342,23 +414,28 @@ class PaymentHub(QWidget):
         for box in (self.owner, self.mode):
             box.setFixedWidth(SIZE["field_narrow"])
             box.currentIndexChanged.connect(self._reset)
-        self.only = CheckBox("仅选月已付", self)
-        self.only.toggled.connect(self._reset)
-        self.wide = CheckBox("全部月份", self)
-        self.wide.toggled.connect(self._reset)
         reset = PushButton("重置", self)
-        reset.clicked.connect(self._clear)
+        reset.clicked.connect(lambda: self.copy_filters())
+        for widget in (self.search, self.owner, self.mode, reset):
+            toolbar.addWidget(widget)
+        if self.view == TABLES:
+            self.wide = CheckBox("全部月份", self)
+            self.wide.toggled.connect(self._reset)
+            toolbar.addWidget(self.wide)
+        elif self.view == TRIALS:
+            self.only = CheckBox("仅选月已付", self)
+            self.only.toggled.connect(self._reset)
+            toolbar.addWidget(self.only)
         self.pending = PushButton("待核账单", self)
         self.pending.clicked.connect(self._show_pending)
-        for widget in (self.search, self.owner, self.mode, reset, self.wide, self.only, self.pending):
-            toolbar.addWidget(widget)
+        toolbar.addWidget(self.pending)
         root.addWidget(scroll)
 
         self.description = CaptionLabel(self)
         self.description.setWordWrap(True)
         root.addWidget(self.description)
         self.table = TableWidget(self)
-        self._apply_table_smooth_all()
+        self.apply_smooth_mode()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -378,7 +455,8 @@ class PaymentHub(QWidget):
         self.info = BodyLabel(self)
         self.info.setWordWrap(True)
         foot.addWidget(self.info, 1)
-        self.details = PushButton("查看详情", self)
+        detail_text = {TABLES: "查看详情", ROOMS: "催款明细", TRIALS: "核对试用"}
+        self.details = PushButton(detail_text[self.view], self)
         self.details.clicked.connect(lambda: self._open(self.table.currentRow(), self.table.currentColumn()))
         self.prev = ToolButton(FluentIcon.LEFT_ARROW, self)
         self.prev.setToolTip("上一页")
@@ -393,31 +471,18 @@ class PaymentHub(QWidget):
 
     def _style(self):
         dark = isDarkTheme()
-        self.setStyleSheet(f"QWidget#paymentHub{{background:{ui_color('page', dark)};}}")
+        self.setStyleSheet(f"QWidget#{self.view}{{background:{ui_color('page', dark)};}}")
         self.heading.setStyleSheet(ui_qss("title") + f"color:{ui_color('title', dark)};")
         for card in self.cards:
             card.restyle()
         if self.month.count():
             self._render()
 
-    def _start(self):
-        cache, source = self.session.cache, self.session.source
-        if cache.is_file():
-            self.session.run(lambda *_: Ledger.load(cache), "正在读取本地快照")
-        elif source.is_file():
-            self._import(source)
-        else:
-            self.info.setText("未找到设备支付状态表，请选择预填历史。")
-
     def _choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择设备支付状态表", str(self.session.source.parent),
                                               "Excel 工作簿 (*.xlsx)")
         if path:
-            self._import(Path(path))
-
-    def _import(self, path):
-        ledger = self.ledger
-        self.session.run(lambda *_: ledger.imported(read_history(path)), "正在预填 2026 年 1 至 11 月")
+            self.session.import_history(Path(path))
 
     def _sync(self):
         month = self.month.currentText()
@@ -473,20 +538,25 @@ class PaymentHub(QWidget):
         self.page = 0
         self._render()
 
-    def _clear(self):
-        for obj in (self.search, self.owner, self.mode, self.only, self.wide):
-            obj.blockSignals(True)
-        self.search.clear()
-        self.owner.setCurrentIndex(0)
-        self.mode.setCurrentIndex(0)
-        self.only.setChecked(False)
-        self.wide.setChecked(False)
-        for obj in (self.search, self.owner, self.mode, self.only, self.wide):
-            obj.blockSignals(False)
+    def copy_filters(self, source=None):
+        # 弹出时带上当前条件，之后两边各自筛选。重置只清本页条件。
+        if source is not None:
+            self.month.setCurrentIndex(source.month.currentIndex())
+        with QSignalBlocker(self.search), QSignalBlocker(self.owner), QSignalBlocker(self.mode):
+            self.search.setText(source.search.text() if source else "")
+            self.owner.setCurrentIndex(source.owner.currentIndex() if source else 0)
+            self.mode.setCurrentIndex(source.mode.currentIndex() if source else 0)
+        self.status_index = source.status_index if source else 0
+        if self.view == TABLES:
+            with QSignalBlocker(self.wide):
+                self.wide.setChecked(bool(source and source.wide.isChecked()))
+        elif self.view == TRIALS:
+            with QSignalBlocker(self.only):
+                self.only.setChecked(bool(source and source.only.isChecked()))
         self._reset()
 
-    def _switch(self, index):
-        self.tab = index
+    def _filter_status(self, index):
+        self.status_index = index
         self._reset()
 
     def _move(self, delta):
@@ -500,6 +570,21 @@ class PaymentHub(QWidget):
     def _selection(self):
         self.details.setEnabled(bool(self.table.selectedItems()))
 
+    def _table_rows(self, all_rows, unpaid, month, ready):
+        # 只按选中月份的展示值分组。接口未同步时没有可判断的支付状态。
+        buckets = [all_rows, [], unpaid, []]
+        if ready:
+            for row in all_rows:
+                state = self.model.payment(row, month)
+                if state == "已付":
+                    buckets[1].append(row)
+                elif state != "未付":
+                    buckets[3].append(row)
+        for i, card in enumerate(self.cards):
+            card.setChecked(i == self.status_index)
+            card.count(len(buckets[i]) if not i or ready else None)
+        return buckets[self.status_index]
+
     def _render(self):
         month = self.month.currentText()
         live = month >= CUTOVER
@@ -510,25 +595,26 @@ class PaymentHub(QWidget):
         self.before.setEnabled(not self.task and index > 0)
         self.after.setEnabled(not self.task and index < len(self.months) - 1)
         self.sync.setEnabled(live and bool(self.ledger.bindings) and not self.task)
-        self.only.setVisible(self.tab == 3)
-        self.wide.setVisible(self.tab < 2)
         self.pending.setVisible(bool(self.model.unmatched.get(month)))
-        groups = self.model.groups(month, self.search.text(),
-                                   self.owner.currentText() if self.owner.currentIndex() > 0 else "",
-                                   self.mode.currentText() if self.mode.currentIndex() > 0 else "")
-        for i, card in enumerate(self.cards):
-            card.setChecked(i == self.tab)
-            card.count(None if i in (1, 2) and not ready else len(groups[i]))
-        rows = groups[self.tab]
-        if self.tab == 3 and self.only.isChecked():
-            rows = [r for r in rows if month in self.model.paid[r.row]]
-        self.description.setText((
-            "每行对应一条桌台绑定。2026 年 12 月起只读接口，斜杠表示未知或不适用。",
-            "按所选账期的未付标记筛选，含试用和未绑账单记录。",
-            "同一场地只列一次。催款前请核实当期应付、减免与到账情况。",
-            "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
-        )[self.tab])
-        self.details.setText(("查看详情", "查看详情", "催款明细", "核对试用")[self.tab])
+        all_rows, unpaid, rooms, trials = self.model.groups(
+            month, self.search.text(),
+            self.owner.currentText() if self.owner.currentIndex() > 0 else "",
+            self.mode.currentText() if self.mode.currentIndex() > 0 else "")
+        if self.view == TABLES:
+            rows = self._table_rows(all_rows, unpaid, month, ready)
+            note = (
+                "每行对应一条桌台绑定。斜杠表示未知或不适用。",
+                "选中账期内标为已付的桌台。",
+                "选中账期内标为未付的桌台，含试用和未绑账单记录。",
+                "除已付、未付以外的状态，含买断、未填和待核对。"
+            )[self.status_index]
+        elif self.view == ROOMS:
+            rows = rooms
+            note = "同一场地只列一次。催款前请核实当期应付、减免与到账情况。"
+        else:
+            rows = [r for r in trials if month in self.model.paid[r.row]] if self.only.isChecked() else trials
+            note = "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
+        self.description.setText(note)
         count = len(rows)
         pages = max(1, (count + PAGE_SIZE - 1) // PAGE_SIZE)
         self.page = max(0, min(self.page, pages - 1))
@@ -541,13 +627,14 @@ class PaymentHub(QWidget):
             return
         if not self.ledger.bindings:
             message = "暂无绑定，请预填历史。"
-        elif not ready and (self.tab in (1, 2) or self.tab == 3 and self.only.isChecked()):
+        elif not ready and (self.status_index or self.view == ROOMS
+                            or self.view == TRIALS and self.only.isChecked()):
             message = "该月尚未同步，未计算收款结果。"
-        elif self.tab == 2:
+        elif self.view == ROOMS:
             message = f"共 {count} 家球房　{sum(map(len, rows))} 桌待核实"
         else:
             message = f"共 {count:,} 条　{len({r.venue for r in rows if r.venue})} 家球房"
-            if self.tab == 0 and live and ready:
+            if self.view == TABLES and live and ready:
                 message += f"　当期已关联 {sum((r.row, month) in self.model.matches for r in rows)} 条"
         if self.model.unmatched.get(month):
             message += f"　{len(self.model.unmatched[month])} 笔账单待核"
@@ -558,11 +645,11 @@ class PaymentHub(QWidget):
         table.clearSelection()
         table.setCurrentCell(-1, -1)
         self.month_columns = {}
-        if self.tab == 2:
+        if self.view == ROOMS:
             headers = ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
         else:
             headers = ["球房", "桌号", "销售负责人", "收费模式"]
-            if self.tab == 3:
+            if self.view == TRIALS:
                 headers += ["首个已付月", "最近已付月", "试用依据", "账单状态", "账单编号"]
             else:
                 start = min(max(index - 3, 0), len(self.months) - 5)
@@ -585,18 +672,18 @@ class PaymentHub(QWidget):
                     item.setToolTip("表格预填" if key < CUTOVER else "接口账单")
                     if key == self.month.currentText():
                         item.setForeground(themeColor())
-                if col == 0 or (self.tab == 2 and col == 4):
+                if col == 0 or (self.view == ROOMS and col == 4):
                     header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
                     table.setColumnWidth(col, SIZE["field_wide"] if col else SIZE["field_mid"])
             for i, value in enumerate(self.group_rows):
-                if self.tab == 2:
+                if self.view == ROOMS:
                     row = value[0]
                     owners = "、".join(sorted({r.owner for r in value if r.owner}))
                     cells = [row.club, row.venue, owners, str(len(value)), "、".join(r.no for r in value)]
                 else:
                     row = value
                     cells = [row.club, row.no, row.owner, row.mode]
-                    if self.tab == 3:
+                    if self.view == TRIALS:
                         paid = self.model.paid[row.row]
                         source = self.model.trial_flags.get(row.row)
                         cells.extend([paid[0], paid[-1], source[0] + " 账单" if source else "表格收费模式",
@@ -605,7 +692,7 @@ class PaymentHub(QWidget):
                         cells.extend(self.model.payment(row, m) for m in self.month_columns.values())
                 for col, label in enumerate(cells):
                     item = QTableWidgetItem(label or "—")
-                    if self.tab == 2 and col == 3:
+                    if self.view == ROOMS and col == 3:
                         item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if col in self.month_columns:
                         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -676,7 +763,7 @@ class PaymentHub(QWidget):
             return
         month = self.month_columns.get(column, self.month.currentText())
         row = self.group_rows[index]
-        if self.tab == 2:
+        if self.view == ROOMS:
             tables = "、".join(r.no for r in row)
             name = row[0].club
             draft = (f"{name}，您好！{month} 的 {tables} 暂未查到缴费记录，"
@@ -707,15 +794,6 @@ class PaymentHub(QWidget):
         lines.extend(["", "逐月支付情况"])
         lines.extend(f"{m}　{self.model.payment(row, m)}" for m in reversed(self.months))
         self._show_text("桌台详情", "\n".join(lines), row.no)
-
-    def detach_workers(self):
-        # 关闭弹出面板时主窗口仍在使用同一任务。
-        if self.session.parent() is self:
-            self.session.cancel()
-
-    def closeEvent(self, event):
-        self.detach_workers()
-        super().closeEvent(event)
 
 
 class PaymentWindow(PaymentHub):

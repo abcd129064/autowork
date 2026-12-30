@@ -184,7 +184,10 @@ dialog.detail{width:min(900px,96vw)}.compare .tag{margin-bottom:12px}.dmain :is(
 @container(max-width:940px){.matrix .minor2{display:none}.metrics .kpi .block{width:32px;height:32px}.metrics .kpi .value .big{font-size:24px}.metrics .kpi .value small{font-size:12px}.chart .spread{flex-wrap:wrap}}
 @container(max-width:820px){.charts{grid-template-columns:minmax(0,1fr)}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.matrix td:last-child,.matrix th:last-child{position:static}.matrix .room,.matrix .room button{max-width:124px}.tools>.push{margin-left:0}}
 @media(max-width:760px){.mobileNav{display:block}.desktopname{display:none}.pivotrow .push{margin:0}.dateSwitch{max-width:none}.bench .row{flex-wrap:wrap}.peer{padding-inline:4px}.matrix .room,.matrix .room button{max-width:108px}.metrics .stat .value .big{font-size:clamp(16px,5vw,24px)}}
-#app{max-width:1536px;margin:auto;padding:24px}.caption{color:var(--muted);font-size:12px}
+#app{max-width:1536px;margin:auto;padding:16px 24px 24px}
+#app .pivotrow{margin-block:0}
+#app .pivot button{display:inline-flex;align-items:center;gap:8px}
+#app .pivot button.on{font-weight:500}.caption{color:var(--muted);font-size:12px}
 .lines{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .tools form,.meta,.tools{flex-wrap:wrap}.matrix .no{left:var(--room-width,160px)}
 .matrix .month button{font-size:14px}.matrix td,.matrix th{font-size:14px}
@@ -195,7 +198,7 @@ dialog.detail{width:min(900px,96vw)}.compare .tag{margin-bottom:12px}.dmain :is(
 </style></head><body>
 <header class="review"><div class="wrap">
 <div class="brand"><img alt="AutoWork" src="data:image/png;base64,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"><b>设备收款</b><span class="version">V3</span></div>
-<div class="row"><span class="caption">运维管理</span><span>›</span><span class="caption">安装清单</span></div>
+
 <div class="row push" id="extras"></div>
 </div></header>
 <main id="app"></main>
@@ -267,7 +270,16 @@ function ico(name, size=16) {
 }
 const months=Array.from({length:13},(_,i)=>i===12?'2027-01':'2026-'+pad(i+1))
 const types=['已付','未付','未知或不适用','试用','免赠','免','退单','买断','拆除','未填']
-let tm,month=11,pg=1,view=0,loaded=false,wide=false,filter={},selectedOnly=false
+let tm,month=11,pg=1,view=0,loaded=false,wide=false,selectedOnly=false,statusIndex=0
+const queries=[{},{},{}],pages=[1,1,1]
+function clearQueries(){
+ for(let i=0;i<queries.length;i++)queries[i]={}
+ pages.fill(1)
+ pg=1
+ view=0
+ wide=selectedOnly=false
+ statusIndex=0
+}
 function toast(s){
  clearTimeout(tm);$('toast').textContent=s;$('toast').hidden=false;tm=setTimeout(()=>$('toast').hidden=true,3600)
 }
@@ -361,54 +373,68 @@ const examples=['南岸球房','南岸球房','南岸球房','长风台球馆','
  const history=months.slice(0,12).map((_,m)=>m<4?'/':m<8||trial&&m<10?'试用':[1,2,4,6,10].includes(id)&&m===11||id===2&&m===10?'未付':id===7&&m<11?'试用':'已付')
  return {id,club,venue,no:venue+'-'+pad([1,2,3,1,2][id]||1),owner:['陈雨','李然','周诚'][venue%3],mode:trial?'试用':'月收',status:'生效中',code:'B'+(7010+id),history,source:'演示'}
 })
-let rows=examples,shown=[],metric=[]
-const labels=['逐桌明细','选月未付','催款球房','已付仍试用']
+let rows=examples,shown=[]
+const labels=['逐桌明细','催款球房','已付仍试用']
+const statuses=['全部桌台','选月已付','选月未付','其他状态']
 const monthText=i=>i<11?'表格预填':'接口账单'
 const paid=r=>r.history.flatMap((v,i)=>statusOf(v)==='已付'?[months[i]]:[])
 function render(){
  $('extras').innerHTML=tag(loaded?'本地表格':'演示数据',loaded?'green':'blue')+btn('统计口径','help','plain')+ib('moon','dark','切换主题')
  const names=new Map(),unique=new Map()
  for(const r of rows){names.set(r.venue,names.has(r.venue)&&names.get(r.venue)!==r.club?'':r.club);unique.set(r.no,1+(unique.get(r.no)||0))}
+ const filter=queries[view],ready=month<(loaded?11:12)
  const data=rows.filter(r=>(!filter.owner||r.owner===filter.owner)&&(!filter.mode||r.mode===filter.mode)&&[r.club,r.no,r.code,r.venue].some(s=>String(s).toLowerCase().includes((filter.q||'').toLowerCase())))
- const due=data.filter(r=>r.history[month]==='未付'),rooms=new Map()
+ const due=ready?data.filter(r=>statusOf(r.history[month])==='未付'):[],rooms=new Map()
  for(const r of due){
   if(!r.venue||!r.club||!r.code||!names.get(r.venue)||unique.get(r.no)!==1||r.status!=='生效中'||!['月收','季收','年收'].includes(r.mode))continue
   if(!rooms.has(r.venue))rooms.set(r.venue,[])
   rooms.get(r.venue).push(r)
  }
  const trial=data.filter(r=>r.mode==='试用'&&paid(r).length)
- metric=[data,due,[...rooms.values()].sort((a,b)=>b.length-a.length),trial]
- shown=view===3&&selectedOnly?trial.filter(r=>statusOf(r.history[month])==='已付'):metric[view]
+ const marked=ready?data.filter(r=>statusOf(r.history[month])==='已付'):[]
+ const other=ready?data.filter(r=>!['已付','未付'].includes(statusOf(r.history[month]))):[]
+ const buckets=[data,marked,due,other]
+ const clubs=[...rooms.values()].sort((a,b)=>b.length-a.length||a[0].club.localeCompare(b[0].club,'zh-CN'))
+ shown=view===0?buckets[statusIndex]:view===1?clubs:selectedOnly?trial.filter(r=>ready&&statusOf(r.history[month])==='已付'):trial
  const max=Math.max(1,Math.ceil(shown.length/10));pg=Math.min(pg,max)
- const top='<div class="spread modes"><div class="sideways"><h2>设备收款</h2><div class="dateSwitch">'+ib('left','month:'+(month-1),'上月',month===0)+'<select id="month" aria-label="账期">'+months.map((m,i)=>opt(i,m,month)).reverse().join('')+'</select>'+ib('right','month:'+(month+1),'下月',month===12)+'</div>'+tag(monthText(month),month>=11?'blue':'green')+'</div><div class="row">'+(loaded?btn('恢复示例','demo','plain'):'')+'<label class="file">'+icon('upload')+'预填历史<input type="file" id="xlsx" accept=".xlsx"></label>'+btn(icon('sync')+'同步账单','sync','main',month<11?'disabled':'')+'</div></div>'
- const metrics='<div class="metrics">'+labels.map((s,i)=>card(s,month>=(loaded?11:12)&&[1,2].includes(i)?'—':num(metric[i].length),i===2?'家':'条',['table','clock','building','alert'][i],['blue','gold','green','red'][i],'tab:'+i,view===i)).join('')+'</div>'
- const form='<form class="tools pad" id="query">'+searchBox('球房、桌号、编号',filter.q)+pick('owner','销售负责人',rows.map(r=>r.owner),filter.owner)+pick('mode','收费模式',rows.map(r=>r.mode),filter.mode)+'<button>查询</button>'+btn('重置','reset','plain')+'<span class="push"></span>'+(view===3?seg(['全部月份','选月已付'],+selectedOnly,'scope'):view===2?'':btn(wide?'聚焦月份':'全部月份','wide','link'))+'</form>'
- const explain=['每条绑定独立展示，2026 年 12 月起只读接口。','含未生效、未绑定和试用记录，催款前需核实。','按场地号归组，仅列生效中的月收、季收、年收未付桌台。','收费模式为试用且有已付记录。首个已付月仅供核对。'][view]
+ const tabs='<div class="pivotrow"><nav class="pivot" aria-label="设备收款">'+labels.map((title,i)=>
+  btn(icon(['table','building','unknown'][i])+title,'tab:'+i,view===i?'on':'','aria-pressed="'+(view===i)+'"')
+ ).join('')+'</nav></div>'
+ const top='<div class="spread modes"><div class="sideways"><h2>账期</h2><div class="dateSwitch">'+ib('left','month:'+(month-1),'上月',month===0)+'<select id="month" aria-label="账期">'+months.map((m,i)=>opt(i,m,month)).reverse().join('')+'</select>'+ib('right','month:'+(month+1),'下月',month===12)+'</div>'+tag(ready?monthText(month):'接口待同步',month>=11?'blue':'green')+'</div><div class="row">'+(loaded?btn('恢复示例','demo','plain'):'')+'<label class="file">'+icon('upload')+'预填历史<input type="file" id="xlsx" accept=".xlsx"></label>'+btn(icon('sync')+'同步账单','sync','main',month<11?'disabled':'')+'</div></div>'
+ const metrics=view===0?'<div class="metrics">'+statuses.map((s,i)=>
+  card(s,!ready&&i?'—':num(buckets[i].length),'条',['table','check','clock','unknown'][i],['blue','green','gold','blue'][i],'status:'+i,statusIndex===i)
+ ).join('')+'</div>':''
+ const form='<form class="tools pad" id="query">'+searchBox('球房、桌号、编号',filter.q)+pick('owner','销售负责人',rows.map(r=>r.owner),filter.owner)+pick('mode','收费模式',rows.map(r=>r.mode),filter.mode)+'<button>查询</button>'+btn('重置','reset','plain')+'<span class="push"></span>'+(view===2?seg(['全部月份','选月已付'],+selectedOnly,'scope'):view===1?'':btn(wide?'聚焦月份':'全部月份','wide','link'))+'</form>'
+ const explain=[
+  ['每行对应一条桌台绑定。斜杠表示未知或不适用。','选中账期内标为已付的桌台。','含试用和未绑账单记录，催款前需核实。','除已付、未付以外的状态，含买断、未填和待核对。'][statusIndex],
+  '按场地号归组，仅列生效中的月收、季收、年收未付桌台。',
+  '收费模式为试用且有已付记录。首个已付月仅供核对。'
+ ][view]
  const first=Math.max(0,Math.min(months.length-5,month-3)),periods=Array.from({length:wide?months.length:5},(_,i)=>(wide?months.length-1:first+4)-i)
- const headers=view===2?['球房','场地号','销售负责人','#未付桌数','未付桌号','操作']:['球房','桌号','销售负责人','收费模式',...(view===3?['首个已付月','最近已付月','账单状态','账单编号']:periods.map(i=>btn(months[i].slice(2),'month:'+i,i===month?'link':'plain'))),'操作']
+ const headers=view===1?['球房','场地号','销售负责人','#未付桌数','未付桌号','操作']:['球房','桌号','销售负责人','收费模式',...(view===2?['首个已付月','最近已付月','账单状态','账单编号']:periods.map(i=>btn(months[i].slice(2),'month:'+i,i===month?'link':'plain'))),'操作']
  const body=shown.slice(10*(pg-1),10*pg).map((item,j)=>{
-  const id=(pg-1)*10+j,r=view===2?item[0]:item
-  if(view===2)return [esc(r.club),esc(r.venue),esc([...new Set(item.map(a=>a.owner))].join('、')),item.length,esc(item.slice(0,4).map(a=>a.no).join('、'))+(item.length>4?'…':''),btn('催款明细','item:'+id,'link')]
-  const cells=view===3?[paid(r)[0],paid(r).at(-1),esc(r.status),esc(r.code||'—')]:periods.map(i=>{
+  const id=(pg-1)*10+j,r=view===1?item[0]:item
+  if(view===1)return [esc(r.club),esc(r.venue),esc([...new Set(item.map(a=>a.owner))].join('、')),item.length,esc(item.slice(0,4).map(a=>a.no).join('、'))+(item.length>4?'…':''),btn('催款明细','item:'+id,'link')]
+  const cells=view===2?[paid(r)[0],paid(r).at(-1),esc(r.status),esc(r.code||'—')]:periods.map(i=>{
    const s=i>=(loaded?11:12)?'待同步':statusOf(r.history[i])
    return btn(s===types[2]?'/':esc(s),'item:'+id+':'+i,'plain '+(s==='已付'?'cell-ok':s==='未付'?'cell-wait':'dim'))
   })
-  return [esc(r.club||'未填'),esc(r.no),esc(r.owner),esc(r.mode),...cells,btn(view===3?'核对试用':'详情','item:'+id,'link')]
+  return [esc(r.club||'未填'),esc(r.no),esc(r.owner),esc(r.mode),...cells,btn(view===2?'核对试用':'详情','item:'+id,'link')]
  })
- const result=body.length?table(headers,body,'pinned'):'<div class="empty">'+icon('empty',32)+(month>=(loaded?11:12)&&([1,2].includes(view)||view===3&&selectedOnly)?'本期接口待同步':'没有匹配记录')+'</div>'
- app.innerHTML='<div class="stack">'+top+metrics+'<div class="box">'+form+'<div class="meta"><b>'+labels[view]+'</b>'+explain+'</div>'+result+'<div class="foot spread">共 '+num(shown.length)+(view===2?' 家':' 条')+'<div class="row">'+ib('left','pg:'+(pg-1),'上一页',pg===1)+pg+' / '+max+ib('right','pg:'+(pg+1),'下一页',pg===max)+'</div></div></div></div>'
- if(view<2)for(const tr of app.querySelectorAll('tr'))tr.cells[4+periods.indexOf(month)].style.background='var(--active)'
+ const result=body.length?table(headers,body,'pinned'):'<div class="empty">'+icon('empty',32)+(!ready&&(view===0&&statusIndex||view===1||view===2&&selectedOnly)?'本期接口待同步':'没有匹配记录')+'</div>'
+ app.innerHTML='<div class="stack">'+tabs+top+metrics+'<div class="box">'+form+'<div class="meta"><b>'+labels[view]+'</b>'+explain+'</div>'+result+'<div class="foot spread">共 '+num(shown.length)+(view===1?' 家':' 条')+'<div class="row">'+ib('left','pg:'+(pg-1),'上一页',pg===1)+pg+' / '+max+ib('right','pg:'+(pg+1),'下一页',pg===max)+'</div></div></div></div>'
+ if(view===0&&periods.includes(month))for(const tr of app.querySelectorAll('tr'))tr.cells[4+periods.indexOf(month)].style.background='var(--active)'
 }
-document.addEventListener('submit',e=>{e.preventDefault();filter=Object.fromEntries(new FormData(e.target));pg=1;render()})
+document.addEventListener('submit',e=>{e.preventDefault();queries[view]=Object.fromEntries(new FormData(e.target));pg=1;render()})
 document.addEventListener('change',async e=>{
  const t=e.target
- if(t.id==='month'){month=+t.value;pg=1;render()}
+ if(t.id==='month'){month=+t.value;pages.fill(1);pg=1;render()}
  if(t.id==='xlsx'&&t.files.length){
   modal('正在预填',note('只读取 2026 年 1 至 11 月的支付情况。'))
   try{
    const input=await workbook(t.files[0])
    if(!dialog.open||$('dtitle').textContent!=='正在预填')return
-   rows=input;loaded=true;month=10;view=0;filter={};pg=1;dialog.close();render();toast('已预填历史，12 月等待接口同步')
+   rows=input;loaded=true;month=10;clearQueries();dialog.close();render();toast('已预填历史，12 月等待接口同步')
   }catch(err){if(dialog.open)modal('读取失败',note(esc(err.message),'red'))}
  }
 })
@@ -418,18 +444,19 @@ document.addEventListener('click',async e=>{
  if(a==='close')return dialog.close()
  if(a==='help'||a==='sync')return modal('数据与筛选口径',note('2026 年 1 至 11 月只用支付情况表预填。12 月起由桌面端同步月度账单。此设计稿不会连接后台。','blue')+note('未付仅统计明确的未付标记。催款清单排除试用、重复桌号、未生效和缺少绑定依据的记录。未同步不计入未付。')+note('收费模式与账单类型分开。已付仍试用为待核对记录，请以后台当前状态为准。','gold'))
  if(a==='item'){
-  const group=shown[n],r=view===2?group[0]:group,i=y===undefined?month:+y
-  const message=view===2?r.club+'，您好！'+months[month]+' 的 '+group.map(t=>t.no).join('、')+' 暂未查到缴费记录，麻烦核对一下。如已付款，请告知付款时间，谢谢。':r.no
-  return modal(esc(r.club)+'　'+(view===2?'催款明细':esc(r.no)),(view===2?note('仅供核对，未发送。'):kv([['账单编号',r.code],['来源',r.source],['收费模式',r.mode],['账单状态',r.status],[months[i],i>=(loaded?11:12)?'待同步':r.history[i]||'—'],['已付月份',paid(r).join('、')]]))+'<div class="note lines" id="copy">'+esc(message)+'</div>',btn(view===2?'复制文案':'复制桌号','copy','main'))
+  const group=shown[n],r=view===1?group[0]:group,i=y===undefined?month:+y
+  const message=view===1?r.club+'，您好！'+months[month]+' 的 '+group.map(t=>t.no).join('、')+' 暂未查到缴费记录，麻烦核对一下。如已付款，请告知付款时间，谢谢。':r.no
+  return modal(esc(r.club)+'　'+(view===1?'催款明细':esc(r.no)),(view===1?note('仅供核对，未发送。'):kv([['账单编号',r.code],['来源',r.source],['收费模式',r.mode],['账单状态',r.status],[months[i],i>=(loaded?11:12)?'待同步':r.history[i]||'—'],['已付月份',paid(r).join('、')]]))+'<div class="note lines" id="copy">'+esc(message)+'</div>',btn(view===1?'复制文案':'复制桌号','copy','main'))
  }
  if(a==='copy'){try{await navigator.clipboard.writeText($('copy').textContent);el.textContent='已复制'}catch{el.textContent='请手动复制'}return}
  if(a==='dark')document.documentElement.classList.toggle('dark')
- if(a==='demo'){rows=examples;loaded=false;filter={};month=11}
- if(a==='month')month=n
- if(a==='tab'){view=n;selectedOnly=false}
+ if(a==='demo'){rows=examples;loaded=false;clearQueries();month=11}
+ if(a==='month'){month=n;pages.fill(1)}
+ if(a==='tab'){pages[view]=pg;view=n;pg=pages[view];render();return}
+ if(a==='status')statusIndex=n
  if(a==='scope')selectedOnly=!!n
  if(a==='wide')wide=!wide
- if(a==='reset'){filter={};selectedOnly=false}
+ if(a==='reset'){queries[view]={};if(view===0){statusIndex=0;wide=false}if(view===2)selectedOnly=false}
  pg=a==='pg'?n:1;render()
 })
 render()

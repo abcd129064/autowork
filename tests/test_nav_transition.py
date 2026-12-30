@@ -681,8 +681,12 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     # 给收款页单独指定临时快照，测试过程中不能回退到用户桌面。
     row = Binding(2, "甲球房", "01", "001", "B1", "小王", "试用", "生效中", "普通",
                   {month: "已付" for month in HISTORY})
+    unpaid = Binding(3, "甲球房", "01", "002", "B2", "小王", "月收", "生效中", "普通",
+                     {month: "未付" for month in HISTORY})
+    unknown = Binding(4, "甲球房", "01", "003", "B3", "小王", "月收", "生效中", "普通",
+                      {month: "/" for month in HISTORY})
     cache = tmp_path / "payments.json"
-    Ledger([row]).save(cache)
+    Ledger([row, unpaid, unknown]).save(cache)
     session_class = payment.PaymentSession
     monkeypatch.setattr(payment, "PaymentSession",
                         lambda parent, *_: session_class(parent, cache, tmp_path / "absent.xlsx"))
@@ -700,25 +704,50 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     assert hub is w.payment_hub and hub.isVisible() and not hub.isWindow()
     assert hub.window() is w and hub.objectName() == key
 
-    # 等待线程池读完快照，未同步的接口月份不能显示表格的已付标记。
-    end = time.monotonic() + 2
-    while not hub.ledger.bindings and time.monotonic() < end:
+    # 等待线程池读完快照，核对三张业务页和仅作用于明细的支付状态卡。
+    tables, rooms, trials = hub.pages()
+    assert [label for _, label, _ in hub._page_meta] == ["逐桌明细", "催款球房", "已付仍试用"]
+    end = time.monotonic() + 3
+    while not hub.session.ledger.bindings and time.monotonic() < end:
         qapp.processEvents()
         time.sleep(0.01)
-    assert hub.table.rowCount() == 1 and hub.month.currentText() == "2026-11"
-    assert not hub.sync.isEnabled()
-    hub.after.click()
-    assert hub.month.currentText() == "2026-12" and hub.sync.isEnabled()
-    assert hub.model.payment(row, "2026-12") == "待同步"
-    hub.cards[3].click()
-    assert hub.table.rowCount() == 1
+    _assert_route_consistent(w, key, tables)
+    assert tables.table.rowCount() == 3 and tables.month.currentText() == "2026-11"
+    assert not tables.sync.isEnabled()
+    assert [card.number.text() for card in tables.cards] == ["3", "1", "1", "1"]
+    assert not rooms.cards and not trials.cards
+    for i, number in ((1, "001"), (2, "002"), (3, "003"), (2, "002")):
+        tables.cards[i].click()
+        assert tables.table.rowCount() == 1 and tables.table.item(0, 1).text() == number
+        _assert_route_consistent(w, key, tables)
 
-    # 弹出窗口沿用同一批数据，关闭它后从安装清单返回仍保留筛选。
+    hub.pivot.items[payment.ROOMS].click()
+    _wait_no_running(lambda: hub._stack_transition._ani)
+    _assert_route_consistent(w, key, rooms)
+    assert rooms.table.rowCount() == 1
+    rooms.after.click()
+    assert all(p.month.currentText() == "2026-12" and p.sync.isEnabled() for p in hub.pages())
+    assert tables.model.payment(row, "2026-12") == "待同步"
+    assert tables.cards[2].number.text() == "—" and rooms.table.rowCount() == 0
+    hub.pivot.items[payment.TRIALS].click()
+    _wait_no_running(lambda: hub._stack_transition._ani)
+    _assert_route_consistent(w, key, trials)
+    assert trials.table.rowCount() == 1
+
+    # 弹出时带上当前页和账期，弹窗内改条件不会改主窗口的筛选。
     hub.btn_popout.click()
     popout = w._hub_popouts[key]
     assert popout.windowTitle() == "设备收款"
     assert popout.hub.session is hub.session and not popout.hub.btn_popout.isVisible()
-    assert popout.hub.table.rowCount() == 1
+    assert popout.stackedWidget.currentWidget() is popout.hub.trial_page
+    assert popout.hub.trial_page.month.currentText() == "2026-12"
+    popout.navigationInterface.widget(payment.TABLES).click()
+    _wait_outer_settled(popout, payment.TABLES)
+    other = popout.hub.tables_page
+    other.before.click()
+    other.cards[1].click()
+    assert other.table.rowCount() == 1 and tables.status_index == 2
+    assert all(c.isVisible() and c.title.height() and c.number.height() for c in other.cards)
     popout.close()
     page = w.management_hub.install_page
     w.switch_to_page(page)
@@ -727,7 +756,8 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     page._payment_btn.click()
     _wait_outer_settled(w, key)
     _assert_route_consistent(w, key)
-    assert w.payment_hub is hub and hub.tab == 3 and hub.month.currentText() == "2026-12"
+    assert w.payment_hub is hub and hub.stack.currentWidget() is trials
+    assert trials.month.currentText() == "2026-12"
     assert not hasattr(page, "_payment_window")
 
     group = SettingsHubPage._group_startup(types.SimpleNamespace(_win=w), w)
@@ -736,6 +766,32 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     group.deleteLater()
     _click_nav(w, "homeInterface")
     _wait_outer_settled(w, "homeInterface")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_payment_cards_keep_labels_under_business_qss(qapp, theme):
+    """全局原生按钮样式不能将收款卡压到普通按钮的高度。"""
+    from pathlib import Path
+    from core.design_tokens import UI_V2
+    from windows.management.payment_page import Summary
+    from PySide6.QtWidgets import QVBoxLayout
+
+    parent = QWidget()
+    try:
+        card = Summary(2, parent)
+        card.count(383)
+        QVBoxLayout(parent).addWidget(card)
+        parent.show()
+        path = Path(__file__).resolve().parents[1] / "styles" / f"{theme}.qss"
+        parent.setStyleSheet(path.read_text(encoding="utf-8"))
+        qapp.processEvents()
+        assert card.height() == UI_V2["size"]["overview_card"]
+        for label in (card.title, card.number):
+            assert label.isVisible() and label.height() >= label.fontMetrics().height()
+            assert card.rect().contains(label.geometry())
+    finally:
+        parent.close()
+        parent.deleteLater()
 
 
 def test_lazy_hub_switch_immediate_then_deferred_build(qapp, isolated_main_window):
