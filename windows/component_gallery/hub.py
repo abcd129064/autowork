@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """组件画廊 Hub：一级导航「组件画廊」的内嵌 Pivot 容器。"""
 
-from qfluentwidgets import FluentIcon
+from qfluentwidgets import FluentIcon, setCustomStyleSheet
 
+from core.design_tokens import UI_V2
 from windows.pivot_page import PivotPage
-from windows.component_gallery.cards import LazyTab
+from windows.component_gallery.cards import LazyTab, SIZE, SPACE, TYPE
 
 
 class ComponentGalleryHub(PivotPage):
@@ -24,7 +25,24 @@ class ComponentGalleryHub(PivotPage):
         self.addPage(self.icon_page, "图标库", FluentIcon.BRUSH)
         self.addPage(self.qfw_page, "qfw 组件", FluentIcon.VIEW)
         self.addPage(self.custom_page, "自定义控件", FluentIcon.DEVELOPER_TOOLS)
-        self.lock_pivot_width()
+        self._style_tabs()
+
+    def _style_tabs(self):
+        # 画廊页签与右侧弹出按钮等高，滚动区为窄窗口预留横向滚动条。
+        height = SIZE["control"]
+        self.pivot_row.setContentsMargins(SPACE["sm"], SPACE["sm"], SPACE["lg"], 0)
+        self._pivot_scroll.setFixedHeight(height + UI_V2["base"])
+        self.btn_popout.setFixedSize(height, height)
+        self.pivot.setItemFontSize(TYPE["body"]["size"])
+        self.pivot.setIndicatorLength(SIZE["chip"])
+        style = (
+            f"PivotItem {{ padding: 0 {SPACE['sm']}px; }}"
+            f"PivotItem[isSelected=true] {{ font-weight: {TYPE['number']['weight']}; }}")
+        for item in self.pivot.items.values():
+            setCustomStyleSheet(item, style, style)
+            item.setFixedHeight(height)
+        self.pivot.setFixedHeight(height)
+        self.pivot.setFixedWidth(self.pivot.sizeHint().width())
 
     @staticmethod
     def _build_tokens(parent):

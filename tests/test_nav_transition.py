@@ -671,6 +671,73 @@ def test_lazy_hub_coalesces_rapid_clicks_and_skips_intermediate(qapp):
         host.deleteLater()
 
 
+def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monkeypatch, tmp_path):
+    """从主窗口实际点击收款入口，核对导航、历史预填、弹出面板和返回路径。"""
+    from core.payment_ledger import Binding, HISTORY, Ledger
+    from windows.management import payment_page as payment
+    from main_window.hub_pages import SettingsHubPage
+    from qfluentwidgets import ComboBox
+
+    # 给收款页单独指定临时快照，测试过程中不能回退到用户桌面。
+    row = Binding(2, "甲球房", "01", "001", "B1", "小王", "试用", "生效中", "普通",
+                  {month: "已付" for month in HISTORY})
+    cache = tmp_path / "payments.json"
+    Ledger([row]).save(cache)
+    session_class = payment.PaymentSession
+    monkeypatch.setattr(payment, "PaymentSession",
+                        lambda parent, *_: session_class(parent, cache, tmp_path / "absent.xlsx"))
+
+    w = isolated_main_window
+    key = "paymentHub"
+    item = w.navigationInterface.widget(key)
+    assert item.text() == "设备收款" and item.isVisible()
+    assert key not in w._hub_built
+    item.click()
+    _wait_outer_settled(w, key)
+    hub = _wait_hub_built(w, key)
+    _assert_route_consistent(w, key)
+    qapp.processEvents()
+    assert hub is w.payment_hub and hub.isVisible() and not hub.isWindow()
+    assert hub.window() is w and hub.objectName() == key
+
+    # 等待线程池读完快照，未同步的接口月份不能显示表格的已付标记。
+    end = time.monotonic() + 2
+    while not hub.ledger.bindings and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert hub.table.rowCount() == 1 and hub.month.currentText() == "2026-11"
+    assert not hub.sync.isEnabled()
+    hub.after.click()
+    assert hub.month.currentText() == "2026-12" and hub.sync.isEnabled()
+    assert hub.model.payment(row, "2026-12") == "待同步"
+    hub.cards[3].click()
+    assert hub.table.rowCount() == 1
+
+    # 弹出窗口沿用同一批数据，关闭它后从安装清单返回仍保留筛选。
+    hub.btn_popout.click()
+    popout = w._hub_popouts[key]
+    assert popout.windowTitle() == "设备收款"
+    assert popout.hub.session is hub.session and not popout.hub.btn_popout.isVisible()
+    assert popout.hub.table.rowCount() == 1
+    popout.close()
+    page = w.management_hub.install_page
+    w.switch_to_page(page)
+    _wait_outer_settled(w, "managementHub")
+    assert page._payment_btn.isVisible()
+    page._payment_btn.click()
+    _wait_outer_settled(w, key)
+    _assert_route_consistent(w, key)
+    assert w.payment_hub is hub and hub.tab == 3 and hub.month.currentText() == "2026-12"
+    assert not hasattr(page, "_payment_window")
+
+    group = SettingsHubPage._group_startup(types.SimpleNamespace(_win=w), w)
+    combo = group.findChild(ComboBox)
+    assert ("设备收款", key) in [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+    group.deleteLater()
+    _click_nav(w, "homeInterface")
+    _wait_outer_settled(w, "homeInterface")
+
+
 def test_lazy_hub_switch_immediate_then_deferred_build(qapp, isolated_main_window):
     """真实 MainWindow 懒 Hub：switchTo 立即切到骨架容器，随后合并窗内构建填入"""
     w = isolated_main_window

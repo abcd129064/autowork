@@ -7,10 +7,11 @@ import json
 import ctypes
 
 from PySide6.QtCore import QProcess, QTimer, Slot
-from qfluentwidgets import setCustomStyleSheet, isDarkTheme
+from qfluentwidgets import setCustomStyleSheet
 
 from core.app_paths import get_app_dir
 from workers.collect_worker import FileCopyWorker
+from .ui.workbench import style_play_button
 
 if sys.platform == 'win32':
     from win_api.windows_api import (
@@ -51,16 +52,14 @@ class ProcessMixin:
     def _update_play_btn(self, running):
         """在「播放」与红底「结束」两种外观之间切换。命中样式写成自定义样式表而不是改全局 QSS：同一个按钮还要跟随 Fluent 主题，全局覆盖后切主题就不再变。"""
         self._lock_start_btn_width()
-        # 主题在点击时实时取，不缓存：切完主题按钮要立刻跟着变色
+        # 两套结束样式一起注册，播放过程中切换主题也能同步。
         if running:
             # 先把显示文案准备好，再接着处理中间变量计算，几步连着做完
             self.ui.start.setText("结束")
-            qss = self._END_BTN_QSS_DARK if isDarkTheme() else self._END_BTN_QSS_LIGHT
-            setCustomStyleSheet(self.ui.start, qss, qss)
+            setCustomStyleSheet(self.ui.start, self._END_BTN_QSS_LIGHT, self._END_BTN_QSS_DARK)
         else:
             self.ui.start.setText("播放")
-            # 传空串即清掉自定义样式，回到 Fluent 默认外观
-            setCustomStyleSheet(self.ui.start, "", "")
+            style_play_button(self.ui.start)
 
     # 启动阶段状态机
     # 启动识别端不是瞬时动作：detect.json 解码/复制可能持续数十秒。界面必须把「准备中」和「运行中」分开，否则按钮已红成「结束」、状态栏写「运行中」时程序其实还没起来，失败后也找不到可操作的出口
@@ -88,7 +87,7 @@ class ProcessMixin:
         if phase == "preparing":
             # 准备中不套红底「结束」：程序尚未启动，红底会让人以为已在运行
             self.ui.start.setText("取消启动")
-            setCustomStyleSheet(self.ui.start, "", "")
+            style_play_button(self.ui.start)
             self._set_pause_enabled(False)
         elif phase == "running":
             # 这组调用配合完成一段连贯处理，结果留给后面接着用

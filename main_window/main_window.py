@@ -26,6 +26,7 @@ from .settings_mixin import SettingsMixin
 from .process_mixin import ProcessMixin
 from windows.remote_session.remote_mixin import RemoteMixin
 from .ui_mixin import UIMixin
+from .ui import workbench
 from .update_mixin import UpdateMixin
 from .shutdown import shutdown_main_window
 from workers.kd_status_worker import _KdStatusQueryWorker
@@ -265,7 +266,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             pass
 
     def _build_hub_pages(self):
-        """注册一级导航：工作台、运维管理、组件画廊、售后、跑视频、远程、相机、工具、工作留痕；底部为设置与关于。"""
+        """注册一级导航和懒加载容器，设置与关于固定在底部。"""
         from core.frp_remote import get_session_manager
         from qfluentwidgets import NavigationItemPosition
         from main_window.hub_pages import AboutPage
@@ -292,6 +293,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         specs = [
             ("managementHub", FluentIcon.LIBRARY, "运维管理"),
             ("componentGalleryHub", FluentIcon.PALETTE, "组件画廊"),
+            ("paymentHub", FluentIcon.MARKET, "设备收款"),
             ("aftersaleHub", FluentIcon.PEOPLE, "售后"),
             ("ledgerHub", FluentIcon.VIDEO, "跑视频"),
             # 二期：远程会话中心，qfw 1.11.x 无 REMOTE 用 LINK
@@ -338,6 +340,10 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     @property
     def component_gallery_hub(self):
         return self._ensure_hub("componentGalleryHub")
+
+    @property
+    def payment_hub(self):
+        return self._ensure_hub("paymentHub")
 
     @property
     def aftersale_hub(self):
@@ -400,6 +406,9 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if key == "componentGalleryHub":
             from windows.component_gallery import ComponentGalleryHub
             return ComponentGalleryHub(parent)
+        if key == "paymentHub":
+            from windows.management.payment_page import PaymentHub
+            return PaymentHub(parent)
         if key == "aftersaleHub":
             from main_window.hub_pages import AftersaleHub
             return AftersaleHub(parent)
@@ -502,7 +511,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
     def _apply_all_table_smooth(self, scope: str = "all"):
         """统一设置页平滑滚动开关变更 → 刷新受影响 Hub + 已打开顶层窗口表格。"""
         hub_map = {"aftersale": ("aftersaleHub",),
-                   "management": ("managementHub",),
+                   "management": ("managementHub", "paymentHub"),
                    "video": ("ledgerHub",)}
         target_keys = None
         if scope and scope != "all" and scope in hub_map:
@@ -573,6 +582,10 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         else:
             self.switchTo(page)
 
+    def open_payments(self):
+        """安装清单与侧栏共用收款页，保留上次选中的账期和筛选条件。"""
+        self.switchTo(self._hub_containers["paymentHub"])
+
     def open_aftersale_records_for(self, table_no: str):
         """球桌右键「查看售后记录」→ 售后 Hub 记录页按桌号预筛选。"""
         hub = self.aftersale_hub
@@ -617,6 +630,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                      "worklogHub": "工作留痕面板",
                      "managementHub": "运维管理面板",
                      "componentGalleryHub": "组件画廊",
+                     "paymentHub": "设备收款",
                      "aftersaleHub": "售后面板",
                      "ledgerHub": "跑视频面板"}.get(key, "面板")
             # 远程/工具面板：
@@ -664,7 +678,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                                "统计汇总": FluentIcon.PIE_SINGLE,
                                "成员与分类": FluentIcon.PEOPLE},
             }.get(key)
-            win = HubPopoutWindow(type(hub), self, title,
+            factory = getattr(hub, "create_popout", type(hub))
+            win = HubPopoutWindow(factory, self, title,
                                   nav_icons=nav_icons)
         except Exception as e:
             self._show_info_bar(f"面板弹出失败：{e}", "error", duration=5000)
@@ -773,6 +788,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self._restore_frame_offset()
         # B3: 第三列日志内容过滤框
         self._init_log_filter()
+        workbench.setup(self)
         # 从 settings.json 加载并应用用户自定义设置
         self._apply_theme_color()
         # 日志高亮规则
@@ -1056,18 +1072,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 帧数输入框回车确认：恢复焦点到原位，便于空格直接播放
         self.ui.input_frame.returnPressed.connect(self._on_frame_input_confirmed)
 
-        # 设备列表实时搜索
-        self.ui.id_search.textChanged.connect(self._on_id_search_debounce)
-        # 日志文件列表实时搜索
-        self.ui.video_search.textChanged.connect(self._on_video_search_debounce)
-        # 远程面板列表实时搜索
+        # 列表可以各自展开搜索，连续切换输入框时也要执行前一栏的过滤。
+        self._bind_list_search(self.ui.id_search, self._on_id_search_changed)
+        self._bind_list_search(self.ui.video_search, self._on_video_search_changed)
+        self._bind_list_search(self.ui.log_filter, self._on_log_filter_changed)
         self.ui.p2p_search.textChanged.connect(self._on_p2p_search_changed)
-        # 搜索防抖定时器
-        self._search_debounce_timer = QTimer(self)
-        self._search_debounce_timer.setInterval(150)
-        self._search_debounce_timer.setSingleShot(True)
-        self._search_debounce_callback = None
-        self._search_debounce_timer.timeout.connect(self._search_debounce_fire)
         # Ctrl+F 与 Esc 全窗口各只保留一个 QShortcut：同键多个 QShortcut 会互判歧义导致都不触发
         self._id_search_sc = QShortcut(QKeySequence('Ctrl+F'), self)
         self._id_search_sc.activated.connect(self._on_search_shortcut)
@@ -1363,24 +1372,14 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 
     # 列表搜索
 
-    def _on_id_search_debounce(self, text):
-        """id_search 输入防抖：150ms 内的连续输入合并为一次过滤。"""
-        # 先把运行字段收进实例字段，后面的方法直接读这些成员
-        self._search_debounce_callback = lambda: self._on_id_search_changed(text)
-        self._search_debounce_timer.start()
-
-    def _on_video_search_debounce(self, text):
-        """video_search 输入防抖。"""
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
-        self._search_debounce_callback = lambda: self._on_video_search_changed(text)
-        self._search_debounce_timer.start()
-
-    def _search_debounce_fire(self):
-        """防抖到期：执行最近一次注册的搜索回调。"""
-        if self._search_debounce_callback:
-            # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
-            self._search_debounce_callback()
-            self._search_debounce_callback = None
+    @staticmethod
+    def _bind_list_search(edit, apply_filter):
+        # 到期再读输入框，快速按 Esc 清空后不会用旧关键词把列表重新隐藏。
+        timer = QTimer(edit)
+        timer.setSingleShot(True)
+        timer.setInterval(150)
+        timer.timeout.connect(lambda: apply_filter(edit.text()))
+        edit.textChanged.connect(lambda _: timer.start())
 
     def _init_search_shortcut_watcher(self):
         """挂接搜索框显隐与焦点变化监听，用来按需启停 Esc 快捷键。"""
@@ -1445,30 +1444,28 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             self._focus_current_page_search()
             self._sync_search_esc_shortcut()
             return
-        # 焦点在日志内容列表→ 操作 log_filter
         if focused is self.ui.log_list or focused is self.ui.log_filter:
-            if self.ui.log_filter.isVisible():
-                self._hide_log_filter()
-            else:
-                self._log_filter_shown = True
-                self.ui.log_filter.show()
-                self.ui.log_filter.setFocus()
-        # 焦点在日志文件列表→ 操作 video_search
+            self._toggle_list_search(self.ui.log_filter)
         elif (self.ui.local_video_list.isAncestorOf(focused)
-                or focused is self.ui.local_video_list
-                or focused is self.ui.video_search):
-            if self.ui.video_search.isVisible():
+              or focused is self.ui.local_video_list or focused is self.ui.video_search):
+            self._toggle_list_search(self.ui.video_search)
+        else:
+            self._toggle_list_search(self.ui.id_search)
+
+    def _toggle_list_search(self, edit):
+        """标题按钮与快捷键共用搜索开关，直接聚焦输入框以免触发列表选中事件。"""
+        if edit.isVisible():
+            if edit is self.ui.log_filter:
+                self._hide_log_filter()
+            elif edit is self.ui.video_search:
                 self._hide_video_search()
             else:
-                self.ui.video_search.show()
-                self.ui.video_search.setFocus()
-        # 焦点在设备列表及其他情况 → 操作 id_search
-        else:
-            if self.ui.id_search.isVisible():
                 self._hide_id_search()
-            else:
-                self.ui.id_search.show()
-                self.ui.id_search.setFocus()
+        else:
+            if edit is self.ui.log_filter:
+                self._log_filter_shown = True
+            edit.show()
+            edit.setFocus()
         self._sync_search_esc_shortcut()
 
     def _focus_current_page_search(self):
@@ -1560,7 +1557,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         filt = _create_search_line_edit()
         filt.setObjectName(u"log_filter")
-        filt.setPlaceholderText("过滤日志内容...")
+        filt.setPlaceholderText("搜索日志内容")
         filt.setClearButtonEnabled(True)
         filt.setVisible(False)
         self.ui.log_filter = filt
@@ -1576,8 +1573,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         self.ui.log_list_container = container
 
         # 先把信号回调准备好，再接着处理实例字段赋值，几步连着做完
-        filt.textChanged.connect(self._on_log_filter_debounce)
-        self._log_filter_shown = False  # 过滤框显示状态
+        self._log_filter_shown = False
         self._place_log_list_container()
 
         # 钩住布局切换：原 switch_layout 会把 log_list 直接搬进新布局，切换完成后需重新装回容器并放回原位
@@ -1592,6 +1588,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             container.show()
             self.ui.log_filter.setVisible(
                 getattr(self, '_log_filter_shown', False))
+            workbench.arrange_columns(self)
 
         self.ui.switch_layout = _switch_layout_with_log_container
 
@@ -1613,12 +1610,6 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
             # 面板布局：log_list 在带 header 的容器 layout 末尾
             lay.addWidget(log_list)
             parent.layout().addWidget(container, 1)
-
-    def _on_log_filter_debounce(self, text):
-        """log_filter 输入防抖：150ms 内的连续输入合并为一次过滤。"""
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
-        self._search_debounce_callback = lambda: self._on_log_filter_changed(text)
-        self._search_debounce_timer.start()
 
     def _on_log_filter_changed(self, text):
         """实时过滤日志内容列表：不区分大小写子串匹配。"""

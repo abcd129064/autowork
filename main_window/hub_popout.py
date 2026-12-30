@@ -32,7 +32,8 @@ class HubPopoutWindow(FluentWindow):
         self.hub = hub_cls(self)
         # 弹出窗口内不再提供二次弹出；提示文本同刻显式隐藏——不能等 PivotPage.showEvent 的 _sync_popout_hint
         self.hub.btn_popout.setVisible(False)
-        self.hub.lbl_popout_hint.setVisible(False)
+        if hasattr(self.hub, "lbl_popout_hint"):
+            self.hub.lbl_popout_hint.setVisible(False)
 
         # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         meta = getattr(self.hub, "_page_meta", None) or []
@@ -131,6 +132,12 @@ class HubPopoutWindow(FluentWindow):
                 container.switchTo(page)
         else:
             self.switchTo(page)
+
+    def open_payments(self):
+        """从弹出的安装清单返回主窗口收款页。"""
+        self._main.open_payments()
+        self._main.raise_()
+        self._main.activateWindow()
 
     def open_aftersale_records_for(self, table_no):
         """球桌管理右键「查看售后记录」：转发主窗口切到售后 Hub 记录页。不在弹窗里再开旧 AftersalePanelWindow；主窗口切页后置顶，用户能直接看到筛选结果。"""

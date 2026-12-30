@@ -920,6 +920,7 @@ class SettingsHubPage(QWidget):
             ("工作台", "homeInterface"),
             ("运维管理", "managementHub"),
             ("组件画廊", "componentGalleryHub"),
+            ("设备收款", "paymentHub"),
             ("售后", "aftersaleHub"),
             ("跑视频", "ledgerHub"),
             ("远程", "remoteHub"),

@@ -343,6 +343,30 @@ def test_catalog_search_category_and_empty_state(qapp):
         qapp.processEvents()
 
 
+def test_gallery_previews_fit_when_hidden_tab_resizes(qapp):
+    from windows.component_gallery.cards import CatalogTab
+    from windows.component_gallery.qfw_catalog import build_qfw_groups
+
+    # 日期选择器的月份列随字体变宽，图标则没有默认尺寸。两者都要在换列后完整显示。
+    groups = [g for g in build_qfw_groups() if g["key"] in {"display", "datetime"}]
+    tab = CatalogTab(groups)
+    try:
+        for width in (1300, 940, 1080):
+            tab.hide()
+            tab.resize(width, 600)
+            tab.show()
+            _pump(qapp)
+            for card in tab.cards:
+                assert card.parentWidget().rect().contains(card.geometry()), card.entry_name
+                preview = card.preview_widget
+                assert not preview.size().isEmpty(), card.entry_name
+                assert preview.parentWidget().rect().contains(preview.geometry()), card.entry_name
+    finally:
+        tab.close()
+        tab.deleteLater()
+        qapp.processEvents()
+
+
 def test_icon_wall_filter_and_clipboard_copy(qapp):
     from qfluentwidgets import FluentIcon
     from windows.component_gallery.qfw_catalog import build_icon_page
@@ -360,7 +384,7 @@ def test_icon_wall_filter_and_clipboard_copy(qapp):
         assert f"匹配 {expected} / {total} 个图标" in page.icon_count_label.text()
 
         card, name = next((c, n) for c, n in page.icon_cards if "COPY" in n.upper())
-        card._copy()
+        QTest.keyClick(card, Qt.Key_Space)
         assert QApplication.clipboard().text() == f"FluentIcon.{name}"
     finally:
         page.close()

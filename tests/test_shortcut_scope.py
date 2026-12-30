@@ -463,6 +463,45 @@ def test_mainwindow_single_ctrl_f_and_esc_dispatch(real_win, qapp):
     w.ui.id_list.removeEventFilter(spy)
 
 
+def test_workbench_column_search_survives_layout_switch(real_win, qapp):
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLabel
+    from qfluentwidgets import TransparentToolButton
+
+    ui = real_win.ui
+    columns = ((ui.id_list, ui.id_search), (ui.local_video_list, ui.video_search),
+               (ui.log_list, ui.log_filter))
+    # 列表和日志框跨布局复用，反复切换不应增加标题或丢掉搜索入口。
+    for classic in (True, False, True, False):
+        ui.switch_layout(classic=classic)
+        qapp.processEvents()
+        headings = ui.splitter.findChildren(QLabel, "workbenchHeading")
+        assert sorted(h.text() for h in headings if h.isVisible()) == sorted(
+            ["设备", "日志文件", "日志内容", "运行日志"])
+        assert ui.show_log.isVisible()
+
+    # 三个输入框在同一个防抖周期内输入，过滤结果仍应互相独立。
+    for view, edit in columns:
+        view.clear()
+        view.addItems(["AW1026", "AW1128"])
+        button = view.parentWidget().findChild(TransparentToolButton)
+        button.click()
+        assert edit.isVisible()
+        edit.setText("1128")
+    QTest.qWait(250)
+    for view, edit in columns:
+        assert view.item(0).isHidden()
+        assert not view.item(1).isHidden()
+
+    # 收起时还有待处理的输入，定时回调不能恢复已清除的条件。
+    ui.id_search.setText("1026")
+    _send(real_win, Qt.Key.Key_Escape)
+    QTest.qWait(250)
+    for view, edit in columns:
+        assert not edit.isVisible()
+        assert not any(view.item(i).isHidden() for i in range(view.count()))
+
+
 def test_mainwindow_ctrl_f_in_other_page_focuses_its_search(real_win, qapp):
     from qfluentwidgets import FluentIcon
     w = real_win

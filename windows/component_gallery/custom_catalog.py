@@ -6,12 +6,13 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetIt
                               QAbstractItemView)
 
 from qfluentwidgets import (FluentIcon, PushButton, LineEdit, BodyLabel,
-                            StrongBodyLabel, CaptionLabel, TableWidget, CardWidget)
+                            StrongBodyLabel, CaptionLabel, TableWidget, CardWidget,
+                            setCustomStyleSheet)
 
-from core.design_tokens import SEMANTIC
+from core.design_tokens import SEMANTIC, UI_V2, ui_color
 from core.theme_qss import current_accent_hex, set_transparent_bg
 from core.utils import show_info_bar
-from windows.component_gallery.cards import entry, make_secondary_label
+from windows.component_gallery.cards import SIZE, SPACE, entry, make_secondary_label
 
 _TABLE_CARD_W = 488
 _TABLE_CARD_H = 292
@@ -42,7 +43,7 @@ def _vbox(*widgets, margins=(0, 0, 0, 0), spacing=8):
     return box
 
 
-def _style_table(table, headers, rows, col_widths=None, height=192):
+def _style_table(table, headers, rows, col_widths, visible_rows):
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(list(headers))
     table.setRowCount(len(rows))
@@ -53,13 +54,24 @@ def _style_table(table, headers, rows, col_widths=None, height=192):
                                   | Qt.AlignmentFlag.AlignLeft)
             table.setItem(r, c, item)
     table.verticalHeader().setVisible(False)
-    table.verticalHeader().setDefaultSectionSize(32)
+    table.verticalHeader().setDefaultSectionSize(SIZE["table_row"])
     table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    table.horizontalHeader().setStretchLastSection(True)
-    if col_widths:
-        for i, w in enumerate(col_widths):
-            table.setColumnWidth(i, w)
-    table.setFixedHeight(height)
+    # 表头和单元格沿同一条左基线排布，宽屏多出的空间留给最后一列。
+    head = table.horizontalHeader()
+    head.setDefaultAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+    head.setStretchLastSection(True)
+    head.setFixedHeight(SIZE["table_head"])
+    for i, width in enumerate(col_widths):
+        table.setColumnWidth(i, width)
+
+    def header_style(dark):
+        return (
+            "QHeaderView::section { background: transparent; border: none;"
+            f" border-bottom: {UI_V2['line']['width']}px solid {ui_color('line', dark)};"
+            f" padding: 0 {SPACE['md']}px; color: {ui_color('body', dark)}; }}")
+
+    setCustomStyleSheet(table, header_style(False), header_style(True))
+    table.setFixedHeight(head.height() + visible_rows * SIZE["table_row"] + 2 * table.frameWidth())
     return table
 
 
@@ -94,19 +106,21 @@ def _input_group():
         return seg
 
     def dbox(par):
-        return DateBox(parent=par, steps=True)
+        box = DateBox(parent=par, steps=True)
+        box.weekday.setTextColor(ui_color("body"), ui_color("secondary", True))
+        return box
 
     return {"key": "c_input", "title": "输入增强", "desc": "数值、日期与布尔判定的项目封装控件", "entries": [
-        entry("FittedSpinBox", "数字框宽度由字体自动算出，解决数字被遮挡问题",
-              f_spin, source="core.spin_fit_patch", width=256),
-        entry("FittedDoubleSpinBox", "小数版自适应框，用于 0.5 步进量的填写",
-              f_dspin, source="core.spin_fit_patch", width=256),
-        entry("YesNoSegment", "「是」「否」分段判定控件，替代下拉框，支持字符串值读写",
-              yn, source="windows.aftersale.common", width=256),
-        entry("YesNoSegment 筛选", "扩展「全部」选项的三态分段控件，用于列表筛选",
-              yn_all, source="windows.aftersale.common", width=268),
-        entry("DateBox", "日历框里增加周几，两个箭头点一下往前或往后翻一天",
-              dbox, source="windows.worklog.common", width=268),
+        entry("FittedSpinBox", "按字体和样本值计算输入框宽度",
+              f_spin, source="core.spin_fit_patch", width=SIZE["date"]),
+        entry("FittedDoubleSpinBox", "按小数位数适配宽度，步长为 0.5",
+              f_dspin, source="core.spin_fit_patch", width=SIZE["date"]),
+        entry("YesNoSegment", "二选一判断，支持读写字符串",
+              yn, source="windows.aftersale.common", width=SIZE["date"]),
+        entry("YesNoSegment 筛选", "增加「全部」选项，适用于列表筛选",
+              yn_all, source="windows.aftersale.common", width=SIZE["date"]),
+        entry("DateBox", "显示日期与星期，支持按天切换",
+              dbox, source="windows.worklog.common", width=SIZE["date"]),
     ]}
 
 
@@ -283,7 +297,7 @@ def _lean_table_card(par):
         ("290-00", "计分牌偶发不同步", "已解决", "王工"),
         ("3-6", "开局识别延迟", "待确认", "陈工"),
         ("5-2", "灯光反光误判", "已解决", "沈工"),
-    ], col_widths=(76, 156, 80, 80), height=204)
+    ], col_widths=(76, 156, 80, 80), visible_rows=5)
     t.setItemDelegate(LeanTableDelegate(t))
     t.selectRow(0)
     t.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -302,14 +316,14 @@ def _ops_links_card(par):
         ("12-3", "壹号桌球", "离线", ""),
         ("290-00", "星辰俱乐部", "在线", ""),
         ("3-6", "黑八台球馆", "在线", ""),
-    ], col_widths=(76, 120, 70, 180), height=174)
+    ], col_widths=(76, 120, 70, 180), visible_rows=4)
     for r in range(t.rowCount()):
         it = t.item(r, 3)
         it.setData(LINKS_ROLE, [("详情", "primary", "view"),
                                 ("编辑", "ghost", "edit"),
                                 ("删除", "danger", "del")])
-    status = CaptionLabel("点击操作列中的文字链接查看回调", box)
-    status.setContentsMargins(6, 0, 0, 0)
+    status = make_secondary_label("", box)
+    status.setContentsMargins(SPACE["md"], 0, 0, 0)
 
     def _on_link(row, col, key):
         names = {"view": "详情", "edit": "编辑", "del": "删除"}
@@ -334,14 +348,14 @@ def _skeleton_card(par):
     lay.setContentsMargins(0, 0, 0, 0)
     lay.setSpacing(6)
     t = TableWidget(box)
-    _style_table(t, ("日期", "球房", "桌号", "状态"), [], col_widths=(108, 140, 76, 100), height=170)
+    _style_table(t, ("日期", "球房", "桌号", "状态"), [], col_widths=(108, 140, 76, 100), visible_rows=4)
     sk = TableSkeleton(t, delay_ms=120)
 
     bar = QHBoxLayout()
     bar.setContentsMargins(0, 0, 0, 0)
     bar.setSpacing(10)
     btn = PushButton("模拟查询", box)
-    st_lbl = make_secondary_label("初始空表，点按钮模拟慢查询", box)
+    st_lbl = make_secondary_label("暂无数据", box)
     bar.addWidget(btn)
     bar.addWidget(st_lbl, 1)
     lay.addWidget(t, 1)
@@ -360,13 +374,13 @@ def _skeleton_card(par):
         for r, row in enumerate(rows):
             for c, v in enumerate(row):
                 t.setItem(r, c, QTableWidgetItem(v))
-        st_lbl.setText("数据已返回，骨架屏自动收起")
+        st_lbl.setText("查询完成")
 
     def _start_query():
         timer.stop()
         t.setRowCount(0)
         sk.begin()
-        st_lbl.setText("查询在途，骨架屏占位中…")
+        st_lbl.setText("正在查询…")
         timer.start()
 
     timer.timeout.connect(_finish_query)
@@ -386,13 +400,13 @@ def _readonly_select_card(par):
         ("14:02:12", "WARN", "frpc xtcp 隧道握手超时，30 秒后自动重试连接"),
         ("14:02:15", "INFO", "球桌 9-8 画面恢复，重新开始计分同步"),
     ]
-    _style_table(t, ("时间", "级别", "日志内容"), rows, col_widths=(92, 84, 250), height=204)
+    _style_table(t, ("时间", "级别", "日志内容"), rows, col_widths=(92, 84, 250), visible_rows=4)
     t.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
     for r in range(t.rowCount()):
         for c in range(t.columnCount()):
             t.item(r, c).setFlags(t.item(r, c).flags() | Qt.ItemFlag.ItemIsEditable)
     t.setItemDelegate(_ReadOnlySelectDelegate(t))
-    wrap = _vbox(t, make_secondary_label("双击任意单元格：只读编辑器打开，可拖选复制但不能改", par), spacing=4)
+    wrap = _vbox(t, make_secondary_label("只读模式", par), spacing=4)
     wrap._demo_table = t
     return wrap
 
@@ -404,10 +418,10 @@ def _table_group():
               width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
         entry("install_ops_links", "操作列文字链接委托，单元格内自绘多段链接，替代行内按钮",
               _ops_links_card, source="core.ops_link_delegate",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H + 10, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
         entry("TableSkeleton", "查询骨架屏覆盖层，延迟显示避免闪烁，纯自绘无控件开销",
               _skeleton_card, source="windows.table_skeleton",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H + 10, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
         entry("_ReadOnlySelectDelegate", "只读选择委托，双击弹出只读编辑器，支持复制不修改数据",
               _readonly_select_card, source="windows.management.common",
               width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),

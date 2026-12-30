@@ -120,6 +120,10 @@ class InstallPage(QWidget):
         self._btn_export.clicked.connect(self._export_xlsx)
         toolbar.addWidget(self._btn_export)
 
+        self._payment_btn = PushButton(FluentIcon.MARKET, "设备收款", self)
+        self._payment_btn.clicked.connect(self._show_payments)
+        toolbar.addWidget(self._payment_btn)
+
         # 筛选按钮用 TransparentDropDownPushButton 而不是普通按钮 + 弹窗：
         # 下拉菜单贴着按钮展开，勾选后菜单不关闭，可以连续改三个开关
 
@@ -213,6 +217,20 @@ class InstallPage(QWidget):
             count_label=self._lbl_info,
             rows_provider=lambda: self._current_rows,
         )
+
+    def _show_payments(self):
+        # 主窗口和弹出的运维面板共用一级收款页，独立运行的运维程序才需要另开窗口。
+        open_payments = getattr(self.window(), "open_payments", None)
+        if callable(open_payments):
+            open_payments()
+            return
+
+        from windows.management.payment_page import PaymentWindow
+        if not hasattr(self, "_payment_window"):
+            self._payment_window = PaymentWindow(self)
+        self._payment_window.showNormal()
+        self._payment_window.raise_()
+        self._payment_window.activateWindow()
 
     def _build_filter_menu(self):
         """筛选下拉菜单：公司测试/手动版本/退单设备三类数据显隐开关。"""

@@ -4,7 +4,7 @@
 from PySide6.QtCore import Qt, QSize, QTimer, QRectF
 from PySide6.QtGui import QPixmap, QColor, QPainter, QFont, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
-                              QTreeWidgetItem, QApplication)
+                              QTreeWidgetItem, QSizePolicy)
 
 from qfluentwidgets import (FluentIcon, SearchLineEdit, ScrollArea, TitleLabel,
     SubtitleLabel, LargeTitleLabel, DisplayLabel, StrongBodyLabel, BodyLabel,
@@ -34,16 +34,19 @@ from qfluentwidgets import (FluentIcon, SearchLineEdit, ScrollArea, TitleLabel,
     CommandBar, CommandBarView, CheckableMenu, SystemTrayMenu, TeachingTip,
     PopupTeachingTip, Flyout, TeachingTipView, FlyoutView, Dialog, ColorDialog,
     MessageDialog, MessageBoxBase, FlipView, AdaptiveFlowLayout, FluentWindow,
-    SplitFluentWindow)
+    SplitFluentWindow, setCustomStyleSheet)
 
 from core.theme_qss import set_transparent_bg, current_accent_hex
 from core.utils import show_info_bar
-from windows.component_gallery.cards import entry
+from windows.component_gallery.cards import (
+    CopyTile, RADIUS, SIZE, SPACE, button_height_qss, entry, gallery_grid,
+    make_secondary_label, search_bar,
+)
 
 # 顶层演示窗口强引用表：无父窗口只靠局部变量会被 GC 立即回收，表现为一闪而过
 _DEMO_WINDOWS = []
 
-_ICON_CARD_W, _ICON_CARD_H = 108, 90
+_ICON_CARD_W = SIZE["overview_card"] + SPACE["sm"]
 
 
 def _safe_remove(lst, obj):
@@ -193,9 +196,27 @@ def _btn(text, handler=None, icon=None, parent=None):
     return b
 
 
-def _icon_btn(cls, icon, parent=None, w=36, checked=False):
+def _style_button(button):
+    """预览按钮使用画廊的控件尺寸，浅色主题加深实心底色。"""
+    # 浅色下 Fluent 用白字和白图标，按用户主题色派生更深的填充色。
+    style = (
+        f"PushButton, ToolButton {{ border-radius: {RADIUS['control']}px; }}"
+        + button_height_qss("PushButton[hasIcon=false]"))
+    solid = (
+        "PrimaryPushButton:enabled, PrimaryToolButton:enabled, "
+        "ToggleButton:checked:enabled, ToggleToolButton:checked:enabled {"
+        " background-color: --ThemeColorDark2; border-color: --ThemeColorDark2; }"
+        "PrimaryPushButton:hover, PrimaryToolButton:hover, "
+        "ToggleButton:checked:hover, ToggleToolButton:checked:hover {"
+        " background-color: --ThemeColorDark3; border-color: --ThemeColorDark3; }")
+    setCustomStyleSheet(button, style + solid, style)
+
+
+def _icon_btn(cls, icon, parent=None, checked=False):
     b = cls(icon, parent)
-    b.setFixedSize(w, w)
+    b.setFixedSize(SIZE["icon"], SIZE["icon"])
+    if cls is not PillToolButton:
+        _style_button(b)
     if checked:
         b.setChecked(True)
     return b
@@ -333,30 +354,34 @@ def _buttons_group():
     def p(cls, text, checked=False):
         def _mk(parent):
             b = cls(text, parent)
+            b.setMinimumWidth(SIZE["button_min_w"])
+            b.setFixedHeight(SIZE["control"])
+            if cls is not PillPushButton:
+                _style_button(b)
             if checked:
                 b.setChecked(True)
             return b
         return _mk
 
     entries = [
-        entry("PushButton", "常规操作按钮，用于刷新、查询、导出等一般操作", p(PushButton, "普通按钮")),
-        entry("PrimaryPushButton", "主操作按钮，用于提交、保存等核心动作，单页建议保留一个", p(PrimaryPushButton, "主要按钮")),
-        entry("TransparentPushButton", "透明底按钮，仅悬停时显示底色，适合卡片与工具栏次级区域", p(TransparentPushButton, "透明按钮")),
-        entry("CommandButton", "大图标命令按钮，适合功能面板中的主要功能入口",
+        entry("PushButton", "刷新、查询、导出等常规操作", p(PushButton, "普通按钮")),
+        entry("PrimaryPushButton", "用于提交、保存等页面主操作", p(PrimaryPushButton, "主要按钮")),
+        entry("TransparentPushButton", "适合卡片与工具栏内的次要操作", p(TransparentPushButton, "透明按钮")),
+        entry("CommandButton", "图标与文字并列的功能入口",
               lambda par: _command_btn(par)),
-        entry("ToolButton", "紧凑型图标按钮，用于工具栏与行内快捷操作",
+        entry("ToolButton", "用于工具栏与行内快捷操作",
               lambda par: _icon_btn(ToolButton, FluentIcon.ADD, par)),
-        entry("PrimaryToolButton", "主色填充的图标按钮，用于突出单个重点图标操作",
+        entry("PrimaryToolButton", "突出工具栏中的首要操作",
               lambda par: _icon_btn(PrimaryToolButton, FluentIcon.ADD, par)),
-        entry("TransparentToolButton", "无底色图标按钮，悬停显示背景，适合密集工具栏",
+        entry("TransparentToolButton", "适合操作密集的工具栏",
               lambda par: _icon_btn(TransparentToolButton, FluentIcon.MAIL, par)),
-        entry("ToggleButton", "可保持选中状态的按钮，用于切换工作模式", p(ToggleButton, "切换按钮", True)),
-        entry("TogglePushButton", "外观同普通按钮的开关按钮，点击在选中与未选中态间切换", p(TogglePushButton, "切换推送", True)),
-        entry("ToggleToolButton", "图标式开关按钮，用于播放、锁定、置顶等双态切换",
+        entry("ToggleButton", "切换工作模式并保留选中状态", p(ToggleButton, "切换按钮", True)),
+        entry("TogglePushButton", "用于可独立开关的选项", p(TogglePushButton, "自动更新", True)),
+        entry("ToggleToolButton", "播放、锁定、置顶等双态操作",
               lambda par: _icon_btn(ToggleToolButton, FluentIcon.PLAY, par, checked=True)),
-        entry("TransparentToggleToolButton", "透明底图标开关按钮，适合视图或过滤条件切换",
+        entry("TransparentToggleToolButton", "适合在多个视图间切换",
               lambda par: _icon_btn(TransparentToggleToolButton, FluentIcon.BOOK_SHELF, par, checked=True)),
-        entry("TransparentTogglePushButton", "透明底文字开关按钮，用于工具栏轻量筛选",
+        entry("TransparentTogglePushButton", "用于工具栏的快捷筛选",
               p(TransparentTogglePushButton, "透明切换", True)),
         entry("DropDownPushButton", "带下拉箭头的按钮，点击展开关联操作菜单",
               lambda par: _drop_btn(DropDownPushButton, "下拉按钮", par)),
@@ -382,7 +407,7 @@ def _buttons_group():
         entry("SwitchButton", "即时生效的布尔开关；项目已全局将状态文字汉化为「开」「关」",
               lambda par: _switch(par)),
     ]
-    return {"key": "buttons", "title": "按钮", "desc": "普通、主色、透明、开关、下拉、拆分等各类按钮形态", "entries": entries}
+    return {"key": "buttons", "title": "按钮", "desc": "常规操作、状态切换与菜单", "entries": entries}
 
 
 def _command_btn(parent):
@@ -394,7 +419,8 @@ def _command_btn(parent):
 
 def _drop_btn(cls, text, parent):
     b = cls(FluentIcon.MENU, text, parent)
-    b.setFixedWidth(140)
+    b.setFixedSize(SIZE["field_narrow"], SIZE["control"])
+    _style_button(b)
     b.setMenu(_demo_menu(b))
     return b
 
@@ -536,6 +562,11 @@ def _display_group():
             return s
         return _mk
 
+    def icon_widget(par):
+        icon = IconWidget(FluentIcon.BRUSH, par)
+        icon.setFixedSize(SIZE["icon"], SIZE["icon"])
+        return icon
+
     def image_label(par):
         il = ImageLabel(par)
         pm = QPixmap(112, 64)
@@ -561,7 +592,7 @@ def _display_group():
               width=292),
         entry("DotInfoBadge", "圆点徽标，用于表示在线状态或未读标记", lambda par: DotInfoBadge(par)),
         entry("AvatarWidget", "圆形头像控件，可显示文字首字或头像图片", lambda par: AvatarWidget("台", par)),
-        entry("IconWidget", "图标展示标签，按 Fluent 尺寸直接渲染图标", lambda par: IconWidget(FluentIcon.BRUSH, par)),
+        entry("IconWidget", "图标展示标签，按 Fluent 尺寸直接渲染图标", icon_widget),
         entry("ImageLabel", "圆角图片展示标签，内置圆角裁切，用于缩略图预览", image_label, width=200),
         entry("IconInfoBadge", "带图标的提示徽标，用于标记提醒等级或状态", lambda par: IconInfoBadge(par)),
         entry("ProgressBar", "线性进度条，用于展示已知总量的任务进度", bar(60), width=236),
@@ -801,13 +832,19 @@ def _navigation_group():
 
 
 def _datetime_group():
+    def date_picker(parent):
+        # 月份列按字体和语言选宽，先让内部布局算完再决定画廊列数。
+        picker = DatePicker(parent)
+        picker.layout().activate()
+        return picker
+
     return {"key": "datetime", "title": "日期时间", "desc": "弹出选择与内联编辑两种形式的日期时间控件", "entries": [
         entry("CalendarPicker", "日历弹出选择器，项目工具栏日期筛选标准组件",
               lambda par: _cal_picker(par), width=260),
         entry("DatePicker", "滚轮式日期选择器，弹出年月日三列滚轮选择",
-              lambda par: _set_width(DatePicker(par), 176), width=220),
+              date_picker),
         entry("TimePicker", "滚轮式时间选择器，用于选择小时与分钟",
-              lambda par: _set_width(TimePicker(par), 132), width=190),
+              TimePicker),
         entry("DateEdit", "内联日期编辑框，支持键盘逐段输入与步进调节",
               lambda par: _set_width(DateEdit(par), 152), width=210),
         entry("TimeEdit", "内联时间编辑框，支持键盘逐段输入与微调",
@@ -1101,106 +1138,81 @@ def build_qfw_groups():
 
 
 # 图标库页
-class _IconCard(CardWidget):
-    """单个图标卡片：点击卡片或图标复制 FluentIcon.枚举名。"""
+class _IconCard(CopyTile):
+    """整张卡片共用一个焦点和复制动作。"""
 
     def __init__(self, icon, name, parent=None):
         super().__init__(parent)
         self.icon_name = name
-        self.setFixedSize(_ICON_CARD_W, _ICON_CARD_H)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("点击复制图标枚举名")
+        self.copy_text = f"FluentIcon.{name}"
+        self.setAccessibleName(f"复制 {self.copy_text}")
+        self.setFixedHeight(SIZE["overview_card"])
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 8, 6, 6)
-        lay.setSpacing(4)
-        ib = ToolButton(icon, self)
-        ib.setFixedSize(38, 38)
-        ib.setIconSize(QSize(22, 22))
-        ib.setToolTip("点击复制图标枚举名")
-        ib.clicked.connect(self._copy)
-        lay.addWidget(ib, 0, Qt.AlignmentFlag.AlignHCenter)
+        # 图形和名称都把鼠标交给按钮，按下、移出和键盘激活遵循同一套行为。
+        layout = QVBoxLayout(self)
+        gap = SPACE["xs"]
+        layout.setContentsMargins(gap, gap, gap, gap)
+        layout.setSpacing(gap)
+        layout.setAlignment(Qt.AlignVCenter)
+        glyph = IconWidget(icon, self)
+        glyph.setFixedSize(SPACE["lg"], SPACE["lg"])
+        glyph.setAttribute(Qt.WA_TransparentForMouseEvents)
+        layout.addWidget(glyph, 0, Qt.AlignHCenter)
+        self.label = make_secondary_label(name, self)
+        self.label.setAlignment(Qt.AlignCenter)
+        self.label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        layout.addWidget(self.label)
 
-        from PySide6.QtGui import QFontMetrics
-        elided = QFontMetrics(QApplication.font()).elidedText(
-            name, Qt.TextElideMode.ElideMiddle, _ICON_CARD_W - 16)
-        nl = QLabel(elided, self)
-        nl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        if elided != name:
-            nl.setToolTip(name)
-        lay.addWidget(nl, 0, Qt.AlignmentFlag.AlignHCenter)
-
-    def _copy(self):
-        text = f"FluentIcon.{self.icon_name}"
-        QApplication.clipboard().setText(text)
-        show_info_bar(f"{text} 已复制", "success", title="复制成功",
-                      parent=self.window(), duration=1500)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._copy()
-        super().mouseReleaseEvent(event)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        text = self.label.fontMetrics().elidedText(
+            self.icon_name, Qt.ElideMiddle, self.label.width())
+        self.label.setText(text)
+        self.setToolTip(self.icon_name if text != self.icon_name else "")
 
 
 def build_icon_page(parent=None):
-    """构建 FluentIcon 全量图标墙：搜索过滤与点击复制枚举名。"""
-    from qfluentwidgets.components.layout.flow_layout import FlowLayout
-
+    """构建带名称过滤和枚举名复制的 FluentIcon 图标库。"""
     page = QWidget(parent)
     root = QVBoxLayout(page)
     root.setContentsMargins(0, 0, 0, 0)
     root.setSpacing(0)
-
-    header = QHBoxLayout()
-    header.setContentsMargins(24, 14, 24, 8)
-    header.setSpacing(12)
-    count_lbl = CaptionLabel("", page)
-    header.addWidget(count_lbl)
-    header.addStretch(1)
-    search = SearchLineEdit(page)
-    search.setPlaceholderText("搜索图标名称")
-    search.setFixedWidth(240)
-    header.addWidget(search)
+    header, search, count_lbl = search_bar(page, "搜索图标名称")
     root.addLayout(header)
 
+    # 网格与组件目录对齐，过滤后从第一行排起。
     scroll = ScrollArea(page)
     scroll.setWidgetResizable(True)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     scroll.enableTransparentBackground()
     container = QWidget()
     set_transparent_bg(container)
-    scroll.setWidget(container)
-    root.addWidget(scroll, 1)
-
-    flow = FlowLayout(container, needAni=False, isTight=True)
-    flow.setContentsMargins(24, 4, 24, 16)
-    flow.setSpacing(8)
+    flow = gallery_grid(_ICON_CARD_W)
+    flow.setContentsMargins(SPACE["lg"], SPACE["xs"], SPACE["lg"], SPACE["lg"])
+    container.setLayout(flow)
     cards = []
     for name, member in FluentIcon.__members__.items():
         card = _IconCard(member, name, container)
         flow.addWidget(card)
         cards.append((card, name))
-
-    def _update_count(matched=None):
-        total = len(cards)
-        if matched is None:
-            count_lbl.setText(f"共 {total} 个图标，点击卡片复制枚举名")
-        else:
-            count_lbl.setText(f"匹配 {matched} / {total} 个图标，点击卡片复制枚举名")
+    scroll.setWidget(container)
+    root.addWidget(scroll, 1)
+    count_lbl.setText(f"共 {len(cards)} 个图标")
 
     def _filter(text):
-        kw = (text or "").strip().lower()
+        kw = text.strip().lower()
         matched = 0
         for card, name in cards:
-            show = (not kw) or kw in name.lower()
+            show = kw in name.lower()
             card.setVisible(show)
             matched += show
         flow.invalidate()
-        container.layout().activate()
-        _update_count(matched)
+        flow.activate()
+        scroll.verticalScrollBar().setValue(0)
+        count_lbl.setText(f"匹配 {matched} / {len(cards)} 个图标" if kw else f"共 {len(cards)} 个图标")
 
     search.textChanged.connect(_filter)
-    _update_count(None)
     page.icon_cards = cards
     page.icon_search = search
     page.icon_count_label = count_lbl

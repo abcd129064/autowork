@@ -22,6 +22,24 @@
 
 ## core/ 基础层
 
+### core.payment_ledger
+
+设备收款的账期分界是 2026-12。表格原件只读，原始付款方式映射为收费模式，账单类型另列。
+
+| 入口 | 约定 |
+| --- | --- |
+| `text(value)` / `status(raw)` | 去除两端空格，空值显示“未填”。收款备注保留在原值中，列表归为“已付”。 |
+| `month_key(year, month)` / `period_of(record)` | 按合法年月生成 YYYY-MM。账单缺年月时从 startTime 取值，无法判定时拒绝覆盖快照。 |
+| `Binding(row, club, venue, no, code, owner, mode, state, kind, history)` | 原表行号、球房与桌号等绑定信息，history 存放按月原值。 |
+| `Bill(id, contract, club, no, count, state, trial, payable, order, refund=False, pay_count=None)` | 单笔租赁账单。退款、覆盖桌数和实付桌数参与归属核对。 |
+| `read_history(path)` | 从“支付情况”按表头读取 2026-01 至 11 月。展开实际纵向合并，排除测试销售和空桌号。每条绑定保留来源行号，重复桌号不合并。忽略表内 12 月及以后的支付值。 |
+| `Ledger(bindings, snapshots, updated)` | 三项均可省略。`imported` 只替换表格绑定和历史月，`synced` 只替换所选接口月。缓存采用本机用户应用数据目录中的独立 JSON 文件，临时文件写完再替换。 |
+| `CollectionView(ledger)` | 月度状态按绑定显示。账单合同编号、球房、设备数须与表格对应，桌号复用、覆盖桌数存疑或同桌同月多单均待核。未同步和未匹配均不计未付。 |
+
+“选月未付”取原表未付或接口月账单支付状态 0。“催款球房”按场地号归组，排除桌号重复、身份不全与场地名冲突。历史月限生效中的月收、季收、年收。接口月限非试用、减免后金额为正且无退款标记。仅供核对，复制文案不会发消息。
+
+“已付仍试用”列出已付月份非空且试用标记仍为真的绑定。试用依据取最近已匹配账单的明确 isTrial 值，缺失时用原表收费模式。接口月的已付候选要求 paymentState 为 1 且 payableAmount 为正，零元和退款记录不作收款凭证。首个已付月按账期展示，精确到账时间及当前设备状态仍需后台复核。
+
 ### core.app_paths
 
 应用路径解析（兼容 PyInstaller 打包）。
@@ -715,7 +733,18 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 
 ## workers/ 后台线程层
 
-所有 Worker 均继承 `QThread`，通过 Qt 信号与 GUI 线程通信。
+后台任务通过 Qt 信号与 GUI 线程通信。设备收款使用线程池，其余各节注明线程类型。
+
+## workers/payment_worker.py 租赁账单
+
+| 入口 | 约定 |
+| --- | --- |
+| `service_url()` | 复用 `workers/table_worker.py` 的 HTTPS 域名 API1_BASE，租赁服务路径为 `/xqzs/prod-api`。不共享运维登录态，不向球桌清单的 HTTP 地址发送凭据。 |
+| `captcha()` / `login(session, credentials)` | 用户请求验证码后输入账号、密码及验证码，按顶层 token 鉴权。也支持本次手动输入令牌或由进程环境变量 AUTOWORK_LEASE_TOKEN 提供。应用不把凭据写入快照或日志。 |
+| `fetch_bills(auth, month, cancelled, progress)` | 2026-12 之前在建会话前拒绝请求。列表接口没有有效时间过滤参数，按 pageNum、pageSize 拉取订单索引。跳过明确不含目标月的订单，合并订单按 contractInfoList 中的 year、month 二次筛选。路径 ID 用订单 id，同一账单 id 仅保留一次。 |
+| `LeaseClient(base, token, session, cancelled)` | 只读请求租赁订单和账单详情，每次请求前检查取消标志。 |
+| `PaymentSignals()` | `progress` 报告进度，`done` 返回本轮完整数据，`failed` 返回可展示的错误消息。 |
+| `PaymentTask(action)` | 线程池执行读取和校验。取消、分页不完整、接口异常、重复账单冲突或空结果覆盖非空时保留上次完整快照。 |
 
 ### workers.kd_status_worker
 
@@ -1779,6 +1808,16 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 ## windows/ 独立窗口层
 
+### windows.management.payment_page
+
+主窗口左侧一级导航“设备收款”对应 `PaymentHub(parent)`，路由为 `paymentHub`，首次进入才创建。可在“设置”中选为默认启动页面。主窗口和弹出运维面板的“安装清单”均跳回同一收款页，保留账期和筛选。独立运行运维程序时由 `PaymentWindow(parent)` 打开，模块的 `main()` 支持单独启动。
+
+“设备收款”右上角可以弹出独立面板。两个视图共用 `PaymentSession(parent, cache, source)` 中的快照和后台任务，各自保留筛选条件。关掉弹出面板不会取消主窗口的任务。
+
+`available_months(ledger)` 生成可选账期。`Summary(index, parent)` 切换逐桌明细、选月未付、催款球房和已付仍试用。同步接口月且没有环境令牌时打开 `LeaseLogin(parent)`，取消登录则不发起账单请求。
+
+首次打开且没有本地快照时，从桌面的“设备支付状态.xlsx”预填历史。可在窗口内重新选择表格。默认定位最近接口快照月，没有快照时定位 2026-11。接口月由“同步账单”或窗口内 F5 触发。核对详情可复制桌号和催款文案，不改表格、试用状态或后台账单。
+
 ### windows.remote_session.sftp_window（SFTPWindow 双面板文件管理）
 
 #### 类 `SFTPWindow`
@@ -2416,7 +2455,8 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 |------|------|
 | `switch_to_page(page)` | 统一页面路由：Hub 子页 → 切一级 Hub 再容器内切换；其余走 stackedWidget |
 | `open_aftersale_records_for(table_no)` | 球桌右键「查看售后记录」→ 售后 Hub 记录页按桌号预筛选 |
-| `open_hub_popout(hub)` | Hub 右上「弹出面板」入口：把该面板复刻为独立窗口打开 |
+| `open_payments()` | 从安装清单跳转到一级收款页，`payment_hub` 返回已加载或按需创建的 `PaymentHub` |
+| `open_hub_popout(hub)` | 弹出独立面板。提供 `create_popout(parent)` 的页面可复用主窗口的数据，其他页面按类重新构建 |
 | `table_page()` / `device_page()` / `health_page()` / `records_page()` | Hub 子页访问器（ManagementHub / AftersaleHub 供跨页联动刷新） |
 | `on_flush_clicked()` | 刷新设备列表和程序列表 |
 | `on_open_daily_clicked()` | 打开 CPP 日志文件 |
@@ -2932,7 +2972,7 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 | ui.json | `theme_mode` | str = "auto" | 主题模式 auto/light/dark |
 | ui.json | `dark_theme` | bool = false | 深色主题开关（旧字段，theme_mode 兼容回退） |
 | ui.json | `classic_layout` | bool = false | 经典布局模式 |
-| ui.json | `startup_default_page` | str = "homeInterface" | 启动默认展示页面（homeInterface / managementHub / componentGalleryHub / aftersaleHub / ledgerHub / remoteHub / cameraHub / toolHub / worklogHub，非法值回退工作台；设置 → 应用配置 → 启动） |
+| ui.json | `startup_default_page` | str = "homeInterface" | 启动默认展示页面（homeInterface / managementHub / componentGalleryHub / paymentHub / aftersaleHub / ledgerHub / remoteHub / cameraHub / toolHub / worklogHub，非法值回退工作台；设置 → 应用配置 → 启动） |
 | ui.json | `theme_color` | str = "#00BCD4" | 主题强调色（即时生效） |
 | ui.json | `highlight_color` | [r,g,b] | 日志高亮颜色（旧字段，仅作 theme_color 兼容回退） |
 | ui.json | `log_highlight_rules` | [object] | 日志高亮规则 `[{name, pattern, color, notify}]` |

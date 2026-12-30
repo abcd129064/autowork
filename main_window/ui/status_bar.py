@@ -4,27 +4,27 @@
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
+from core.design_tokens import UI_V2
+
 
 def init_statusbar(host):
     """初始化底部状态栏并显示 3 秒「就绪」，超时由定时器自动清空。五个属性名沿用 ui_mixin 时代的命名，main_window 的 addWidget 与 smoke 断言都按这些名字取控件，改名会连带炸掉外层布局。"""
-    # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
+    # 状态字段靠左，临时消息使用中间的可伸缩区域。
     host._statusbar_widget = QWidget()
     host._statusbar_widget.setObjectName(u"statusbar_widget")
-    host._statusbar_widget.setFixedHeight(24)
+    host._statusbar_widget.setFixedHeight(UI_V2["size"]["chip"])
     layout = QHBoxLayout(host._statusbar_widget)
-    layout.setContentsMargins(8, 0, 8, 0)
-    layout.setSpacing(0)
+    pad = UI_V2["space"]["md"]
+    layout.setContentsMargins(pad, 0, pad, 0)
+    layout.setSpacing(pad)
     host._status_message = QLabel("")
-    layout.addWidget(host._status_message, 1)
     host.status_device = QLabel("设备: 未选择")
     host.status_state = QLabel("状态: 空闲")
     host.status_logs = QLabel("日志: 0 行")
     layout.addWidget(host.status_device)
-    # 分隔符用独立 QLabel 写死「 | 」，不靠布局间距：三段文本刷新时不会漂移
-    layout.addWidget(QLabel(" | "))
     layout.addWidget(host.status_state)
-    layout.addWidget(QLabel(" | "))
     layout.addWidget(host.status_logs)
+    layout.addWidget(host._status_message, 1)
     show_status_message(host, "就绪", 3000)
 
 
@@ -32,9 +32,9 @@ def show_status_message(host, msg, timeout=0):
     """显示一条临时消息，timeout 毫秒后清空；timeout 为 0 表示常驻。定时器只在文本仍等于自己写的 msg 时才清空：期间若来了新消息，无条件清空会把那条新消息一起抹掉。"""
     host._status_message.setText(msg)
     if timeout > 0:
-        QTimer.singleShot(timeout, lambda: (
-            host._status_message.setText("")
-            if host._status_message.text() == msg else None))
+        # 窗口关闭后由 Qt 取消回调，避免定时器访问已销毁的标签。
+        label = host._status_message
+        QTimer.singleShot(timeout, label, lambda: label.clear() if label.text() == msg else None)
 
 
 def update_status_device(host, device_code):

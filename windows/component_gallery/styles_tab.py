@@ -1,152 +1,72 @@
 # -*- coding: utf-8 -*-
-"""样式与令牌页：色板、灰阶、字排、间距圆角、日志高亮与 QSS 机制展示。"""
+"""展示当前主题、颜色、排版和控件的实际渲染效果。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame,
-                              QLabel, QCheckBox, QRadioButton)
+from PySide6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QRadioButton, QSizePolicy, QToolButton, QVBoxLayout,
+                               QWidget)
+from qfluentwidgets import (BodyLabel, CardWidget, FluentIcon,
+                            IconWidget, PillPushButton, PlainTextEdit, PushButton,
+                            SimpleCardWidget, SmoothScrollArea, getFont, isDarkTheme,
+                            qconfig, setCustomStyleSheet)
 
-from qfluentwidgets import (CardWidget, BodyLabel, CaptionLabel,
-                            SubtitleLabel, PushButton, PillPushButton,
-                            PlainTextEdit, SmoothScrollArea, FluentIcon,
-                            isDarkTheme, getFont, qconfig)
-
-from core.design_tokens import (SEMANTIC, SEMANTIC_EXT, NEUTRAL, UI_V2,
-                                TYPE_SCALE_PX, ui_color, ui_self_check,
-                                with_alpha)
+from core.design_tokens import (NEUTRAL, SEMANTIC, SEMANTIC_EXT, TYPE_SCALE_PX,
+                                UI_V2, ui_color, ui_self_check)
 from core.log_rules import DEFAULT_LOG_RULES, compile_log_rules
-from core.theme_qss import current_accent_hex, set_transparent_bg
+from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
-from windows.component_gallery.cards import make_secondary_label, copy_to_clipboard
-
-_SEMANTIC_NOTES = {
-    "success": "已解决、正常、在线、使用",
-    "warning": "警告、校准、精度提醒",
-    "danger": "错误、问题、离线告警",
-    "info": "信息、空闲、普通链接",
-    "neutral": "次要、禁用、废弃状态",
-}
-_SEMANTIC_EXT_NOTES = {
-    "violet": "文档、写作类分类标识",
-    "lime": "沟通、协作类分类标识",
-}
+from windows.component_gallery.cards import (
+    CopyTile, RADIUS, SIZE, SPACE, TYPE, button_height_qss, copy_to_clipboard,
+    make_secondary_label, section_title,
+)
 
 
-def _card(title, desc, parent=None):
-    c = CardWidget(parent)
-    box = QVBoxLayout(c)
-    box.setContentsMargins(18, 14, 18, 16)
-    box.setSpacing(10)
-    box.addWidget(SubtitleLabel(title, c))
-    if desc:
-        d = make_secondary_label(desc, c, px=12)
-        d.setWordWrap(True)
-        box.addWidget(d)
-    return c, box
-
-
-def _flow():
-    from qfluentwidgets.components.layout.flow_layout import FlowLayout
-    f = FlowLayout()
-    f.setSpacing(10)
-    f.setContentsMargins(0, 2, 0, 0)
-    return f
-
-
-class _ColorSwatch(QFrame):
-    """语义色或灰阶色块：点击复制 hex，底部叠名称与色值。"""
-
-    def __init__(self, title, hex_color, note, parent=None, width=164):
-        super().__init__(parent)
-        self.hex_color = hex_color.lower()
-        self.setFixedSize(width, 124 if note else 86)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("点击复制色值")
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(4)
-        self._t = QLabel(title, self)
-        self._t.setFont(getFont(13, QFont.Weight.DemiBold))
-        self._h = QLabel(self.hex_color, self)
-        self._h.setFont(getFont(11))
-        lay.addWidget(self._t)
-        lay.addWidget(self._h)
-        self._n = None
-        if note:
-            self._n = QLabel(note, self)
-            self._n.setWordWrap(True)
-            self._n.setFont(getFont(11))
-            lay.addStretch(1)
-            lay.addWidget(self._n)
-        self.set_hex(hex_color)
-
-    def set_hex(self, hex_color):
-        self.hex_color = str(hex_color).lower()
-        self._h.setText(self.hex_color)
-        dark_text = QColor(self.hex_color).lightness() > 150
-        self._t.setStyleSheet("color: %s;" % ("#171717" if dark_text else "#ffffff"))
-        self._h.setStyleSheet(
-            "color: %s;" % ("rgba(0,0,0,190)" if dark_text else "rgba(255,255,255,210)"))
-        if self._n is not None:
-            self._n.setStyleSheet(
-                "color: %s;" % ("rgba(0,0,0,210)" if dark_text else "rgba(255,255,255,220)"))
-        self.setStyleSheet(
-            f"QFrame {{ background: {self.hex_color}; border-radius: 6px; "
-            f"border: 1px solid rgba(128,128,128,60); }}")
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            copy_to_clipboard(self.hex_color, self)
-        super().mouseReleaseEvent(event)
+def _card(title, parent):
+    card = SimpleCardWidget(parent)
+    card.setBorderRadius(RADIUS["card"])
+    box = QVBoxLayout(card)
+    pad = SPACE["md"]
+    box.setContentsMargins(pad, pad, pad, pad)
+    box.setSpacing(SPACE["sm"])
+    if title:
+        box.addWidget(section_title(title, card))
+    return card, box
 
 
 def _theme_qss_card(parent):
-    c, box = _card("主题与 QSS 链路", "", parent)
-    top = QHBoxLayout()
-    top.setContentsMargins(0, 0, 0, 0)
-    top.setSpacing(12)
-    accent = current_accent_hex()
-    chip = QFrame(c)
-    chip.setFixedSize(56, 40)
-    chip.setStyleSheet(
-        f"QFrame {{ background: {accent}; border-radius: 8px; }}")
-    top.addWidget(chip)
-    info_col = QVBoxLayout()
-    info_col.setSpacing(4)
-    mode_text = "当前主题：深色模式" if isDarkTheme() else "当前主题：浅色模式"
-    info_col.addWidget(BodyLabel(mode_text, c))
-    info_col.addWidget(CaptionLabel(f"当前强调色：{accent}（跟随 qconfig.themeColor）", c))
-    top.addLayout(info_col, 1)
+    card, box = _card("", parent)
+    row = QHBoxLayout()
+    row.setSpacing(SPACE["md"])
+    icon = IconWidget(FluentIcon.BRIGHTNESS, card)
+    icon.setFixedSize(SIZE["icon"], SIZE["icon"])
+    row.addWidget(icon)
+    info = QVBoxLayout()
+    info.setSpacing(SPACE["2xs"])
+    title = section_title("", card)
+    source = make_secondary_label("", card)
+    source.setWordWrap(True)
+    info.addWidget(title)
+    info.addWidget(source)
+    row.addLayout(info, 1)
+    button = PushButton(FluentIcon.SETTING, "前往设置", card)
+    button.setFixedHeight(SIZE["control"])
+    style = button_height_qss("PushButton[hasIcon=true]")
+    setCustomStyleSheet(button, style, style)
+    button.clicked.connect(lambda: _goto_settings(button))
+    row.addWidget(button)
+    box.addLayout(row)
 
-    btn = PushButton("前往设置", c)
-    btn.setIcon(FluentIcon.SETTING.qicon())
-    btn.setFixedWidth(112)
-    btn.clicked.connect(lambda: _goto_settings(btn))
-    top.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
-    box.addLayout(top)
+    # 资源路径与界面一起切换，便于定位当前生效的样式表。
+    def refresh():
+        dark = isDarkTheme()
+        title.setText("当前主题：深色模式" if dark else "当前主题：浅色模式")
+        icon.setIcon(FluentIcon.CONSTRACT if dark else FluentIcon.BRIGHTNESS)
+        sheet = "dark" if dark else "light"
+        source.setText(f"styles/{sheet}.qss    主窗口使用 stackedWidget，独立窗口使用 apply_window_qss")
 
-    def _refresh(c=c, ml=info_col.itemAt(0).widget(),
-                 al=info_col.itemAt(1).widget(), chip_ref=chip):
-        mode = "当前主题：深色模式" if isDarkTheme() else "当前主题：浅色模式"
-        ml.setText(mode)
-        hx = current_accent_hex()
-        al.setText(f"当前强调色：{hx}（跟随 qconfig.themeColor）")
-        chip_ref.setStyleSheet(
-            f"QFrame {{ background: {hx}; border-radius: 8px; }}")
-
-    c._refresh_theme = _refresh
-    _refresh()
-
-    lb = make_secondary_label(
-        "样式表按当前深浅主题读 styles/light.qss 或 styles/dark.qss，"
-        "再把里面的锚点色换成现在的主题色；主窗口挂在 stackedWidget 上，"
-        "普通弹窗走 apply_window_qss，透明底统一用 set_transparent_bg，"
-        "不要直接给 FluentWindow 设样式，不然 Mica 就没了。",
-        c, px=12)
-    lb.setWordWrap(True)
-    box.addWidget(lb)
-    return c
+    card._refresh_theme = refresh
+    return card
 
 
 def _goto_settings(anchor):
@@ -167,233 +87,229 @@ def _goto_settings(anchor):
             return
         except Exception:
             pass
-    show_info_bar("请点击左侧导航底部的「设置」调整主题", "info", parent=win)
+    show_info_bar("主题设置位于主窗口", "info", parent=win)
+
+
+class _ColorSwatch(CopyTile):
+    """把色样和文字分开，亮色和暗色都沿用当前主题的文字色。"""
+
+    def __init__(self, token, name, note, value, parent):
+        super().__init__(parent)
+        self.setToolTip(token)
+        self.setAccessibleName(f"复制{name}色值")
+        layout = QHBoxLayout(self)
+        gap = SPACE["sm"]
+        layout.setContentsMargins(gap, gap, gap, gap)
+        layout.setSpacing(gap)
+        self.sample = QFrame(self)
+        self.sample.setFixedSize(SIZE["table_row"], SIZE["table_row"])
+        layout.addWidget(self.sample)
+
+        # 色值和名称同排，第二行只放用途，整项都可复制。
+        details = QVBoxLayout()
+        details.setSpacing(SPACE["2xs"])
+        heading = QHBoxLayout()
+        heading.setSpacing(SPACE["xs"])
+        heading.addWidget(BodyLabel(name, self))
+        self.value = make_secondary_label("", self)
+        heading.addWidget(self.value)
+        heading.addStretch(1)
+        details.addLayout(heading)
+        details.addWidget(make_secondary_label(note, self))
+        layout.addLayout(details, 1)
+        for child in self.findChildren(QWidget):
+            child.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.set_hex(value)
+
+    def set_hex(self, value):
+        self.copy_text = value.lower()
+        self.value.setText(self.copy_text)
+        self.sample.setStyleSheet(
+            f"background: {self.copy_text}; border-radius: {RADIUS['control']}px;")
 
 
 def _semantic_card(parent):
-    c, box = _card("语义色板", "全项目统一的状态颜色，换深浅主题也不变；复制色值点一下色块就可以了", parent)
-    flow = _flow()
-    accent = current_accent_hex()
-    accent_sw = _ColorSwatch("themeColor 强调色", accent, "主按钮、选中态、焦点指示", c, 188)
-    flow.addWidget(accent_sw)
-    c._refresh_theme = lambda sw=accent_sw: sw.set_hex(current_accent_hex())
-    for key, hx in SEMANTIC.items():
-        flow.addWidget(_ColorSwatch(f"SEMANTIC.{key}", hx, _SEMANTIC_NOTES[key], c))
-    for key, hx in SEMANTIC_EXT.items():
-        flow.addWidget(_ColorSwatch(f"SEMANTIC_EXT.{key}", hx, _SEMANTIC_EXT_NOTES[key], c))
-    box.addLayout(flow)
-    return c
+    card, box = _card("语义色板", parent)
+    grid = QGridLayout()
+    grid.setSpacing(SPACE["sm"])
+    accent = _ColorSwatch("qconfig.themeColor", "强调色", "主操作、选中、焦点", current_accent_hex(), card)
+    grid.addWidget(accent, 0, 0)
+    card._refresh_theme = lambda: accent.set_hex(current_accent_hex())
+
+    # 名称只负责说明用途，实际颜色始终取自项目令牌。
+    roles = [
+        ("success", "成功", "已解决、正常、在线"),
+        ("warning", "警告", "校准、精度提醒"),
+        ("danger", "危险", "错误、离线告警"),
+        ("info", "信息", "提示、普通链接"),
+        ("neutral", "中性", "次要、禁用状态"),
+        ("violet", "紫色", "文档、写作分类"),
+        ("lime", "黄绿", "沟通、协作分类"),
+    ]
+    for index, (key, name, note) in enumerate(roles, 1):
+        namespace, palette = ("SEMANTIC", SEMANTIC) if key in SEMANTIC else ("SEMANTIC_EXT", SEMANTIC_EXT)
+        swatch = _ColorSwatch(f"{namespace}.{key}", name, note, palette[key], card)
+        grid.addWidget(swatch, *divmod(index, 4))
+    for column in range(grid.columnCount()):
+        grid.setColumnStretch(column, 1)
+    box.addLayout(grid)
+    return card
+
+
+def _color_button(label, color, parent):
+    """灰阶与角色色共用带色值提示的复制按钮。"""
+    button = QToolButton(parent)
+    button.setText(label)
+    button.setFont(getFont(TYPE["caption"]["size"]))
+    button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    button.setFixedHeight(SIZE["control"])
+    button.setCursor(Qt.PointingHandCursor)
+    button.setFocusPolicy(Qt.StrongFocus)
+    button.setToolTip(color)
+    button.setAccessibleName(f"复制 {label} {color}")
+    button.clicked.connect(lambda: copy_to_clipboard(color, button))
+
+    # 中性灰三个通道相同，按亮度切换深浅文字，浅灰色块补一道轮廓。
+    dark = QColor(color).lightness() <= QColor(NEUTRAL[600]).lightness()
+    text = NEUTRAL[50] if dark else NEUTRAL[950]
+    line = UI_V2["line"]["width"]
+    button.setStyleSheet(
+        f"QToolButton {{ background: {color}; color: {text};"
+        f" border: {line}px solid {NEUTRAL[300] if color == NEUTRAL[50] else color};"
+        f" border-radius: {RADIUS['control']}px; }}"
+        f"QToolButton:hover, QToolButton:focus {{ border-color: {text}; }}")
+    return button
 
 
 def _neutral_card(parent):
-    c, box = _card("中性灰阶与角色色", "NEUTRAL 11 级中性灰与 ui_color 角色在深浅主题下的色值", parent)
+    card, box = _card("中性灰阶与角色色", parent)
+    levels = QHBoxLayout()
+    levels.setSpacing(SPACE["2xs"])
+    for level, color in sorted(NEUTRAL.items()):
+        button = _color_button(str(level), color, card)
+        button.setFixedHeight(SPACE["2xl"])
+        levels.addWidget(button, 1)
+    box.addLayout(levels)
 
-    levels = QWidget(c)
-    hl = QHBoxLayout(levels)
-    hl.setContentsMargins(0, 0, 0, 0)
-    hl.setSpacing(4)
-    for lv, hx in sorted(NEUTRAL.items()):
-        cell = QFrame(levels)
-        cell.setFixedHeight(54)
-        cell.setToolTip(f"Gray-{lv} 点击复制色值")
-        cell.setCursor(Qt.CursorShape.PointingHandCursor)
-        cell.setStyleSheet(
-            f"QFrame {{ background: {hx}; border-radius: 4px; }}")
-        vl = QVBoxLayout(cell)
-        vl.setContentsMargins(2, 4, 2, 4)
-        t = QLabel(str(lv), cell)
-        t.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        t.setFont(getFont(11))
-        t.setStyleSheet("color: %s;" % ("#ffffff" if lv >= 600 else "#171717"))
-        vl.addStretch(1)
-        vl.addWidget(t)
-        cell.mouseReleaseEvent = (
-            lambda ev, hx=hx, ref=cell: copy_to_clipboard(hx, ref))
-        hl.addWidget(cell, 1)
-    box.addWidget(levels)
-
-    grid = _flow()
-    dark_now = isDarkTheme()
+    # 每个角色并排放置亮暗两种取值，便于核对反相后的差异。
+    roles = QHBoxLayout()
+    roles.setSpacing(SPACE["sm"])
     for role in ("page", "card", "control", "line", "title", "body"):
-        hex_l = ui_color(role, False)
-        hex_d = ui_color(role, True)
-        chip_box = QWidget(c)
-        vb = QVBoxLayout(chip_box)
-        vb.setContentsMargins(0, 0, 0, 0)
-        vb.setSpacing(4)
-        vb.addWidget(make_secondary_label(f"ui_color('{role}')", chip_box, px=11))
+        column = QVBoxLayout()
+        column.setSpacing(SPACE["xs"])
+        column.addWidget(make_secondary_label(f"ui_color('{role}')", card))
         pair = QHBoxLayout()
-        pair.setContentsMargins(0, 0, 0, 0)
-        pair.setSpacing(6)
-        for hx, tag in ((hex_l, "浅"), (hex_d, "深")):
-            b = QFrame(chip_box)
-            b.setFixedSize(74, 36)
-            b.setToolTip("点击复制色值")
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setStyleSheet(
-                f"QFrame {{ background: {hx}; border-radius: 4px; "
-                f"border: 1px solid rgba(128,128,128,90); }}")
-            l = QLabel(tag, b)
-            l.setGeometry(0, 0, 74, 36)
-            l.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            l.setFont(getFont(11))
-            l.setStyleSheet(
-                "color: %s;" % ("#ffffff" if QColor(hx).lightness() < 128 else "#171717"))
-            b.mouseReleaseEvent = (
-                lambda ev, hx=hx, ref=b: copy_to_clipboard(hx, ref))
-            pair.addWidget(b)
-        vb.addLayout(pair)
-        grid.addWidget(chip_box)
-    box.addLayout(grid)
-    return c
+        pair.setSpacing(SPACE["2xs"])
+        for dark, tag in ((False, "浅"), (True, "深")):
+            pair.addWidget(_color_button(tag, ui_color(role, dark), card), 1)
+        column.addLayout(pair)
+        roles.addLayout(column, 1)
+    box.addLayout(roles)
+    return card
 
 
 def _typography_card(parent):
-    c, box = _card("排版刻度与字重", "取自 UI_V2 与 TYPE_SCALE_PX 的字号规格，字重限 400、500、600", parent)
-    for key in ("title", "body", "caption", "number"):
-        spec = UI_V2["type"][key]
+    card, box = _card("排版刻度与字重", parent)
+    samples = {"title": "售后记录", "body": "球房设备已恢复在线", "caption": "上次同步 14:02", "number": "1,284"}
+    for key, text in samples.items():
+        spec = TYPE[key]
         row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(16)
-        sample = QLabel(f"{key}  斯诺克 9-8 桌号", c)
-        f = getFont(spec["size"], QFont.Weight(spec["weight"]))
-        sample.setFont(f)
+        row.setSpacing(SPACE["md"])
+        role = make_secondary_label(key, card)
+        role.setFixedWidth(SIZE["button_min_w"])
+        row.addWidget(role)
+        sample = BodyLabel(text, card)
+        sample.setFont(getFont(spec["size"], QFont.Weight(spec["weight"])))
         sample.setMinimumHeight(spec["line"])
         row.addWidget(sample, 1)
-        meta = make_secondary_label(
-            f"字号 {spec['size']}px，行高 {spec['line']}px，字重 {spec['weight']}", c, px=12)
-        row.addWidget(meta, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(make_secondary_label(
+            f"字号 {spec['size']}px    行高 {spec['line']}px    字重 {spec['weight']}", card))
         box.addLayout(row)
 
-    sep = QFrame(c)
-    sep.setFixedHeight(1)
-    sep.setStyleSheet("background: rgba(128,128,128,60);")
-    box.addWidget(sep)
-
-    scale_flow = _flow()
+    # 每档字号共用同一段中英文样本，标签沿底边对齐。
+    scale = QHBoxLayout()
+    scale.setSpacing(SPACE["xs"])
     for key, px in TYPE_SCALE_PX.items():
-        w = QWidget(c)
-        vb = QVBoxLayout(w)
-        vb.setContentsMargins(4, 2, 4, 2)
-        vb.setSpacing(2)
-        s = QLabel("Aa 球", w)
-        s.setFont(getFont(px, QFont.Weight.Normal))
-        s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        m = make_secondary_label(f"{key} {px}px", w, px=11)
-        m.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        vb.addWidget(s)
-        vb.addWidget(m)
-        scale_flow.addWidget(w)
-    box.addLayout(scale_flow)
-    return c
+        column = QVBoxLayout()
+        column.setSpacing(SPACE["2xs"])
+        sample = BodyLabel("Aa 球", card)
+        sample.setFont(getFont(px))
+        column.addWidget(sample, 1, Qt.AlignBottom)
+        column.addWidget(make_secondary_label(f"{key}  {px}px", card))
+        scale.addLayout(column, 1)
+    box.addLayout(scale)
+    return card
 
 
 def _spacing_radius_card(parent):
-    c = CardWidget(parent)
-    outer = QVBoxLayout(c)
-    outer.setContentsMargins(18, 14, 18, 16)
-    outer.setSpacing(10)
-    outer.addWidget(SubtitleLabel("间距标尺与同心圆角", c))
-    d = make_secondary_label("4px 间距标尺与「内圆角 = 外圆角 - 4px」规则的嵌套效果", c, px=12)
-    outer.addWidget(d)
+    card, box = _card("间距标尺与同心圆角", parent)
+    columns = QHBoxLayout()
+    columns.setSpacing(SPACE["lg"])
+    scale = QVBoxLayout()
+    scale.setSpacing(SPACE["xs"])
+    bars = []
+    for name, value in SPACE.items():
+        row = QHBoxLayout()
+        row.setSpacing(SPACE["sm"])
+        label = make_secondary_label(f"{name}  {value}px", card)
+        label.setFixedWidth(SIZE["button_min_w"])
+        row.addWidget(label)
+        bar = QFrame(card)
+        bar.setFixedSize(value, SPACE["xs"])
+        bars.append(bar)
+        row.addWidget(bar)
+        row.addStretch(1)
+        scale.addLayout(row)
+    columns.addLayout(scale, 1)
 
-    cols = QHBoxLayout()
-    cols.setContentsMargins(0, 0, 0, 0)
-    cols.setSpacing(28)
+    # 圆角示例按真实层级嵌套，内边距交给布局计算。
+    outer = _rounded_box("dialog", "弹窗", card)
+    inner = _rounded_box("card", "卡片", outer)
+    outer.layout().addWidget(inner)
+    controls = QHBoxLayout()
+    controls.setSpacing(SPACE["sm"])
+    control = QLabel(f"R{RADIUS['control']} 控件", inner)
+    control.setObjectName("galleryControl")
+    control.setAlignment(Qt.AlignCenter)
+    control.setFixedSize(SIZE["button_min_w"], SIZE["control"])
+    controls.addWidget(control)
+    pill = PillPushButton("状态标签", inner)
+    pill.setFixedHeight(SIZE["control"])
+    controls.addWidget(pill)
+    controls.addStretch(1)
+    inner.layout().addLayout(controls)
+    columns.addWidget(outer, 1, Qt.AlignVCenter)
+    box.addLayout(columns)
 
-    sp_col = QVBoxLayout()
-    sp_col.setSpacing(6)
-    accent = current_accent_hex()
-    for name, val in UI_V2["space"].items():
-        sp_col.addLayout(_simple_bar_row(name, val, accent))
-    cols.addLayout(sp_col, 1)
+    def refresh():
+        dark = isDarkTheme()
+        accent = current_accent_hex()
+        for bar in bars:
+            bar.setStyleSheet(f"background: {accent}; border-radius: {RADIUS['control']}px;")
+        for widget, key, role in ((outer, "dialog", "page"), (inner, "card", "card"),
+                                  (control, "control", "control")):
+            widget.setStyleSheet(
+                f"#{widget.objectName()} {{ background: {ui_color(role, dark)};"
+                f" color: {ui_color('title', dark)}; border-radius: {RADIUS[key]}px;"
+                f" border: {UI_V2['line']['width']}px solid {ui_color('line', dark)}; }}")
 
-    r_col = QVBoxLayout()
-    r_col.setSpacing(8)
-    r_col.addWidget(make_secondary_label("R12 弹窗内嵌 R8 卡片与 R4 控件", None, px=12))
-    outer_box = _rounded_box(12, "R12 弹窗", c)
-    mid_box = _rounded_box(8, "R8 卡片", outer_box)
-    inner_row = QHBoxLayout()
-    inner_row.setContentsMargins(12, 10, 12, 12)
-    inner_row.setSpacing(10)
-    ctrl = QFrame(mid_box)
-    ctrl.setFixedSize(96, 30)
-    ctrl.setStyleSheet(
-        f"QFrame {{ background: {accent}; border-radius: 4px; }}"
-        "QLabel { color: #ffffff; }")
-    cl = QLabel("R4 控件", ctrl)
-    cl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    cl.setStyleSheet("background: transparent; color: #ffffff;")
-    inner_row.addWidget(ctrl)
-    pill = PillPushButton("胶囊 pill", mid_box)
-    pill.setFixedHeight(28)
-    inner_row.addWidget(pill)
-    inner_row.addStretch(1)
-    mid_box.layout().addLayout(inner_row)
-    outer_box.layout().addWidget(mid_box)
-    r_col.addWidget(outer_box)
-    r_col.addStretch(1)
-    cols.addLayout(r_col, 1)
-    outer.addLayout(cols)
-
-    c._rounded_items = [
-        (outer_box, outer_box.layout().itemAt(0).widget(), 12),
-        (mid_box, mid_box.layout().itemAt(0).widget(), 8),
-    ]
-    c._refresh_theme = lambda c=c: _repaint_rounded_card(c)
-    return c
-
-
-def _simple_bar_row(name, val, accent):
-    row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(10)
-    lb = make_secondary_label(f"{name} {val}px", None, px=11)
-    lb.setFixedWidth(68)
-    row.addWidget(lb)
-    track = QFrame()
-    track.setFixedHeight(14)
-    track.setStyleSheet("QFrame { background: rgba(128,128,128,28); border-radius: 3px; }")
-    tl = QHBoxLayout(track)
-    tl.setContentsMargins(1, 1, 1, 1)
-    bar = QFrame(track)
-    bar.setFixedSize(max(4, val), 12)
-    bar.setStyleSheet(f"QFrame {{ background: {accent}; border-radius: 3px; }}")
-    tl.addWidget(bar)
-    tl.addStretch(1)
-    row.addWidget(track, 1)
-    return row
+    card._refresh_theme = refresh
+    return card
 
 
-def _rounded_box(radius, label_text, parent):
-    dark = isDarkTheme()
+def _rounded_box(key, name, parent):
     box = QFrame(parent)
-    box.setStyleSheet(
-        f"QFrame {{ background: {ui_color('card', dark)}; "
-        f"border: 1px solid {ui_color('line', dark)}; border-radius: {radius}px; }}")
-    lay = QVBoxLayout(box)
-    lay.setContentsMargins(12, 8, 12, 8)
-    lay.setSpacing(4)
-    lb = QLabel(label_text, box)
-    lb.setFont(getFont(11))
-    lb.setStyleSheet(
-        f"background: transparent; border: none; color: {ui_color('caption', dark)};")
-    lay.addWidget(lb)
+    box.setObjectName(f"gallery_{key}")
+    layout = QVBoxLayout(box)
+    pad = SPACE["sm"]
+    layout.setContentsMargins(pad, pad, pad, pad)
+    layout.setSpacing(SPACE["xs"])
+    layout.addWidget(make_secondary_label(f"R{RADIUS[key]} {name}", box))
     return box
 
 
-def _repaint_rounded_card(c):
-    dark = isDarkTheme()
-    for box, lbl, radius in getattr(c, "_rounded_items", ()):
-        box.setStyleSheet(
-            f"QFrame {{ background: {ui_color('card', dark)}; "
-            f"border: 1px solid {ui_color('line', dark)}; border-radius: {radius}px; }}")
-        lbl.setStyleSheet(
-            f"background: transparent; border: none; color: {ui_color('caption', dark)};")
-
-
 def _log_highlight_card(parent):
-    c, box = _card("日志高亮规则", "拿默认的几条规则匹配日志文字", parent)
+    c, box = _card("日志高亮规则", parent)
 
     rules = compile_log_rules(DEFAULT_LOG_RULES)
     samples = [
@@ -405,53 +321,56 @@ def _log_highlight_card(parent):
     ]
     tv = PlainTextEdit(c)
     tv.setReadOnly(True)
-    tv.setFixedHeight(132)
+    tv.setFixedHeight(len(samples) * tv.fontMetrics().lineSpacing() + SPACE["lg"])
     cursor = QTextCursor(tv.document())
-    for line in samples:
+    # 颜色取自运行时规则，仅在行间插入换行，避免末尾出现空白滚动行。
+    for index, line in enumerate(samples):
+        if index:
+            cursor.insertBlock()
         fmt = QTextCharFormat()
         for r in rules:
             if r["regex"].search(line):
                 fmt.setForeground(QColor(r["color"]))
                 break
-        cursor.insertText(line + "\n", fmt)
+        cursor.insertText(line, fmt)
     tv.setCursorWidth(0)
     box.addWidget(tv)
 
-    legend = _flow()
-    for r in rules[:3]:
-        chip = QFrame(c)
-        chip.setFixedHeight(24)
-        chip.setStyleSheet(
-            f"QFrame {{ background: {with_alpha(r['color'], 0.12)}; border-radius: 12px; }}")
-        hl = QHBoxLayout(chip)
-        hl.setContentsMargins(10, 0, 10, 0)
-        txt = QLabel(f"{r['name']} {r['color']}", chip)
-        txt.setFont(getFont(11))
-        txt.setStyleSheet(f"color: {r['color']}; background: transparent; border: none;")
-        hl.addWidget(txt)
-        legend.addWidget(chip)
+    legend = QHBoxLayout()
+    legend.setSpacing(SPACE["md"])
+    for rule in rules[:3]:
+        dot = QFrame(c)
+        dot.setFixedSize(SPACE["sm"], SPACE["sm"])
+        dot.setStyleSheet(f"background: {rule['color']}; border-radius: {RADIUS['control']}px;")
+        legend.addWidget(dot)
+        legend.addWidget(make_secondary_label(f"{rule['name']}  {rule['color']}", c))
+    legend.addStretch(1)
     box.addLayout(legend)
     return c
 
 
 def _native_widget_card(parent):
-    c, box = _card("原生 Qt 控件与样式作用域", "下面这三个是普通 Qt 自带控件，放进普通弹窗里也会跟着主题换皮肤", parent)
+    card, box = _card("原生 Qt 控件与样式作用域", parent)
     row = QHBoxLayout()
-    row.setContentsMargins(4, 6, 4, 6)
-    row.setSpacing(24)
-    row.addWidget(QCheckBox("原生复选框 QCheckBox", c))
-    row.addWidget(QRadioButton("原生单选框 QRadioButton", c))
-    chk = QCheckBox("已勾选状态", c)
-    chk.setChecked(True)
-    row.addWidget(chk)
+    row.setSpacing(SPACE["lg"])
+    row.addWidget(QCheckBox("原生复选框 QCheckBox", card))
+    row.addWidget(QRadioButton("原生单选框 QRadioButton", card))
+    checked = QCheckBox("已勾选状态", card)
+    checked.setChecked(True)
+    row.addWidget(checked)
     row.addStretch(1)
     box.addLayout(row)
 
-    self_check = ui_self_check()
-    status_text = ("ui_self_check() 返回空列表：令牌自检通过" if not self_check
-                   else f"令牌自检异常：{len(self_check)} 项")
-    box.addWidget(make_secondary_label(status_text, c, px=11))
-    return c
+    # 普通 Qt 控件不订阅 Fluent 主题信号，随画廊页统一刷新前景色。
+    def refresh():
+        color = ui_color("title", isDarkTheme())
+        card.setStyleSheet(f"QCheckBox, QRadioButton {{ color: {color}; }}")
+
+    card._refresh_theme = refresh
+    errors = ui_self_check()
+    status = f"令牌自检异常 {len(errors)} 项" if errors else "令牌自检通过"
+    box.addWidget(make_secondary_label(status, card))
+    return card
 
 
 class _StylesPage(QWidget):
@@ -479,10 +398,12 @@ def build_styles_page(parent=None):
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     scroll.enableTransparentBackground()
     container = QWidget()
-    set_transparent_bg(container)
+    # 透明底仅作用于滚动容器，避免覆盖原生单选框和复选框的指示器。
+    container.setObjectName("galleryStyles")
+    container.setStyleSheet("QWidget#galleryStyles { background: transparent; }")
     v = QVBoxLayout(container)
-    v.setContentsMargins(24, 12, 24, 20)
-    v.setSpacing(12)
+    v.setContentsMargins(SPACE["lg"], SPACE["sm"], SPACE["lg"], SPACE["lg"])
+    v.setSpacing(SPACE["sm"])
 
     v.addWidget(_theme_qss_card(container))
     v.addWidget(_semantic_card(container))
