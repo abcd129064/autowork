@@ -78,6 +78,27 @@ def _names(rows):
     return [r["name"] for r in rows]
 
 
+def test_count_and_page_share_snapshot(db):
+    conn = table_db._get_conn()
+    statements = []
+
+    # 模拟同步在独立计数后更新球桌，首行和总数应属于同一批数据。
+    def insert_before_page(sql):
+        if sql.startswith("SELECT") and "FROM billiard_tables" in sql:
+            statements.append(sql)
+            if len(statements) == 2:
+                conn.execute("INSERT INTO billiard_tables (name) VALUES ('288-12')")
+
+    conn.set_trace_callback(insert_before_page)
+    try:
+        total, rows = table_db.query_page(1, 2)
+    finally:
+        conn.set_trace_callback(None)
+    assert (total, rows[0]["name"]) in {(4, "D04"), (5, "288-12")}
+    assert len(statements) == 1
+    assert table_db.query_page(4, 2) == (4, [])
+
+
 def test_query_page_sort_direct_columns_asc_desc_and_tiebreak(db):
     # 默认顺序保持既有 id DESC
     assert _names(table_db.query_page(1, 50)[1]) == ["D04", "C03", "A01", "B02"]

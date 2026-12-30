@@ -113,6 +113,23 @@ def page(qapp, tmp_path, monkeypatch):
     fas.invalidate_cache()
 
 
+def test_sync_keeps_latest_filtered_total(page, monkeypatch):
+    monkeypatch.setattr(page, "_sync_xqzg_live", lambda: None)
+    page._on_save_finished(1584)
+    earlier = page._query_worker
+    page._on_save_finished(1585)
+    latest = page._query_worker
+    interim = page._lbl_info.text()
+
+    # 上一轮查询已结束，排队的结果在第二轮同步完成后才送达。
+    latest.result_ready.emit((1525, [dict(_ROWS[0], name="288-12")], {}))
+    earlier.result_ready.emit((1524, list(_ROWS), {}))
+    assert page._total == 1525
+    assert page._lbl_info.text() == "共 1525 条"
+    assert page._table.rowCount() == 1
+    assert "1585" not in interim
+
+
 def _load_rows(p, rows, total=None, keyword=""):
     p._total = len(rows) if total is None else total
     p._populate(rows, {"by_table": {}, "by_device": {}})

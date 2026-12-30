@@ -410,17 +410,26 @@ class TablePage(QWidget):
             self._status_filter(), version_kw=ver_kw, version_mode=ver_op,
             version_invert=ver_inv,
             order_by=self._sort_key, desc=self._sort_desc)
-        self._query_worker.result_ready.connect(
-            lambda result, kw=keyword, vt=self._version_tip(), ve=self._ver_err:
-            self._on_query_finished(result, kw, vt, ve))
+        # 已排队的信号无法靠中断线程撤回，只允许最后一次查询更新列表和页脚。
+        token = self._query_token = object()
+        ver_tip, ver_err = self._version_tip(), self._ver_err
+
+        def receive(result):
+            if token is self._query_token:
+                self._on_query_finished(result, keyword, ver_tip, ver_err)
+
+        self._query_worker.result_ready.connect(receive)
         self._query_worker.error.connect(self._on_query_error)
         # 骨架屏随查询发起进入延迟计时；结果/错误回调负责收起
         self._skeleton.begin()
         self._query_worker.start()
 
     def _on_query_error(self, msg):
-        """查询失败：收骨架屏再弹提示——占位行不能留在失败后的空表上。"""
+        """只处理当前查询的错误，避免旧请求提前结束加载提示。"""
+        if self.sender() is not self._query_worker:
+            return
         self._skeleton.end()
+        self._refresh_count_label()
         show_info_bar(str(msg).split(chr(10))[0], "error",
                       title="查询失败", parent=self, duration=4000)
 
@@ -477,7 +486,6 @@ class TablePage(QWidget):
         self._page_no = 1
         self._load_local()
         self._refresh_btn.setEnabled(True)
-        self._lbl_info.setText(f"同步完成，共 {count} 条")
         self._sync_xqzg_live()
 
     def _sync_xqzg_live(self):

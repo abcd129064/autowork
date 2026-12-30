@@ -1264,48 +1264,41 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
         return lambda row: str(parse_sunflower_id(row.get("remark") or ""))
 
     def _run(kw_cond, kw_params):
-        """同一套筛选条件下替换关键词条件，重跑 COUNT 与分页 SELECT。"""
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        """从同一次读取中取得分页记录和筛选总数。"""
         all_conds = conds + ([kw_cond] if kw_cond else [])
         all_params = params + list(kw_params)
         where = (" WHERE " + " AND ".join(all_conds)) if all_conds else ""
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM billiard_tables{where}", all_params).fetchone()[0]
-        if total == 0:
-            # COUNT 已判空就别再跑分页 SELECT；合并搜索未命中只付一条 COUNT，L3 兜底命中才再付一轮 COUNT+SELECT
-            return 0, []
-        if derived_sort or natural_sort:
-            # 派生列不在主表、桌号需自然序：取全部命中轻量行，Python 稳定排序再切片分页，跨页顺序仍全局一致。仅点击 ToDesk/向日葵/桌号列时走此路，不影响默认与其他直列
-            cursor = conn.execute(
-                f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
-                f"deviceVersion, status FROM billiard_tables{where} ORDER BY id DESC",
-                all_params)
-            cols = [d[0] for d in cursor.description]
-            all_rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
-            key = (_derived_key() if derived_sort
-                   else lambda row: natural_sort_key(row.get("name")))
-            all_rows.sort(key=key, reverse=bool(desc))
-            if unpaged:
-                return total, all_rows
-            offset = (page_no - 1) * page_size
-            return total, all_rows[offset:offset + page_size]
-        select = (
-            f"SELECT id, name, roomName, onlineStatusName, remark, cameraPassExt, snk_code, code, "
-            f"deviceVersion, status "
-            f"FROM billiard_tables{where}{order_sql}")
-        if unpaged:
-            cursor = conn.execute(select, all_params)
-        else:
-            # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
-            offset = (page_no - 1) * page_size
-            cursor = conn.execute(
-                select + " LIMIT ? OFFSET ?", all_params + [page_size, offset])
-        cols = [d[0] for d in cursor.description]
-        return total, [dict(zip(cols, r)) for r in cursor.fetchall()]
+        fields = ("id, name, roomName, onlineStatusName, remark, cameraPassExt, "
+                  "snk_code, code, deviceVersion, status")
+        source = f" FROM billiard_tables{where}"
+        offset = (page_no - 1) * page_size if not unpaged else 0
 
-    # L1+L2 合并进同一条 SQL：L1 原文 FTS/8 列 LIKE，L2 归一化列值
-    # 归一化作用在列值侧——即使关键词本身无空白，原文命中也会掩盖只有归一化后才命中的设备，故关键词非空就把两段条件 OR 齐
-    # 仍只付 COUNT+SELECT 两条 SQL，代价是 WHERE 里多一段归一化扫描
+        # 导出和派生列排序都要读取全部命中行，直接按实际行数分页。
+        if unpaged or derived_sort or natural_sort:
+            order = " ORDER BY id DESC" if derived_sort or natural_sort else order_sql
+            cursor = conn.execute(f"SELECT {fields}{source}{order}", all_params)
+            cols = [d[0] for d in cursor.description]
+            rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
+            if derived_sort or natural_sort:
+                key = (_derived_key() if derived_sort
+                       else lambda row: natural_sort_key(row.get("name")))
+                rows.sort(key=key, reverse=bool(desc))
+            return len(rows), rows if unpaged else rows[offset:offset + page_size]
+
+        # 单独查总数和明细时，同步可能在两条 SQL 之间提交，导致新桌配上旧总数。
+        count_sql = f"SELECT COUNT(*){source}"
+        cursor = conn.execute(
+            f"SELECT {fields}, ({count_sql}) AS matched_total{source}{order_sql} LIMIT ? OFFSET ?",
+            all_params * 2 + [page_size, offset])
+        records = cursor.fetchall()
+        if not records:
+            # 翻到末页后数据减少，空页仍需返回前面各页的总数。
+            total = conn.execute(count_sql, all_params).fetchone()[0] if offset else 0
+            return total, []
+        cols = [d[0] for d in cursor.description][:-1]
+        return records[0][-1], [dict(zip(cols, r)) for r in records]
+
+    # 原文和归一化条件合并查询，避免原文命中后漏掉只有归一化才能匹配的设备。
     if kw:
         fts = _fts_cond("tables_fts", kw)
         if fts:
