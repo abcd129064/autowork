@@ -64,6 +64,14 @@ class Binding:
         return (self.venue, self.no.upper(), self.code)
 
 
+CHANNEL_LABELS = {"WX_PAY": "微信", "MANUAL": "手动", "ALI_PAY": "支付宝"}
+
+
+def channel_label(raw):
+    parts = [p for p in text(raw).split("+") if p]
+    return "+".join(CHANNEL_LABELS.get(p, p) for p in parts) if parts else "—"
+
+
 @dataclass(frozen=True)
 class Bill:
     id: str
@@ -77,12 +85,18 @@ class Bill:
     order: str
     refund: bool = False
     pay_count: int | None = None
+    issue: str = ""
+    channel: str = ""
 
     @property
     def payment(self):
         if self.refund:
             return "退款待核"
         return {"0": "未付", "1": "已付"}.get(self.state, "待核")
+
+    @property
+    def channel_text(self):
+        return channel_label(self.channel)
 
     @property
     def positive(self):
@@ -158,9 +172,10 @@ class Ledger:
     bindings: list[Binding] = field(default_factory=list)
     snapshots: dict[str, list[Bill]] = field(default_factory=dict)
     updated: dict[str, str] = field(default_factory=dict)
+    manual_links: dict[str, list[int]] = field(default_factory=dict)
 
     def imported(self, rows):
-        return Ledger(rows, self.snapshots, self.updated)
+        return Ledger(rows, self.snapshots, self.updated, self.manual_links)
 
     def synced(self, period, bills):
         if month_key(*period.split("-")) != period or period < CUTOVER:
@@ -168,7 +183,17 @@ class Ledger:
         if not bills and self.snapshots.get(period):
             raise ValueError("本次返回空账单，保留原有快照。")
         return Ledger(self.bindings, {**self.snapshots, period: bills},
-                      {**self.updated, period: datetime.now().strftime("%Y-%m-%d %H:%M")})
+                      {**self.updated, period: datetime.now().strftime("%Y-%m-%d %H:%M")},
+                      self.manual_links)
+
+    def with_manual_link(self, bill_id, rows):
+        links = {k: list(v) for k, v in self.manual_links.items()}
+        rows = sorted({int(r) for r in rows})
+        if bill_id and rows:
+            links[bill_id] = rows
+        else:
+            links.pop(bill_id, None)
+        return Ledger(self.bindings, self.snapshots, self.updated, links)
 
     def save(self, path):
         """同目录替换，写入失败时旧快照保持完整。"""
@@ -190,7 +215,40 @@ class Ledger:
             raise ValueError("历史快照月份不完整。")
         snapshots = {m: [Bill(**item) for item in items]
                      for m, items in data["snapshots"].items() if m >= CUTOVER}
-        return cls(rows, snapshots, data.get("updated", {}))
+        links = {str(k): [int(x) for x in v if str(x).lstrip("-").isdigit()]
+                 for k, v in (data.get("manual_links") or {}).items() if isinstance(v, list)}
+        return cls(rows, snapshots, data.get("updated", {}), links)
+
+
+def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
+    """按当前筛选结果导出工作簿，单元格统一按文本写入防止编号被改写。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = str(sheet_title or "设备收款")[:31]
+    font = Font(bold=True)
+    fill = PatternFill("solid", fgColor="D9F2F4")
+    for col, title in enumerate(header, 1):
+        cell = ws.cell(row=1, column=col, value=str(title))
+        cell.font = font
+        cell.fill = fill
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+    for r, values in enumerate(rows, 2):
+        for c, value in enumerate(values, 1):
+            cell = ws.cell(row=r, column=c, value="" if value is None else str(value))
+            if cell.data_type == "f":
+                cell.data_type = "s"
+            cell.number_format = "@"
+    for col in range(1, len(header) + 1):
+        longest = max([len(str(header[col - 1]))] + [len(str(ws.cell(r, col).value or ""))
+                                                    for r in range(2, min(len(rows) + 2, 202))])
+        ws.column_dimensions[get_column_letter(col)].width = max(10, min(48, longest * 2 + 4))
+    ws.freeze_panes = "A2"
+    wb.save(path)
+    return len(rows)
 
 
 class CollectionView:
@@ -200,40 +258,85 @@ class CollectionView:
         self.ledger = ledger
         self.matches = {}
         self.unmatched = defaultdict(list)
+        self.reasons = {}
         self.ambiguous = set()
+        self.manual_matched = set()
         self.trial_flags = {}
         self.repeats = Counter(r.no.upper() for r in ledger.bindings)
         self.rooms = defaultdict(set)
         codes = defaultdict(list)
+        by_number = {r.row: r for r in ledger.bindings}
         for row in ledger.bindings:
             self.rooms[row.venue].add(row.club)
             for key in set(re.split("[、,，]", row.code)):
                 if key.strip():
                     codes[key.strip()].append(row)
 
-        # 一份合同可覆盖多桌。只有设备集合完整，且球房和编号均一致时才挂到账期。
+        # 一份合同可覆盖多桌。账单 paymentState 代表整笔结清，payNum 差异只影响未付催款拦截。
+        # 人工确认过的账单与目标行退出自动匹配，直接按人工归属写入，避免重复争用。
         for month, bills in sorted(ledger.snapshots.items()):
+            manual_bills = {b.id: b for b in bills if b.id in ledger.manual_links}
+            manual_rows = {n for b_id in manual_bills for n in ledger.manual_links[b_id]
+                           if n in by_number}
+            auto_bills = [b for b in bills if b.id not in manual_bills]
             by_row = defaultdict(list)
-            for bill in bills:
+            deferred = {}
+            for bill in auto_bills:
                 candidates = codes.get(bill.contract, [])
-                rows = [r for r in candidates if bill.club and r.club == bill.club
-                        and (not bill.no or r.no.upper() == bill.no.upper())]
-                if (not rows or len(rows) != bill.count or len({r.venue for r in rows}) != 1
-                        or (bill.pay_count is not None and bill.pay_count != bill.count)
-                        or any(not r.venue or self.repeats[r.no.upper()] > 1 for r in rows)):
+                rows = [r for r in candidates if r.row not in manual_rows and bill.club
+                        and r.club == bill.club and (not bill.no or r.no.upper() == bill.no.upper())]
+                blockers = []
+                if bill.issue:
+                    blockers.append(bill.issue)
+                if not bill.contract:
+                    blockers.append("接口账单未提供合同号")
+                elif not candidates:
+                    blockers.append("Excel 账单编号中无此合同号（未绑账单/未绑合同或台账未录入）")
+                if candidates and not rows:
+                    blockers.append("球房名称与 Excel 不一致，或对应行已被人工归属")
+                if rows and len(rows) != bill.count:
+                    blockers.append(f"Excel 匹配行数 {len(rows)} 与账单设备数 {bill.count} 不一致")
+                if rows and len({r.venue for r in rows}) != 1:
+                    blockers.append("匹配行跨多个场地号")
+                if bill.state != "1" and bill.pay_count is not None and bill.pay_count != bill.count:
+                    blockers.append(f"未付账单实付桌数 {bill.pay_count} 与设备数 {bill.count} 不一致")
+                if any(not r.venue or self.repeats[r.no.upper()] > 1 for r in rows):
+                    blockers.append("桌号重复或场地号为空")
+                if blockers:
                     self.unmatched[month].append(bill)
+                    self.reasons[bill.id] = "；".join(dict.fromkeys(blockers))
                     self.ambiguous.update((r.row, month) for r in rows)
                     continue
                 for row in rows:
                     by_row[row.row].append(bill)
+                deferred[bill.id] = bill
+            settled = set()
             for key, choices in by_row.items():
                 if len(choices) != 1 or (key, month) in self.ambiguous:
                     self.ambiguous.add((key, month))
-                    self.unmatched[month].extend(choices)
+                    for b in choices:
+                        if id(b) not in settled:
+                            self.unmatched[month].append(b)
+                            settled.add(id(b))
+                        prev = self.reasons.get(b.id, "")
+                        self.reasons[b.id] = (prev + "；" if prev else "") + f"桌台 {key} 匹配到多笔账单或存在归属歧义"
                     continue
                 self.matches[key, month] = bill = choices[0]
                 if bill.trial is not None:
                     self.trial_flags[key] = month, bill.trial
+
+            for b_id, bill in manual_bills.items():
+                wanted = {n for n in ledger.manual_links[b_id] if n in manual_rows}
+                if not wanted:
+                    self.unmatched[month].append(bill)
+                    self.reasons[bill.id] = "人工归属的行号在当前台账中不存在，请重新指定"
+                    continue
+                for n in wanted:
+                    self.matches[n, month] = bill
+                    self.ambiguous.discard((n, month))
+                    self.manual_matched.add((n, month))
+                    if bill.trial is not None:
+                        self.trial_flags[n] = month, bill.trial
 
         self.paid = {}
         periods = (*HISTORY, *sorted(ledger.snapshots))
@@ -263,12 +366,17 @@ class CollectionView:
         if month < CUTOVER:
             return row.state == "生效中" and row.mode in RENT
         bill = self.matches[row.row, month]
+        if bill.pay_count is not None and bill.pay_count != bill.count:
+            return False
         return bill.trial is False and bill.positive
 
-    def groups(self, month, keyword="", owner="", mode=""):
+    def groups(self, month, keyword="", owner="", mode="", *, pay_state="", channel="", bill_state=""):
         term = keyword.strip().casefold()
         rows = [r for r in self.ledger.bindings if (not owner or r.owner == owner)
-                and (not mode or r.mode == mode)
+                and (not mode or r.mode == mode) and (not bill_state or r.state == bill_state)
+                and (not pay_state or self.payment(r, month) == pay_state)
+                and (not channel or (self.matches.get((r.row, month)) is not None
+                                     and self.matches[r.row, month].channel_text == channel))
                 and (not term or any(term in x.casefold() for x in (r.club, r.no, r.venue, r.code)))]
         unpaid = [r for r in rows if self.payment(r, month) == "未付"]
         rooms = defaultdict(list)

@@ -7,7 +7,8 @@ from PySide6.QtCore import QObject, QSignalBlocker, QStandardPaths, Qt, QThreadP
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication,
                                QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-                               QSizePolicy, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QSizePolicy, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon,
                             LineEdit, PasswordLineEdit, PrimaryPushButton, PushButton,
                             SearchLineEdit, TableWidget, TextEdit, ToolButton,
@@ -15,7 +16,8 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentI
 
 from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_hover_colors, ui_qss
 from core.flow_widgets import make_flow_toolbar
-from core.payment_ledger import CUTOVER, HISTORY, CollectionView, Ledger, read_history
+from core.payment_ledger import (CUTOVER, HISTORY, CollectionView, Ledger, export_xlsx,
+                                 read_history)
 from core.perf import apply_table_smooth_mode
 from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
 from windows.pivot_page import PivotPage
@@ -245,6 +247,23 @@ class PaymentSession(QObject):
         self.message = message
         self.status.emit(message)
 
+    def apply_local(self, ledger, message="已更新"):
+        """本地映射修改立即生效并落盘，不占用后台同步任务。"""
+        if self.task:
+            self._notify("正在同步账单，请完成后再修改归属。")
+            return False
+        try:
+            model = CollectionView(ledger)
+            if ledger != self.ledger:
+                ledger.save(self.cache)
+        except (ValueError, KeyError, OSError, TypeError):
+            self._notify("归属保存失败，未修改原数据。")
+            return False
+        self.ledger, self.model = ledger, model
+        self._notify(message)
+        self.changed.emit(ledger, model)
+        return True
+
     def cancel(self):
         if self.task:
             self.task.cancel.set()
@@ -340,6 +359,7 @@ class PaymentPage(QWidget):
         self.status_index = 0
         self.cards = []
         self.group_rows = []
+        self.filtered_rows = []
         self._setup()
         self._style()
         qconfig.themeChangedFinished.connect(self._style)
@@ -414,10 +434,29 @@ class PaymentPage(QWidget):
         for box in (self.owner, self.mode):
             box.setFixedWidth(SIZE["field_narrow"])
             box.currentIndexChanged.connect(self._reset)
+        self.pay_state = ComboBox(self)
+        self.pay_state.setToolTip("按选月支付状态筛选")
+        self.pay_state.setAccessibleName("支付状态")
+        self.channel = ComboBox(self)
+        self.channel.setToolTip("按接口支付渠道筛选（微信 / 手动）")
+        self.channel.setAccessibleName("付款渠道")
+        for box in (self.pay_state, self.channel):
+            box.setFixedWidth(SIZE["field_narrow"])
+            box.currentIndexChanged.connect(self._reset)
+        self.bill_state = None
+        if self.view == TABLES:
+            self.bill_state = ComboBox(self)
+            self.bill_state.setToolTip("按表格账单状态筛选（未绑账单 / 未绑合同等）")
+            self.bill_state.setAccessibleName("账单状态")
+            self.bill_state.setFixedWidth(SIZE["field_narrow"])
+            self.bill_state.currentIndexChanged.connect(self._reset)
         reset = PushButton("重置", self)
         reset.clicked.connect(lambda: self.copy_filters())
-        for widget in (self.search, self.owner, self.mode, reset):
+        for widget in (self.search, self.owner, self.mode, self.pay_state, self.channel):
             toolbar.addWidget(widget)
+        if self.bill_state is not None:
+            toolbar.addWidget(self.bill_state)
+        toolbar.addWidget(reset)
         if self.view == TABLES:
             self.wide = CheckBox("全部月份", self)
             self.wide.toggled.connect(self._reset)
@@ -426,9 +465,12 @@ class PaymentPage(QWidget):
             self.only = CheckBox("仅选月已付", self)
             self.only.toggled.connect(self._reset)
             toolbar.addWidget(self.only)
-        self.pending = PushButton("待核账单", self)
+        self.pending = PushButton("冲突处理", self)
         self.pending.clicked.connect(self._show_pending)
         toolbar.addWidget(self.pending)
+        self.export_btn = PushButton(FluentIcon.SAVE, "导出", self)
+        self.export_btn.clicked.connect(self._export)
+        toolbar.addWidget(self.export_btn)
         root.addWidget(scroll)
 
         self.description = CaptionLabel(self)
@@ -546,6 +588,15 @@ class PaymentPage(QWidget):
             self.search.setText(source.search.text() if source else "")
             self.owner.setCurrentIndex(source.owner.currentIndex() if source else 0)
             self.mode.setCurrentIndex(source.mode.currentIndex() if source else 0)
+        for box, other in ((self.pay_state, source.pay_state if source else None),
+                           (self.channel, source.channel if source else None),
+                           (self.bill_state, source.bill_state if source else None)):
+            if box is None:
+                continue
+            text_value = other.currentText() if other else ""
+            with QSignalBlocker(box):
+                index = box.findText(text_value)
+                box.setCurrentIndex(index if index >= 0 else 0)
         self.status_index = source.status_index if source else 0
         if self.view == TABLES:
             with QSignalBlocker(self.wide):
@@ -557,6 +608,8 @@ class PaymentPage(QWidget):
 
     def _filter_status(self, index):
         self.status_index = index
+        with QSignalBlocker(self.pay_state):
+            self.pay_state.setCurrentIndex(0)
         self._reset()
 
     def _move(self, delta):
@@ -585,21 +638,43 @@ class PaymentPage(QWidget):
             card.count(len(buckets[i]) if not i or ready else None)
         return buckets[self.status_index]
 
+    def _fill_combo(self, box, values):
+        selected = box.currentText()
+        box.blockSignals(True)
+        box.clear()
+        box.addItems(values)
+        box.setCurrentIndex(values.index(selected) if selected in values else 0)
+        box.blockSignals(False)
+
     def _render(self):
         month = self.month.currentText()
         live = month >= CUTOVER
         ready = not live or month in self.ledger.snapshots
+        self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(
+            {self.model.payment(r, month) for r in self.ledger.bindings}))
+        channels = sorted({b.channel_text for b in self.ledger.snapshots.get(month, [])
+                           if b.channel} - {"—"})
+        self._fill_combo(self.channel, ["全部渠道"] + channels)
+        if self.bill_state is not None:
+            self._fill_combo(self.bill_state, ["全部账单状态"] + sorted(
+                {r.state for r in self.ledger.bindings if r.state}))
         self.origin.setText(("接口账单　" + self.ledger.updated[month] if ready else "接口待同步")
                             if live else "表格预填")
         index = self.month.currentIndex()
         self.before.setEnabled(not self.task and index > 0)
         self.after.setEnabled(not self.task and index < len(self.months) - 1)
         self.sync.setEnabled(live and bool(self.ledger.bindings) and not self.task)
-        self.pending.setVisible(bool(self.model.unmatched.get(month)))
+        unmatched_count = len(self.model.unmatched.get(month, []))
+        self.pending.setVisible(bool(unmatched_count))
+        self.pending.setText(f"冲突处理 ({unmatched_count})" if unmatched_count else "冲突处理")
         all_rows, unpaid, rooms, trials = self.model.groups(
             month, self.search.text(),
             self.owner.currentText() if self.owner.currentIndex() > 0 else "",
-            self.mode.currentText() if self.mode.currentIndex() > 0 else "")
+            self.mode.currentText() if self.mode.currentIndex() > 0 else "",
+            pay_state=self.pay_state.currentText() if self.pay_state.currentIndex() > 0 else "",
+            channel=self.channel.currentText() if self.channel.currentIndex() > 0 else "",
+            bill_state=(self.bill_state.currentText()
+                        if self.bill_state is not None and self.bill_state.currentIndex() > 0 else ""))
         if self.view == TABLES:
             rows = self._table_rows(all_rows, unpaid, month, ready)
             note = (
@@ -615,6 +690,7 @@ class PaymentPage(QWidget):
             rows = [r for r in trials if month in self.model.paid[r.row]] if self.only.isChecked() else trials
             note = "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
         self.description.setText(note)
+        self.filtered_rows = list(rows)
         count = len(rows)
         pages = max(1, (count + PAGE_SIZE - 1) // PAGE_SIZE)
         self.page = max(0, min(self.page, pages - 1))
@@ -645,16 +721,18 @@ class PaymentPage(QWidget):
         table.clearSelection()
         table.setCurrentCell(-1, -1)
         self.month_columns = {}
+        self.current_months = []
         if self.view == ROOMS:
             headers = ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
         else:
-            headers = ["球房", "桌号", "销售负责人", "收费模式"]
+            headers = ["球房", "桌号", "销售负责人", "收费模式", "付款渠道"]
             if self.view == TRIALS:
                 headers += ["首个已付月", "最近已付月", "试用依据", "账单状态", "账单编号"]
             else:
                 start = min(max(index - 3, 0), len(self.months) - 5)
                 months = self.months if self.wide.isChecked() else self.months[start:start + 5]
-                self.month_columns = dict(enumerate(reversed(months), len(headers)))
+                self.current_months = list(reversed(months))
+                self.month_columns = dict(enumerate(self.current_months, len(headers)))
                 headers += list(self.month_columns.values())
 
         table.setUpdatesEnabled(False)
@@ -682,7 +760,8 @@ class PaymentPage(QWidget):
                     cells = [row.club, row.venue, owners, str(len(value)), "、".join(r.no for r in value)]
                 else:
                     row = value
-                    cells = [row.club, row.no, row.owner, row.mode]
+                    bill = self.model.matches.get((row.row, self.month.currentText()))
+                    cells = [row.club, row.no, row.owner, row.mode, bill.channel_text if bill else "—"]
                     if self.view == TRIALS:
                         paid = self.model.paid[row.row]
                         source = self.model.trial_flags.get(row.row)
@@ -751,12 +830,62 @@ class PaymentPage(QWidget):
         dialog.deleteLater()
 
     def _show_pending(self):
+        dialog = ConflictDialog(self, self.month.currentText())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _export(self):
+        from core.utils import show_info_bar
         month = self.month.currentText()
-        lines = ["以下账单未能唯一对应桌台，不计入催款清单。", ""]
-        for bill in self.model.unmatched[month]:
-            lines.append(f"{bill.club or '未知球房'}　合同 {bill.contract or '未填'}　"
-                         f"账单 {bill.id}　{bill.count or '未知'} 桌　{bill.payment}")
-        self._show_text(month + " 待核账单", "\n".join(lines))
+        view_name = {TABLES: "逐桌明细", ROOMS: "催款球房", TRIALS: "已付仍试用"}[self.view]
+        default = str(Path.home() / "Desktop" / f"设备收款_{view_name}_{month}.xlsx")
+        if not Path(default).parent.is_dir():
+            default = f"设备收款_{view_name}_{month}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "导出设备收款", default, "Excel 工作簿 (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        data = self.filtered_rows
+        if self.view == ROOMS:
+            header = ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
+            rows = [[g[0].club, g[0].venue, "、".join(sorted({r.owner for r in g if r.owner})),
+                     str(len(g)), "、".join(r.no for r in g)] for g in data]
+        elif self.view == TRIALS:
+            header = ["球房", "场地号", "桌号", "销售负责人", "收费模式", "首个已付月", "最近已付月",
+                      "试用依据", "账单状态", "表格账单编号", f"{month}付款渠道"]
+            rows = []
+            for r in data:
+                paid = self.model.paid[r.row]
+                source = self.model.trial_flags.get(r.row)
+                bill = self.model.matches.get((r.row, month))
+                rows.append([r.club, r.venue, r.no, r.owner, r.mode, paid[0], paid[-1],
+                             source[0] + " 账单" if source else "表格收费模式", r.state, r.code,
+                             bill.channel_text if bill else "—"])
+        else:
+            months = list(self.current_months or self.month_columns.values())
+            header = (["球房", "场地号", "桌号", "销售负责人", "收费模式", "账单状态", "表格账单编号"]
+                      + months + [f"{month}支付状态", "付款渠道", "系统合同号", "账单 ID", "减免后金额",
+                                  "实付桌数", "归属方式"])
+            rows = []
+            for r in data:
+                bill = self.model.matches.get((r.row, month))
+                rows.append([r.club, r.venue, r.no, r.owner, r.mode, r.state, r.code]
+                            + [self.model.payment(r, m) for m in months]
+                            + [self.model.payment(r, month),
+                               bill.channel_text if bill else "—",
+                               bill.contract if bill else "—", bill.id if bill else "—",
+                               bill.payable if bill else "—",
+                               str(bill.pay_count) if bill and bill.pay_count is not None else "—",
+                               ("人工归属" if (r.row, month) in self.model.manual_matched
+                                else "自动匹配") if bill else "—"])
+        try:
+            count = export_xlsx(path, header, rows, sheet_title=view_name)
+        except (OSError, PermissionError) as error:
+            show_info_bar(f"导出失败：{error}", "error", title="导出失败", parent=self)
+            return
+        show_info_bar(f"已导出 {count} 条到 {os.path.basename(path)}", "success",
+                      title="导出成功", parent=self, duration=5000)
 
     def _open(self, index, column):
         if not 0 <= index < len(self.group_rows):
@@ -790,10 +919,232 @@ class PaymentPage(QWidget):
         elif (bill := self.model.matches.get((row.row, month))):
             lines.extend([f"合同编号　{bill.contract}　账单 ID　{bill.id}",
                           f"订单 ID　{bill.order}　覆盖 {bill.count} 桌",
+                          f"实付桌数　{bill.pay_count if bill.pay_count is not None else '—'}　"
+                          f"付款渠道　{bill.channel_text}",
                           f"整笔减免后金额　{bill.payable or '未提供'}"])
+            if (row.row, month) in self.model.manual_matched:
+                lines.append("归属方式　人工在冲突处理中指定")
         lines.extend(["", "逐月支付情况"])
         lines.extend(f"{m}　{self.model.payment(row, m)}" for m in reversed(self.months))
         self._show_text("桌台详情", "\n".join(lines), row.no)
+
+
+class ConflictDialog(QDialog):
+    """待核与跨订单冲突账单的人工归属窗口，确认后写入本地映射并即时刷新。"""
+
+    def __init__(self, page, month):
+        super().__init__(page)
+        self.page = page
+        self.session = page.session
+        self.month = month
+        self.bills = []
+        self.checked_rows = set()
+        self.setWindowTitle(f"{month} 待核与冲突处理")
+        self.setMinimumSize(SIZE["window_min_w"], SIZE["window_min_h"])
+        self.setStyleSheet(f"QDialog{{background:{ui_color('page', isDarkTheme())};}}")
+        root = QVBoxLayout(self)
+        root.setSpacing(SPACE["sm"])
+
+        top = QHBoxLayout()
+        self.hint = CaptionLabel(self)
+        self.hint.setWordWrap(True)
+        top.addWidget(self.hint, 1)
+        export_btn = PushButton(FluentIcon.SAVE, "导出待核", self)
+        export_btn.clicked.connect(self._export_pending)
+        top.addWidget(export_btn)
+        root.addLayout(top)
+
+        self.bill_table = TableWidget(self)
+        self.bill_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.bill_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.bill_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.bill_table.verticalHeader().hide()
+        self.bill_table.setWordWrap(False)
+        self.bill_table.setMaximumHeight(SIZE["overview_card"] * 3)
+        self.bill_table.itemSelectionChanged.connect(self._bill_selected)
+        root.addWidget(self.bill_table)
+
+        self.target_label = BodyLabel("选中上方一笔账单后，勾选要归属的桌台行：", self)
+        root.addWidget(self.target_label)
+        bar = QHBoxLayout()
+        self.keyword = SearchLineEdit(self)
+        self.keyword.setPlaceholderText("桌号、球房、场地号、表格合同编号")
+        self.same_club = CheckBox("仅看同球房", self)
+        self.same_club.setChecked(True)
+        self.same_club.toggled.connect(self._fill_candidates)
+        self.keyword.textChanged.connect(self._fill_candidates)
+        bar.addWidget(self.keyword, 1)
+        bar.addWidget(self.same_club)
+        root.addLayout(bar)
+
+        self.candidates = QListWidget(self)
+        self.candidates.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.candidates.itemChanged.connect(self._item_toggled)
+        root.addWidget(self.candidates, 1)
+        self.message = CaptionLabel("人工归属保存在本地快照，不修改原 Excel 或后台数据；保存后立即可见，后续同步继续生效。", self)
+        self.message.setWordWrap(True)
+        root.addWidget(self.message)
+
+        foot = QHBoxLayout()
+        foot.addStretch()
+        close = PushButton("关闭", self)
+        close.clicked.connect(self.reject)
+        self.clear_btn = PushButton("清除归属", self)
+        self.clear_btn.clicked.connect(self._clear_link)
+        save = PrimaryPushButton("保存归属", self)
+        save.clicked.connect(self._save_link)
+        for btn in (self.clear_btn, save, close):
+            foot.addWidget(btn)
+        root.addLayout(foot)
+
+        self.session.changed.connect(self._on_data)
+        self.finished.connect(self._disconnect)
+        self._reload()
+
+    def _disconnect(self, *_):
+        try:
+            self.session.changed.disconnect(self._on_data)
+        except (RuntimeError, TypeError):
+            pass
+
+    def _on_data(self, *_):
+        self._reload()
+
+    def current_bill(self):
+        row = self.bill_table.currentRow()
+        return self.bills[row] if 0 <= row < len(self.bills) else None
+
+    def _reload(self):
+        previous = self.current_bill()
+        previous_id = previous.id if previous else None
+        self.bills = list(self.session.model.unmatched.get(self.month, []))
+        reasons = self.session.model.reasons
+        self.bill_table.blockSignals(True)
+        self.bill_table.clearContents()
+        headers = ["合同号", "球房", "桌数", "减免后金额", "接口状态", "付款渠道", "账单 ID", "未自动归属原因"]
+        self.bill_table.setColumnCount(len(headers))
+        self.bill_table.setHorizontalHeaderLabels(headers)
+        self.bill_table.setRowCount(len(self.bills))
+        self.bill_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.bill_table.horizontalHeader().setStretchLastSection(True)
+        for i, b in enumerate(self.bills):
+            why = reasons.get(b.id) or b.issue or "无法唯一对应桌台"
+            for j, value in enumerate([b.contract or "未填", b.club or "未知",
+                                       f"{b.count} / 实付 {b.pay_count if b.pay_count is not None else '—'}",
+                                       b.payable or "—", b.payment, b.channel_text, b.id, why]):
+                item = QTableWidgetItem(value)
+                if len(value) > 40:
+                    item.setToolTip(value)
+                self.bill_table.setItem(i, j, item)
+        index = next((i for i, b in enumerate(self.bills) if b.id == previous_id), 0)
+        self.bill_table.setCurrentCell(index if self.bills else -1, 0 if self.bills else -1)
+        self.bill_table.blockSignals(False)
+        self.hint.setText(
+            f"{self.month} 共 {len(self.bills)} 笔账单未自动落到桌台（含跨订单冲突）。"
+            "下方按球房与编号辅助排序，请核对后勾选归属。")
+        self._bill_selected()
+
+    def _bill_selected(self):
+        bill = self.current_bill()
+        has = bill is not None
+        for widget in (self.keyword, self.same_club, self.candidates, self.clear_btn):
+            widget.setEnabled(has)
+        if not has:
+            self.candidates.clear()
+            self.checked_rows.clear()
+            self.target_label.setText("当前账期没有待处理账单。" if not self.bills else "请先选择一笔账单。")
+            return
+        self.checked_rows = set(self.session.ledger.manual_links.get(bill.id, []))
+        with QSignalBlocker(self.keyword):
+            self.keyword.clear()
+        linked = bool(bill.id in self.session.ledger.manual_links)
+        self.target_label.setText(
+            f"账单 {bill.id}（{bill.club or '未知球房'}　合同 {bill.contract or '未填'}　"
+            f"{bill.payment}　{bill.count} 桌）当前已勾选 {len(self.checked_rows)} 行"
+            + ("，已有人工归属。" if linked else "。"))
+        self._fill_candidates()
+
+    def _fill_candidates(self):
+        bill = self.current_bill()
+        self.candidates.blockSignals(True)
+        self.candidates.clear()
+        if bill is None:
+            self.candidates.blockSignals(False)
+            return
+        term = self.keyword.text().strip().casefold()
+        only_club = self.same_club.isChecked() and bool(bill.club)
+        ledger_rows = self.session.ledger.bindings
+        pool = [r for r in ledger_rows if not only_club or r.club == bill.club]
+        if term:
+            pool = [r for r in pool if any(term in s.casefold()
+                                         for s in (r.no, r.club, r.venue, r.code))]
+        state_rank = {"未付": 0, "未匹配": 1, "待核对": 2, "已付": 3}
+        pool.sort(key=lambda r: (r.club != bill.club, r.state != "生效中",
+                                 state_rank.get(self.session.model.payment(r, self.month), 4), r.no))
+        for r in pool[:600]:
+            state = self.session.model.payment(r, self.month)
+            manual = "人工" if (r.row, self.month) in self.session.model.manual_matched else ""
+            label = (f"第 {r.row} 行　{r.no}　{r.club or '未填球房'}　场地 {r.venue or '—'}　"
+                     f"当前 {state}{manual}　表格状态 {r.state}　编号 {r.code or '无'}")
+            item = QListWidgetItem(label)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setData(Qt.ItemDataRole.UserRole, r.row)
+            item.setCheckState(Qt.CheckState.Checked if r.row in self.checked_rows else Qt.CheckState.Unchecked)
+            self.candidates.addItem(item)
+        if len(pool) > 600:
+            self.message.setText(f"候选过多，仅显示前 600 行，请用上方搜索框按桌号或场地号缩小范围。")
+        self.candidates.blockSignals(False)
+
+    def _item_toggled(self, item):
+        number = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            self.checked_rows.add(number)
+        else:
+            self.checked_rows.discard(number)
+
+    def _apply(self, bill_id, rows, message):
+        if self.session.apply_local(self.session.ledger.with_manual_link(bill_id, rows), message):
+            self.message.setText(message)
+            self._reload()
+
+    def _save_link(self):
+        bill = self.current_bill()
+        if bill is None:
+            return
+        if not self.checked_rows:
+            self.message.setText("请至少勾选一个桌台行，或点「清除归属」取消人工归属。")
+            return
+        self._apply(bill.id, self.checked_rows, f"账单 {bill.id} 已人工归属到 {len(self.checked_rows)} 行。")
+
+    def _clear_link(self):
+        bill = self.current_bill()
+        if bill is not None:
+            self._apply(bill.id, [], f"已清除账单 {bill.id} 的人工归属。")
+
+    def _export_pending(self):
+        from core.utils import show_info_bar
+        if not self.bills:
+            self.message.setText("当前没有可导出的待核账单。")
+            return
+        default = f"待核账单_{self.month}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "导出待核账单", default, "Excel 工作簿 (*.xlsx)")
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        header = ["账单 ID", "合同号", "球房", "桌号", "设备数", "实付桌数", "减免后金额",
+                  "接口支付状态", "付款渠道", "订单 ID", "是否人工已排除", "原因"]
+        linked_ids = set(self.session.ledger.manual_links)
+        rows = [[b.id, b.contract, b.club, b.no, b.count,
+                 b.pay_count if b.pay_count is not None else "", b.payable, b.payment,
+                 b.channel_text, b.order, "是" if b.id in linked_ids else "",
+                 self.session.model.reasons.get(b.id) or b.issue] for b in self.bills]
+        try:
+            count = export_xlsx(path, header, rows, sheet_title=f"{self.month}待核")
+        except OSError as error:
+            self.message.setText(f"导出失败：{error}")
+            return
+        show_info_bar(f"已导出 {count} 条待核账单", "success", title="导出成功", parent=self)
 
 
 class PaymentWindow(PaymentHub):

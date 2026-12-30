@@ -1,5 +1,6 @@
 """只读租赁账单，按用户选中的账期返回完整快照。"""
 from base64 import b64decode
+from dataclasses import replace
 import re
 from threading import Event
 from urllib.parse import urlsplit
@@ -8,6 +9,20 @@ import requests
 from PySide6.QtCore import QObject, QRunnable, Signal
 
 from core.payment_ledger import Bill, CUTOVER, month_key, period_of, text
+
+VALID_METHODS = ("WX_PAY", "MANUAL", "ALI_PAY")
+
+
+def merge_channel(*values):
+    parts = {p for v in values for p in text(v).split("+") if p}
+    return "+".join(sorted(parts))
+
+
+def _channel_set(data):
+    rows = data if isinstance(data, list) else (data or {}).get("rows", []) if isinstance(data, dict) else []
+    return {text(r.get("paymentMethod")) for r in rows
+            if isinstance(r, dict) and text(r.get("paymentState")) == "PAY_SUCCESS"
+            and text(r.get("paymentMethod")) in VALID_METHODS}
 from workers.table_worker import API1_BASE, DEFAULT_HEADERS
 
 
@@ -120,9 +135,12 @@ class LeaseClient:
             raise ValueError("历史月份不请求接口。")
         orders = [order for order in self.orders() if self._in_scope(order, month)]
         unique, facts_by_id = {}, {}
+        sources, order_method = {}, {}
         for index, order in enumerate(orders, 1):
             progress(index, len(orders))
             order_id = text(order["id"])
+            method = text(order.get("paymentMethod"))
+            order_method[order_id] = method if method in VALID_METHODS else ""
             entries = self.get("contractInfoList/" + order_id).get("data")
             if not isinstance(entries, list):
                 raise ValueError("月度账单响应不完整，未更新。")
@@ -135,6 +153,7 @@ class LeaseClient:
                 key = text(item.get("id"))
                 if not key:
                     raise ValueError("账单缺失系统编号，未更新。")
+                sources.setdefault(key, set()).add(order_id)
                 if detail is None and any(not item.get(k) and not order.get(k)
                                           for k in ("contractNo", "clubName")):
                     detail = self.get(order_id).get("data")
@@ -158,25 +177,53 @@ class LeaseClient:
                             int(count) if count.isdigit() else 0, text(item.get("paymentState")),
                             trial, text(item.get("payableAmount")), order_id,
                             order.get("paymentState") in ("REFUNDING", "REFUNDED"),
-                            int(pay_count) if pay_count.isdigit() else (-1 if pay_count else None))
+                            int(pay_count) if pay_count.isdigit() else (-1 if pay_count else None),
+                            channel=order_method[order_id])
                 facts = (item_count, bill.state, bill.trial, bill.payable, bill.pay_count)
                 old = unique.get(key)
-                if old:
-                    # 同一账单可能被多个订单的 contractInfoList 同时返回。订单级退款态、
-                    # 详情/列表回退出的球房与桌号允许不同，只有账单自身字段不一致才算冲突。
-                    old_facts = facts_by_id[key]
-                    if facts != old_facts:
-                        labels = ("设备数", "支付状态", "试用标记", "减免后金额", "实付桌数")
-                        diffs = [f"{label} {a or '空'} / {b or '空'}"
-                                 for label, a, b in zip(labels, old_facts, facts) if a != b]
-                        raise ValueError(f"同一账单返回冲突数据：账单 {key}（订单 {old.order} / "
-                                         f"{order_id}），{'；'.join(diffs)}，未更新。")
+                if old is None:
+                    facts_by_id[key] = facts
+                else:
+                    # 同一账单可能被多个订单的 contractInfoList 同时返回。球房、桌号回退值
+                    # 与订单退款态、支付渠道差异直接合并；账单自身字段不一致时只把这笔隔离
+                    # 到待核，不中断整月同步。冲突比对始终以首次读到的值为基准。
                     bill = Bill(key, old.contract or bill.contract, old.club or bill.club,
                                 old.no or bill.no, bill.count if item_count else old.count,
                                 old.state, old.trial, old.payable, old.order,
-                                old.refund or bill.refund, old.pay_count)
-                unique[key], facts_by_id[key] = bill, facts
-        return list(unique.values())
+                                old.refund or bill.refund, old.pay_count, old.issue,
+                                merge_channel(old.channel, bill.channel))
+                    old_facts = facts_by_id[key]
+                    if facts != old_facts:
+                        labels = ("设备数", "支付状态", "试用标记", "减免后金额", "实付桌数")
+                        fmt = lambda v: "空" if v is None or v == "" else str(v)
+                        diffs = [f"{label} {fmt(a)} / {fmt(b)}"
+                                 for label, a, b in zip(labels, old_facts, facts) if a != b]
+                        note = f"订单 {old.order} 与 {order_id} 返回值不一致（{'；'.join(diffs)}）"
+                        bill = replace(bill, issue=f"{bill.issue}；{note}" if bill.issue else note)
+                unique[key] = bill
+
+        # 已付账单按来源订单查 PAY_SUCCESS 流水判定微信/手动。流水查询失败回退订单级渠道，
+        # 不让渠道信息拖垮整月账单更新；取消操作仍然立即中断。
+        paid_orders = {oid for b in unique.values() if b.state == "1" for oid in sources.get(b.id, ())}
+        methods = {}
+        for oid in sorted(paid_orders, key=lambda x: int(x) if x.isdigit() else 0):
+            if self.cancelled():
+                raise InterruptedError
+            found = set()
+            try:
+                found = _channel_set(self.get("paymentRecords/" + oid).get("data"))
+            except InterruptedError:
+                raise
+            except Exception:
+                found = set()
+            methods[oid] = found or ({order_method[oid]} if order_method.get(oid) else set())
+        result = []
+        for b in unique.values():
+            if b.state == "1":
+                chans = set().union(*(methods.get(oid, set()) for oid in sources.get(b.id, ())))
+                b = replace(b, channel="+".join(sorted(chans)))
+            result.append(b)
+        return result
 
 
 class PaymentSignals(QObject):

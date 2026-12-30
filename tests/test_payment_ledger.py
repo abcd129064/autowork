@@ -137,16 +137,30 @@ def test_shared_bill_across_orders_merges_order_context():
     assert bills == [replace(entry(), contract="B1", no="002", refund=True, order="36")]
 
 
-def test_shared_bill_real_conflict_names_bill_and_fields():
-    item = {"year": 2026, "month": 12, "id": "202", "contractNo": "B1", "clubName": "甲球房",
-            "equipmentNum": 1, "isTrial": False, "payableAmount": 350}
+def test_shared_bill_conflict_quarantines_without_blocking_snapshot(tmp_path):
+    item = {"year": 2026, "month": 12, "contractNo": "B1", "clubName": "甲球房",
+            "equipmentNum": 1, "isTrial": False, "paymentState": 1}
+    row = binding()
+    neighbor = replace(row, row=3, no="002", code="B2")
     session = FakeSession([
-        {"code": 200, "total": 2, "rows": [{"id": 36}, {"id": 37}]},
-        {"code": 200, "data": [dict(item, paymentState=0)]},
-        {"code": 200, "data": [dict(item, paymentState=1)]},
+        {"code": 200, "total": 2, "rows": [{"id": 866}, {"id": 836}]},
+        {"code": 200, "data": [dict(item, id="11853", payableAmount=0.01),
+                              dict(item, id="205", contractNo="B2", paymentState=0, payableAmount=350)]},
+        {"code": 200, "data": [dict(item, id="11853", payableAmount=0.0)]},
     ])
-    with pytest.raises(ValueError, match="账单 202.*支付状态 0 / 1.*未更新"):
-        client(session).fetch(CUTOVER, lambda *_: None)
+    bills = client(session).fetch(CUTOVER, lambda *_: None)
+    assert [b.id for b in bills] == ["11853", "205"]
+    bad = bills[0]
+    assert "订单 866 与 836" in bad.issue and "减免后金额 0.01 / 0.0" in bad.issue
+    ledger = Ledger([row, neighbor]).synced(CUTOVER, bills)
+    model = CollectionView(ledger)
+    assert model.payment(row, CUTOVER) == "待核对"
+    assert model.payment(neighbor, CUTOVER) == "未付"
+    assert model.unmatched[CUTOVER] == [bad]
+    assert model.groups(CUTOVER)[2] == [[neighbor]]
+    path = tmp_path / "cache.json"
+    ledger.save(path)
+    assert CollectionView(Ledger.load(path)).unmatched[CUTOVER] == [bad]
 
 
 def test_history_does_not_request_even_an_index():
@@ -221,3 +235,152 @@ def test_login_and_sync_route(monkeypatch):
         "/captchaImage", "/login", "/system/leaseOrder/list")]
     assert session.calls[2][1]["headers"]["Authorization"] == "Bearer test-token"
     assert all(kw["allow_redirects"] is False for _, kw in session.calls)
+
+
+def test_paid_bill_with_pay_num_difference_still_matches():
+    rows = [replace(binding(), row=i + 2, no=f"00{i}") for i in range(5)]
+    bill = entry(count=5, pay_count=4, state="1")
+    model = CollectionView(Ledger(rows).synced(CUTOVER, [bill]))
+    assert all(model.payment(r, CUTOVER) == "已付" for r in rows)
+    assert model.unmatched[CUTOVER] == []
+    assert not model.groups(CUTOVER)[2]
+
+
+def test_channel_from_success_records_unpaid_skipped_and_fallback():
+    bill_paid = {"year": 2026, "month": 12, "id": "202", "equipmentNum": 1, "contractNo": "B1",
+                 "clubName": "甲球房", "paymentState": 1, "isTrial": False, "payableAmount": 350}
+    session = FakeSession([
+        {"code": 200, "total": 2, "rows": [
+            {"id": 10, "paymentState": "WAIT_PAY", "paymentMethod": "WX_PAY"},
+            {"id": 11, "paymentState": "PAY_SUCCESS", "paymentMethod": "WX_PAY"},
+        ]},
+        {"code": 200, "data": [dict(bill_paid, id="203", paymentState=0, contractNo="B9")]},
+        {"code": 200, "data": [bill_paid]},
+        {"code": 200, "data": [
+            {"paymentState": "WAIT_PAY", "paymentMethod": "WX_PAY"},
+            {"paymentState": "PAY_SUCCESS", "paymentMethod": "MANUAL"},
+        ]},
+    ])
+    bills = {b.id: b for b in client(session).fetch(CUTOVER, lambda *_: None)}
+    assert bills["202"].channel == "MANUAL" and bills["202"].channel_text == "手动"
+    assert bills["203"].state == "0"
+    routes = [url.split("leaseOrder/")[1] for url, _ in session.calls]
+    assert "paymentRecords/11" in routes and "paymentRecords/10" not in routes
+
+    fallback = FakeSession([
+        {"code": 200, "total": 1, "rows": [
+            {"id": 11, "paymentState": "PAY_SUCCESS", "paymentMethod": "WX_PAY"}]},
+        {"code": 200, "data": [bill_paid]},
+        {"code": 500, "msg": "err"},
+    ])
+    assert client(fallback).fetch(CUTOVER, lambda *_: None)[0].channel == "WX_PAY"
+
+
+def test_shared_bill_channel_difference_merges_without_issue():
+    item = {"year": 2026, "month": 12, "id": "202", "equipmentNum": 1,
+            "paymentState": 1, "isTrial": False, "payableAmount": 350}
+    session = FakeSession([
+        {"code": 200, "total": 2, "rows": [
+            {"id": 36, "paymentMethod": "WX_PAY"}, {"id": 37, "paymentMethod": "MANUAL"}]},
+        {"code": 200, "data": [dict(item, contractNo="B1", clubName="甲球房")]},
+        {"code": 200, "data": [dict(item, contractNo="B1", clubName="甲球房")]},
+        {"code": 200, "data": [{"paymentState": "PAY_SUCCESS", "paymentMethod": "WX_PAY"}]},
+        {"code": 200, "data": [{"paymentState": "PAY_SUCCESS", "paymentMethod": "MANUAL"}]},
+    ])
+    bills = client(session).fetch(CUTOVER, lambda *_: None)
+    assert len(bills) == 1 and bills[0].issue == ""
+    assert bills[0].channel == "MANUAL+WX_PAY" and bills[0].channel_text == "手动+微信"
+
+
+def test_manual_link_binds_unbound_row_and_persists(tmp_path):
+    row = replace(binding(), code="", state="未绑合同")
+    bill = entry(state="1", issue="订单 866 与 836 返回值不一致（减免后金额 0.01 / 0.0）")
+    ledger = Ledger([row]).synced(CUTOVER, [bill])
+    model = CollectionView(ledger)
+    assert model.payment(row, CUTOVER) == "未匹配"
+    assert model.unmatched[CUTOVER] == [bill]
+
+    linked = ledger.with_manual_link(bill.id, [row.row])
+    view = CollectionView(linked)
+    assert view.payment(row, CUTOVER) == "已付" and view.unmatched[CUTOVER] == []
+    assert (row.row, CUTOVER) in view.manual_matched
+
+    path = tmp_path / "cache.json"
+    linked.save(path)
+    reloaded = Ledger.load(path)
+    assert reloaded.manual_links == {bill.id: [row.row]}
+    assert CollectionView(reloaded).payment(row, CUTOVER) == "已付"
+
+    cleared = reloaded.with_manual_link(bill.id, [])
+    assert cleared.manual_links == {} and CollectionView(cleared).unmatched[CUTOVER] == [bill]
+
+
+def test_groups_extra_filters():
+    r1 = binding()
+    r2 = replace(binding(), row=3, no="002", code="B2", state="未绑合同", mode="试用")
+    ledger = Ledger([r1, r2]).synced(CUTOVER, [
+        entry(state="1", channel="WX_PAY"), entry(id="203", contract="B2", state="0", channel="MANUAL")])
+    view = CollectionView(ledger)
+    assert view.groups(CUTOVER, pay_state="未付")[0] == [r2]
+    assert view.groups(CUTOVER, channel="微信")[0] == [r1]
+    assert view.groups(CUTOVER, bill_state="未绑合同")[0] == [r2]
+    assert view.groups(CUTOVER, pay_state="未付", channel="手动")[0] == [r2]
+
+
+def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from windows.management import payment_page as mod
+
+    unbound = replace(binding(), code="", state="未绑合同")
+    neighbor = replace(binding(), row=3, no="002", code="B2", state="生效中")
+    bill = entry(state="1", channel="WX_PAY")
+    session = mod.PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
+    session.ledger = Ledger([unbound, neighbor]).synced(CUTOVER, [bill])
+    session.model = CollectionView(session.ledger)
+    hub = mod.PaymentHub(session=session)
+    try:
+        tables = hub.tables_page
+        tables._set_data(session.ledger, session.model)
+        assert tables.model.unmatched[CUTOVER] == [bill]
+
+        dialog = mod.ConflictDialog(tables, CUTOVER)
+        assert dialog.bill_table.rowCount() == 1
+        assert dialog.candidates.count() >= 1
+        for i in range(dialog.candidates.count()):
+            item = dialog.candidates.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == unbound.row:
+                item.setCheckState(Qt.CheckState.Checked)
+        dialog._save_link()
+        assert session.ledger.manual_links == {bill.id: [unbound.row]}
+        assert tables.model.payment(unbound, CUTOVER) == "已付"
+        assert dialog.bill_table.rowCount() == 0
+
+        saved = []
+        target = tmp_path / "export.xlsx"
+        monkeypatch.setattr(mod.QFileDialog, "getSaveFileName",
+                            lambda *a, **k: (str(target), "Excel 工作簿 (*.xlsx)"))
+        monkeypatch.setattr(mod, "export_xlsx", lambda path, h, r, **kw: saved.append((h, r)) or len(r))
+        tables.copy_filters()
+        tables.pay_state.setCurrentIndex(tables.pay_state.findText("已付"))
+        tables._export()
+        assert len(saved) == 1 and len(saved[0][1]) == 1
+        assert "付款渠道" in saved[0][0] and "微信" in saved[0][1][0]
+        assert target  # export mocked above, real writer checked below
+
+        from core.payment_ledger import export_xlsx
+        real_path = tmp_path / "real.xlsx"
+        export_xlsx(real_path, saved[0][0], saved[0][1])
+        from openpyxl import load_workbook
+        wb = load_workbook(real_path)
+        ws = wb.active
+        assert ws.max_row == 2 and "微信" in [c.value for c in ws[2]]
+        wb.close()
+        dialog.close()
+        dialog.deleteLater()
+    finally:
+        hub.close()
+        hub.deleteLater()
