@@ -105,7 +105,7 @@ class PageStackTransition:
         if index == stack.currentIndex():
             return
 
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
+        # 用点击时间判定连切，避免中间页的 showEvent 耗时干扰判定。
         now = time.monotonic()
         rapid = (self.is_running()
                  or (now - self._last_switch_ts) * 1000 < COALESCE_WINDOW_MS)
@@ -114,45 +114,36 @@ class PageStackTransition:
         if hasattr(stack, "_ani"):
             stack._ani = None
 
-        # 先同步切到目标页：currentIndex、导航选中态、qrouter 历史与目标页 showEvent 在这一步一次性完成，后续任何时刻再被打断状态也正确
-        QStackedWidget.setCurrentIndex(stack, index)
-
-        # 嵌套重定向保护：若目标页 showEvent 内又触发了新的切换，本次不再补动画
-        if stack.currentIndex() != index:
-            return
-
+        # Qt 同步处理焦点和显示事件。回调可能重定向或替换同一索引的页面，
+        # 只有原目标仍是当前页时，才继续处理这次切换。
         target = stack.widget(index)
-        if target is None:
+        QStackedWidget.setCurrentIndex(stack, index)
+        if target is None or stack.currentWidget() is not target:
             return
 
-        # 强制布局同步一次几何，拿到布局给定的精确落点，避免沿用残留偏移
+        # 直切交给 Qt 的正常布局周期，连切和骨架页无需同步计算动画落点。
+        self._last_switch_ts = now
+        if (rapid
+                or (duration is not None and duration <= 0)
+                or getattr(target, "_skip_switch_transition", False)
+                or not self._animation_allowed(stack)):
+            return
+
+        # 滑入前同步几何，保留布局边距给出的实际终点。
         layout = stack.layout()
         if layout is not None:
             layout.activate()
-        end_pos = QPoint(target.pos())
-
-        self._last_switch_ts = now
-
-        # rapid 必须直切：若连切仍重起动画，最终页会停在 start_pos 偏移处且动画永远追不上点击速度
-        if (rapid
-                or not self._animation_allowed(stack)
-                or (duration is not None and duration <= 0)
-                or bool(getattr(target, "_skip_switch_transition", False))):
-            if target.pos() != end_pos:
-                target.move(end_pos)
-            return
-
+        end_pos = target.pos()
         dur = (TRANSITION_DURATION_MS if duration is None
                else min(int(duration), TRANSITION_DURATION_MS))
 
         if self._ani is None:
-            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._ani = QPropertyAnimation(self._stack)
             self._ani.setPropertyName(b"pos")
             # 只在创建时连接一次，中断/复用都无需 disconnect，外部监听不受影响
             self._ani.finished.connect(self._on_finished)
 
-        # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
+        # 控制器复用同一个动画，打断时按本次记录的目标和终点复位。
         ani = self._ani
         self._target = target
         self._end_pos = end_pos
@@ -175,18 +166,18 @@ class PageStackTransition:
 
     def _animation_allowed(self, stack: QStackedWidget) -> bool:
         """综合 widget 动画开关、全局/面板动画开关与大屏降级判定。"""
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
+        # 自适应阈值首次查询可能触发光栅标定，禁用动画时跳过这笔开销。
         flag = getattr(stack, "isAnimationEnabled", True)
         flag_on = bool(flag() if callable(flag) else flag)
         if not flag_on:
             return False
         try:
-            if self._over_degrade(stack):
+            if not self._anim_enabled(self._panel_getter()):
                 return False
         except Exception:
             pass
         try:
-            return bool(self._anim_enabled(self._panel_getter()))
+            return not self._over_degrade(stack)
         except Exception:
             return True
 

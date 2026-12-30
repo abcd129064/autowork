@@ -6,8 +6,9 @@ import random
 import socket
 import shutil
 from datetime import datetime
+from threading import Event
 
-from PySide6.QtCore import Qt, QSize, QTimer
+from PySide6.QtCore import QObject, QSignalBlocker, QSize, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QFont, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QFrame, QScrollArea, QFileDialog, QHeaderView,
@@ -849,18 +850,52 @@ class PortFakeWork(QWidget):
 
 # 工作区 3：上传清单
 
+class _UploadScan(QObject):
+    """后台只读目录，扫描对象也用来辨别迟到的结果。"""
+
+    ready = Signal(object)
+
+    def __init__(self, root):
+        super().__init__()
+        self.root = root
+        self.cancelled = Event()
+        self.exists = False
+        self.rows = []
+
+    def run(self):
+        # 日志按日期存放，切走页面后停止遍历剩余目录。
+        try:
+            self.exists = bool(self.root) and os.path.isdir(self.root)
+            if self.exists:
+                for cur, _, files in os.walk(self.root):
+                    if self.cancelled.is_set():
+                        return
+                    for name in sorted(files):
+                        if self.cancelled.is_set():
+                            return
+                        full = os.path.join(cur, name)
+                        try:
+                            size = os.path.getsize(full)
+                        except OSError:
+                            size = 0
+                        self.rows.append((full, size))
+        finally:
+            if not self.cancelled.is_set():
+                self.ready.emit(self)
+
+
 class UploadListWork(QWidget):
     """上传清单工作区：扫描 {videos_dir}/upload 下文件 → 复选框/文件名/类型/大小表格 + 表头全选→ 勾选打包上传。"""
 
     def __init__(self, win, parent=None):
-        """搭出清单表格与底部操作条，并立刻扫一次 upload 目录。构造时就 refresh：本页可能不是首屏，但用户切回来必须看到当前磁盘状态，而不是上次离开时的快照。"""
-        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
+        """先建空表，第一次进入上传清单时再读取目录。"""
         super().__init__(parent)
         self.setObjectName("uploadListWork")
         _transparent(self)
         self._win = win
         self._worker = None
-        self._rows = []          # [(abs_path, size)] 与表格行同序
+        self._scan = None
+        self._rows = []
 
         body, lay, card, cl = _tool_body_and_card(self)
 
@@ -879,8 +914,9 @@ class UploadListWork(QWidget):
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        # 列宽随清单更新一次，避免每次切页都按上千行重新量宽。
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         hh.setStretchLastSection(False)
         self.table.setColumnWidth(0, 40)
         self.table.setMinimumHeight(260)
@@ -934,8 +970,6 @@ class UploadListWork(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(body)
 
-        self.refresh()
-
     # 清单扫描
 
     def _upload_root(self):
@@ -956,59 +990,80 @@ class UploadListWork(QWidget):
         return "其他"
 
     def refresh(self):
-        """扫描 upload 目录构建复选框表格。全量重建而不是增量 diff：文件数通常几百以内，增量方案更容易在删除或改名后漏行。单个文件取大小失败只记 0 字节，不让一个坏文件废掉整页。"""
-        # 全量重建：文件数通常几百以内，比增量 diff 更不容易漏行或错位
-        self.table.setRowCount(0)
-        self._rows = []
-        root = self._upload_root()
-        # videos_dir 为空时不能退回当前目录，否则会把仓库根扫进清单
-        if not root:
-            # 连续更新几处标签文字，界面显示跟当前数据保持一致
+        """每次进入或手动刷新都读取当前目录，旧清单在此期间不能操作。"""
+        if not self.isVisible():
+            return
+        if self._scan is not None:
+            self._scan.cancelled.set()
+
+        # 上传期间主按钮承担取消操作，扫描不能把它禁用。
+        self.table.setEnabled(False)
+        self.btn_delete.setEnabled(False)
+        if self._worker is None:
+            self.btn_package.setEnabled(False)
+        self._scan = _UploadScan(self._upload_root())
+        self._scan.ready.connect(self._apply_scan)
+        QThreadPool.globalInstance().start(self._scan.run)
+
+    @Slot(object)
+    def _apply_scan(self, scan):
+        """只接收当前目录的最后一次扫描，过期结果不能覆盖新的选择。"""
+        if scan is not self._scan:
+            return
+        if scan.root != self._upload_root():
+            self.refresh()
+            return
+
+        # 保留刷新后清空勾选的约定。目录未变时复用所有单元格，只复位勾选列。
+        with QSignalBlocker(self.table):
+            if self._rows != scan.rows:
+                self._rows = scan.rows
+                self.table.setRowCount(0)
+                self.table.setRowCount(len(self._rows))
+                font = _term_font()
+                for r, (full, size) in enumerate(self._rows):
+                    rel = full[len(scan.root) + 1:]
+                    self._add_row(r, full, rel, size, font)
+                self.table.resizeColumnToContents(2)
+                self.table.resizeColumnToContents(3)
+            else:
+                # 表头状态可能还没收到最后一行的变更，上传白名单以实际勾选为准。
+                for r in range(len(self._rows)):
+                    if self._row_checked(r):
+                        self.table.item(r, 0).setCheckState(Qt.CheckState.Unchecked)
+
+        # 目录被移走或配置清空时，表头和底部统计也要跟着清空。
+        if not scan.root:
             self.lbl_root.setText("收集目录: —（请先在设置 → 应用配置 中配置视频/日志目录）")
             self.lbl_total.setText("")
-            return
-        self.lbl_root.setText(f"收集目录: {root}")
-        if not os.path.isdir(root):
-            self.lbl_total.setText("暂无待上传文件，请先右键日志文件→添加到上传目录")
-            return
-        total_size = 0
-        # 重建期间屏蔽 itemChanged：否则每行 setCheckState 都会触发 _on_row_checked → _sync_check_all 全表扫描，放大成 O(n²)
-        self.table.blockSignals(True)
-        try:
-            # 递归是必须的：右键「添加到上传目录」会按日期建子目录，只扫一层会漏
-            for cur, _dirs, files in os.walk(root):
-                # 按名字排序而不是用目录枚举顺序，刷新前后行序才稳定，勾选不会乱跳
-                for name in sorted(files):
-                    full = os.path.join(cur, name)
-                    try:
-                        size = os.path.getsize(full)
-                    except OSError:
-                        size = 0
-                    # 先把数值累计准备好，再接着处理中间变量计算，几步连着做完
-                    total_size += size
-                    rel = os.path.relpath(full, root)
-                    self._add_row(full, rel, self._type_of(name), size)
-        finally:
-            self.table.blockSignals(False)
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
-        self.lbl_total.setText(
-            f"共 {len(self._rows)} 个文件，总大小 {_fmt_size(total_size)}")
-        self._sync_check_all()
+        else:
+            self.lbl_root.setText(f"收集目录: {scan.root}")
+            if scan.exists:
+                total_size = sum(size for _, size in self._rows)
+                self.lbl_total.setText(
+                    f"共 {len(self._rows)} 个文件，总大小 {_fmt_size(total_size)}")
+            else:
+                self.lbl_total.setText("暂无待上传文件，请先右键日志文件→添加到上传目录")
+
+        self._scan = None
+        self.table.setEnabled(self._worker is None)
+        self.btn_delete.setEnabled(self._worker is None)
+        self.chk_all.setCheckState(Qt.CheckState.Unchecked)
+        if self._worker is None:
+            self.btn_package.setEnabled(True)
+            self._update_sel_count(0, 0)
         self._position_header_checkbox()
 
-    def _add_row(self, full, rel, typ, size):
-        """插入一行：勾选 item / 相对路径 / 类型 / 大小，列序与表头一致。"""
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
-        r = self.table.rowCount()
-        self.table.insertRow(r)
-        self._rows.append((full, size))
+    def _add_row(self, r, full, rel, size, font):
+        """给预分配的行填入勾选项、相对路径、类型和大小。"""
+        typ = self._type_of(full)
         # 勾选列改可勾选 item：原 CheckBox+QWidget 容器每行 2 个真控件，QSS 装配 + setCellWidget 布局随文件数线性放大实测 1000 个 qfw 控件 ≈ 760ms，tools/perf/perf_ops_links_vs_buttons.py；item 方案零子控件，重建只付 setItem 成本
         it = QTableWidgetItem()
         it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
         it.setCheckState(Qt.CheckState.Unchecked)
         self.table.setItem(r, 0, it)
         ft = QTableWidgetItem(rel)
-        ft.setFont(_term_font())
+        ft.setFont(font)
         # 显示相对路径、tooltip 存绝对路径，子目录里的同名文件只能靠 tooltip 区分
         ft.setToolTip(full)
         self.table.setItem(r, 1, ft)
@@ -1019,7 +1074,7 @@ class UploadListWork(QWidget):
         st = QTableWidgetItem(_fmt_size(size))
         # 大小右对齐：数字位对齐后，扫一眼就能比出量级差异
         st.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        st.setFont(_term_font())
+        st.setFont(font)
         self.table.setItem(r, 3, st)
 
     def _row_checked(self, r):
@@ -1058,29 +1113,24 @@ class UploadListWork(QWidget):
         self._sync_check_all()
 
     def _sync_check_all(self):
-        """按各行勾选态回显表头全选框。rows 为 0 与 n 为 0 合并成未选态：空表上半选没有意义，表头也不该显示一条横线让人以为有隐藏的勾选。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
-        rows = self.table.rowCount()
-        n = sum(1 for r in range(rows) if self._row_checked(r))
-        # 回显本身会触发 toggled，屏蔽信号避免再绕回 _on_header_clicked 形成回环
-        self.chk_all.blockSignals(True)
-        if rows == 0 or n == 0:
-            self.chk_all.setCheckState(Qt.CheckState.Unchecked)
-        elif n == rows:
-            self.chk_all.setCheckState(Qt.CheckState.Checked)
-        else:
-            self.chk_all.setCheckState(Qt.CheckState.PartiallyChecked)
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
-        self.chk_all.blockSignals(False)
-        self._update_sel_count()
+        """一次遍历同步表头三态、勾选数量和大小。"""
+        n = sel_size = 0
+        for r, (_, size) in enumerate(self._rows):
+            if self._row_checked(r):
+                n += 1
+                sel_size += size
 
-    def _update_sel_count(self):
-        """刷新「已选 N 个　大小」文案，未勾选时退回文件总数。求和上界取 min(total, len(_rows))：重建瞬间表格行数会短暂多于行数据，直接按下标取 size 会 IndexError。"""
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-        total = self.table.rowCount()
-        n = sum(1 for r in range(total) if self._row_checked(r))
-        sel_size = sum(self._rows[r][1] for r in range(min(total, len(self._rows)))
-                       if self._row_checked(r))
+        with QSignalBlocker(self.chk_all):
+            if not n:
+                self.chk_all.setCheckState(Qt.CheckState.Unchecked)
+            elif n == len(self._rows):
+                self.chk_all.setCheckState(Qt.CheckState.Checked)
+            else:
+                self.chk_all.setCheckState(Qt.CheckState.PartiallyChecked)
+        self._update_sel_count(n, sel_size)
+
+    def _update_sel_count(self, n, sel_size):
+        total = len(self._rows)
         # 未勾选时显示总数而不是「已选 0 个」，空态文案才不至于长期占位
         base = f"共 {total} 个文件" if total else "暂无待上传文件"
         self.lbl_progress.setText(
@@ -1094,10 +1144,16 @@ class UploadListWork(QWidget):
 
     def showEvent(self, e):
         """每次切回本页重扫一次：文件可能是别的页面刚写进 upload 目录的。"""
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         super().showEvent(e)
         self.refresh()
         self._position_header_checkbox()
+
+    def hideEvent(self, event):
+        # 排队中的完成信号仍可能抵达，断开当前引用后由 _apply_scan 忽略。
+        if self._scan is not None:
+            self._scan.cancelled.set()
+            self._scan = None
+        super().hideEvent(event)
 
     def _position_header_checkbox(self):
         """把全选复选框摆到表头第 0 列正中。raise_() 是必须的：复选框作为表格子控件会被表头重绘盖住，抬到最上层才看得见。try/except 兜住表头尚未创建时的调用。"""
@@ -1131,6 +1187,8 @@ class UploadListWork(QWidget):
 
     def _checked_files(self):
         """按行序取勾选文件的绝对路径，上传白名单与删除共用这一份结果。同一份结果给两个入口用，删除与上传才不会对「哪些文件算勾选」有分歧。下标同时推进 _rows，两者按构造顺序严格平行。"""
+        if self._scan is not None:
+            return []
         out = []
         for r in range(self.table.rowCount()):
             if self._row_checked(r) and r < len(self._rows):
@@ -1249,6 +1307,9 @@ class UploadListWork(QWidget):
         worker = ZipUploadWorker(root, host, port, username, password, remote_dir,
                                  files=files, cleanup_after_done=True)
         self._worker = worker
+        # 打包清单已经交给工作线程，结束前不能再改勾选或删除源文件。
+        self.table.setEnabled(False)
+        self.btn_delete.setEnabled(False)
         worker.progress.connect(self.lbl_progress.setText)
         worker.percent.connect(self._on_percent)
         worker.done.connect(self._on_done)
@@ -1294,7 +1355,9 @@ class UploadListWork(QWidget):
             pass
         # 集中同步这批控件的可用性和显示状态，省得界面各走各的
         self.btn_package.setText("打包上传")
-        self.btn_package.setEnabled(True)
+        self.btn_package.setEnabled(self._scan is None)
+        self.table.setEnabled(self._scan is None)
+        self.btn_delete.setEnabled(self._scan is None)
         self.lbl_progress.setText("")
         self.progress_bar.hide()
         self.progress_bar.setValue(0)

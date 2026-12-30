@@ -177,7 +177,6 @@ class LedgerForm(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self.date_edit.setFixedHeight(int(UI_V2["size"]["control"]))  # 防 qfw 压回 30
-        self._grid_cols = 0
         self._reflow_fields()
 
     # 类别候选（线程生命周期归 KindCandidateLoader）

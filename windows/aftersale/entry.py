@@ -49,6 +49,8 @@ class EntryPage(QWidget):
         # 默认态快照：草稿判断只比较与默认态的差异，不把预设值当作用户输入
         self._draft_baseline = self.form.collect(remember_people=False)
         self._wire_draft_autosave()
+        # 候选更新不会触发输入信号，预填的类型和地区在首次显示前就计入进度。
+        self._update_required_progress()
         self._refresh_cycle_chip()
 
     def _init_ui(self):
@@ -275,9 +277,9 @@ class EntryPage(QWidget):
 
     def _update_required_progress(self, *_a):
         """实时刷新必填进度；填齐转绿，缺项用琥珀色逐个点名。文案直接列出缺哪几项，用户不用在长表单里逐栏找红框；颜色与进度条 chunk 同步，扫一眼就能判断能否提交。"""
-        total = len(self.form._required_map())
-        bad = [name for name, is_bad, _l, _c in self.form._required_map()
-               if is_bad]
+        required = self.form._required_map()
+        total = len(required)
+        bad = [name for name, is_bad, _l, _c in required if is_bad]
         done = total - len(bad)
         self._prog.setValue(done)
         # chunk 颜色必须整段重设样式表，只改文字颜色不会影响填充色
@@ -346,7 +348,9 @@ class EntryPage(QWidget):
             refresh_chip()
 
     def _refresh_candidates(self):
-        """刷新问题/解决人/地区候选值，进页面时后台拉取。走工作线程而不是直接查库，避免大表扫描卡住 UI；失败时静默，候选缺失只影响下拉建议，不阻断手工录入。"""
+        """快速切回录入页时复用尚未完成的候选查询。"""
+        if self._cand_worker is not None and self._cand_worker.isRunning():
+            return
         self._cand_worker = AftersaleDBWorker(aftersale_db.get_field_candidates)
         self._cand_worker.result_ready.connect(self.form.load_candidates)
         self._cand_worker.error.connect(lambda _m: None)

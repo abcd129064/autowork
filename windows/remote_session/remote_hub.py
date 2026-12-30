@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """远程面板的四个子页和容器都在这个文件里，总览页顺带把连接质量和 RDP 说明收了进来。"""
 # Qt 常量和对齐标志在这用，QTimer 管防抖合帧和延迟触发
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Slot
 # 状态颜色都用 QColor 对象，后面直接 setForeground 或拼进样式串
 from PySide6.QtGui import QColor
 # Widgets 里这几个是布局和表格用的基础类，搭界面全指望它们，Qt 和 qfw 库引完以后，下面引项目里各层的模块
@@ -2134,11 +2134,19 @@ class FrpsProxiesWork(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(body)
 
-        # 全类型代理更新和 xtcp 更新两个信号都接上，切到非 xtcp 页签才不会拿到旧数据
-        self._frps.all_proxies_changed.connect(lambda _d: self.refresh())
-        # xtcp 单独的名单更新信号也接上，防止只看部分代理时不刷新
-        self._frps.proxies_changed.connect(lambda _d: self.refresh())
-        self._frps.channel_state_changed.connect(lambda _s: self.refresh())
+        # 一轮感知可能连发名单和状态信号，等当前事件处理完再取最新快照。
+        self._rendered = []
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.timeout.connect(self.refresh)
+        self._frps.all_proxies_changed.connect(self._queue_refresh)
+        self._frps.proxies_changed.connect(self._queue_refresh)
+        self._frps.channel_state_changed.connect(self._queue_refresh)
+
+    @Slot()
+    def _queue_refresh(self):
+        if self.isVisible() and not self._search_timer.isActive():
+            self._refresh_timer.start()
 
     def _on_tab_changed(self, key):
         """类型分段条切换回调。"""
@@ -2153,79 +2161,88 @@ class FrpsProxiesWork(QWidget):
         super().showEvent(event)
         self.refresh()
 
+    def hideEvent(self, event):
+        # 切回时 showEvent 会读取最新名单和搜索词。
+        self._search_timer.stop()
+        self._refresh_timer.stop()
+        super().hideEvent(event)
+
     def refresh(self):
-        """按当前类型和关键词重建代理表。"""
-        # 通道状态先拿来，最后更新顶部文字时用得着
+        """按当前类型和关键词同步有变化的单元格。"""
+        self._search_timer.stop()
+        self._refresh_timer.stop()
+        if not self.isVisible():
+            return
+
+        # 先过滤名单，搜索结果为空时无需再查本地配置。
         snap_state = self._frps.snapshot().get("state")
-        # all_proxies 是个按类型分组好的字典，直接取当前类型的那份列表
         rows = self._frps.all_proxies().get(self._tab, [])
-        # 搜索关键词转小写，过滤的时候也转小写比较
-        kw = str(self.edit_kw.text() or "").strip().lower()
-        # 搜索框文本取出来去空白转小写，没输就是空串
+        kw = self.edit_kw.text().strip().lower()
         if kw:
-            # 有关键词才做列表过滤，没关键词用全量 rows 省一趟遍历
             rows = [r for r in rows if kw in r.get("name", "").lower()]
 
-        self.table.setRowCount(0)
-        # 每次重画先把旧映射清掉，防止行号串位
-        self._row_recs.clear()
-        # 过滤完开始逐行插入表格，遍历过滤后的列表
-        for rec in rows:
-            r = self.table.rowCount()
-            self.table.insertRow(r)
-            # 先存映射，等下点击回调按 r 找这条代理
-            self._row_recs[r] = rec
-            # 当前行号对应的关系先记下来，下面取 status 上色
-            status = rec.get("status", "")
+        # records() 每次都会复制全部注册记录。按名称索引后，状态列和操作列共用一份结果。
+        local_states = {}
+        address = ""
+        servers = set()
+        if rows and self._tab == "xtcp":
+            for local in self._mgr.records():
+                local_states.setdefault(str(local.get("serverName", "")),
+                                        "disabled" if local.get("disabled") else "registered")
+        elif rows and self._tab == "tcp":
+            address = self._mgr.frps_server_addr()
+            servers = set(load_tcp_servers())
 
-            # 本地列只有 xtcp 才查注册表，其它类型的代理名跟本地 visitor 对不上
+        # 点击操作取最新记录。表格只比对显示内容，后台替换记录时仍能复用未变的格子。
+        self._row_recs = dict(enumerate(rows))
+        self.table.setRowCount(len(rows))
+        rendered = []
+        for r, rec in enumerate(rows):
+            status = rec.get("status", "")
+            state = "none"
             if self._tab == "xtcp":
-                # 只有 xtcp 页签才调 local_tunnel_state 查本地三态
-                state, _local = local_tunnel_state(self._mgr, rec.get("name", ""))
+                state = local_states.get(str(rec.get("name") or "").strip(), "none")
                 loc_text, loc_color = self._LOCAL_CELL[state]
             else:
                 loc_text, loc_color = "—", _C_MUTED
 
-            # 八个普通数据列先凑成元组，按序号填，省得写八次 setItem，前七列文本按网页后台列顺序拼好，端口域名放在第二位；流量入和流量出分别格
+            # 常见变化只有连接数和流量，跳过其余列可保留当前滚动位置。
             values = (rec.get("name", ""), _proxy_port_text(rec),
                       str(rec.get("curConns", 0)),
                       _fmt_traffic_bytes(rec.get("todayTrafficIn", 0)),
                       _fmt_traffic_bytes(rec.get("todayTrafficOut", 0)),
                       self._frps.client_version(rec.get("clientID", "")) or "—",
                       status, loc_text)
-            # values 凑齐九个值，下面循环按下标 col 一个个塞进第 0 到 7 列
-            for col, text in enumerate(values):
-                if col == 6:
-                    # Status 列在线亮绿，其余一律红，方便一眼挑出不通的
-                    color = _C_SUCCESS if status == "online" else _C_DANGER
-                elif col == 7:
-                    # 第 7 列本地关联状态用上面查好的 loc_color 上色
-                    color = loc_color
-                else:
+            links = self._action_links(rec, state, address, servers)
+            rendered.append((values, links))
+            old, old_links = self._rendered[r] if r < len(self._rendered) else (None, [])
+            if old != values:
+                for col, text in enumerate(values):
+                    if old and old[col] == text:
+                        continue
                     color = None
-                # 每个格子都挂 tooltip，列窄字被省略时鼠标放上去能看全
-                self.table.setItem(r, col, _cell(text, color, text))
+                    if col == 6:
+                        color = _C_SUCCESS if status == "online" else _C_DANGER
+                    elif col == 7:
+                        color = loc_color
+                    self.table.setItem(r, col, _cell(text, color, text))
 
-            # 只有 xtcp 和 tcp 给操作链接，http/udp 这些连法不同先不放
-            if self._tab in ("xtcp", "tcp"):
-                # xtcp 和 tcp 两种类型调 _action_links 拿链接
-                links = self._action_links(rec)
-                # 返回的链接列表非空才放单元格，空列表让那一格保持空白
+            # 同一行切到无操作的代理时要移除原链接，避免用新记录触发旧操作。
+            if old_links != links:
                 if links:
                     self.table.setItem(r, 8, _links_item(links))
+                else:
+                    self.table.takeItem(r, 8)
+        self._rendered = rendered
 
         # 顶部统计行加上感知异常说明，数据旧了用户能看出来
         extra = "" if snap_state == "ok" else f"　{_channel_text(snap_state)}"
         self.lbl_state.setText(f"{self._tab.upper()} 代理　{len(rows)} 条" + extra)
 
-    def _action_links(self, rec):
+    def _action_links(self, rec, state, address, servers):
         """根据当前页签类型和注册状态拼这一行能点的操作。"""
-        name = str(rec.get("name", ""))
-        # 先取出代理名后面查注册表要用，再建空 links 列表
         links = []
         if self._tab == "xtcp":
-            # xtcp 页签查一下这个代理名在本地是什么状态
-            state, _local = local_tunnel_state(self._mgr, name)
             if state == "registered":
                 links += [("SSH", "primary", "ssh"), ("SFTP", "primary", "sftp")]
             elif state == "disabled":
@@ -2238,12 +2255,8 @@ class FrpsProxiesWork(QWidget):
             port = (rec.get("conf") or {}).get("remotePort")
             if port:
                 links += [("SSH", "primary", "ssh"), ("SFTP", "primary", "sftp")]
-                # 存服务器的地址是 frps 服务器地址加这个代理的 remotePort
-                entry = f"{self._mgr.frps_server_addr()}:{port}"
-                # 拼出待存的地址字符串后查一下列表里有没有，已有就不放保存链接
-                if entry not in load_tcp_servers():
+                if f"{address}:{port}" not in servers:
                     links.append(("存服务器", "ghost", "save"))
-        # 返回拼好的链接列表，空列表外面也不会画单元格
         return links
 
     def _on_proxy_ops_link(self, row, _col, action):

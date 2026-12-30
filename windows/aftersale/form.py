@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidgetItem, QLabel, QListWidget,
     QListWidgetItem, QFileDialog, QApplication, QPushButton as _QPushButton,
 )
-from PySide6.QtCore import Qt, QTimer, QDate
+from PySide6.QtCore import Qt, QTimer, QDate, QSignalBlocker, QStringListModel
 from qfluentwidgets import (
     TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
     FluentIcon, RoundMenu, LineEdit, PlainTextEdit, BodyLabel, CaptionLabel,
@@ -325,13 +325,39 @@ class AftersaleForm(QWidget):
         self._refill_combo(self.creator_edit, list(cands.get("creators", [])))
 
     def _refill_combo(self, combo, items: list):
-        """清空重填下拉候选并保留当前文本，最后重建补全器让提示同步新候选。"""
-        cur = combo.currentText().strip()
-        combo.clear()
-        combo.addItems(items)
-        if cur:
-            combo.setText(cur)
-        self._set_completer(combo, items)
+        """只更新变化的候选，保留正在编辑的原文和选区。"""
+        # 回车录入的自定义值可能只出现在下拉框里，补全列表要单独核对。
+        completer = combo.completer()
+        model = completer.model() if completer is not None else None
+        changed = items != [item.text for item in combo.items]
+        if not changed and isinstance(model, QStringListModel) and model.stringList() == items:
+            return
+
+        # Fluent 添加首项时会自动选中，屏蔽这次临时变化，避免触发进度和草稿保存。
+        with QSignalBlocker(combo):
+            if changed:
+                text = combo.text()
+                cursor = combo.cursorPosition()
+                start, end = combo.selectionStart(), combo.selectionEnd()
+                combo.clear()
+                combo.addItems(items)
+                combo.setCurrentIndex(combo.findText(text) if text else -1)
+                if combo.text() != text:
+                    combo.setText(text)
+
+                # 反向选择时光标在左端，恢复时从右端开始选。
+                if start >= 0:
+                    anchor = end if cursor == start else start
+                    combo.setSelection(anchor, cursor - anchor)
+                else:
+                    combo.setCursorPosition(cursor)
+
+            # 补全菜单持有原补全器的信号连接，候选变化时只换模型内容。
+            if isinstance(model, QStringListModel):
+                if model.stringList() != items:
+                    model.setStringList(items)
+            else:
+                self._set_completer(combo, items)
 
     @staticmethod
     def _set_completer(combo, items: list):

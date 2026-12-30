@@ -183,6 +183,7 @@ def run_app():
         pass
 
     # 中央性能 patch。各 patch 语义与降级阈值见 core/perf 文档串：菜单/弹窗动画拦截、云母兜底、亚克力降采样、hover 条带重绘、轻量表格委托、位块搬移、Switch 中文
+    from core.fluent_icons import install_icon_cache
     from core.perf import (patch_menu_animation, patch_dialog_animation,
                            patch_table_hover_repaint,
                            patch_lean_table_delegate,
@@ -190,7 +191,8 @@ def run_app():
                            patch_mica_policy,
                            patch_switch_animation,
                            patch_acrylic_downsample)
-    # 这组调用配合完成一段连贯处理，结果留给后面接着用
+    # 在导航栏和页面创建前启用，首次显示和后续切页共享常用图标。
+    install_icon_cache(app)
     patch_menu_animation()
     patch_mica_policy()
     patch_dialog_animation()

@@ -2,7 +2,7 @@
 """主题深浅切换的原子性与性能路径回归（离屏，纯内存宿主，不碰 config/database）。
 
 锁定的不变量：
-1. 切换完成后所有注册控件（含不可见页）立即持有目标主题 QSS，不残留 dirty-qss；
+1. 普通宿主同步下发全部控件，主窗口的隐藏模块最迟在显示时完成，不残留 dirty-qss；
 2. StyleSheetCompose 保持扁平，不再随切换次数嵌套膨胀；
 3. 已经处于目标状态时重复 _apply_theme 不产生新的 setStyleSheet 写入；
 4. 背景色过渡动画不在目标呈现后继续跑 120ms 中间色；
@@ -21,7 +21,7 @@ pytest.importorskip("qfluentwidgets")
 
 from PySide6.QtCore import QAbstractAnimation
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QLabel, QStackedWidget, QWidget, QVBoxLayout
 
 from qfluentwidgets import (FluentWindow, FluentIcon, Theme, qconfig, setTheme,
                             ComboBox, TitleLabel, CaptionLabel, PushButton,
@@ -288,3 +288,108 @@ def test_icon_label_repaints_on_theme_changed_without_show(clean_qconfig, qapp):
     finally:
         icon_label.close()
         icon_label.deleteLater()
+
+
+@pytest.fixture
+def paged_host(clean_qconfig, qapp):
+    """主窗口先挂业务样式，再按需加入模块。"""
+    if not hasattr(QStackedWidget, "widgetAdded"):
+        pytest.skip("当前 Qt 走整栈刷新")
+    setTheme(Theme.LIGHT, save=False)
+    host = _Host()
+    host.homeInterface = host.hidden_page
+    host._settings["theme_mode"] = "light"
+    host._apply_theme()
+    host.show()
+    qapp.processEvents()
+    try:
+        yield host
+    finally:
+        host.close()
+        host.deleteLater()
+        qapp.processEvents()
+
+
+def _module(host):
+    # 模块内再嵌套一个独立页签，模拟跨模块跳转。
+    root = QWidget()
+    root.setObjectName("module")
+    host.addSubInterface(root, FluentIcon.LIBRARY, "模块")
+    stack = QStackedWidget(root)
+    QVBoxLayout(root).addWidget(stack)
+    for _ in range(2):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(TitleLabel("标题", page))
+        layout.addWidget(QLabel("原生标签", page))
+        stack.addWidget(page)
+    return root, stack
+
+
+def test_hidden_hub_and_tab_flush_before_first_paint(paged_host):
+    host = paged_host
+    root, stack = _module(host)
+    first, second = (stack.widget(i).layout().itemAt(0).widget() for i in range(2))
+    native = stack.widget(0).layout().itemAt(1).widget()
+    native.ensurePolished()
+    light_color = native.palette().windowText().color()
+    original = host.stackedWidget.styleSheet(), root.styleSheet()
+    host._settings["theme_mode"] = "dark"
+    host._apply_theme()
+
+    # 容器保持原来的样式表，工作台和当前页同步更新。隐藏页不借 Paint 补刷。
+    assert (host.stackedWidget.styleSheet(), root.styleSheet()) == original
+    assert "color: white" in host.hidden_label.styleSheet()
+    assert "color: white" in host.title.styleSheet()
+    assert "color: black" in first.styleSheet()
+    assert not first.property("dirty-qss")
+    QStackedWidget.setCurrentWidget(host.stackedWidget.view, root)
+    assert "color: white" in first.styleSheet()
+    assert native.palette().windowText().color() != light_color
+    assert "color: black" in second.styleSheet()
+    stack.setCurrentIndex(1)
+    assert "color: white" in second.styleSheet()
+
+
+def test_hidden_home_keeps_toolbar_height(paged_host):
+    from core.design_tokens import UI_V2
+
+    host = paged_host
+    host.ui.start = PushButton("播放", host.homeInterface)
+    host.homeInterface.layout().addWidget(host.ui.start)
+    host._enforce_toolbar_button_height = lambda: qss_runtime.enforce_toolbar_button_height(host.ui)
+    host._settings["theme_mode"] = "dark"
+    host._apply_theme()
+    pages = host._page_styles
+    assert host.homeInterface not in pages.pending
+    while pages.pending:
+        pages._drain()
+    QStackedWidget.setCurrentWidget(host.stackedWidget.view, host.homeInterface)
+    assert host.ui.start.height() == UI_V2["size"]["control"]
+
+
+def test_interrupted_theme_discards_queued_styles(paged_host):
+    host = paged_host
+    root, stack = _module(host)
+    pages = host._page_styles
+    first, second = (stack.widget(i).layout().itemAt(0).widget() for i in range(2))
+    host._settings["theme_mode"] = "dark"
+    host._apply_theme()
+    assert pages.timer.isActive()
+    host._settings["theme_mode"] = "light"
+    host._apply_theme()
+    while pages.pending:
+        pages._drain()
+    assert not pages.timer.isActive()
+    assert "color: black" in first.styleSheet() and "color: black" in second.styleSheet()
+
+    # 等待期间页面自行更新样式，旧任务不能覆盖应用侧的新规则。
+    host._settings.update(theme_mode="dark", theme_color="#ff5500")
+    host._apply_theme()
+    updated = "QLabel { color: green; }"
+    second.setStyleSheet(updated)
+    while pages.pending:
+        pages._drain()
+    assert second.styleSheet() == updated
+    assert "color: white" in first.styleSheet()
+    assert "#ff5500" in root.styleSheet().lower()

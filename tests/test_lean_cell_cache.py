@@ -385,13 +385,118 @@ def test_invalidate_and_checked_color_clear(env, monkeypatch):
     assert len(d._cell_pm_cache) == 0
 
 
-def test_capacity_overflow_clears(env, monkeypatch):
+@pytest.mark.parametrize("layer", ["cell", "text"])
+def test_capacity_evicts_only_the_least_recently_drawn(env, monkeypatch, layer):
     t, d = env
     monkeypatch.setattr(ltd, "_CELL_PM_CACHE_MAX", 2)
-    for row in range(4):
-        _paint_cell(d, t, row, 1)
-    # 上限 2：第 4 次插入前触发整体清空再插入 → 只剩最后 1 条
-    assert len(d._cell_pm_cache) == 1
+    monkeypatch.setattr(ltd, "_TEXT_PM_CACHE_MAX", 2)
+    cache = d._cell_pm_cache if layer == "cell" else d._text_pm_cache
+    paint = _paint_cell if layer == "cell" else _paint_direct
+
+    # 先回看第 0 行，再把第 2 行滚入视口，只应淘汰第 1 行。
+    paint(d, t, 0, 1)
+    paint(d, t, 1, 1)
+    hot, cold = cache.values()
+    paint(d, t, 0, 1)
+    paint(d, t, 2, 1)
+    assert len(cache) == 2
+    assert any(pm is hot for pm in cache.values())
+    assert all(pm is not cold for pm in cache.values())
+    assert len(d._cell_keys) <= 2
+
+
+def test_scrolling_reuses_roles_and_keeps_selection_current(env, monkeypatch):
+    t, d = env
+    reads = []
+    fetch = d._cell_content
+
+    def record_read(index):
+        reads.append((index.row(), index.column()))
+        return fetch(index)
+
+    # 选中行改变时要更新指示条和底色，已读过的两格不必重新向模型取值。
+    monkeypatch.setattr(d, "_cell_content", record_read)
+    for selected in (0, 1, 0):
+        d.selectedRows = {selected}
+        for row in (0, 1):
+            cached = _paint_cell(d, t, row, 0)
+            assert _img_bytes(cached) == _img_bytes(_paint_direct(d, t, row, 0))
+    assert reads == [(0, 0), (1, 0)]
+
+
+def test_model_changes_invalidate_position_cache(env):
+    t, d = env
+    d.hoverRow = 0
+    for row, name in enumerate("BACD"):
+        t.item(row, 0).setText(name)
+
+    def render(col=1):
+        cached = _img_bytes(_paint_cell(d, t, 0, col))
+        assert cached == _img_bytes(_paint_direct(d, t, 0, col))
+        return cached
+
+    # 批量刷新时屏蔽的是表格信号，内部模型仍会通知文本与样式变更。
+    before = render()
+    t.blockSignals(True)
+    try:
+        t.item(0, 1).setText("已刷新")
+        updated = render()
+        assert updated != before
+        t.item(0, 1).setForeground(QColor(20, 120, 40))
+        assert render() != updated
+    finally:
+        t.blockSignals(False)
+
+    # 排序、插入空行、末列变为中间列和重置都可能保留原坐标。
+    t.sortItems(0, Qt.SortOrder.AscendingOrder)
+    sorted_row = render()
+    t.insertRow(0)
+    assert render() != sorted_row
+    t.removeRow(0)
+    assert render() == sorted_row
+    last = render(2)
+    t.insertColumn(3)
+    assert render(2) != last
+    t.removeColumn(3)
+    assert render(2) == last
+    t.clearContents()
+    assert render() != sorted_row
+
+
+def test_bulk_update_invalidates_once_per_paint(env, monkeypatch):
+    t, d = env
+    calls = []
+    clear = d._clear_cell_keys
+
+    def count_clear(*args):
+        calls.append(1)
+        clear()
+
+    # 每一批只需清一次，下一帧重新取值后仍能接到下一批更新。
+    monkeypatch.setattr(d, "_clear_cell_keys", count_clear)
+    for batch in range(1, 3):
+        _paint_cell(d, t, 0, 1)
+        for row in range(t.rowCount()):
+            t.item(row, 1).setText(f"{batch}-{row}")
+        assert len(calls) == batch
+    assert _img_bytes(_paint_cell(d, t, 0, 1)) == _img_bytes(_paint_direct(d, t, 0, 1))
+
+
+def test_font_pixel_size_refreshes_text_and_elision(env):
+    t, d = env
+    item = t.item(2, 0)
+    font = item.font()
+    font.setPixelSize(11)
+    item.setFont(font)
+    small = _img_bytes(_paint_cell(d, t, 2, 0))
+
+    # 两种像素字号的 pointSizeF() 相同，放大后的截断位置需与首次绘制一致。
+    font.setPixelSize(22)
+    item.setFont(font)
+    large = _img_bytes(_paint_cell(d, t, 2, 0))
+    assert small != large
+    d._invalidate()
+    assert large == _img_bytes(_paint_direct(d, t, 2, 0))
 
 
 # ==================== 回退路径 ====================

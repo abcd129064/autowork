@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""轻量表格委托 LeanTableDelegate。三个必须遵守的回归点。 文本左内边距必须对齐原生 ``SE_ItemViewItemText``，用 4px 会让整行文本左移 13px。"""
+"""轻量表格委托，滚动时复用已绘制的单元格和文本。"""
 
+from collections import OrderedDict
 from math import ceil
+from typing import NamedTuple
 
-from PySide6.QtCore import Qt, QRect
+from PySide6.QtCore import Qt, QRect, Slot
 from PySide6.QtGui import QBrush, QColor, QFontMetrics, QPainter, QPixmap
-from PySide6.QtWidgets import QStyleOptionViewItem
+from PySide6.QtWidgets import QStyleOptionViewItem, QTableWidget
 
 from qfluentwidgets import getFont, isDarkTheme, qconfig
 from qfluentwidgets.components.widgets.table_view import TableItemDelegate
@@ -20,9 +22,7 @@ _ELIDE_CACHE_MAX = 4000
 # 文本层 QPixmap 缓存上限。单格 ~120x38x4B ≈ 18KB，2000 项 ≈ 36MB
 _TEXT_PM_CACHE_MAX = 2000
 
-# 整格 QPixmap 缓存上限
-# 整格 ≈ 120x34x4B ≈ 16KB；滚动帧恒为 base 变体，hover/选中/按压变体只对状态行各渲一次，活跃条目 ≈ 可见格数 + 少量状态行；2000 项 ≈ 32MB 容量超限整体清空自愈
-# 键不含行号后重复文案跨行共享条目，命中密度高、全清频率大幅下降；上限保持 3600 约束常驻内存上界
+# 整格位图按最近使用顺序淘汰，避免长滚动时整屏重新渲染。
 _CELL_PM_CACHE_MAX = 3600
 
 # 预绑定角色与整数标志：热路径每格调用多次，模块级常量省去每次枚举属性查找与 Python Enum 运算
@@ -39,18 +39,30 @@ _SOLID_BRUSH = Qt.BrushStyle.SolidPattern
 _NO_PEN = Qt.PenStyle.NoPen
 
 
+class _CellContent(NamedTuple):
+    """仅存模型数据，行状态和缩放在绘制时读取。"""
+
+    text_style: tuple | None
+    background: int | None
+    check: int | None
+    last_column: bool
+
+
 class LeanTableDelegate(TableItemDelegate):
-    """保留 qfluentwidgets 表格全部视觉，仅替换文本绘制路径的轻量委托。"""
+    """复用 qfluentwidgets 的表格样式，缓存整格和文本位图。"""
 
     def __init__(self, parent=None):
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._base_font = None
         self._fm_cache = {}
         self._elide_cache = {}
-        self._text_pm_cache = {}   # 文本层预渲染位图
-        self._cell_pm_cache = {}    # 整格预渲染位图
+        self._text_pm_cache = OrderedDict()
+        self._cell_pm_cache = OrderedDict()
+        self._cell_keys = OrderedDict()
+        self._table_model = None
+        self._data_watch = None
         self._dark = None
+
         # 深/浅主题与强调色变化都会改变文本色、勾选框色或指示条色，缓存必须失效
         try:
             qconfig.themeChanged.connect(self._invalidate)
@@ -63,7 +75,6 @@ class LeanTableDelegate(TableItemDelegate):
 
     def setCheckedColor(self, light, dark):
         """勾选框配色变化 → 缓存里的勾选框会过期，先清空再换色。"""
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._invalidate()
         super().setCheckedColor(light, dark)
 
@@ -71,13 +82,51 @@ class LeanTableDelegate(TableItemDelegate):
 
     def _invalidate(self, *_args):
         """主题/字体变化后清空缓存。"""
-        # 按当前数据状态同步这批控件的显隐和可用情况，界面表现保持一致
         self._base_font = None
         self._fm_cache.clear()
         self._elide_cache.clear()
         self._text_pm_cache.clear()
         self._cell_pm_cache.clear()
+        self._cell_keys.clear()
         self._dark = None
+
+    def _watch_table(self, view):
+        """首次绘制才监听表格模型，避免首次填表逐格回调。"""
+        model = view.model()
+        for signal in (model.modelReset, model.layoutChanged,
+                       model.rowsInserted, model.rowsRemoved, model.rowsMoved,
+                       model.columnsInserted, model.columnsRemoved, model.columnsMoved):
+            signal.connect(self._clear_cell_keys)
+        self._table_model = model
+
+    @Slot()
+    def _clear_cell_keys(self):
+        """行列位置或内容变化后重新取值，相同内容仍能复用位图。"""
+        self._cell_keys.clear()
+
+    def _content_at(self, view, index, pos):
+        """仅缓存 QTableWidget 内置模型的坐标，动态模型每次按实时数据绘制。"""
+        if self._table_model is None and isinstance(view, QTableWidget):
+            self._watch_table(view)
+        if self._table_model is None or index.model() is not self._table_model:
+            return self._cell_content(index)
+
+        # 滚动时重复出现的单元格可以省去多次跨 Qt 读取角色的开销。
+        content = self._cell_keys.get(pos)
+        if content is not None:
+            return content
+        content = self._cell_content(index)
+        if content is None:
+            return None
+
+        # 批量刷新时第一次变更就会清空坐标。单次连接失效后，下次绘制才重新监听。
+        if not self._data_watch:
+            self._data_watch = self._table_model.dataChanged.connect(
+                self._clear_cell_keys, Qt.ConnectionType.SingleShotConnection)
+        if len(self._cell_keys) >= _CELL_PM_CACHE_MAX:
+            self._cell_keys.popitem(last=False)
+        self._cell_keys[pos] = content
+        return content
 
     def _is_dark(self) -> bool:
         if self._dark is None:
@@ -91,14 +140,13 @@ class LeanTableDelegate(TableItemDelegate):
         return self._base_font
 
     def _metrics(self, font) -> QFontMetrics:
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-        key = (font.family(), font.pointSizeF(), font.bold(), font.weight())
-        fm = self._fm_cache.get(key)
+        # 像素字号的 pointSizeF() 恒为 -1，用完整字体区分字号和字形。
+        fm = self._fm_cache.get(font)
         if fm is None:
             fm = QFontMetrics(font)
             if len(self._fm_cache) > 64:
                 self._fm_cache.clear()
-            self._fm_cache[key] = fm
+            self._fm_cache[font] = fm
         return fm
 
     @staticmethod
@@ -120,125 +168,112 @@ class LeanTableDelegate(TableItemDelegate):
     # 绘制
 
     def paint(self, painter, option, index):
-        # 整格缓存命中 → blit + 每帧指示条；未命中/不适合缓存→ S2 时代的完整直绘路径
-        if self._paint_from_cache(painter, option, index):
-            return
-        self._paint_direct(painter, option, index)
+        if not self._paint_from_cache(painter, option, index):
+            self._paint_direct(painter, option, index)
+
+    def _cell_content(self, index):
+        """提取决定整格外观的数据，交给库绘制的单元格返回 None。"""
+        # 同列同名的纯文本格可能已经缓存，查找前先排除图标。
+        if index.data(_R_DECO) is not None:
+            return None
+        bg = index.data(_R_BG)
+        bg_key = None
+        if bg is not None:
+            # 复杂画刷需要直绘，半透明背景预乘两次会有舍入误差。
+            brush = bg if isinstance(bg, QBrush) else QBrush(bg)
+            if brush.style() != _SOLID_BRUSH or brush.color().alpha() not in (0, 255):
+                return None
+            bg_key = brush.color().rgba()
+
+        # 末列背景带圆角，增删列后同一格可能要换用另一张位图。
+        check = index.data(_R_CHECK)
+        last_col = index.column() == index.model().columnCount(index.parent()) - 1
+        return _CellContent(self._text_style(index), bg_key,
+                            getattr(check, "value", check), last_col)
+
+    def _text_style(self, index):
+        """取一次文本和字形，供缓存查找与首次绘制共用。"""
+        text = index.data(_R_DISP)
+        if not text:
+            return None
+
+        # 默认前景色随主题变化，绘制时再取色。
+        font = index.data(_R_FONT) or self._default_font()
+        fg = index.data(_R_FG)
+        fg_key = None
+        if fg is not None:
+            color = fg.color() if isinstance(fg, QBrush) else fg
+            fg_key = color.rgba() if isinstance(color, QColor) else QColor(color).rgba()
+        align = index.data(_R_ALIGN)
+        flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
+        return str(text), font, fg_key, flags
 
     def _paint_from_cache(self, painter, option, index) -> bool:
-        """整格预渲染缓存路径。滚动帧恒命中 base 变体；行状态作为键的一部分各渲一份变体——与直绘共享 ``_bg_alpha`` 算式，全状态逐字节等价。返回 False 表示本格走直绘。"""
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+        """复用整格位图，按当前横向滚动位置单独画选中指示条。"""
         try:
-            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
             row, col = index.row(), index.column()
             r = option.rect
             w, h = r.width(), r.height()
             if w <= 0 or h <= 0:
                 return False
-            fx, fy = r.x(), r.y()
 
-            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-            text = index.data(_R_DISP)
-            text = str(text) if text else ""
-            font = index.data(_R_FONT) or self._default_font()
-            fg = index.data(_R_FG)
-            dark = self._is_dark()
-            if fg is None:
-                # 默认前景与显式颜色区分开即可，不必为默认色临时构造 QColor
-                fg_key = None
-            else:
-                # ForegroundRole 返回 QBrush，不能直接 QColor(brush)
-                cobj = fg.color() if hasattr(fg, "color") else fg
-                fg_key = (cobj.rgba() if hasattr(cobj, "rgba")
-                          else QColor(cobj).rgba())
-
-            # 这段连续算出几个关键变量备用，后面几步直接引用结果
-            align = index.data(_R_ALIGN)
-            flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
-
-            raw_check = index.data(_R_CHECK)
-            if raw_check is None:
-                check_key = None
-            elif hasattr(raw_check, "value"):
-                check_key = raw_check.value  # Qt.CheckState 用 .value
-            else:
-                check_key = int(raw_check)
-
-            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
             view = self.parent()
+            content = self._content_at(view, index, (row, col))
+            if content is None:
+                return False
+
+            # 自定义背景与行状态无关，选中或悬停时仍能复用整格位图。
             selected = row in self.selectedRows
-            is_pressed = self.pressedRow == row
-            is_hover = self.hoverRow == row
-
-            bg = index.data(_R_BG)
-            if bg is None:
-                # 奇数行 parity 必为非交替，短电路省掉一次跨 C++ 查询
-                is_alternate = (row & 1) == 0 and view.alternatingRowColors()
-                bg_key = None
-                state_key = (selected, is_pressed, is_hover, is_alternate)
-                alpha = self._bg_alpha(selected, is_pressed, is_hover,
-                                       is_alternate, dark)
-            else:
-                qbg = bg if isinstance(bg, QBrush) else QBrush(bg)
-                if qbg.style() != _SOLID_BRUSH:
-                    return False  # 渐变/纹理刷：直绘保证视觉正确
-                qcolor = qbg.color()
-                if qcolor.alpha() not in (0, 255):
-                    # 半透明自定义底色：预乘两步舍入会引入 ±1，直绘
-                    return False
-                # 自定义背景刷不受行状态影响，状态不进键防冗余变体
-                bg_key = qcolor.rgba()
-                state_key = None
-                alpha = 0
-
-            # 这几行连续准备后续要用的数据，中间变量都在这里算好
+            dark = self._is_dark()
+            state = None
+            if content.background is None:
+                state = (selected, self.pressedRow == row, self.hoverRow == row,
+                         (row & 1) == 0 and view.alternatingRowColors())
             dev = painter.device()
             dpr = dev.devicePixelRatioF() if dev is not None else 1.0
-            # font 本身可按值哈希，比拆成 4 个字段再哈希元组省 3 次跨边界调用
-            last_col = (col == index.model().columnCount(index.parent()) - 1)
-            key = (col, w, h, text, dark, font, fg_key, flags, dpr,
-                   bg_key, check_key, state_key, last_col)
+            key = (col, w, h, content, dark, dpr, state, self.margin)
             cache = self._cell_pm_cache
             pm = cache.get(key)
             if pm is None:
-                if index.data(_R_DECO) is not None:
-                    # 带图标的格子超出本委托绘制范围，回退库原生保证图标与缩进完整
-                    return False
-                pm = self._render_cell_pixmap(w, h, index, bg, dark,
-                                              alpha, dpr)
-                if len(cache) > _CELL_PM_CACHE_MAX:
-                    cache.clear()
+                alpha = self._bg_alpha(*state, dark) if state else 0
+                pm = self._render_cell_pixmap(w, h, index, content, dark, alpha, dpr)
+                if len(cache) >= _CELL_PM_CACHE_MAX:
+                    cache.popitem(last=False)
                 cache[key] = pm
+            else:
+                cache.move_to_end(key)
         except Exception:
             return False
 
-        # 命中：blit + 每帧选中指示条
-        # 必须保留满格 clip：分数 dpr 下 QPixmap 物理宽 ceil(w*dpr) 会比逻辑宽多出零点几个逻辑像素，不裁剪会渗到相邻列；setClipRect 四参重载免建 QRect
-        # option.rect 的 margin 原地调整与直绘一致
-        option.rect.adjust(0, self.margin, 0, -self.margin)
+        # 操作列依赖调整后的内矩形。整数缩放的位图正好铺满单元格，无须额外裁剪。
+        fx, fy = r.x(), r.y()
+        r.adjust(0, self.margin, 0, -self.margin)
+        indicator = selected and col == 0 and view.horizontalScrollBar().value() == 0
+        if not indicator and dpr.is_integer():
+            painter.drawPixmap(fx, fy, pm)
+            return True
+
+        # 分数缩放下物理尺寸向上取整，裁掉多出的像素，避免渗入相邻列。
         painter.save()
         painter.setClipping(True)
         painter.setClipRect(fx, fy, w, h)
         painter.drawPixmap(fx, fy, pm)
-        if (selected and col == 0
-                and view.horizontalScrollBar().value() == 0):
-            # 指示条依赖 pressedRow 与横向滚动位置：恒每帧
+        if indicator:
             painter.setPen(_NO_PEN)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             self._drawIndicator(painter, option, index)
         painter.restore()
         return True
 
-    def _render_cell_pixmap(self, w, h, index, bg, dark, alpha, dpr) -> QPixmap:
+    def _render_cell_pixmap(self, w, h, index, content, dark, alpha, dpr) -> QPixmap:
         """整格渲染进 QPixmap。"""
-        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
+        # 物理像素向上取整，避免分数缩放下裁掉最右或最下一条边。
         pm = QPixmap(max(1, ceil(w * dpr)), max(1, ceil(h * dpr)))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
+            # 背景和勾选框按库原生顺序绘制，文本位于最上层。
             opt = QStyleOptionViewItem()
             opt.rect = QRect(0, 0, w, h)
             p.save()
@@ -248,20 +283,17 @@ class LeanTableDelegate(TableItemDelegate):
             p.setClipRect(QRect(0, 0, w, h))
             opt.rect.adjust(0, self.margin, 0, -self.margin)
 
-            if bg is not None:
-                p.setBrush(bg if isinstance(bg, QBrush) else QBrush(bg))
+            if content.background is not None:
+                p.setBrush(QColor.fromRgba(content.background))
             else:
-                # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
                 c = 255 if dark else 0
                 p.setBrush(QColor(c, c, c, alpha))
             self._drawBackground(p, opt, index)
 
-            state = index.data(Qt.ItemDataRole.CheckStateRole)
-            if state is not None:
+            if content.check is not None:
                 self._drawCheckBox(p, opt, index)
             p.restore()
-
-            self._draw_text(p, opt, index, dark, state is not None)
+            self._draw_text(p, opt, content.text_style, dark)
         finally:
             p.end()
         return pm
@@ -278,7 +310,7 @@ class LeanTableDelegate(TableItemDelegate):
         painter.setClipRect(option.rect)
         option.rect.adjust(0, self.margin, 0, -self.margin)
 
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        # 与整格渲染共用行状态配色。
         row = index.row()
         selected = row in self.selectedRows
         is_pressed = self.pressedRow == row
@@ -290,8 +322,8 @@ class LeanTableDelegate(TableItemDelegate):
         alpha = self._bg_alpha(selected, is_pressed, is_hover,
                                is_alternate, dark)
 
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
-        brush = index.data(Qt.ItemDataRole.BackgroundRole)
+        # 复杂背景刷直接绘制到视口，保留渐变和透明度。
+        brush = index.data(_R_BG)
         painter.setBrush(brush if brush is not None
                          else QColor(255 if dark else 0,
                                      255 if dark else 0,
@@ -302,80 +334,62 @@ class LeanTableDelegate(TableItemDelegate):
                 and self.parent().horizontalScrollBar().value() == 0):
             self._drawIndicator(painter, option, index)
 
-        state = index.data(Qt.ItemDataRole.CheckStateRole)
-        if state is not None:
+        if index.data(_R_CHECK) is not None:
             self._drawCheckBox(painter, option, index)
         painter.restore()
 
-        self._draw_text(painter, option, index, dark, state is not None)
+        self._draw_text(painter, option, self._text_style(index), dark)
 
-    # 文本回退直绘路径的唯一文本出口
-
-    def _draw_text(self, painter, option, index, dark, has_check):
-        text = index.data(Qt.ItemDataRole.DisplayRole)
-        if not text:
+    def _draw_text(self, painter, option, text_style, dark):
+        if text_style is None:
             return
-        text = str(text)
 
         rect = option.rect.adjusted(_TEXT_INSET_L, 0, -_TEXT_INSET_R, 0)
         if rect.width() <= 0 or rect.height() <= 0:
             return
 
-        # 这一段连着处理中间变量计算和样式外观，前后顺序接起来看更清楚
-        font = index.data(Qt.ItemDataRole.FontRole) or self._default_font()
-        painter.setFont(font)
-
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-        fm = self._metrics(font)
-        key = (text, rect.width(), font.pointSizeF(), font.bold())
-        elided = self._elide_cache.get(key)
-        if elided is None:
-            # 逐行省略：含 '\n' 的文本按行分别 elide，否则两行结构会被截没
-            elided = "\n".join(
-                fm.elidedText(seg, Qt.TextElideMode.ElideRight, rect.width())
-                for seg in text.split("\n"))
-            if len(self._elide_cache) > _ELIDE_CACHE_MAX:
-                self._elide_cache.clear()
-            self._elide_cache[key] = elided
-
-        fg = index.data(Qt.ItemDataRole.ForegroundRole)
-        if fg is not None:
-            # ForegroundRole 返回 QBrush，不能直接 QColor(brush)
-            color = QColor(fg.color() if hasattr(fg, "color") else fg)
-        else:
-            color = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
-
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
-        align = index.data(_R_ALIGN)
-        flags = (int(align) if align is not None else _ALIGN_DEFAULT) | _TEXT_WRAP
-        # 必须带 TextWordWrap，否则 '\n' 不换行
-
-        # 文本层预渲染 QPixmap，滚动帧只 blit。键含 dpr：跨屏拖动窗口时物理分辨率变化必须重渲染，否则发糊
+        # 字形相同的文本层可以跨行列和选中状态复用。
         dev = painter.device()
         dpr = dev.devicePixelRatioF() if dev is not None else 1.0
-        key = (index.row(), index.column(), rect.width(), rect.height(),
-               text, dark, font.family(), font.pointSizeF(), font.weight(),
-               font.bold(), color.rgba(), flags, dpr)
-        pm = self._text_pm_cache.get(key)
+        key = (rect.width(), rect.height(), text_style, dark, dpr)
+        cache = self._text_pm_cache
+        pm = cache.get(key)
         if pm is None:
+            # 多行文本逐行截断，保留原有换行位置。
+            text, font, foreground, flags = text_style
+            elide_key = (text, rect.width(), font)
+            elided = self._elide_cache.get(elide_key)
+            if elided is None:
+                fm = self._metrics(font)
+                elided = "\n".join(
+                    fm.elidedText(seg, Qt.TextElideMode.ElideRight, rect.width())
+                    for seg in text.split("\n"))
+                if len(self._elide_cache) >= _ELIDE_CACHE_MAX:
+                    self._elide_cache.clear()
+                self._elide_cache[elide_key] = elided
+
+            if foreground is None:
+                color = QColor(255, 255, 255) if dark else QColor(0, 0, 0)
+            else:
+                color = QColor.fromRgba(foreground)
             pm = self._render_text_pixmap(rect, font, color, flags, elided, dpr)
-            if len(self._text_pm_cache) > _TEXT_PM_CACHE_MAX:
-                self._text_pm_cache.clear()
-            self._text_pm_cache[key] = pm
+            if len(cache) >= _TEXT_PM_CACHE_MAX:
+                cache.popitem(last=False)
+            cache[key] = pm
+        else:
+            cache.move_to_end(key)
         painter.drawPixmap(rect.topLeft(), pm)
 
     @staticmethod
     def _render_text_pixmap(rect, font, color, flags, elided, dpr) -> QPixmap:
         """把一段 elided 文本渲染成透明底位图。"""
-        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
+        # 透明底保留选中、悬停和自定义背景。
         pm = QPixmap(max(1, ceil(rect.width() * dpr)),
                      max(1, ceil(rect.height() * dpr)))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
-            # 下面几步连续调用方法把这段流程走完，顺序有先后
             p.setFont(font)
             p.setPen(color)
             p.drawText(QRect(0, 0, rect.width(), rect.height()), flags, elided)

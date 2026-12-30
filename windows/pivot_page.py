@@ -111,6 +111,12 @@ class PivotPage(QWidget):
         super().showEvent(event)
         self._sync_popout_hint()
 
+    def hideEvent(self, event):
+        # 切走整个模块时，后台子页无需继续移动。再次显示时 Pivot 会校准指示条。
+        self._stack_transition.stop_and_reset()
+        self.pivot.slideAni.stop()
+        super().hideEvent(event)
+
     def resizeEvent(self, event):
         # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().resizeEvent(event)
@@ -145,9 +151,16 @@ class PivotPage(QWidget):
         self._pages.append(page)
         self._page_meta.append((page, text, icon))
         if self.pivot.currentRouteKey() is None:
-            # QStackedWidget 首子页自动成为当前页，而 Pivot 初始无选中项；这里同步选中态，保证首次进入 Hub 时下划线与当前子页一致。Pivot.showEvent 会把指示条吸附到正确位置，不会从 (0,0) 空滑一次
+            # 首个子页由 Qt 自动选中，指示条直接落在对应标签下。
             self.pivot.setCurrentItem(page.objectName())
+            self._snap_indicator()
         return page
+
+    def _snap_indicator(self):
+        # Fluent 的指示条有独立动画，页面直切时不让它继续追赶选中项。
+        self.pivot.slideAni.stop()
+        self.pivot.slideAni.setValue(self.pivot.currentIndicatorGeometry())
+        self.pivot.update()
 
     def _transition_panel_key(self):
         """映射到 perf_animation_<panel> 覆盖键；无独立覆盖的 Hub 回退全局开关。"""
@@ -166,9 +179,14 @@ class PivotPage(QWidget):
         if idx < 0:
             # 未注册在本容器的页面不强行切栈
             return
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
+        # 跨模块直达子页时会先选好隐藏的子页，滑入只交给外层栈。
         self.pivot.setCurrentItem(page.objectName())
-        self._stack_transition.switch(idx, invalid_raise=False)
+        if self.stack.currentWidget() is page:
+            return
+        self._stack_transition.switch(
+            idx, duration=None if self.stack.isVisible() else 0, invalid_raise=False)
+        if not self._stack_transition.is_running():
+            self._snap_indicator()
 
     def pages(self):
         return list(self._pages)

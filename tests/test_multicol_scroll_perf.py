@@ -332,6 +332,11 @@ def test_icon_cell_falls_back_to_native_paint():
     d = LeanTableDelegate(t)
     t.setItemDelegate(d)
 
+    # 先缓存同列、同行底色、同文本的无图标格，图标格仍应走原生绘制。
+    t.item(3, 1).setText(t.item(1, 1).text())
+    _paint_one(d, t, 3, 1)
+    assert len(d._cell_pm_cache) == 1
+
     pm_a = QPixmap(120, 38); pm_a.fill(QColor(64, 64, 64))
     pa = QPainter(pm_a)
     oa = QStyleOptionViewItem(); oa.rect = QRect(0, 0, 120, 38)

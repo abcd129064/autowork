@@ -227,10 +227,13 @@ def apply_theme(host):
                 qconfig.theme = target_theme
                 qconfig.themeChanged.emit(target_theme)
 
-            # 业务 QSS 挂 stackedWidget 而不挂窗口自身
+            # 所有可见窗口同步换色。主窗口未显示的模块按页分批刷新。
             host._apply_business_qss()
-            # 单次干净 QSS 下发：扁平合并源 + 仅写变化项 + 清 dirty-qss，覆盖不可见页
-            qss_runtime.apply_stylesheet_once(target_theme)
+            pages = getattr(host, "_page_styles", None)
+            if pages is None:
+                qss_runtime.apply_stylesheet_once(target_theme)
+            else:
+                qss_runtime.apply_stylesheet_once(target_theme, pages)
 
             # 字体必须放在主题之后；高度强制同步做完，避免首帧后再跳一次行高
             host._apply_global_font()
@@ -378,7 +381,7 @@ class AppearanceMixin:
         return apply_theme(self)
 
     def _apply_business_qss(self):
-        """业务 QSS 挂到 stackedWidget。"""
+        """加载页面业务样式。"""
         return qss_runtime.apply_business_qss(self)
 
     def _reset_qss_compose_trees(self):

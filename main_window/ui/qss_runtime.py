@@ -3,15 +3,17 @@
 
 import os
 
+from PySide6.QtWidgets import QWidget
 from qfluentwidgets import (FluentStyleSheet, Theme, qconfig,
                             setCustomStyleSheet)
 from qfluentwidgets.common.style_sheet import (
     styleSheetManager, StyleSheetCompose, CustomStyleSheet, StyleSheetFile,
-    getStyleSheet, renderQss,
+    renderQss,
 )
 
 from core.app_paths import get_resource_dir
 from core.theme_qss import current_accent_hex
+from .page_styles import PageStyles
 
 
 def load_qss(theme_name):
@@ -28,13 +30,14 @@ def load_qss(theme_name):
 
 
 def apply_business_qss(window):
-    """把业务 QSS 挂到 window.stackedWidget 上，并保证后续主题刷新也不丢样式。"""
-    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
+    """主窗口按页挂载业务样式，其他窗口保留原有的整栈样式。"""
     accent = current_accent_hex()
     already = bool(getattr(window, "_business_qss_applied", False))
     last_accent = getattr(window, "_business_qss_accent", accent)
+    pages = getattr(window, "_page_styles", None)
     if already and last_accent == accent:
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
+        if pages is not None:
+            return False
         sw = window.stackedWidget
         prop = getattr(sw, "property", None)
         if not callable(prop):
@@ -46,9 +49,15 @@ def apply_business_qss(window):
             return False
         if has_custom:
             return False
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-    setCustomStyleSheet(window.stackedWidget,
-                        load_qss('light'), load_qss('dark'))
+
+    # 主窗口首次应用主题时还在装配工作台，后续模块会陆续加入页面栈。
+    light, dark = load_qss('light'), load_qss('dark')
+    if pages is not None:
+        pages.set_sheets(light, dark)
+    elif not already and hasattr(window, "homeInterface"):
+        pages = window._page_styles = PageStyles.attach(window, light, dark)
+    if pages is None:
+        setCustomStyleSheet(window.stackedWidget, light, dark)
     window._business_qss_applied = True
     window._business_qss_accent = accent
     return True
@@ -90,20 +99,21 @@ def _leaf_content(leaf, theme):
     return leaf.content(t)
 
 
-def apply_stylesheet_once(theme=None):
-    """单次干净下发全部已注册控件的 Fluent + 自定义 QSS，返回 (写入数, 总数)。"""
-    # 这段连续算出几个关键变量备用，后面几步直接引用结果
+def apply_stylesheet_once(theme=None, pages=None):
+    """合并每个控件的样式源，返回同步写入数与注册总数。"""
     manager = styleSheetManager
     t = qconfig.theme if theme is None or theme == Theme.AUTO else theme
+    if pages is not None:
+        pages.begin(t)
+
+    # 同一轮切换中共享 Fluent 文件内容和强调色替换结果。
     content_cache = {}
     render_cache = {}
     removes = []
     applied = 0
     items = list(manager.widgets)
     for widget in items:
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
-            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             source = manager.source(widget)
             clean = _build_clean_compose(widget, source)
             parts = []
@@ -124,17 +134,16 @@ def apply_stylesheet_once(theme=None):
                         content_cache[key] = content
                 rendered = render_cache.get(content)
                 if rendered is None:
-                    # 这几行连续准备后续要用的数据，中间变量都在这里算好
                     rendered = renderQss(content)
                     render_cache[content] = rendered
                 parts.append(rendered)
-            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+            # 样式源始终同步更新，等待刷新时新建的子控件也能使用当前主题。
             qss_text = '\n'.join(parts)
             manager.widgets[widget] = clean
             if widget.property('dirty-qss'):
                 widget.setProperty('dirty-qss', False)
-            if widget.styleSheet() != qss_text:
-                # 连续完成样式外观以及数值累计，每一步都在为下一句做铺垫
+            old = widget.styleSheet()
+            if old != qss_text and not (pages and pages.defer(widget, old, qss_text)):
                 widget.setStyleSheet(qss_text)
                 applied += 1
         except RuntimeError:
@@ -145,6 +154,8 @@ def apply_stylesheet_once(theme=None):
             manager.deregister(widget)
         except Exception:
             pass
+    if pages is not None:
+        pages.schedule()
     return applied, len(items)
 
 
@@ -177,9 +188,10 @@ def enforce_toolbar_button_height(ui):
         w = getattr(ui, name, None)
         if w is None:
             continue
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
-            # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+            # 首次显示隐藏工具栏时，Fluent 会用样式表的最小高度覆盖之前的固定值。
+            if isinstance(w, QWidget):
+                w.ensurePolished()
             min_fn = getattr(w, "minimumHeight", None)
             max_fn = getattr(w, "maximumHeight", None)
             if (callable(min_fn) and callable(max_fn)
