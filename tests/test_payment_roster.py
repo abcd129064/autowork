@@ -62,12 +62,73 @@ def test_managed_only_table_uses_bill_evidence_and_keeps_history_empty(tmp_path)
     assert CollectionView(moved).unmatched[CUTOVER] == [paid]
 
 
-def test_missing_venue_is_not_evidence_of_transfer():
-    original = [history(108, "A", "", ""), history(109, "B")]
-    view = CollectionView(Ledger(original).with_roster([desk(10, "A"), desk(11, "B", venue="")]))
-    assert [d.kind for d in view.differences] == ["场地缺失", "场地缺失"]
+@pytest.mark.parametrize("club,venue", [("", ""), ("甲球房", ""), ("", "01")])
+def test_missing_history_site_is_filled_only_for_interface_months(club, venue):
+    original = history(108, "A", club, venue, "C")
+    other = history(109, "B", code="C")
+    devices = [desk(10, "A"), desk(11, "B")]
+    meta = {"roster": devices, "equipments": [
+        {"tableNo": d["name"], "clubName": "甲球房", "contractNo": "C"} for d in devices]}
+    unpaid = replace(bill(1, "C"), count=2, pay_count=2, payable="700")
+    paid = replace(unpaid, id="2", state="1")
+    ledger = Ledger([original, other]).synced(CUTOVER, [unpaid], meta).synced("2027-01", [paid])
+    view = CollectionView(ledger)
+
+    # 同合同的两台设备一起核对。旧账期仍按原表，补场地不会让历史欠款进入催款名单。
+    assert not view.differences and not view.unmatched[CUTOVER]
+    row, second = view.rows_for(CUTOVER)
+    assert (row.club, row.venue, row.code) == ("甲球房", "01", "C")
+    assert view.table_fields(row)["contract_no"] == "C"
+    assert view.groups(CUTOVER)[2] == [[row, second]]
+    assert all(view.payment(r, "2027-01") == "已付" for r in view.current)
+    assert view.rows_for(HISTORY[-1])[0] is original
+    assert (original.club, original.venue) == (club, venue)
+    assert not view.eligible(original, HISTORY[-1])
+
+
+def test_missing_current_site_or_contradictory_partial_history_still_requires_review():
+    original = [history(108, "A", "", ""), history(109, "B"),
+                history(110, "C", "乙球房", ""), history(111, "D", "", "02")]
+    devices = [desk(10, "A", club=""), desk(11, "B", venue=""), desk(12, "C"), desk(13, "D")]
+    view = CollectionView(Ledger(original).with_roster(devices))
+    assert [d.kind for d in view.differences] == ["场地缺失", "场地缺失", "场地不符", "场地不符"]
     assert [d.history for d in view.differences] == original
     assert all(view.payment(row, HISTORY[-1]) == "/" for row in view.current)
+
+
+def test_filled_site_needs_bill_evidence_and_respects_contract_device_counts():
+    original = history(108, "A", "", "")
+    original.history[HISTORY[-1]] = "免赠"
+    meta = {"roster": [desk(10, "A")]}
+    paid = bill(1, "C", "1")
+    missing = CollectionView(Ledger([original]).synced(CUTOVER, [], meta))
+    assert missing.payment(missing.current[0], CUTOVER) == "无合同"
+    assert missing.payment(original, HISTORY[-1]) == "免赠"
+    assert missing.payment(missing.current[0], "2027-01") == "待同步"
+
+    # 同名球房的已付账单不能替代设备绑定，旧编号也不能把另一家球房的款项带过来。
+    for row, order in [(original, paid), (replace(original, code="C"), replace(paid, club="乙球房"))]:
+        view = CollectionView(Ledger([row]).synced(CUTOVER, [order], meta))
+        assert view.unmatched[CUTOVER] == [order] and not view.matches
+    meta["equipments"] = [{"tableNo": "A", "contractNo": "C", "clubName": "甲球房"}]
+    matched = CollectionView(Ledger([original]).synced(CUTOVER, [paid], meta))
+    assert matched.payment(matched.current[0], CUTOVER) == "已付"
+    assert not matched.unmatched[CUTOVER]
+    mismatch = replace(paid, count=2, pay_count=1)
+    conflict = CollectionView(Ledger([original]).synced(CUTOVER, [mismatch], meta))
+    assert conflict.unmatched[CUTOVER] == [mismatch] and not conflict.matches
+
+
+def test_saved_manual_assignment_for_filled_site_keeps_same_device(tmp_path):
+    row = history(108, "A", "", "")
+    ledger = Ledger([row], manual_links={"1": [-10]}, snapshots={CUTOVER: [bill(1, "C")]},
+                    table_meta={"roster": [desk(10, "A")]})
+    path = tmp_path / "cache.json"
+    ledger.save(path)
+    loaded = Ledger.load(path)
+    assert loaded.manual_links == {"1": [108]}
+    assert (108, CUTOVER) in CollectionView(loaded).manual_matched
+    assert loaded.with_roster([desk(10, "A", "乙球房", "02")]).manual_links == {"1": []}
 
 
 def test_transfer_does_not_inherit_old_debt_or_contract():

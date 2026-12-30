@@ -1,6 +1,6 @@
 """按球桌管理设备 ID 逐台核对历史绑定，保留同号设备和两侧差异。"""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from core.payment_ledger import Binding, HISTORY, text
 
@@ -14,13 +14,14 @@ class DeskDifference:
 
 
 class DeviceRoster:
-    """同号且场地一致的唯一记录才沿用历史行，其他设备用独立的内部编号。"""
+    """桌号唯一且场地信息没有冲突时，沿用台账行号和合同编号。"""
 
     def __init__(self, history, devices):
         self.rows = []
         self.devices = {}
         self.differences = []
         self.flags = {}
+        self.filled = set()
         if not devices:
             self.rows = history
             return
@@ -54,11 +55,15 @@ class DeviceRoster:
             kind = "重复桌号"
         elif not prior:
             kind = "仅球桌管理"
-        elif not all((venue, club, prior.venue, prior.club)):
+        elif not venue or not club:
             kind = "场地缺失"
-        elif not no or venue != prior.venue or club != prior.club:
+        elif not no or (prior.venue and venue != prior.venue) or (prior.club and club != prior.club):
             kind = "场地不符"
         else:
+            # 只给接口月份补场地，历史台账和跨月补缴仍用原行核对。
+            if not prior.venue or not prior.club:
+                prior = replace(prior, club=club, venue=venue)
+                self.filled.add(prior.row)
             self.rows.append(prior)
             self.devices[prior.row] = device
             return

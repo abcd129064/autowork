@@ -461,8 +461,16 @@ class Ledger:
             links[str(key)] = sorted({int(n) for n in nums}) if valid else []
         meta = data.get("table_meta")
         related = {m: [Bill(**item) for item in items] for m, items in data.get("related_bills", {}).items()}
-        return cls(rows, snapshots, data.get("updated", {}), links, meta if isinstance(meta, dict) else {},
-                   data.get("bridge_by_month") or {}, related)
+        ledger = cls(rows, snapshots, data.get("updated", {}), links, meta if isinstance(meta, dict) else {},
+                     data.get("bridge_by_month") or {}, related)
+        # 旧快照用负设备 ID 保存场地缺失桌台的人工归属。补齐场地后，同一台设备改用台账行号。
+        if any(n < 0 for nums in links.values() for n in nums):
+            roster = ledger.roster()
+            moved = {-int(roster.devices[n]["id"]): n for n in roster.filled}
+            for key, nums in links.items():
+                targets = [moved.get(n, n) for n in nums]
+                links[key] = sorted(targets) if len(set(targets)) == len(nums) else []
+        return ledger
 
 
 def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
@@ -595,7 +603,8 @@ class CollectionView:
         self.roster = ledger.roster()
         self.differences = self.roster.differences
         self.current = self.roster.rows
-        self.all_rows = [*ledger.bindings, *(r for r in self.current if r.row < 0)]
+        removed = [r for r in ledger.bindings if self.roster.devices and r.row not in self.roster.devices]
+        self.all_rows = [*self.current, *removed]
         self.table_fields_cache = self._build_table_fields(ledger.table_meta)
         self.repeats = Counter(r.no.upper() for r in self.current)
         self.history_repeats = Counter(r.no.upper() for r in ledger.bindings)
@@ -605,7 +614,6 @@ class CollectionView:
             self.history_rooms[row.venue].add(row.club)
         for row in self.current:
             self.rooms[row.venue].add(row.club)
-        removed = [r for r in ledger.bindings if self.roster.devices and r.row not in self.roster.devices]
         self._absent_codes = {code.strip() for r in removed for code in re.split("[、,，]", r.code) if code.strip()}
         changed = {r.club for r in removed} | {r.club for r in self.current if r.row < 0}
         live_index = _BindingIndex(self.current, changed, self._absent_codes)
@@ -698,6 +706,12 @@ class CollectionView:
                 return "补缴账单与历史球房或场地无法唯一对应"
         if kind == "bridge_conflict":
             return f"合同绑定 {len(numbers)} 台，账单设备 {bill.count} 台，无法唯一对应同一场地"
+        # 补齐的场地只能确认桌台位置。旧合同属于其他球房，或只凭球房名分摊时，仍须核对。
+        if not historical and any(r.row in self.roster.filled for r in rows):
+            if any(r.club != bill.club for r in rows):
+                return "账单球房与设备当前场地不符"
+            if kind == "club" and not bill.no:
+                return "球房设备清单有变化，需核对当月收费桌台"
         if kind == "contract" and rows and numbers and set(numbers) != {r.no.upper() for r in rows}:
             return f"合同绑定 {len(numbers)} 台，台账匹配 {len(rows)} 台，桌号不一致"
         if kind == "club_changed" and rows:
@@ -803,7 +817,7 @@ class CollectionView:
         if row.row < 0 and month in self.ledger.snapshots:
             return "待核对"
         end = self._carry_end.get(row.row)
-        if end is None or month < end:
+        if row.row not in self.roster.filled and (end is None or month < end):
             prior = status(row.history.get(HISTORY[-1]))
             if prior in ("买断", "退单", "免赠"):
                 return prior
