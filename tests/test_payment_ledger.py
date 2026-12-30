@@ -121,6 +121,34 @@ def client(session, cancelled=lambda: False):
     return LeaseClient("https://lease.invalid/prod-api", "example", session, cancelled)
 
 
+def test_shared_bill_across_orders_merges_order_context():
+    item = {"year": 2026, "month": 12, "id": "202", "equipmentNum": 1,
+            "paymentState": 0, "isTrial": False, "payableAmount": 350}
+    session = FakeSession([
+        {"code": 200, "total": 2, "rows": [
+            {"id": 36, "clubName": "甲球房", "tableNo": "001", "paymentState": "REFUNDING"},
+            {"id": 37, "clubName": "甲球房分店", "tableNo": "002", "paymentState": "PAY_SUCCESS"},
+        ]},
+        {"code": 200, "data": [dict(item, tableNo="002")]},
+        {"code": 200, "data": {"id": 36, "contractNoList": ["B1"]}},
+        {"code": 200, "data": [dict(item, clubName="甲球房", tableNo="001", contractNo="B1")]},
+    ])
+    bills = client(session).fetch(CUTOVER, lambda *_: None)
+    assert bills == [replace(entry(), contract="B1", no="002", refund=True, order="36")]
+
+
+def test_shared_bill_real_conflict_names_bill_and_fields():
+    item = {"year": 2026, "month": 12, "id": "202", "contractNo": "B1", "clubName": "甲球房",
+            "equipmentNum": 1, "isTrial": False, "payableAmount": 350}
+    session = FakeSession([
+        {"code": 200, "total": 2, "rows": [{"id": 36}, {"id": 37}]},
+        {"code": 200, "data": [dict(item, paymentState=0)]},
+        {"code": 200, "data": [dict(item, paymentState=1)]},
+    ])
+    with pytest.raises(ValueError, match="账单 202.*支付状态 0 / 1.*未更新"):
+        client(session).fetch(CUTOVER, lambda *_: None)
+
+
 def test_history_does_not_request_even_an_index():
     session = FakeSession([])
     with pytest.raises(ValueError):

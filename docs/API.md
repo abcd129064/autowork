@@ -741,7 +741,7 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 | --- | --- |
 | `service_url()` | 复用 `workers/table_worker.py` 的 HTTPS 域名 API1_BASE，租赁服务路径为 `/xqzs/prod-api`。不共享运维登录态，不向球桌清单的 HTTP 地址发送凭据。 |
 | `captcha()` / `login(session, credentials)` | 用户请求验证码后输入账号、密码及验证码，按顶层 token 鉴权。也支持本次手动输入令牌或由进程环境变量 AUTOWORK_LEASE_TOKEN 提供。应用不把凭据写入快照或日志。 |
-| `fetch_bills(auth, month, cancelled, progress)` | 2026-12 之前在建会话前拒绝请求。列表接口没有有效时间过滤参数，按 pageNum、pageSize 拉取订单索引。跳过明确不含目标月的订单，合并订单按 contractInfoList 中的 year、month 二次筛选。路径 ID 用订单 id，同一账单 id 仅保留一次。 |
+| `fetch_bills(auth, month, cancelled, progress)` | 2026-12 之前在建会话前拒绝请求。列表接口没有有效时间过滤参数，按 pageNum、pageSize 拉取订单索引。跳过明确不含目标月的订单，合并订单按 contractInfoList 中的 year、month 二次筛选。路径 ID 用订单 id，同一账单 id 仅保留一次：跨订单的球房/桌号回退值与订单退款标记做合并（任一来源退款即标退款待核），合同号缺失时可取详情 contractNoList 唯一值；账单自身的设备数、paymentState、isTrial、payableAmount、payNum 不一致才判冲突，报错附带账单 ID、订单 ID 与差异字段。 |
 | `LeaseClient(base, token, session, cancelled)` | 只读请求租赁订单和账单详情，每次请求前检查取消标志。 |
 | `PaymentSignals()` | `progress` 报告进度，`done` 返回本轮完整数据，`failed` 返回可展示的错误消息。 |
 | `PaymentTask(action)` | 线程池执行读取和校验。取消、分页不完整、接口异常、重复账单冲突或空结果覆盖非空时保留上次完整快照。 |

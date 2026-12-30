@@ -1,6 +1,5 @@
 """只读租赁账单，按用户选中的账期返回完整快照。"""
 from base64 import b64decode
-from dataclasses import replace
 import re
 from threading import Event
 from urllib.parse import urlsplit
@@ -120,7 +119,7 @@ class LeaseClient:
         if month < CUTOVER or month_key(*month.split("-")) != month:
             raise ValueError("历史月份不请求接口。")
         orders = [order for order in self.orders() if self._in_scope(order, month)]
-        unique = {}
+        unique, facts_by_id = {}, {}
         for index, order in enumerate(orders, 1):
             progress(index, len(orders))
             order_id = text(order["id"])
@@ -145,19 +144,38 @@ class LeaseClient:
                 def value(k):
                     return text(item.get(k)) or text((detail or {}).get(k)) or text(order.get(k))
 
+                contract = value("contractNo")
+                if not contract and detail:
+                    nos = {text(n) for n in detail.get("contractNoList") or [] if text(n)}
+                    contract = next(iter(nos)) if len(nos) == 1 else ""
+
                 count = value("equipmentNum")
+                item_count = text(item.get("equipmentNum"))
                 pay_count = text(item.get("payNum"))
                 trial = {"true": True, "false": False, "0": False, "1": True}.get(
                     text(item.get("isTrial")).lower())
-                bill = Bill(key, value("contractNo"), value("clubName"), value("tableNo"),
+                bill = Bill(key, contract, value("clubName"), value("tableNo"),
                             int(count) if count.isdigit() else 0, text(item.get("paymentState")),
                             trial, text(item.get("payableAmount")), order_id,
                             order.get("paymentState") in ("REFUNDING", "REFUNDED"),
                             int(pay_count) if pay_count.isdigit() else (-1 if pay_count else None))
+                facts = (item_count, bill.state, bill.trial, bill.payable, bill.pay_count)
                 old = unique.get(key)
-                if old and replace(bill, order=old.order) != old:
-                    raise ValueError("同一账单返回冲突数据，未更新。")
-                unique[key] = bill
+                if old:
+                    # 同一账单可能被多个订单的 contractInfoList 同时返回。订单级退款态、
+                    # 详情/列表回退出的球房与桌号允许不同，只有账单自身字段不一致才算冲突。
+                    old_facts = facts_by_id[key]
+                    if facts != old_facts:
+                        labels = ("设备数", "支付状态", "试用标记", "减免后金额", "实付桌数")
+                        diffs = [f"{label} {a or '空'} / {b or '空'}"
+                                 for label, a, b in zip(labels, old_facts, facts) if a != b]
+                        raise ValueError(f"同一账单返回冲突数据：账单 {key}（订单 {old.order} / "
+                                         f"{order_id}），{'；'.join(diffs)}，未更新。")
+                    bill = Bill(key, old.contract or bill.contract, old.club or bill.club,
+                                old.no or bill.no, bill.count if item_count else old.count,
+                                old.state, old.trial, old.payable, old.order,
+                                old.refund or bill.refund, old.pay_count)
+                unique[key], facts_by_id[key] = bill, facts
         return list(unique.values())
 
 
