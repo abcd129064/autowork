@@ -30,15 +30,19 @@
 | --- | --- |
 | `text(value)` / `status(raw)` | 去除两端空格，空值显示“未填”。收款备注保留在原值中，列表归为“已付”。 |
 | `channel_label(raw)` | 把 `WX_PAY`、`MANUAL`、`ALI_PAY` 等渠道码（含 `+` 分隔的多渠道）映射为中文标签，空值显示“—”。 |
+| `is_test_text(*values)` / `is_test_bill(bill)` | 测试球房判定：合同号或球房名含「测试」、`(test)`/`（test）`、独立 test 词（`(?<![a-z])test(?![a-z])`，避开 Protest 等英文单词）或「多批数据」（如 `1212多批数据` 及其第一批/第二批合同）。 |
 | `month_key(year, month)` / `period_of(record)` | 按合法年月生成 YYYY-MM。账单缺年月时从 startTime 取值，无法判定时拒绝覆盖快照。 |
 | `Binding(row, club, venue, no, code, owner, mode, state, kind, history)` | 原表行号、球房与桌号等绑定信息，history 存放按月原值。 |
-| `Bill(id, contract, club, no, count, state, trial, payable, order, refund=False, pay_count=None, issue="", channel="")` | 单笔租赁账单。退款、覆盖桌数和实付桌数参与归属核对；`issue` 非空记录跨订单返回值冲突原因；`channel` 存接口支付渠道原值（`WX_PAY` / `MANUAL` / `ALI_PAY`，多渠道以 `+` 连接），`channel_text` 转为中文展示。 |
-| `read_history(path)` | 从“支付情况”按表头读取 2026-01 至 11 月。展开实际纵向合并，排除测试销售和空桌号。每条绑定保留来源行号，重复桌号不合并。忽略表内 12 月及以后的支付值。 |
+| `Bill(id, contract, club, no, count, state, trial, payable, order, refund=False, pay_count=None, issue="", channel="", order_no="", order_original="", order_price="", rent="", total_rent="")` | 单笔租赁账单。退款、覆盖桌数和实付桌数参与归属核对；`issue` 非空记录跨订单返回值冲突原因；`channel` 存接口支付渠道原值，`channel_text` 转中文；`order_no` 为业务订单编号 `orderNo`（区别于系统主键 `order`），`order_original`/`order_price` 为订单级减免前原价与实付口径金额，`rent`/`total_rent` 为账单级单台单价与本期总额（不取订单详情 `totalRent`）。新字段均有默认值，兼容旧快照 JSON。 |
+| `money_text(value)` | 金额转「350 元」「0.01 元」格式，空值/非法值返回「—」。 |
+| `table_share(bill)` | 本桌当月减免后均摊金额（`payableAmount / count`），无法计算返回「—」。 |
+| `table_rent(bill)` | 返回 `(本桌金额文本, 口径说明)`：优先接口 `rent` 单价；缺失时按减免后金额或 `totalRent` 均摊折算并在说明中注明「折算」。 |
+| `read_history(path)` | 从“支付情况”按表头读取 2026-01 至 11 月。展开实际纵向合并，排除测试销售、测试球房名称和空桌号。每条绑定保留来源行号，重复桌号不合并。忽略表内 12 月及以后的支付值。 |
 | `Ledger(bindings, snapshots, updated, manual_links=None)` | 前四项均可省略。`imported` 只替换表格绑定和历史月，`synced` 只替换所选接口月。`manual_links` 为 `{账单 ID: [表格行号...]}` 的人工归属映射，`with_manual_link(bill_id, rows)` 返回更新后的新实例（`rows` 为空则清除）。缓存写入本机用户应用数据目录 JSON，临时文件写完再替换，兼容无 `manual_links` 旧缓存。 |
-| `CollectionView(ledger)` | 月度状态按绑定显示。自动匹配要求合同编号、球房、设备数与表格对应，排除桌号复用与同桌同月多单；账单 `paymentState=1`（整笔结清）时不再因 `payNum` 小于 `equipmentNum` 判待核，未付账单仍核 `payNum`。`manual_links` 人工归属优先于自动匹配与 `issue` 隔离，归属后按账单自身状态显示且不计入 `unmatched`。`unmatched` 原因存 `reasons[bill_id]`，`manual_matched` 记录人工归属的 `(row, month)`。`groups(..., pay_state="", channel="", bill_state="")` 支持按支付状态、渠道中文标签与表格账单状态筛选。 |
+| `CollectionView(ledger)` | 月度状态按绑定显示。`is_test_bill` 命中的测试账单在视图层直接跳过（含旧本地快照已缓存或已误设人工归属的测试单），不进自动匹配、待核清单与桌台状态。2026-12 起按接口数据优先自动归属：合同号在 Excel 编号中命中即直接挂到这些行（球房名错字、标注桌数与设备数差异不再拦截），状态取接口；合同号未录入 Excel 且非 `issue` 时，合同号未录入 Excel 或 Excel 球房名与接口不一致（如 MK台球俱乐部/星秀台球房）时，若 `table_meta` 中该合同编号绑定的设备桌号数等于 `count` 且能唯一命中未被认领、同场地的 `count` 行，按合同绑定设备桌号桥接归属（记入 `bridge_matched`，只展示接口状态不进 `strict_matched` 自动催款，归属方式显示「合同设备匹配」）；桥接不成立时再按同球房未被认领的空闲行数恰好等于设备数且同场地兜底（合同未绑设备如八号基地场景不受影响）；同桌同月多单争用、`issue` 跨订单冲突、桌号复用仍进 `unmatched`（原因存 `reasons[bill_id]`）；无合同号且无球房名的孤儿账单直接跳过，场地号为空不拦截状态显示（仅不进 `strict_matched` 自动催款）；`payNum` 为收费设备数（常有赠送台使其小于 `equipmentNum`），不作为显示与自动匹配拦截项，自动催款 `eligible` 对非人工行仍保守限制 `pay_count == count`。`manual_links` 人工归属优先于自动匹配与 `issue` 隔离；`manual_matched` 记录人工归属，`club_matched` 记录球房兜底归属，`bridge_matched` 记录合同绑定设备桥接归属，`strict_matched` 记录合同号/球房/桌数完全一致的非人工匹配（自动催款 `eligible` 仅限 `strict_matched` 或人工归属，避免放宽匹配误催）。未匹配到接口账单且非 `ambiguous` 的行，若上一个月（含历史标签或已延续月份）状态为 `买断`、`退单` 或 `免赠`，状态直接延续为对应状态（这三类无付费情况；中间月份匹配到接口账单或 `ambiguous` 时中断延续）；其余才回落 `未匹配`（该月已同步）或 `待同步`（未同步）。`groups(..., pay_state="", channel="", bill_state="")` 支持按接口支付状态、渠道中文标签与台账状态筛选。 |
 | `export_xlsx(path, header, rows, sheet_title=...)` | 用 openpyxl 导出 xlsx（表头加粗填色、首行冻结、列宽自适应，单元格强制文本格式防公式与编号变形），返回写入行数。 |
 
-“选月未付”取原表未付或接口月账单支付状态 0。“催款球房”按场地号归组，排除桌号重复、身份不全与场地名冲突。历史月限生效中的月收、季收、年收。接口月限非试用、减免后金额为正且无退款标记。仅供核对，复制文案不会发消息。
+“选月未付”在 2026-11 及以前取表格原值，2026-12 起统一取接口 `paymentState=0`。“催款球房”按场地号归组并排除桌号重复。历史月限生效中的月收、季收、年收且表格编号齐全、场地唯一；接口月只看接口非试用、减免后金额为正且无退款标记，不再要求表格已填合同编号；自动匹配要求 `strict_matched`（合同号/球房/桌数完全一致且 `pay_count == count`）与场地唯一，人工归属确认的行豁免严格匹配与 `payNum` 差异限制。仅供核对，复制文案不会发消息。
 
 “已付仍试用”列出已付月份非空且试用标记仍为真的绑定。试用依据取最近已匹配账单的明确 isTrial 值，缺失时用原表收费模式。接口月的已付候选要求 paymentState 为 1 且 payableAmount 为正，零元和退款记录不作收款凭证。首个已付月按账期展示，精确到账时间及当前设备状态仍需后台复核。
 
@@ -743,9 +747,12 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 | --- | --- |
 | `service_url()` | 复用 `workers/table_worker.py` 的 HTTPS 域名 API1_BASE，租赁服务路径为 `/xqzs/prod-api`。不共享运维登录态，不向球桌清单的 HTTP 地址发送凭据。 |
 | `captcha()` / `login(session, credentials)` | 用户请求验证码后输入账号、密码及验证码，按顶层 token 鉴权。也支持本次手动输入令牌或由进程环境变量 AUTOWORK_LEASE_TOKEN 提供。应用不把凭据写入快照或日志。 |
-| `fetch_bills(auth, month, cancelled, progress)` | 2026-12 之前在建会话前拒绝请求。列表接口没有有效时间过滤参数，按 pageNum、pageSize 拉取订单索引。跳过明确不含目标月的订单，合并订单按 contractInfoList 中的 year、month 二次筛选。路径 ID 用订单 id，同一账单 id 仅保留一次：跨订单的球房/桌号回退值与订单退款标记做合并（任一来源退款即标退款待核），合同号缺失时可取详情 contractNoList 唯一值；账单自身的设备数、paymentState、isTrial、payableAmount、payNum 不一致时记入 `Bill.issue`（写明来源订单与差异字段），隔离进 `unmatched` 待核清单、关联绑定显示「待核对」，不再中断整月同步。对已付账单（paymentState=1）的来源订单补拉 `paymentRecords/{id}`，按 `PAY_SUCCESS` 流水的 `paymentMethod`（WX_PAY / MANUAL / ALI_PAY）判定微信或手动渠道，忽略未付流水；未付订单不请求流水，流水接口失败回退列表行 `paymentMethod`，多渠道或跨来源渠道合并，取消仍抛 InterruptedError。 |
+| `fetch_bills(auth, month, cancelled, progress, *, with_meta=False)` | 2026-12 之前在建会话前拒绝请求。**以月度账单表 `GET /system/contractInfo/list?year=…&month=…` 为主表**（分页按 total 校验取全，过滤 `delFlag=2` 与非目标账期），不再走 `leaseOrder` 订单列表反查——续租合同当月未付款账单未生成支付订单（`leaseOrderId=null`），走订单表会整批漏掉未付账单（锦屹类问题）。`contractNo`/`clubName` 在账单原始行常为 null，经 `contract/list`（必要时 `contract/{contractId}` 单查）按 `contractId` 映射补齐；`payable` 优先取订单侧 `contractInfoList` 的 `payableAmount`（减免后金额），无订单账单回退账单 `price`（实际应付金额）。同时拉取 `leaseOrder/list` 并扫描 `_in_scope` 或 `leaseOrderId` 命中订单的 `contractInfoList/{orderId}`（路径参数为 `leaseOrder.id`）补订单号 `orderNo`、`originalPrice`、订单 `price`、退款态（`REFUNDING`/`REFUNDED` → 退款待核），并核对跨订单来源的 `(equipmentNum, paymentState, isTrial, payableAmount, payNum)` 是否一致：不一致记入 `Bill.issue`（写明来源订单与差异字段）隔离进 `unmatched` 待核、关联绑定显示「待核对」，不中断整月同步。`contractInfoList` 返回了主表外的目标月账单也兜底并入。单条 `leaseOrder/{id}` 详情兜底失败不阻断整月（登录失效除外）。命中 `is_test_bill` 的测试账单直接丢弃、不拉流水；合同状态 `EXPIRED` 的未付账单（失效/换签合同残留出账）与合同号球房名均缺失的孤儿账单同步时直接丢弃、不写入快照。已付账单按关联订单查 `paymentRecords/{leaseOrder.id}`（按订单缓存避免重复请求），取 `PAY_SUCCESS` 流水的 `paymentMethod`（WX_PAY / MANUAL / ALI_PAY）合并渠道，失败或无成功流水回退订单 `paymentMethod`，未付账单不查流水，取消仍抛 `InterruptedError`。  `with_meta=True` 时返回 `(bills, table_meta)`，额外拉取设备/合同附加信息（见 `LeaseClient.table_meta`）。 |
+| `LeaseClient.table_meta()` | 同步逐桌附加字段：拉全 `system/equipment/list` 提取 `tableNo/clubName/contractId/contractNo/installTime`；合同 `startTime/contractNo` 取 `contract/list`（缓存复用），未在主合同列表中的子合同 `contractId` 用 12 线程 Session 复用并发查 `contract/{id}` 补齐；`cancelOrderDate` 从免认证 `listext`（`pageNo`/`count` 分页，`pageSize=1000` 全套空筛选参数）按非空过滤拉取。listext 失败不阻断主同步，置空 `cancel_dates` 并写入 `warning`。 |
+| `Ledger.table_meta` | 持久化在 `device_payments.json` 的 `table_meta` 字段（默认 `{}`）。`Ledger.synced(period, bills, table_meta=None)` 传 `None` 时保留旧值；`imported`/`with_manual_link` 同样保留。 |
+| `CollectionView.table_fields(row)` | 返回该桌预计算的 `install_time / contract_start / contract_no / cancel_date`（空给 `""`）。设备按 `tableNo`（忽略大小写）匹配、球房名消歧、多记录取最新 `createTime`；合同编号与开始时间优先设备绑定合同，设备未绑合同回退台账 `code` 精确匹配合同 `contractNo`；`cancel_date` 按桌号匹配 `cancel_dates`（多条时按场地号/球房名收敛）。逐桌明细列表新增「合同编号 / 合同开始时间 / 安装时间 / 退单日期」四列（位于付款渠道与月份列之间，支持三态排序与导出），整台详情摘要同步展示。 |
 | `merge_channel(*values)` | 合并多个渠道字符串，按 `+` 拆分去重排序后重新连接。 |
-| `LeaseClient(base, token, session, cancelled)` | 只读请求租赁订单、账单详情与支付流水（`paymentRecords/{id}`），每次请求前检查取消标志。 |
+| `LeaseClient(base, token, session, cancelled)` | 只读请求租赁订单、账单详情与支付流水（`paymentRecords/{id}`），每次请求前检查取消标志。同步时同时写入 `orderNo` / `originalPrice` / `price`（订单行或详情）与账单级 `rent` / `totalRent`（仅 `contractInfoList` item）。 |
 | `PaymentSignals()` | `progress` 报告进度，`done` 返回本轮完整数据，`failed` 返回可展示的错误消息。 |
 | `PaymentTask(action)` | 线程池执行读取和校验。取消、分页不完整、接口异常或空结果覆盖非空时保留上次完整快照；单笔账单跨订单冲突隔离到待核清单，不影响其余账单落快照。 |
 
@@ -1815,9 +1822,9 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 主窗口左侧一级导航“设备收款”对应 `PaymentHub(parent)`，路由为 `paymentHub`，首次进入才创建。可在“设置”中选为默认启动页面。主窗口和弹出运维面板的“安装清单”均跳回同一收款页，保留账期和筛选。独立运行运维程序时由 `PaymentWindow(parent)` 打开，模块的 `main()` 支持单独启动。
 
-主窗口采用 `PivotPage`，三个 `PaymentPage(hub, view)` 子页共用所选账期，搜索、销售、收费模式、支付状态、付款渠道和分页独立保留（逐桌明细另有表格账单状态筛选，如未绑合同/未绑账单）。右上角的弹出面板将同一组子页放到左侧导航，打开时沿用当前子页、账期和筛选。此后两边各自筛选，共用 `PaymentSession(parent, cache, source)` 的快照和后台任务。关掉弹出面板不会取消主窗口的任务。各页工具栏「导出」将当前筛选后的全部结果（跨分页）写成 xlsx。`PaymentSession.apply_local(ledger, message)` 用于本地人工归属映射的同步保存与立即刷新。
+主窗口采用 `PivotPage`，三个 `PaymentPage(hub, view)` 子页共用所选账期，搜索、销售、收费模式、支付状态、付款渠道和分页独立保留（逐桌明细另有「全部台账状态」下拉做 Excel 状态辅助筛选，如未绑合同/未绑账单；12 月起支付结果仍只按接口）。右上角的弹出面板将同一组子页放到左侧导航，打开时沿用当前子页、账期和筛选。此后两边各自筛选，共用 `PaymentSession(parent, cache, source)` 的快照和后台任务。关掉弹出面板不会取消主窗口的任务。底部分页栏为「上一页 / 当前页 / 总页数 / 下一页 / 跳页 / 每页条数下拉」，每页可选 `30 条/页`、`60 条/页`、`100 条/页`、`200 条/页`（默认 200，`PAGE_SIZE_OPTIONS` / `DEFAULT_PAGE_SIZE`），切换条数回到第 1 页，「跳页」弹窗输入合法页码后跳转（支持回车提交，非法页码提示并留在弹窗）。各页工具栏「导出」将当前筛选后的全部结果（跨分页）写成 xlsx。`PaymentSession.apply_local(ledger, message)` 用于本地人工归属映射的同步保存与立即刷新。
 
-待核与冲突处理：`PaymentPage._show_pending()` 打开 `ConflictDialog(page, month)`，上方列出未自动匹配账单及 `model.reasons` 原因（含跨订单 `issue`），下方支持按球房/桌号/场地号搜索候选绑定（默认仅看同球房）并勾选归属行，保存后调用 `ledger.with_manual_link` 与 `session.apply_local` 持久化到本地快照，不改原 Excel 或后台数据；支持清除归属与导出待核清单。手动归属后账单状态（已付/未付）直接写到所选行。
+待核与冲突处理：`PaymentPage._show_pending()` 打开 `ConflictDialog(page, month)`，上方列出未自动匹配账单及 `model.reasons` 原因（含跨订单 `issue`），下方支持按球房/桌号/场地号搜索候选绑定（默认仅看同球房）并勾选归属行，保存后调用 `ledger.with_manual_link` 与 `session.apply_local` 持久化到本地快照，不改原 Excel 或后台数据；支持清除归属与导出待核清单。候选行以「当月接口」状态在前、「台账参考」在后的方式展示；手动归属后接口账单的支付状态（已付/未付）直接写到所选行；导出与界面中的表格固有字段统一标为「台账状态 / 台账编号」与接口字段区分，支付状态、付款渠道、减免后金额等列名保持兼容。
 
 | 子页 | 路由 | 口径和操作 |
 | --- | --- | --- |
@@ -1825,7 +1832,14 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 | 催款球房 | `paymentRooms` | 按场地汇总本月可催款的未付桌台，支持核对明细和复制文案。 |
 | 已付仍试用 | `paymentTrials` | 展示首个和最近已付月及试用依据。勾选“仅选月已付”后限定到所选账期有付款的记录。 |
 
+三个子页主表统一采用紧凑样式与球房管理（`windows/management/room_page.py`）同款排序机制：`_SortableTableWidget`（只同步表头箭头不做客户端排序）、行高固定 34px（`TABLE_ROW_HEIGHT`）、表头高 30px，列宽为 Interactive（`COLUMN_WIDTHS` 初始宽，月份列默认 88px，末列不拉伸，手动拖宽在排序/翻页时保留）。单击表头走三态循环（升序 → 降序 → 还原默认），排序在分页切片之前作用于当前筛选的全部结果，导出顺序与排序一致；默认按桌号 `natural_sort_key` 自然升序，文字列用 `natural_sort_key`，「未付桌数」按数值排，月份支付状态列按业务档位排（升序依次未付、待核对、退款待核、待同步、未匹配、未填、试用、已付），同值保持桌号自然序。双击月份表头才把账期切到该月（工具栏账期下拉与左右箭头同样可切）。
+
 `available_months(ledger)` 生成可选账期。同步接口月且没有环境令牌时打开 `LeaseLogin(parent)`，取消登录则不发起账单请求。
+
+| 详情弹窗 | 入口与内容 |
+| --- | --- |
+| `TableDetailDialog(parent, model, row, months, initial_month=None)` | 整台详情：上方整台汇总，下方逐月列表（账期、支付状态、操作）。每行提供「查看详情」按钮，双击月份行也可打开 `MonthDetailDialog`（`month_buttons` 暴露各月按钮）。逐桌明细点底部「查看详情」按钮打开。 |
+| `MonthDetailDialog(parent, model, row, month, *, back_to_table=False, on_open_table=None)` | 单桌单月详情（如 `40-09` 的 `2026-12`）：接口月展示支付状态、`orderNo` 订单编号与系统订单 ID、`contractNo` 合同编号、合同总金额（`originalPrice`）、订单实付金额、`totalRent` 本期账单总额、本桌金额（`rent` 单价或折算）、本桌减免后均摊金额、付款渠道、实付桌数与归属方式；历史月展示表格原值与来源。单元格双击或 Ctrl+C 复制内容，支持一键复制合同编号；从整台详情进入时可「返回整台详情」。逐桌明细双击月份格直接进入当月详情，也可经「整台详情」按钮跳转。 |
 
 首次打开且没有本地快照时，从桌面的“设备支付状态.xlsx”预填历史。可在窗口内重新选择表格。默认定位最近接口快照月，没有快照时定位 2026-11。接口月由“同步账单”或窗口内 F5 触发。核对详情可复制桌号和催款文案，不改表格、试用状态或后台账单。
 
