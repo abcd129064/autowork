@@ -4,6 +4,10 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+from contextlib import closing
+
+from core.media_process import media_process
 from collections import deque
 
 import numpy as np
@@ -46,31 +50,56 @@ def _find_tool(name):
     raise RuntimeError(f"找不到 {name}，请确认 ffmpeg 已安装或设置 AUTOWORK_{name.upper()}")
 
 
-def probe_duration(ffprobe, video):
-    """视频时长；读取失败抛 ValueError，由调用方按单个视频失败处理。"""
+def probe_duration(ffprobe, video, should_stop=None):
+    """读取视频时长，拒绝无效时间戳。"""
     import json
-    out = subprocess.run(
-        [ffprobe, "-v", "error", "-show_entries", "format=duration",
-         "-of", "json", video],
-        capture_output=True, text=True)
-    if out.returncode != 0:
-        raise ValueError(out.stderr.strip()[:200])
-    return float(json.loads(out.stdout)["format"]["duration"])
+    import math
+    cmd = [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "json", video]
+    with media_process(cmd, should_stop, timeout=30, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE) as proc:
+        out, err = proc.communicate()
+        if proc.returncode:
+            raise ValueError(err[:200].decode("utf-8", "replace"))
+    duration = float(json.loads(out)["format"]["duration"])
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("无效的视频时长")
+    return duration
 
 
-def uniform_extract(ffmpeg, ffprobe, video, outdir, n, prefix="img_"):
-    """全程均匀抽 n 帧；fps=n/时长保证首尾都覆盖且间隔恒定。"""
-    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
+def uniform_extract(ffmpeg, ffprobe, video, outdir, n, prefix="img_", should_stop=None):
+    """全程均匀抽取候选帧。"""
     os.makedirs(outdir, exist_ok=True)
-    dur = probe_duration(ffprobe, video)
-    r = subprocess.run(
-        [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", video,
-         "-vf", f"fps={n}/{dur}", "-q:v", "2",
-         "-start_number", "1", os.path.join(outdir, prefix + "%03d.jpg")],
-        capture_output=True, text=True)
-    if r.returncode != 0:
-        raise ValueError(r.stderr.strip()[:200])
+    dur = probe_duration(ffprobe, video, should_stop)
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", video,
+           "-vf", f"fps={n}/{dur}", "-q:v", "2", "-frames:v", str(n),
+           "-start_number", "1", os.path.join(outdir, prefix + "%03d.jpg")]
+    with media_process(cmd, should_stop, stderr=subprocess.PIPE) as proc:
+        error = proc.stderr.read(1024)
+        for _ in iter(lambda: proc.stderr.read(65536), b""):
+            pass
+        if proc.wait():
+            raise ValueError(error[:200].decode("utf-8", "replace"))
     return sorted(f for f in os.listdir(outdir) if f.startswith(prefix))
+
+
+def _decode_sequence(ffmpeg, directory, names, should_stop):
+    """按图片序号逐帧读取 RGB，一段视频只启动一次解码。"""
+    if not names:
+        return
+    w, h = _jpeg_size(os.path.join(directory, names[0]))
+    cmd = [ffmpeg, "-v", "error", "-start_number", "1", "-i",
+           os.path.join(directory, "img_%03d.jpg"), "-vf", "scale=iw:ih",
+           "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    with media_process(cmd, should_stop, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        for name in names:
+            if should_stop():
+                raise InterruptedError("任务已取消")
+            buf = proc.stdout.read(w * h * 3)
+            if len(buf) != w * h * 3:
+                raise ValueError(f"解码失败: {name}")
+            yield name, np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+        if proc.stdout.read(1) or proc.wait():
+            raise ValueError("图片序列解码异常")
 
 
 def decode_rgb(ffmpeg, path):
@@ -80,7 +109,7 @@ def decode_rgb(ffmpeg, path):
     r = subprocess.run(
         [ffmpeg, "-v", "error", "-i", path,
          "-vf", "scale=iw:ih", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
-        capture_output=True)
+        capture_output=True, timeout=30)
     buf = r.stdout
     # 尺寸不能靠猜：从 JPEG 头解析宽高，校验缓冲区长度
     w, h = _jpeg_size(path)
@@ -259,6 +288,8 @@ def _sample_vec(arr):
 def fps_select(vecs, k):
     """最远点采样：返回 k 个下标，帧间内容差异最大化。种子取与其他帧平均距离最大者，避免从时间起点偏向片头。"""
     n = len(vecs)
+    if k <= 0:
+        return []
     if n <= k:
         return list(range(n))
     dist = [[0.0] * n for _ in range(n)]
@@ -279,10 +310,12 @@ def fps_select(vecs, k):
     seed = max(range(n), key=lambda i: sum(dist[i]))
     selected = [seed]
     min_d = dist[seed][:]
+    min_d[seed] = -1
     while len(selected) < k:
         # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         nxt = max(range(n), key=lambda i: min_d[i])
         selected.append(nxt)
+        min_d[nxt] = -1
         for i in range(n):
             if dist[nxt][i] < min_d[i]:
                 min_d[i] = dist[nxt][i]
@@ -293,6 +326,22 @@ def safe_stem(video_path):
     """视频文件名净化为安全目录名：中文保留，非法字符换 _。"""
     stem = os.path.splitext(os.path.basename(video_path))[0]
     return re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or "video"
+
+
+def _publish_frames(staged, root, stem):
+    """完整生成后才发布，已有结果保留在原目录。"""
+    stem = stem.rstrip(" .") or "video"
+    index = 1
+    while True:
+        name = stem if index == 1 else f"{stem}_{index}"
+        dest = os.path.join(root, name)
+        if not os.path.lexists(dest):
+            try:
+                os.rename(staged, dest)
+                return dest
+            except FileExistsError:
+                pass
+        index += 1
 
 
 class FrameExtractWorker(QThread):
@@ -310,11 +359,10 @@ class FrameExtractWorker(QThread):
         self._videos = list(videos)
         self._out_root = out_root
         self._keep = keep
-        # 只在视频之间检查：单个视频内部处理只要几秒，不值得做细粒度取消
         self._cancelled = False
 
     def cancel(self):
-        """请求在当前视频跑完后停止。"""
+        """停止当前解码，保留已发布的成品。"""
         self._cancelled = True
 
     def run(self):
@@ -327,7 +375,11 @@ class FrameExtractWorker(QThread):
             self.error.emit(str(e))
             return
         # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
-        os.makedirs(self._out_root, exist_ok=True)
+        try:
+            os.makedirs(self._out_root, exist_ok=True)
+        except OSError as exc:
+            self.error.emit(str(exc))
+            return
         ok = fail = 0
         for idx, video in enumerate(self._videos, 1):
             if self._cancelled:
@@ -335,23 +387,26 @@ class FrameExtractWorker(QThread):
                 break
             # 这几行连续准备后续要用的数据，中间变量都在这里算好
             stem = safe_stem(video)
-            final_dir = os.path.join(self._out_root, stem)
-            # 粗抽目录放临时子目录，筛选完成后整体删除，最终目录只留成品
-            tmp_dir = os.path.join(final_dir, "_raw")
+            tmp_dir = None
             self.line.emit(f"[{idx}/{len(self._videos)}] {os.path.basename(video)} 切帧中 ...")
             # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
             try:
                 # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+                tmp_dir = tempfile.mkdtemp(prefix="frames-", dir=self._out_root)
+                def stopped():
+                    return self._cancelled or self.isInterruptionRequested()
+
                 names = uniform_extract(ffmpeg, ffprobe, video, tmp_dir,
-                                        self._keep * _COARSE_RATIO)
-                clean = []  # (name, vec)
+                                        self._keep * _COARSE_RATIO, should_stop=stopped)
+                clean = []
                 blocked = 0
-                for n_ in names:
-                    is_clean, vec = analyze_frame(decode_rgb(ffmpeg, os.path.join(tmp_dir, n_)))
-                    if is_clean:
-                        clean.append((n_, vec))
-                    else:
-                        blocked += 1
+                with closing(_decode_sequence(ffmpeg, tmp_dir, names, stopped)) as sequence:
+                    for name, rgb in sequence:
+                        is_clean, vec = analyze_frame(rgb)
+                        if is_clean:
+                            clean.append((name, vec))
+                        else:
+                            blocked += 1
                 self.line.emit(f"  遮挡过滤: {len(names)} -> {len(clean)} 张干净"
                                f"（剔除 {blocked} 张人/球杆入画）")
                 if not clean:
@@ -359,14 +414,14 @@ class FrameExtractWorker(QThread):
                 # 这段连续算出几个关键变量备用，后面几步直接引用结果
                 vecs = [v for _, v in clean]
                 keep_idx = fps_select(vecs, self._keep)
-                os.makedirs(final_dir, exist_ok=True)
-                # 先清掉旧产物再落新：输出目录复用时残留的旧 train_*.jpg 会混进新数据集
-                for old in os.listdir(final_dir):
-                    if old.startswith("train_") and old.endswith(".jpg"):
-                        os.remove(os.path.join(final_dir, old))
+                staged = os.path.join(tmp_dir, "result")
+                os.mkdir(staged)
                 for rank, i in enumerate(keep_idx, 1):
                     shutil.copyfile(os.path.join(tmp_dir, clean[i][0]),
-                                    os.path.join(final_dir, f"train_{rank:04d}.jpg"))
+                                    os.path.join(staged, f"train_{rank:04d}.jpg"))
+                if stopped():
+                    raise InterruptedError("任务已取消")
+                final_dir = _publish_frames(staged, self._out_root, stem)
                 kept = len(keep_idx)
                 if kept < self._keep:
                     self.line.emit(f"  ⚠ 干净帧不足 {self._keep} 张，实际保留 {kept} 张")
@@ -374,12 +429,16 @@ class FrameExtractWorker(QThread):
                 self.video_done.emit(os.path.basename(video), final_dir, kept)
                 self.line.emit(f"  ✔ {stem}: 保留 {kept} 张")
                 ok += 1
+            except InterruptedError:
+                self.line.emit("已取消切帧")
+                break
             except Exception as e:
                 # 单个视频失败不拖垮整批：记录后继续下一个
                 fail += 1
                 self.line.emit(f"  ✘ {stem}: {e}")
             finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+                if tmp_dir:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
         # 先把中间变量计算准备好，再接着处理结果通知，几步连着做完
         summary = f"完成: 成功 {ok} 个视频, 失败 {fail} 个 -> {self._out_root}"
         self.line.emit(f"✔ {summary}")

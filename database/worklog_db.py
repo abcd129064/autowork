@@ -170,8 +170,7 @@ def insert_member(name: str, alias: str = "", sort: int = 0,
                   active: int = 1) -> int:
     """新增成员，返回 id；重名不拦。"""
     # 把数据库读写和业务方法调用放在一起做，处理完的结果直接给后面用
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     cur = conn.execute(
         "INSERT INTO worklog_members (name, alias, active, sort) "
         "VALUES (?, ?, ?, ?)",
@@ -199,8 +198,7 @@ def update_member(member_id: int, fields: dict) -> bool:
         return False
     # 连续完成业务方法调用以及数据库读写，每一步都在为下一句做铺垫
     vals.append(int(member_id))
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     cur = conn.execute(
         f"UPDATE worklog_members SET {', '.join(sets)} WHERE id = ?", vals)
     conn.commit()
@@ -292,11 +290,10 @@ def rename_category(old: str, new: str) -> bool:
     if old not in cfg or new in cfg:
         return False
     # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
-    table_db.require_online_for_unsynced_writes()
+    conn = table_db.unsynced_write_conn()
     next_cfg = {new if k == old else k: v for k, v in cfg.items()}
     if not _save_category_cfg(next_cfg):
         return False
-    conn = table_db.get_conn()
     try:
         with table_db._batch_transaction(conn):
             conn.execute("UPDATE worklog_records SET category = ? WHERE category = ?",
@@ -380,8 +377,7 @@ def insert_record(record: dict) -> int:
         vals[cols.index(c)] = _clean(data.get(c))
     # 连续完成数据库读写以及数值累计，每一步都在为下一句做铺垫
     vals += [now, now, 0]
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     cur = conn.execute(
         f"INSERT INTO worklog_records ({', '.join(cols)}) "
         f"VALUES ({', '.join(['?'] * len(cols))})", vals)
@@ -409,8 +405,7 @@ def update_record(record_id: int, record: dict) -> bool:
     # 连续完成业务方法调用以及数据库读写，每一步都在为下一句做铺垫
     sets.append("updated_at = ?")
     vals += [now_str(), int(record_id)]
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     cur = conn.execute(
         f"UPDATE worklog_records SET {', '.join(sets)} "
         f"WHERE id = ? AND deleted = 0", vals)
@@ -428,8 +423,7 @@ def get_record(record_id: int) -> dict | None:
 def delete_record(record_id: int) -> bool:
     """软删除：置 deleted=1，统计与列表自动看不见，库里仍可捞回。"""
     # 把数据库读写和业务方法调用放在一起做，处理完的结果直接给后面用
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     cur = conn.execute(
         "UPDATE worklog_records SET deleted = 1, updated_at = ? "
         "WHERE id = ? AND deleted = 0", (now_str(), int(record_id)))

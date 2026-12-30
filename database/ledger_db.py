@@ -117,9 +117,11 @@ def update_record(record_id: int, record: dict) -> bool:
         return False
     sets.append("updated_at = ?")
     vals.append(_now_str())
-    vals.append(int(record_id))
-    vals.append(0)  # 已软删除记录不可再编辑
+    if "record_uuid" in record and not isinstance(record_id, tuple):
+        record_id = (record_id, record["record_uuid"])
     with table_db._batch_transaction(conn):
+        record_id, = record_identity.resolve_ids(conn, "ledger_records", [record_id])
+        vals.extend((int(record_id), 0))
         cur = conn.execute(
             f"UPDATE ledger_records SET {', '.join(sets)} WHERE id = ? AND deleted = ?",
             vals)
@@ -131,20 +133,28 @@ def update_record(record_id: int, record: dict) -> bool:
 
 def delete_record(record_id: int) -> bool:
     """软删除跑视频记录：保留墓碑供离线回写传播，列表/统计不可见。"""
+    return bool(delete_records([record_id]))
+
+
+def delete_records(refs) -> int:
+    """整批核对身份后再删除，写入失败时一并回滚墓碑和离线队列。"""
+    if not refs:
+        return 0
     conn = table_db.get_conn()
     now = _now_str()
+    total = 0
     with table_db._batch_transaction(conn):
-        cur = conn.execute(
-            "UPDATE ledger_records SET deleted=1, deleted_at=?, updated_at=? "
-            "WHERE id = ? AND deleted = 0", (now, now, int(record_id)))
-        if cur.rowcount:
-            sync_outbox.record_row_by_id(
-                conn, "ledger_records", int(record_id), "delete")
+        ids = record_identity.resolve_ids(conn, "ledger_records", refs)
+        for rid in dict.fromkeys(ids):
+            cur = conn.execute(
+                "UPDATE ledger_records SET deleted=1, deleted_at=?, updated_at=? "
+                "WHERE id=? AND deleted=0", (now, now, int(rid)))
+            if cur.rowcount:
+                sync_outbox.record_row_by_id(conn, "ledger_records", int(rid), "delete")
+                total += 1
     count_cache.invalidate("ledger")
-    return cur.rowcount > 0
+    return total
 
-
-# 查询
 
 def _build_where(keyword: str = "", category: str = "",
                  kind: str = "", signer: str = "",
@@ -200,7 +210,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
             f"SELECT COUNT(*) FROM ledger_records{where}", params).fetchone()[0])
     offset = (page_no - 1) * page_size
     cur = conn.execute(
-        f"SELECT id, {', '.join(RECORD_FIELDS)} FROM ledger_records"
+        f"SELECT id, record_uuid, {', '.join(RECORD_FIELDS)} FROM ledger_records"
         f"{where} ORDER BY id DESC LIMIT ? OFFSET ?",
         params + [page_size, offset])
     # 用游标描述符取列名：SELECT 里额外拼了 id，也能自动对上，不必手写列名表
@@ -373,7 +383,7 @@ def query_cursor(page_size: int = 50, last_id=None, keyword: str = "",
             where += " AND id < ?"
             params.append(lid)
     cur = table_db.get_conn().execute(
-        f"SELECT id, {', '.join(RECORD_FIELDS)} FROM ledger_records"
+        f"SELECT id, record_uuid, {', '.join(RECORD_FIELDS)} FROM ledger_records"
         f"{where} ORDER BY id DESC LIMIT ?",
         params + [ps + 1])
     return table_db.page_dict_from_cursor(cur, ps)

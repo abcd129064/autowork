@@ -41,6 +41,7 @@ from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
+from database.record_identity import write_ref
 from windows.table_skeleton import TableSkeleton
 
 from windows.aftersale.common import *  # noqa: F401,F403
@@ -1353,7 +1354,7 @@ class RecordsPage(QWidget):
         """记下当前阅读位置：垂直滚动偏移加已勾选记录 id 集合。存 id 而不是行号：重查后行可能被排序或插入挤走，按 id 才能原样勾回复选框。"""
         sb = self._table.verticalScrollBar()
         offset = sb.value() if sb is not None else 0
-        return (offset, set(self._checked_ids()))
+        return (offset, {write_ref(self._rec_by_id[i]) for i in self._checked_ids()})
 
     def _restore_view(self, captured):
         """静默重查后还原滚动位置与勾选。captured = (滚动偏移, 勾选 id 集, 期望 seq)——仅当本轮结果 seq 匹配时才由 _on_loaded 调用。"""
@@ -1368,7 +1369,7 @@ class RecordsPage(QWidget):
                             continue
                         rid = it.data(Qt.ItemDataRole.UserRole)
                         it.setCheckState(
-                            Qt.CheckState.Checked if rid in checked
+                            Qt.CheckState.Checked if rid in self._rec_by_id and write_ref(self._rec_by_id[rid]) in checked
                             else Qt.CheckState.Unchecked)
                 finally:
                     self._table.blockSignals(False)
@@ -1800,6 +1801,7 @@ class RecordsPage(QWidget):
             return
         if self._controller.is_running("_batch_worker"):
             return
+        backup = {write_ref(self._rec_by_id[i]): self._rec_by_id[i].get("resolved") or "否" for i in ids}
         dlg = MessageBox("批量标记已解决",
                          f"确定将本页选中的 {len(ids)} 条记录标记为已解决？\n"
                          "完成后 8 秒内可在提示条上撤销\n"
@@ -1808,16 +1810,13 @@ class RecordsPage(QWidget):
         self._focus_cancel_on_box(dlg)
         if not dlg.exec():
             return
-        # 记录原值供撤销
-        self._resolve_backup = {
-            rid: (self._rec_by_id.get(rid) or {}).get("resolved") or "否"
-            for rid in ids}
+        self._resolve_backup = backup
         self._controller.batch_mutate(
-            "batch_resolve", aftersale_db.mark_resolved_batch, ids)
+            "batch_resolve", aftersale_db.mark_resolved_batch, list(backup))
 
     def _on_batch_delete(self):
         """批量删除，确认后按 id 删除。"""
-        ids = self._checked_ids()
+        ids = [write_ref(self._rec_by_id[i]) for i in self._checked_ids()]
         if not ids:
             return
         if self._controller.is_running("_batch_worker"):
@@ -1887,10 +1886,10 @@ class RecordsPage(QWidget):
         if self._controller.is_running("_batch_worker"):
             return
         self._resolve_backup = {
-            rec.get("id"): rec.get("resolved") or "否"}
+            write_ref(rec): rec.get("resolved") or "否"}
         self._controller.batch_mutate(
             "quick_resolve", aftersale_db.mark_resolved_batch,
-            [rec.get("id")])
+            [write_ref(rec)])
 
     def _update_pager(self):
         """按总条数刷新页码文案与翻页按钮状态。顺手把页码夹回有效范围：删除或筛选后总数变小，停在越界页时必须回到最后一页，否则用户看到的是空白表格。"""
@@ -2290,6 +2289,8 @@ class RecordsPage(QWidget):
             dlg.deleteLater()
         if collected:
             collected["id"] = rec.get("id")
+            if "record_uuid" in rec:
+                collected["record_uuid"] = rec["record_uuid"]
             collected["created_at"] = rec.get("created_at")  # 保留原填写时间
             self._run_update(collected)
 
@@ -2320,7 +2321,7 @@ class RecordsPage(QWidget):
         if not dlg.exec():
             return
         self._controller.mutate("delete", aftersale_db.delete_record,
-                                rec.get("id"))
+                                write_ref(rec))
 
     # 导出 / 导入
 

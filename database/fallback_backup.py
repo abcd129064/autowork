@@ -69,18 +69,14 @@ def _begin_mysql_snapshot(mysql_conn):
     """在专用 MySQL 连接上开启只读一致性快照事务。"""
     raw = getattr(mysql_conn, "_conn", None)
     if raw is not None:
-        cur = raw.cursor()
-        # 数据库相关操作放进异常保护里，失败时走兜底分支
-        try:
-            # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来
+        with raw.cursor() as cur:
             cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             cur.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
-        finally:
-            cur.close()
         return
     begin_fn = getattr(mysql_conn, "begin", None)
-    if callable(begin_fn):
-        begin_fn()
+    if not callable(begin_fn):
+        raise RuntimeError("当前连接不支持一致性快照")
+    begin_fn()
 
 
 def _end_mysql_snapshot(mysql_conn):
@@ -113,6 +109,42 @@ def _ensure_local_backup_tables(sl):
     sl.commit()
 
 
+def _row_batches(cur, size=1000):
+    fetch = getattr(cur, "fetchmany", None)
+    if fetch is None:
+        yield cur.fetchall()
+        return
+    while batch := fetch(size):
+        yield batch
+
+
+def _stage_table(sl, remote, table):
+    """分批落到连接私有的临时表，拉取期间不持有主库写锁。"""
+    local = {row[1] for row in sl.execute(f'PRAGMA table_info("{table}")')}
+    query = getattr(remote, "stream_query", None) or remote.execute
+    cur = query(f"SELECT * FROM `{table}`")
+    try:
+        cols = [d[0] for d in cur.description or ()]
+        shared = [i for i, col in enumerate(cols) if col in local]
+        names = ",".join(f'"{cols[i]}"' for i in shared)
+        count = 0
+        for rows in _row_batches(cur):
+            if not rows:
+                continue
+            if not shared:
+                raise ValueError(f"{table} 无可同步列")
+            if not count:
+                sl.execute(f'CREATE TEMP TABLE "stage_{table}" ({names})')
+            marks = ",".join("?" for _ in shared)
+            sl.executemany(f'INSERT INTO "stage_{table}" VALUES ({marks})',
+                           (tuple(row[i] for i in shared) for row in rows))
+            count += len(rows)
+        return table, names, count
+    finally:
+        if cur is not remote and hasattr(cur, "close"):
+            cur.close()
+
+
 def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
     """MySQL 一致性快照 → 本地 SQLite 单事务整批替换。"""
     if backend.get_state() != backend.STATE_ONLINE:
@@ -123,71 +155,36 @@ def backup_mysql_to_sqlite(progress_cb=None) -> tuple:
         backend.mark_degraded()
         return False, f"MySQL 连接失败，跳过周备份：{e}", 0
 
-    snapshot_started = False
-    # 数据库相关操作放进异常保护里，失败时走兜底分支
     try:
-        # 数据库相关操作放进异常保护里，失败时走兜底分支
         try:
-            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
             _begin_mysql_snapshot(mysql_conn)
-            snapshot_started = True
-        except Exception:
-            snapshot_started = False
-        # 第一阶段：在一致性快照内把全部表读到内存
-        collected = []
+        except Exception as exc:
+            return False, f"未能建立一致性快照，保留原兜底基线：{exc}", 0
+
+        sl = sqlite3.connect(DB_PATH)
         try:
-            for tbl in _BACKUP_TABLES:
-                # 先把数据库读写准备好，再接着处理中间变量计算，几步连着做完
-                cur = mysql_conn.execute(f"SELECT * FROM `{tbl}`")
-                rows = cur.fetchall()
-                mysql_cols = ([d[0] for d in cur.description] if rows else [])
-                collected.append((tbl, mysql_cols, rows))
-        finally:
-            if snapshot_started:
+            try:
+                _ensure_local_backup_tables(sl)
+                sl.execute("PRAGMA temp_store=FILE")
+                staged = [_stage_table(sl, mysql_conn, table) for table in _BACKUP_TABLES]
+                sl.commit()
+            finally:
                 _end_mysql_snapshot(mysql_conn)
 
-        # 第二阶段：本地单事务整批替换 + 同事务写备份时间
-        sl = sqlite3.connect(DB_PATH)
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
-        try:
-            # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
-            _ensure_local_backup_tables(sl)
-            local_cols = {}
-            for tbl in _BACKUP_TABLES:
-                # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-                cols = [r[1] for r in sl.execute(
-                    f'PRAGMA table_info("{tbl}")').fetchall()]
-                local_cols[tbl] = cols
-
-            # 这段连续算出几个关键变量备用，后面几步直接引用结果
+            # 只在本地切换基线时占用写锁，任一表失败时连同时间戳一起回滚。
             sl.execute("BEGIN IMMEDIATE")
+            if sl.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_outbox'").fetchone():
+                if sl.execute("SELECT 1 FROM sync_outbox WHERE status='pending' LIMIT 1").fetchone():
+                    raise RuntimeError("仍有离线变更待回写")
+            for table in reversed(_BACKUP_TABLES):
+                sl.execute(f'DELETE FROM "{table}"')
             total = 0
             messages = []
-            # 先全部清空
-            for tbl in reversed(_BACKUP_TABLES):
-                if local_cols[tbl]:
-                    sl.execute(f'DELETE FROM "{tbl}"')
-            # 再全部写入
-            for tbl, mysql_cols, rows in collected:
-                sl_cols = local_cols[tbl]
-                if not sl_cols or not rows:
-                    messages.append(f"{tbl}: {len(rows) if rows else 0} 条")
-                    continue
-                common = [c for c in mysql_cols if c in sl_cols]
-                if not common:
-                    continue
-                # 这段连续算出几个关键变量备用，后面几步直接引用结果
-                col_list = ",".join(f'"{c}"' for c in common)
-                ph = ",".join(["?"] * len(common))
-                idx = {c: i for i, c in enumerate(mysql_cols)}
-                data = [tuple(r[idx[c]] for c in common) for r in rows]
-                for i in range(0, len(data), 1000):
-                    sl.executemany(
-                        f'INSERT OR REPLACE INTO "{tbl}" ({col_list}) VALUES ({ph})',
-                        data[i:i + 1000])
-                # 把数值累计和业务方法调用放在一起做，处理完的结果直接给后面用
-                total += len(data)
-                messages.append(f"{tbl}: {len(data)} 条")
+            for table, names, count in staged:
+                if count:
+                    sl.execute(f'INSERT INTO "{table}" ({names}) SELECT {names} FROM "stage_{table}"')
+                total += count
+                messages.append(f"{table}: {count} 条")
 
             # 集中执行这几条数据库操作，查询结果在下面接着整理
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

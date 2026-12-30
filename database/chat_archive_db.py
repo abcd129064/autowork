@@ -132,8 +132,7 @@ def insert_messages(rows, default_room_id: str = "",
     if not fresh:
         return {"inserted": 0, "skipped": len(normalized), "invalid": invalid}
     # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     cols = ", ".join(MESSAGE_FIELDS)
     marks = "(" + ", ".join(["?"] * len(MESSAGE_FIELDS)) + ")"
     # MySQL autocommit=True 下每个分块原本都会独立落盘；整批显式圈事务，任一块失败都回滚到调用前，重采不会重复计算已成功分块
@@ -169,8 +168,7 @@ def set_cursor(scope: str, next_cursor: str = "", last_msg_ts: str = "",
                last_success_ts: str = "") -> None:
     """写采集断点。"""
     # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     scope = _clean(scope)
     now = _now_str()
     # 没传成功时间就按「本次即成功」记：否则断档自愈会把一次真实的成功采集当成「从没成功过」，下次启动又从头拉一遍
@@ -330,8 +328,7 @@ def query_pivot(room_id: str = "", date_from: str = "", date_to: str = "",
 def delete_room(room_id: str) -> int:
     """删除某群全部归档消息，返回删除条数。同时清掉这些消息的标签；不动 chat_archive_cursor。不自动重置断点是有意的：断点还前进着，重采才会从上次的位置继续；一并清掉会让采集器把整个群的历史从头再扫一遍。"""
     # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     with table_db._batch_transaction(conn):
         cur = conn.execute(
             "SELECT msg_id FROM chat_archive_messages WHERE room_id = ?",
@@ -355,8 +352,7 @@ def add_tag(msg_id: str, category: str, matched_rule: str = "",
             confidence: float = 0.0, tagged_by: str = "rule") -> int:
     """给消息打一个标签并返回标签 id。同一消息可有多个不同分类标签，规则与人工也可并存；完全相同的 (msg_id, category, tagged_by) 原子 upsert 更新证据而不重复堆行。"""
     # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-    table_db.require_online_for_unsynced_writes()
-    conn = table_db.get_conn()
+    conn = table_db.unsynced_write_conn()
     msg_id, category, tagged_by = _clean(msg_id), _clean(category), _clean(tagged_by)
     with table_db._batch_transaction(conn):
         # 这几条 SQL 连着查库取数，把后面要用的记录都捞出来

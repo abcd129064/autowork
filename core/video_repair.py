@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from core.media_process import media_process
 
 # MPEG-4 Part 2 起始码：B3 = group_of_vop 即 GOP 头，B6 = visual_object 即一帧
 GOP_CODE = b"\x00\x00\x01\xb3"
@@ -44,7 +45,7 @@ def _run_capture(cmd):
     """跑完再取全部输出，给 ffprobe 这类秒级命令用。"""
     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        encoding="utf-8", errors="replace",
-                       creationflags=_no_window_flags())
+                       creationflags=_no_window_flags(), timeout=60)
     return p.returncode, (p.stdout or "")
 
 
@@ -401,68 +402,60 @@ def probe_output(path, ffprobe):
     }
 
 
-def count_decode_errors(path, ffmpeg):
-    """完整解码一遍数错误行数，返回 (错误数, 前几条错误)。帧数对得上不代表能播：参考文件分辨率不匹配时 ffmpeg 照样封装成功，只有真的解一遍才看得出满屏花屏。这一步是本工具「敢说无损」的底气。"""
-    # 这几行连续准备后续要用的数据，中间变量都在这里算好
+def count_decode_errors(path, ffmpeg, should_stop=None):
+    """完整解码时只保留前五条错误样本。"""
     cmd = [ffmpeg, "-v", "error", "-i", path, "-f", "null", "-"]
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         encoding="utf-8", errors="replace", bufsize=1,
-                         creationflags=_no_window_flags())
     lines = []
-    try:
-        for raw in p.stdout:
-            s = raw.strip()
-            if s:
-                lines.append(s)
-    finally:
-        p.stdout.close()
-    p.wait()
-    return len(lines), lines[:5]
+    count = 0
+    with media_process(cmd, should_stop, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       encoding="utf-8", errors="replace") as proc:
+        for raw in proc.stdout:
+            if raw.strip():
+                count += 1
+                if len(lines) < 5:
+                    lines.append(raw.strip())
+        if proc.wait() and not count:
+            raise RepairError("解码进程异常退出")
+    return count, lines
 
-
-# 修复主流程
 
 def _run_ffmpeg(cmd, on_line=None, should_stop=None):
     """跑 ffmpeg 并逐行转发输出，支持中途取消。"""
-    # 这几行连续准备后续要用的数据，中间变量都在这里算好
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         encoding="utf-8", errors="replace", bufsize=1,
-                         creationflags=_no_window_flags())
+    try:
+        with media_process(cmd, should_stop, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           encoding="utf-8", errors="replace", bufsize=1) as proc:
+            errors = _read_progress(proc.stdout, on_line)
+            return proc.wait(), errors
+    except InterruptedError as exc:
+        raise RepairCancelled() from exc
+
+
+def _read_progress(stream, on_line):
     errors = []
     last_report = 0.0
-    try:
-        for raw in p.stdout:
-            if should_stop and should_stop():
-                p.terminate()
-                try:
-                    p.wait(5)
-                except subprocess.TimeoutExpired:
-                    p.kill()
-                raise RepairCancelled()
-            line = raw.rstrip("\r\n")
-            if not line:
-                continue
-            key, sep, val = line.partition("=")
-            # progress 记录都是 key=value 且键名无空格，据此与 ffmpeg 的文本输出区分
-            if sep and " " not in key:
-                if key in ("out_time_us", "out_time_ms"):
-                    now = time.monotonic()
-                    if now - last_report >= 0.5:
-                        last_report = now
-                        try:
-                            sec = int(val) / 1_000_000
-                        except ValueError:
-                            continue
-                        if on_line:
-                            on_line(f"[ffmpeg] 已写入 {sec:.1f} s")
-                continue
+    for raw in stream:
+        line = raw.rstrip("\r\n")
+        if not line:
+            continue
+        key, sep, val = line.partition("=")
+        # progress 记录都是 key=value 且键名无空格，据此与 ffmpeg 的文本输出区分
+        if sep and " " not in key:
+            if key in ("out_time_us", "out_time_ms"):
+                now = time.monotonic()
+                if now - last_report >= 0.5:
+                    last_report = now
+                    try:
+                        sec = int(val) / 1_000_000
+                    except ValueError:
+                        continue
+                    if on_line:
+                        on_line(f"[ffmpeg] 已写入 {sec:.1f} s")
+            continue
+        if len(errors) < 10:
             errors.append(line)
-            if on_line:
-                on_line(line)
-    finally:
-        p.stdout.close()
-    rc = p.wait()
-    return rc, errors
+        if on_line:
+            on_line(line)
+    return errors
 
 
 def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
@@ -586,9 +579,14 @@ def repair(broken, reference, out, fps=25, cut_mode="auto", verify_decode=True,
             verify_decode = False
         if verify_decode:
             # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
-            decode_errors, decode_lines = count_decode_errors(out, ffmpeg)
-            say(f"      完整解码 {decode_errors} 处错误"
-                + (f"：{'; '.join(decode_lines)[:200]}" if decode_errors else ""))
+            try:
+                decode_errors, decode_lines = count_decode_errors(out, ffmpeg, stopped)
+            except InterruptedError:
+                verify_decode = False
+                say("已取消校验，输出文件保留")
+            else:
+                say(f"      完整解码 {decode_errors} 处错误"
+                    + (f"：{'; '.join(decode_lines)[:200]}" if decode_lines else ""))
 
         return {
             "out": out, "size": size, "cancelled": False,

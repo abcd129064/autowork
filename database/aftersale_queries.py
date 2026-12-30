@@ -103,7 +103,7 @@ def query_page(page_no: int, page_size: int, keyword: str = "",
     offset = (page_no - 1) * page_size
     order = _build_order(sort_key, sort_order)
     cur = conn.execute(
-        f"SELECT id, {', '.join(_record_fields())} FROM aftersale_records"
+        f"SELECT id, record_uuid, {', '.join(_record_fields())} FROM aftersale_records"
         f"{where} ORDER BY {order} LIMIT ? OFFSET ?",
         params + [page_size, offset])
     cols = [d[0] for d in cur.description]
@@ -380,7 +380,7 @@ def query_page_cursor(page_size: int = 50, cursor: str = "", keyword: str = "",
             pass
     # 这几行连续准备后续要用的数据，中间变量都在这里算好
     cur = _conn().execute(
-        f"SELECT id, {', '.join(_record_fields())} FROM aftersale_records"
+        f"SELECT id, record_uuid, {', '.join(_record_fields())} FROM aftersale_records"
         f"{where} ORDER BY created_at DESC, id DESC LIMIT ?",
         params + [ps + 1])
     cols = [d[0] for d in cur.description]

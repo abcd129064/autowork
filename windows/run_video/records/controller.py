@@ -32,15 +32,6 @@ def _fetch_signers() -> list:
         "SELECT DISTINCT signer FROM ledger_records WHERE signer != '' AND deleted = 0 ORDER BY signer").fetchall()]
 
 
-def _delete_records(rec_ids) -> int:
-    """后台线程里按序调单条删除，复用软删墓碑与同步 outbox 逻辑。"""
-    n = 0
-    for rid in rec_ids or ():
-        if ledger_db.delete_record(int(rid)):
-            n += 1
-    return n
-
-
 class RecordsController(QObject):
     """后台任务编排器：每个任务通道独立 worker 属性，互不顶掉非同类任务。"""
 
@@ -172,7 +163,7 @@ class RecordsController(QObject):
 
     def delete_records(self, rec_ids):
         """批量删除选中记录，沿用 delete 标签复用完成后的重查与提示。"""
-        self._start_mutation("_del_worker", "delete", _delete_records, list(rec_ids or ()))
+        self._start_mutation("_del_worker", "delete", ledger_db.delete_records, list(rec_ids or ()))
 
     def export_xlsx(self, path: str):
         return self._launch("_export_worker", ledger_db.export_xlsx, (path,),

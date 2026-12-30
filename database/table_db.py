@@ -716,6 +716,16 @@ def require_online_for_unsynced_writes():
             "MySQL 当前不可用，这类数据暂不支持离线回写；请恢复连接后再保存")
 
 
+def unsynced_write_conn():
+    """取连接时也可能触发降级，无回写策略的写操作只能使用预期后端。"""
+    mysql = backend.is_mysql_test_mode()
+    require_online_for_unsynced_writes()
+    conn = get_conn()
+    if mysql != backend.is_mysql_test_mode() or (mysql and isinstance(conn, sqlite3.Connection)):
+        raise RuntimeError("数据库连接已切换，请恢复连接后再保存")
+    return conn
+
+
 def close():
     """关闭数据库连接。"""
     global _conn
@@ -765,8 +775,21 @@ def _batch_transaction(conn):
 
 # 原有球桌表操作
 
+def validate_table_snapshot(rows, expected=None):
+    """拒绝缺页、空快照和重复球桌，避免全量替换丢数据。"""
+    if not rows or (expected is not None and len(rows) != expected):
+        raise ValueError("球桌数据未取全，保留原数据")
+    seen = set()
+    for row in rows:
+        key = str(row.get("id") or "").strip() if isinstance(row, dict) else ""
+        if not key.isdecimal() or int(key) <= 0 or int(key) in seen:
+            raise ValueError("球桌编号缺失或重复，保留原数据")
+        seen.add(int(key))
+
+
 def save_all(rows: list) -> int:
     """全量替换数据，返回写入条数。手动写入的 snk 保护：remark 解析不出 snk 但旧库同球桌号已有非空 snk 时保留旧值，避免同步把手动值冲掉。"""
+    validate_table_snapshot(rows)
     conn = _get_conn()
     with _batch_transaction(conn):
         # 先记录存量 snk，DELETE 后仍可回查
@@ -2571,11 +2594,19 @@ def delete_device_mapping(device_code: str) -> int:
         return 0
     conn = _get_conn()
     with _batch_transaction(conn):
+        previous = None
+        if sync_outbox.is_offline_connection(conn):
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            previous = conn.execute(
+                "SELECT updated_at, local_dir, source FROM device_mapping WHERE device_code=?",
+                (code,)).fetchone()
         cur = conn.execute(
             "DELETE FROM device_mapping WHERE device_code = ?", (code,))
-        if cur.rowcount:
-            sync_outbox.record_change(
-                conn, "device_mapping", {"device_code": code}, "delete")
+        if cur.rowcount and previous:
+            sync_outbox.record_change(conn, "device_mapping", {
+                "device_code": code, "updated_at": previous[0],
+                "local_dir": previous[1], "source": previous[2]}, "delete")
     return cur.rowcount
 
 

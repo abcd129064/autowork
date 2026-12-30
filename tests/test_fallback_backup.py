@@ -31,6 +31,9 @@ class _FakeConn:
     def __init__(self, data):
         self._data = data
 
+    def begin(self):
+        pass
+
     def execute(self, sql):
         m = re.search(r"FROM `(\w+)`", sql)
         tbl = m.group(1) if m else ""
@@ -116,3 +119,40 @@ def test_last_backup_time_roundtrip(monkeypatch, tmp_path):
     assert fb.get_last_backup_time() == ""
     fb.set_last_backup_time("2026-08-22 01:00:00")
     assert fb.get_last_backup_time() == "2026-08-22 01:00:00"
+
+
+def test_snapshot_failure_never_publishes(monkeypatch, tmp_path):
+    path = tmp_path / "baseline.db"
+    monkeypatch.setattr(fb, "DB_PATH", str(path))
+    monkeypatch.setattr(backend, "get_state", lambda: backend.STATE_ONLINE)
+    remote = _FakeConn({})
+
+    def fail():
+        raise RuntimeError("snapshot denied")
+
+    monkeypatch.setattr(remote, "begin", fail)
+    monkeypatch.setattr(backend, "create_mysql_connection", lambda: remote)
+    ok, msg, count = fb.backup_mysql_to_sqlite()
+    assert not ok and count == 0 and "snapshot denied" in msg
+    assert not path.exists()
+
+
+def test_pending_offline_writes_prevent_baseline_switch(monkeypatch, tmp_path):
+    path = str(tmp_path / "local.db")
+    monkeypatch.setattr(fb, "DB_PATH", path)
+    monkeypatch.setattr(backend, "get_state", lambda: backend.STATE_ONLINE)
+    monkeypatch.setattr(fb.table_db, "_ensure_initialized", lambda c: None)
+    monkeypatch.setattr(backend, "create_mysql_connection", lambda: _FakeConn({}))
+    _prep_local(path)
+    db = sqlite3.connect(path)
+    try:
+        db.execute("CREATE TABLE sync_outbox(status TEXT)")
+        db.execute("INSERT INTO sync_outbox VALUES ('pending')")
+        db.execute("INSERT INTO billiard_tables(id, name) VALUES (1, 'existing')")
+        db.commit()
+        ok, msg, count = fb.backup_mysql_to_sqlite()
+        assert not ok and count == 0 and "待回写" in msg
+        assert db.execute("SELECT name FROM billiard_tables").fetchone() == ("existing",)
+        assert not fb.get_last_backup_time()
+    finally:
+        db.close()

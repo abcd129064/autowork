@@ -66,3 +66,38 @@ def backfill_record_uuids(conn, table: str, column: str = "record_uuid") -> int:
         conn.executemany(
             f"UPDATE {table} SET {column} = ? WHERE id = ?", updates)
     return len(updates)
+
+
+def write_ref(row):
+    """列表操作携带稳定身份，旧调用方仍可传本库数字 ID。"""
+    if "record_uuid" not in row:
+        return row["id"]
+    return row["id"], row["record_uuid"]
+
+
+def resolve_ids(conn, table, refs):
+    """在写事务内按 UUID 锁定目标，允许不同库自增号不同。"""
+    import sqlite3
+    if table not in ("ledger_records", "aftersale_records"):
+        raise ValueError(table)
+    refs = list(refs)
+    keys = {ref[1] for ref in refs if isinstance(ref, tuple)}
+    if not keys:
+        return refs
+    if any(not str(k or "").strip() for k in keys):
+        raise ValueError("记录缺少稳定身份，请刷新后重试")
+    sqlite = isinstance(conn, sqlite3.Connection)
+    if sqlite and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    lock = "" if sqlite else " FOR UPDATE"
+    found = {}
+    keys = sorted(keys)
+    for offset in range(0, len(keys), 400):
+        batch = keys[offset:offset + 400]
+        marks = ",".join("?" for _ in batch)
+        found.update(conn.execute(
+            f"SELECT record_uuid, id FROM {table} WHERE deleted=0 "
+            f"AND record_uuid IN ({marks}){lock}", batch).fetchall())
+    if found.keys() != set(keys):
+        raise ValueError("记录已变更或数据源已切换，请刷新后重试")
+    return [found[r[1]] if isinstance(r, tuple) else r for r in refs]

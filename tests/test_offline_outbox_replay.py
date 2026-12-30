@@ -266,3 +266,27 @@ def test_sync_column_contract_contains_soft_delete_and_multi_column_upsert():
         "ON CONFLICT(file_path, device_uid) DO UPDATE SET normal_count=excluded.normal_count")
     assert "ON CONFLICT" not in converted
     assert "ON DUPLICATE KEY UPDATE normal_count = VALUES(normal_count)" in converted
+
+
+@pytest.mark.parametrize("remote_time, path, removed", [
+    ("2026-12-01 10:00:00", "old", True),
+    ("2026-12-01 10:00:01", "old", False),
+    ("2026-12-01 10:00:00", "changed", False),
+])
+def test_mapping_delete_checks_original_version(outbox_env, remote_time, path, removed):
+    local = outbox_env["local"]
+    remote = _remote_conn(outbox_env["remote_path"])
+    sql = ("INSERT INTO device_mapping(device_code,local_dir,source,created_at,updated_at) "
+           "VALUES ('A',?,'manual','2026-12-01 09:00:00',?)")
+    try:
+        local.execute(sql, ("old", "2026-12-01 10:00:00"))
+        local.commit()
+        remote.execute(sql, (path, remote_time))
+        remote.commit()
+        assert table_db.delete_device_mapping("A") == 1
+        result = sync_outbox.replay_pending(local, remote)
+        assert result["ok"] and result["skipped"] == int(not removed)
+        assert bool(_remote_rows(outbox_env["remote_path"], "device_mapping")) != removed
+    finally:
+        remote.close()
+        local.close()

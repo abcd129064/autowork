@@ -121,30 +121,29 @@ class TableFetchWorker(QThread):
         """首页拿 total 后循环翻页拉全。"""
         # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
-            # 首页：拿到 total 与首批数据
-            inner = self._fetch_page(1)
-            rows = list(inner.get("lists") or [])
-            # 兼容两种字段命名：新接口返回 count，旧版可能叫 total
-            total = inner.get("count") or inner.get("total")
-            # total 可能为字符串，统一转 int；无法解析时按已拉取数量处理
-            try:
-                total = int(total)
-            except (TypeError, ValueError):
-                total = len(rows)
-
-            # 循环翻页直至拉全
-            page = 1
-            while page * self._PAGE_SIZE < total and page < self._MAX_PAGES:
+            from database.table_db import validate_table_snapshot
+            rows = []
+            total = None
+            for page in range(1, self._MAX_PAGES + 1):
                 if self.isInterruptionRequested():
-                    break  # 面板关闭/刷新时停止继续拉取
-                # 这一段连着处理数值累计和数据库读写，前后顺序接起来看更清楚
-                page += 1
+                    raise InterruptedError("同步已取消")
                 inner = self._fetch_page(page)
-                batch = inner.get("lists") or []
-                if not batch:  # 接口提前返回空页，避免死循环
-                    break
+                batch = inner.get("lists")
+                count = inner.get("count") or inner.get("total")
+                if page == 1 or count is not None:
+                    if not str(count).strip().isdecimal():
+                        raise ValueError("缺少球桌总数")
+                    if total is not None and total != int(count):
+                        raise ValueError("分页期间球桌总数发生变化")
+                    total = int(count)
+                if not isinstance(batch, list) or not batch:
+                    raise ValueError("球桌分页为空，保留原数据")
                 rows.extend(batch)
-
+                if len(rows) >= total:
+                    break
+            validate_table_snapshot(rows, total)
+            if self.isInterruptionRequested():
+                raise InterruptedError("同步已取消")
             self.result_ready.emit(rows)
         # 超时与连接失败分开给提示，用户能据此判断是接口慢还是网络断了；其余异常保留原文，便于定位接口改版或字段缺失
         except requests.exceptions.Timeout:

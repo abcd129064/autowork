@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """跑视频「记录与统计」容器页：装配部件、呈现单元格与分发用户动作。"""
 
+from database.record_identity import write_ref
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHeaderView, QAbstractItemView,
@@ -258,9 +259,9 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         self._batch_ctl.clear_selection()
 
     def _on_batch_delete_selected(self):
-        """批量删除选中记录：确认后交给 controller 后台逐条软删。"""
+        """批量删除选中记录：确认后在同一事务内软删。"""
         rows = self._selected_row_indices()
-        ids = [int(self._rows[r]["id"]) for r in rows
+        ids = [write_ref(self._rows[r]) for r in rows
                if 0 <= r < len(self._rows) and self._rows[r].get("id") is not None]
         if not ids:
             return
@@ -287,13 +288,13 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
             row = self._rows[idx]
         dlg = EditLedgerDialog(dict(row), self)
         if dlg.exec() and getattr(dlg, "collected", None):
-            self._controller.update_record(int(row["id"]), dlg.collected)
+            self._controller.update_record(write_ref(row), dlg.collected)
 
     def _on_delete(self, row):
         box = MessageBox("删除确认",
                          f"确定删除这条跑视频记录吗？\n{row.get('category')}，{row.get('kind')}，{row.get('room_name')}", self)
         if box.exec():
-            self._controller.delete_record(int(row["id"]))
+            self._controller.delete_record(write_ref(row))
 
     def _on_mutation_done(self, tag, _payload=None):
         if tag in ("edit", "delete"):

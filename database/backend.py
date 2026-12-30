@@ -327,6 +327,17 @@ class MysqlConnectionAdapter:
             cur.close()
             raise
 
+    def stream_query(self, sql):
+        """周备份使用独占连接，游标耗尽前不能在该连接上再发查询。"""
+        from pymysql.cursors import SSCursor
+        cur = self._conn.cursor(SSCursor)
+        try:
+            cur.execute(sql)
+            return cur
+        except Exception:
+            cur.close()
+            raise
+
     def begin(self):
         """显式开启原子批量写事务。"""
         try:

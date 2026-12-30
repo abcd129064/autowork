@@ -88,7 +88,7 @@ def record_change(conn, table: str, payload: dict, op_type: str = "upsert") -> s
     if op_type == "delete":
         # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         names = (key_col, "deleted", "deleted_at", "updated_at") \
-            if spec["soft_delete"] else (key_col,)
+            if spec["soft_delete"] else (key_col, "updated_at", "local_dir", "source")
         body = {c: payload.get(c) for c in names}
     else:
         body = {c: payload.get(c) for c in spec["columns"]}
@@ -190,8 +190,18 @@ def _apply_one(mysql_conn, table: str, op_type: str, body: dict) -> str:
                         (_clean_value("deleted_at", body.get("deleted_at")),
                          _clean_value("updated_at", body.get("updated_at")), key_value))
                     decision = "applied"
+            elif table == "device_mapping":
+                # 旧队列只存设备号，无法证明远端仍是被删除的版本，保留当前映射。
+                row = _select_locked(mysql_conn, table, key_col, key_value,
+                                     "updated_at, local_dir, source")
+                expected = _parse_dt(body.get("updated_at"))
+                if (not row or expected == datetime.min or _parse_dt(row[0]) != expected
+                        or tuple(row[1:]) != (body.get("local_dir"), body.get("source"))):
+                    decision = "skipped"
+                else:
+                    mysql_conn.execute("DELETE FROM device_mapping WHERE device_code=?", (key_value,))
+                    decision = "applied"
             else:
-                # 把数据库读写和中间变量计算放在一起做，处理完的结果直接给后面用
                 mysql_conn.execute(
                     f"DELETE FROM `{table}` WHERE `{key_col}` = ?", (key_value,))
                 decision = "applied"

@@ -478,6 +478,12 @@ class CollectionView:
                     if bill.trial is not None:
                         self.trial_flags[n] = month, bill.trial
 
+        # 首次出现接口账单或归属冲突后，历史买断、退单和免赠不再延续。
+        self._carry_end = {}
+        for keys in (self.matches, self.ambiguous):
+            for number, period in keys:
+                if period >= CUTOVER:
+                    self._carry_end[number] = min(period, self._carry_end.get(number, period))
         self.paid = {}
         periods = (*HISTORY, *sorted(ledger.snapshots))
         for row in ledger.bindings:
@@ -553,11 +559,11 @@ class CollectionView:
         bill = self.matches.get((row.row, month))
         if bill:
             return bill.payment
-        # 买断/退单/免赠设备不存在付费情况：当月未匹配到接口账单时沿用上一个月的状态。
-        # 一旦中间月份匹配到接口账单或处于待核对，上一个月状态不是这三类，延续自然中断。
-        prior = self.payment(row, _prev_month(month))
-        if prior in ("买断", "退单", "免赠"):
-            return prior
+        end = self._carry_end.get(row.row)
+        if end is None or month < end:
+            prior = status(row.history.get(HISTORY[-1]))
+            if prior in ("买断", "退单", "免赠"):
+                return prior
         return "无合同" if month in self.ledger.snapshots else "待同步"
 
     def trial(self, row):

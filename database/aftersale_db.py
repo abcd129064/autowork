@@ -328,14 +328,6 @@ def update_record(record: dict) -> int:
     conn = _conn()
     occurred = str(record.get("occurred_at") or "").strip()
     created_at = str(record.get("created_at") or "")
-    if not created_at:
-        row = conn.execute(
-            "SELECT created_at FROM aftersale_records WHERE id=? AND deleted=0",
-            (rec_id,)).fetchone()
-        if row:
-            created_at = str(row[0] or "")
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-    cycle = _record_cycle(occurred, created_at) or cycle_start_of(datetime.now())
     snk = str(record.get("snk_code") or "").strip()
     device = str(record.get("device_code") or "").strip()
     if not snk:
@@ -346,6 +338,15 @@ def update_record(record: dict) -> int:
         device = device or lk_dev
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with table_db._batch_transaction(conn):
+        ref = record_identity.write_ref(record)
+        rec_id, = record_identity.resolve_ids(conn, "aftersale_records", [ref])
+        if not created_at:
+            row = conn.execute(
+                "SELECT created_at FROM aftersale_records WHERE id=? AND deleted=0",
+                (rec_id,)).fetchone()
+            if row:
+                created_at = str(row[0] or "")
+        cycle = _record_cycle(occurred, created_at) or cycle_start_of(datetime.now())
         cur = conn.execute(
             "UPDATE aftersale_records SET occurred_at=?, creator=?, issue_type=?, "
             "table_no=?, room_name=?, region=?, problem=?, cause=?, resolved=?, "
@@ -384,6 +385,7 @@ def delete_record(rec_id) -> int:
     conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with table_db._batch_transaction(conn):
+        rec_id, = record_identity.resolve_ids(conn, "aftersale_records", [rec_id])
         cur = conn.execute(
             "UPDATE aftersale_records SET deleted=1, deleted_at=?, updated_at=? "
             "WHERE id=? AND deleted=0", (now_str, now_str, rec_id))
@@ -404,6 +406,7 @@ def _batch_update_with_outbox(rec_ids, set_sql: str, make_params, action: str) -
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     total = 0
     with table_db._batch_transaction(conn):
+        ids = record_identity.resolve_ids(conn, "aftersale_records", ids)
         for chunk in _id_chunks(ids):
             # 这一段连着处理中间变量计算和数据库读写，前后顺序接起来看更清楚
             qs = ", ".join(["?"] * len(chunk))
@@ -430,12 +433,14 @@ def restore_resolved(previous: dict) -> int:
     if not items:
         return 0
     # 这几行连续准备后续要用的数据，中间变量都在这里算好
-    yes_ids = [i for i, v in items if str(v or "").strip() == "是"]
-    no_ids = [i for i, _v in items if str(_v or "").strip() != "是"]
     conn = _conn()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     total = 0
     with table_db._batch_transaction(conn):
+        resolved = record_identity.resolve_ids(conn, "aftersale_records", [i for i, _ in items])
+        items = [(rid, v) for rid, (_, v) in zip(resolved, items)]
+        yes_ids = [i for i, v in items if str(v or "").strip() == "是"]
+        no_ids = [i for i, v in items if str(v or "").strip() != "是"]
         for ids, val in ((yes_ids, "是"), (no_ids, "否")):
             if not ids:
                 continue
