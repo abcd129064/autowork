@@ -22,8 +22,8 @@ def _has_log(path):
         return False
 
 
-def _iter_log_dates(directory, start=None, end=None, reverse=False):
-    """按日期顺序查日志，箭头命中最近一天后无需检查更远的子目录。"""
+def _iter_log_dates(directory, start=None, end=None, reverse=False, nearest=None):
+    """按日历或离指定日期的远近查日志，命中后无需检查更远的子目录。"""
     lower = start.toString("yyyyMMdd") if start else ""
     upper = end.toString("yyyyMMdd") if end else "99991231"
     folders = {}
@@ -48,10 +48,13 @@ def _iter_log_dates(directory, start=None, end=None, reverse=False):
     except OSError:
         return
 
-    for stamp in sorted(files | folders.keys(), reverse=reverse):
-        date = QDate.fromString(stamp, "yyyyMMdd")
-        if date.isValid() and (stamp in files or _has_log(folders[stamp])):
-            yield date
+    # 同样近时优先过去的日期。先排日期再查看子目录，空文件夹和纯视频目录都跳过。
+    dates = {stamp: QDate.fromString(stamp, "yyyyMMdd") for stamp in files | folders.keys()}
+    valid = (stamp for stamp, day in dates.items() if day.isValid())
+    key = None if nearest is None else lambda stamp: (abs(nearest.daysTo(dates[stamp])), stamp)
+    for stamp in sorted(valid, key=key, reverse=reverse):
+        if stamp in files or _has_log(folders[stamp]):
+            yield dates[stamp]
 
 
 def _log_dates(directory, month_start):
@@ -80,30 +83,62 @@ class _ScanResults(QObject):
 
 
 class LogDateStepper(QObject):
-    """仅日期箭头受开关控制，手选日期和下载后定位仍可到达任意一天。"""
+    """日期箭头和设备切换共用日志日期，手选或文件定位优先。"""
 
     def __init__(self, host):
         super().__init__(host.ui.date)
         self.host = host
         self._day_step = host._step_date
+        self._load_day = host._load_videos_for_device
         self._serial = 0
         self._results = _ScanResults()
         self._results.ready.connect(self._apply)
         host.ui.date.dateChanged.connect(self._cancel)
-        host.ui.id_list.currentItemChanged.connect(self._cancel)
-        host.ui.id_list.currentItemChanged.connect(self._update_labels)
+        host.ui.id_list.currentItemChanged.connect(self._device_changed)
         self.set_enabled(host._load_settings().get(SKIP_EMPTY_DATES, False))
 
     def set_enabled(self, enabled):
-        # 主窗口的左右箭头在点击时取 _step_date，关闭时恢复原来的逐日切换。
+        # 关闭时恢复主窗口原来的日期步进和日志加载，避免触发额外查找。
         self._cancel()
         self.enabled = bool(enabled)
         self.host._step_date = self.step if self.enabled else self._day_step
+        self.host._load_videos_for_device = self._load_device if self.enabled else self._load_day
         self._update_labels()
+
+    def _device_changed(self, current, previous):
+        # 工作台先于主窗口连接选中信号。只接管本次切设备引发的首次加载，刷新和指定日期照常加载。
+        self._cancel()
+        self._update_labels()
+        if self.enabled and current is not None:
+            self._switching = current.text()
+
+    def _load_device(self, code):
+        switching = self._switching == code
+        self._cancel()
+        directory = _device_directory(self.host)
+        current = self.host.ui.date.date
+        if not switching or not directory or not current.isValid() or not os.path.isdir(directory):
+            return self._load_day(code)
+
+        # 下载完成后会立即定位同名文件，当天有日志时保留同步加载，也不重复发日期变更信号。
+        selected_dir = os.path.join(directory, current.toString("yyyy-MM-dd"))
+        if _has_log(selected_dir) or next(_iter_log_dates(directory, current, current), None):
+            return self._load_day(code)
+
+        # 先清掉上台设备的文件，找到目标再加载，避免先弹出当天无日志的警告。
+        view = self.host.ui.local_video_list
+        view.clear()
+        self.host._update_empty_hint(view)
+        self._directory = directory
+        results, serial = self._results, self._serial
+        QThreadPool.globalInstance().start(
+            lambda: results.ready.emit(serial, next(_iter_log_dates(directory, nearest=current), None)))
 
     def _update_labels(self):
         ui = self.host.ui
-        if self.enabled and _device_directory(self.host):
+        active = self.enabled and _device_directory(self.host)
+        ui.local_video_list._empty_hint.setText("暂无可显示的日志" if active else "请选择设备")
+        if active:
             labels = ("上一个有日志的日期", "下一个有日志的日期")
         else:
             labels = ("前一天", "后一天")
@@ -114,6 +149,7 @@ class LogDateStepper(QObject):
     def _cancel(self):
         self._serial += 1
         self._pending = 0
+        self._switching = None
 
     def step(self, direction):
         directory = _device_directory(self.host)
@@ -127,6 +163,8 @@ class LogDateStepper(QObject):
             if not self._pending:
                 self._cancel()
             return
+        # 箭头操作取代仍在查找的设备默认日期。
+        self._cancel()
         self._pending = direction
         self._directory = directory
         current = self.host.ui.date.date
@@ -142,6 +180,14 @@ class LogDateStepper(QObject):
         pending = self._pending
         self._cancel()
         if self._directory != _device_directory(self.host):
+            return
+        if not pending:
+            if date is None:
+                self.host._show_status_message("当前设备暂无日志", 2000)
+            elif date == self.host.ui.date.date:
+                self._load_day(self.host.ui.id_list.currentItem().text())
+            else:
+                self.host.ui.date.setDate(date)
             return
         if date is None:
             text = "没有更早的日志" if pending < 0 else "没有更晚的日志"

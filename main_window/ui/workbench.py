@@ -34,6 +34,7 @@ def _surface_style(dark):
         QLabel#workbenchHeading {{
             {ui_qss('title')} color: {ui_color('number', dark)};
         }}
+        QLabel#list_empty_hint {{ color: {ui_color('secondary', dark)}; }}
         QLabel#label_2, QLabel#log_status_device, QLabel#log_status_count,
         QWidget#statusbar_widget QLabel {{
             {ui_qss('caption')} color: {muted};

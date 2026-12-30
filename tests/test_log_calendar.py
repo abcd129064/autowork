@@ -43,6 +43,24 @@ def test_adjacent_log_dates_search_past_visible_weeks(tmp_path, monkeypatch):
     assert find(tmp_path, QDate(2025, 5, 11), 1) == QDate(2025, 5, 13)
 
 
+def test_nearest_log_date_checks_both_directions_and_breaks_ties(tmp_path):
+    # 跨年等距取较早一天，跳过更近的纯视频目录、非法日期和更深层的文本文件。
+    for name in ("20261230_old.log", "2026-12-31/clip.mp4", "20261232_bad.txt",
+                 "2027-01-01/sub/a.log", "2027-01-03/run.txt", "2027-05-09/run.log"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    def nearest(day):
+        return next(log_calendar._iter_log_dates(tmp_path, nearest=day), None)
+
+    assert nearest(QDate(2027, 1, 1)) == QDate(2026, 12, 30)
+    assert nearest(QDate(2027, 1, 2)) == QDate(2027, 1, 3)
+    assert nearest(QDate(2027, 1, 3)) == QDate(2027, 1, 3)
+    assert nearest(QDate(2026, 1, 1)) == QDate(2026, 12, 30)
+    assert nearest(QDate(2028, 1, 1)) == QDate(2027, 5, 9)
+
+
 def test_dates_cover_only_visible_logs(tmp_path):
     # 二月首尾的跨月日期可见，同一天在两个位置有日志只标一次。
     for name in ("2024-01-30/a.log", "2024-02-11/b.txt", "20240211_b.txt",

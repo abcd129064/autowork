@@ -558,10 +558,10 @@ def test_workbench_date_arrows_follow_saved_switch(real_win, tmp_path, monkeypat
     tasks.pop()()
     assert ui.date.date == QDate(2026, 12, 13)
     ui.date_prev.click()
+    previous_arrow = tasks.pop()
     ui.id_list.setCurrentRow(1)
-    tasks.pop()()
+    previous_arrow()
     assert ui.date.date == QDate(2026, 12, 13)
-    ui.date_prev.click()
     tasks.pop()()
     assert ui.date.date == QDate(2026, 12, 12)
     ui.id_list.setCurrentRow(-1)
@@ -570,7 +570,8 @@ def test_workbench_date_arrows_follow_saved_switch(real_win, tmp_path, monkeypat
     ui.id_list.setCurrentRow(0)
     ui.date_next.click()
     switch.setChecked(False)
-    tasks.pop()()
+    while tasks:
+        tasks.pop()()
     assert ui.date.date == QDate(2026, 12, 13)
     ui.date_prev.click()
     assert not tasks and ui.date.date == QDate(2026, 12, 12)
@@ -580,6 +581,69 @@ def test_workbench_date_arrows_follow_saved_switch(real_win, tmp_path, monkeypat
     monkeypatch.setattr(w, "_save_settings", lambda _: False)
     switch.setChecked(True)
     assert not switch.isChecked() and not ui.log_date_stepper.enabled
+
+
+def test_workbench_switch_device_prefers_current_log_date(real_win, tmp_path, monkeypatch):
+    from PySide6.QtCore import QDate
+    from main_window.ui import log_calendar
+
+    # 设备 A 当天有日志，B 最近的是后天，C 只有视频，D 是旧版根目录日志。
+    w, ui = real_win, real_win.ui
+    tasks, dates, messages, warnings = [], [], [], []
+    pool = SimpleNamespace(start=tasks.append)
+    monkeypatch.setattr(log_calendar, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
+    monkeypatch.setattr(w, "_show_status_message", lambda msg, timeout: messages.append(msg))
+    monkeypatch.setattr(w, "_show_info_bar", lambda msg, kind, **kw: warnings.append(msg) if kind == "warning" else None)
+    w.videos_dir = str(tmp_path / "videos")
+    for name in ("A/2026-12-10/a.log", "B/20261110_past.txt", "B/2026-12-12/b.log",
+                 "C/2026-12-10/c.mp4", "D/20261210_root.txt"):
+        path = tmp_path / "videos" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    w._load_device_list()
+    current = QDate(2026, 12, 10)
+    ui.date.setDate(current)
+    ui.date.dateChanged.connect(dates.append)
+    ui.log_date_stepper.set_enabled(True)
+
+    # 有日志时同步填充，日期信号不重复发。空日跳转只加载命中的日期。
+    ui.id_list.setCurrentRow(0)
+    assert ui.local_video_list.item(0).text() == "a.log"
+    ui.id_list.setCurrentRow(3)
+    assert ui.local_video_list.item(0).text() == "20261210_root.txt"
+    assert not dates and not tasks
+    ui.log_list.addItem("旧内容")
+    ui.id_list.setCurrentRow(1)
+    assert not ui.local_video_list.count() and not ui.log_list.count()
+    tasks.pop()()
+    assert dates == [QDate(2026, 12, 12)]
+    assert ui.local_video_list.item(0).text() == "b.log"
+    ui.id_list.setCurrentRow(2)
+    tasks.pop()()
+    assert messages[-1] == "当前设备暂无日志"
+    assert ui.date.date == dates[-1] and len(dates) == 1
+    assert not ui.local_video_list.count() and not warnings
+    assert ui.local_video_list._empty_hint.text() == "暂无可显示的日志"
+
+    # 上次切换的结果不能覆盖新设备、手选日期或用户随后按下的箭头。
+    ui.id_list.setCurrentRow(0)
+    ui.id_list.setCurrentRow(1)
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 12, 12) and ui.local_video_list.item(0).text() == "b.log"
+    ui.id_list.setCurrentRow(0)
+    ui.date.setDate(current.addDays(-1))
+    tasks.pop()()
+    assert ui.date.date == current.addDays(-1)
+    ui.id_list.setCurrentRow(1)
+    ui.date_prev.click()
+    tasks.pop()()
+    tasks.pop()()
+    assert ui.date.date == QDate(2026, 11, 10)
+
+    # 关闭时仍按当前日期显示空列表。
+    ui.log_date_stepper.set_enabled(False)
+    ui.id_list.setCurrentRow(0)
+    assert ui.date.date == QDate(2026, 11, 10) and not ui.local_video_list.count() and not tasks
 
 
 def test_workbench_playback_stays_next_to_frame_input(real_win, qapp):

@@ -40,7 +40,7 @@ def make_path_row(key, title, value, mode, win, desc=""):
     # 设置行右侧只放开关，说明可以完整排成一行，避免自动换行时被相邻路径行挤掉。
     option = SettingRow(
         FluentIcon.CALENDAR, "跳过无日志日期",
-        "工作台左右箭头按当前设备的日志日期切换", switch)
+        "左右箭头按日志日期切换。换设备后，当前日期无日志时就近选择", switch)
     option.desc_label.setWordWrap(False)
     group = QWidget()
     layout = QVBoxLayout(group)
