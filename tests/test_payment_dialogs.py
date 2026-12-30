@@ -151,6 +151,7 @@ def test_login_without_captcha_commits_only_after_success(page, login_form, reme
     login.authenticate.assert_called_once_with(
         {"username": "user", "password": "demo-pass", "code": "", "uuid": ""})
     assert login.remember_account.call_count == int(remember)
+    assert page.session.can_renew_lease is remember
     assert page.session.lease_token == "session-token"
 
 
@@ -245,6 +246,53 @@ def test_assignment_saves_without_dismissing_list(page):
     assert Ledger.load(page.session.cache).manual_links == {"101": [number]}
     assert (number, CUTOVER) in page.model.manual_matched
     _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
+def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, monkeypatch):
+    from windows.payment import assignment
+    from windows.payment.details import MonthDetailDialog
+
+    # 同一合同在台账出现两次，当前月设备接口只绑定第二桌。
+    rows = [replace(row, code="B1") for row in page.ledger.bindings]
+    source = page.ledger.snapshots[CUTOVER][0]
+    bill = replace(source, pay_count=1, order_no="DD001", order_price="1050",
+                   bill_price="350", discount_amount="0", bill_payable="350")
+    other = replace(bill, id="102", contract="B2", club="乙球房", order_no="DD002")
+    meta = {"equipments": [{"contractNo": bill.contract, "tableNo": rows[1].no}]}
+    assert page.session.apply_local(Ledger(rows).synced(CUTOVER, [other, bill], meta))
+    assert page.pending.text() == "冲突处理 (2)"
+    opened = []
+    month = MonthDetailDialog(page, page.model, rows[0], CUTOVER,
+                              on_conflict=lambda period, key: opened.append((period, key, month.isVisible())))
+    _show(month, page.window(), CUTOVER)
+    assert month.value_of("支付状态") == "待核对"
+    assert "收费 1 台" in month.value_of("待核原因")
+    assert month.value_of("候选订单号") == "DD001"
+    assert month.yesButton.text() == "冲突处理"
+    _finish(month, month.yesButton.click, QDialog.DialogCode.Accepted)
+    assert opened == [(CUTOVER, bill.id, False)]
+
+    dialog = assignment.ConflictDialog(page, CUTOVER, bill_id=bill.id)
+    _show(dialog, page.window(), "归属")
+    assert dialog.current_bill() == bill
+    dialog.bill_search.setText("dd001")
+    assert dialog.bill_table.rowCount() == 1
+    assert "接口绑定" in dialog.candidates.item(0).text()
+    assert "待核候选" in dialog.candidates.item(1).text()
+    for i in (0, 1):
+        dialog.candidates.item(i).setCheckState(Qt.CheckState.Checked)
+    assert not dialog.save_btn.isEnabled() and "最多可人工归属 1 桌" in dialog.message.text()
+    dialog.candidates.item(1).setCheckState(Qt.CheckState.Unchecked)
+    dialog.save_btn.click()
+    assert [page.model.payment(r, CUTOVER) for r in rows] == ["无合同", "已付"]
+    assert page.model.unmatched[CUTOVER] == [other]
+    _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+    detail = MonthDetailDialog(page, page.model, rows[1], CUTOVER)
+    assert detail.value_of("本期实际应收（账单 price）") == "350 元"
+    assert detail.value_of("本期优惠（账单 discountAmount）") == "0 元"
+    assert detail.value_of("本期实际付款（账单 payableAmount）") == "350 元"
+    assert detail.value_of("订单实付金额（整笔订单）") == "1050 元"
+    detail.deleteLater()
 
 
 def test_standalone_detail_releases_temporary_host(page):

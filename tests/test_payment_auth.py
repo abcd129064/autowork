@@ -163,6 +163,18 @@ def test_explicit_token_never_falls_back_or_replaces_session_token(auth, success
         _unchanged(auth)
 
 
+def test_temporary_login_never_reverts_to_previous_saved_account(auth):
+    auth.session.lease_token = "temporary-token"
+    auth.session.can_renew_lease = False
+    auth.failures = [(401, 200)]
+    _sync(auth)
+    assert auth.accesses == ["Bearer temporary-token"]
+    assert not auth.logins and not auth.challenges
+    auth.account.assert_not_called()
+    auth.page._login.assert_called_once()
+    _unchanged(auth)
+
+
 def test_captcha_goes_only_to_requesting_page_with_original_month(auth):
     auth.session.lease_token = "expired-token"
     auth.failures = [(401, 200)]

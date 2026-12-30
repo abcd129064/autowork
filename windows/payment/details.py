@@ -33,6 +33,9 @@ class TableDetailDialog(PaymentDialog):
             f"合同编号　{meta['contract_no'] or '未绑合同'}　合同开始时间　{meta['contract_start'] or '—'}",
             f"已付月份　{'、'.join(paid) or '暂无'}",
         ]
+        device = model.device(row)
+        if device:
+            lines.insert(1, f"设备 ID　{device['id']}　{model.roster.flags.get(row.row, '台账一致')}")
         if latest:
             lines.append(f"{latest[0]} 接口试用标记　{'是' if latest[1] else '否'}")
         if model.trial(row) and paid:
@@ -84,7 +87,8 @@ class TableDetailDialog(PaymentDialog):
 class MonthDetailDialog(PaymentDialog):
     """单桌单月详情：接口订单号、合同号、合同总金额与本桌金额。"""
 
-    def __init__(self, parent, model, row, month, *, back_to_table=False, on_open_table=None):
+    def __init__(self, parent, model, row, month, *, back_to_table=False, on_open_table=None,
+                 on_conflict=None):
         super().__init__(parent, f"{row.no}　{month} 详情", "复制合同编号",
                          cancel="返回整台详情" if back_to_table else "关闭",
                          width=DIALOG_SIZE["M"][0], height=DIALOG_SIZE["L"][1])
@@ -92,6 +96,8 @@ class MonthDetailDialog(PaymentDialog):
         self.row = row
         self.month = month
         self.bill = model.matches.get((row.row, month))
+        self.pending = model.conflicts.get((row.row, month), ())
+        self.resolve = False
         self.state = model.payment(row, month)
         self.pairs = self._build_pairs()
         root = self.viewLayout
@@ -122,7 +128,7 @@ class MonthDetailDialog(PaymentDialog):
         root.addWidget(self.table, 1)
 
         if self.bill:
-            note = CaptionLabel("本桌金额优先取单台月租。月租缺失时按账单金额均摊，折算结果会单独标明。", self.widget)
+            note = CaptionLabel("本期金额按月账单展示。订单可包含多月、多桌，均摊金额仅供参考。", self.widget)
             note.setWordWrap(True)
             root.addWidget(note)
 
@@ -130,18 +136,27 @@ class MonthDetailDialog(PaymentDialog):
         if not back_to_table and on_open_table is not None:
             table_btn = PushButton("整台详情", self.buttonGroup)
             table_btn.clicked.connect(self.accept)
-            self.accepted.connect(lambda: on_open_table(row))
+            self.accepted.connect(lambda: on_open_table(row) if not self.resolve else None)
             self.buttonLayout.insertWidget(0, table_btn)
         self.copy_contract = self.yesButton
         self.copy_contract.setEnabled(bool(self.bill and self.bill.contract))
+        if self.pending and on_conflict:
+            self.yesButton.setText("冲突处理")
+            self.yesButton.setEnabled(True)
+            self.accepted.connect(lambda: on_conflict(month, self.pending[0].id) if self.resolve else None)
 
     def validate(self):
+        if self.pending:
+            self.resolve = True
+            return True
         self._copy_contract()
         return False
 
     def _build_pairs(self):
         model, row, month, bill = self.model, self.row, self.month, self.bill
         if month < CUTOVER:
+            if row.row < 0:
+                return [("支付状态", "/"), ("来源", "历史台账没有可唯一对应的记录。")]
             return [
                 ("支付状态", self.state),
                 ("Excel 原值", row.history.get(month) or "未填"),
@@ -149,11 +164,30 @@ class MonthDetailDialog(PaymentDialog):
                 ("台账行号", str(row.row)),
                 ("台账编号 / 收费模式", f"{row.code or '未填'} / {row.mode or '未填'}"),
             ]
+        if self.pending:
+            pairs = [("支付状态", "待核对")]
+            for candidate in self.pending:
+                pairs.extend([
+                    ("待核原因", model.reasons[candidate.id]),
+                    ("候选合同号", candidate.contract or "—"),
+                    ("候选订单号", candidate.order_no or "—"),
+                    ("账单 ID", candidate.id),
+                    ("账单支付状态", candidate.payment),
+                    ("账单付款渠道", candidate.channel_text),
+                    ("本期应付参考", money_text(candidate.payable)),
+                ])
+            return pairs
         if bill is None:
+            if row.row < 0:
+                return [("支付状态", self.state), ("设备 ID", str(-row.row)),
+                        ("设备差异", model.roster.flags[row.row]), ("来源", "球桌管理清单")]
+            if model.roster.devices and not model.device(row):
+                return [("支付状态", "/"), ("来源", "历史台账与当前清单没有唯一对应关系。")]
             if self.state in ("买断", "退单", "免赠"):
                 return [
                     ("支付状态", self.state),
-                    ("来源", f"前月「{self.state}」自动延续（买断/退单/免赠无付费情况，未匹配到接口账单时不按欠款处理）"),
+                    ("来源", "球桌管理退单记录" if self.state == "退单" and model.device(row).get("status") == "2"
+                     else f"前月「{self.state}」自动延续（买断/退单/免赠无付费情况，未匹配到接口账单时不按欠款处理）"),
                     ("接口匹配情况", "当月接口账单中无对应记录" if month in model.ledger.snapshots else "该账期尚未同步接口账单"),
                     ("台账行号", str(row.row)),
                     ("台账编号 / 收费模式", f"{row.code or '未填'} / {row.mode or '未填'}"),
@@ -176,17 +210,21 @@ class MonthDetailDialog(PaymentDialog):
             ("系统订单 ID", bill.order or (no_order_tip if not bill.order else "—")),
             ("合同编号（contractNo）", bill.contract or "未填"),
             ("合同里的总金额（整份减免前原价）", _missing_money(bill.order_original)),
-            ("订单实付金额（订单口径 price）", _missing_money(bill.order_price) if bill.order or bill.order_price else (no_order_tip if bill.state != "1" else no_order_money)),
+            ("订单实付金额（整笔订单）", money_text(bill.order_price) if bill.payment == "已付" else no_order_money),
             ("这台的金额（单台月租）", rent_display),
             ("本桌减免后均摊金额", table_share(bill)),
             ("本期账单总金额（整笔 totalRent）", _missing_money(bill.total_rent)),
-            ("本期减免后应付（整笔 payableAmount）", money_text(bill.payable)),
+            ("本期实际应收（账单 price）", money_text(bill.bill_price)),
+            ("本期优惠（账单 discountAmount）", money_text(bill.discount_amount)),
+            ("本期实际付款（账单 payableAmount）", money_text(bill.bill_payable)),
             ("设备数量 / 收费设备数（接口 equipmentNum / payNum）", f"{bill.count} 台 / {bill.pay_count if bill.pay_count is not None else '—'} 台"),
             ("付款渠道", bill.channel_text),
             ("试用标记（接口 isTrial）", "是（试用）" if bill.trial is True else ("否" if bill.trial is False else "未提供")),
             ("账单 ID", bill.id),
             ("归属方式", _match_kind(model, row.row, month, detailed=True)),
         ]
+        if not bill.bill_payable and bill.payable:
+            pairs.append(("本期应付参考", money_text(bill.payable)))
         if bill.issue:
             pairs.append(("跨订单差异记录", bill.issue))
         return pairs

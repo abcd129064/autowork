@@ -24,6 +24,7 @@ from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, 
 from windows.payment.details import TableDetailDialog, MonthDetailDialog
 from windows.payment.dialogs import JumpDialog, ReminderDialog
 from windows.payment.login import LeaseLogin
+from windows.payment.reconciliation import ReconciliationDialog
 from windows.payment.summary import Summary
 
 
@@ -158,6 +159,13 @@ class PaymentPage(QWidget):
             self.only = CheckBox("仅选月已付", self)
             self.only.toggled.connect(self._reset)
             toolbar.addWidget(self.only)
+        if self.view == TABLES:
+            self.refresh_devices = PushButton("更新清单", self)
+            self.refresh_devices.clicked.connect(self.session.refresh_roster)
+            self.differences = PushButton("设备差异", self)
+            self.differences.clicked.connect(self._show_differences)
+            toolbar.addWidget(self.refresh_devices)
+            toolbar.addWidget(self.differences)
         self.pending = PushButton("冲突处理", self)
         self.pending.clicked.connect(self._show_pending)
         toolbar.addWidget(self.pending)
@@ -233,7 +241,7 @@ class PaymentPage(QWidget):
 
     def _sync(self):
         month = self.month.currentText()
-        if self.task or not self.ledger.bindings or month < CUTOVER:
+        if self.task or not self.model.current or month < CUTOVER:
             return
         token = os.environ.get("AUTOWORK_LEASE_TOKEN", "").strip()
         self.session.sync_month(self, month, token=token)
@@ -272,6 +280,9 @@ class PaymentPage(QWidget):
         self.month.setEnabled(not running)
         self.import_btn.setEnabled(not running)
         self.account.setEnabled(not running)
+        if self.view == TABLES:
+            self.refresh_devices.setEnabled(not running)
+            self.differences.setEnabled(not running)
         if running:
             for widget in (self.before, self.after, self.sync):
                 widget.setEnabled(False)
@@ -281,21 +292,16 @@ class PaymentPage(QWidget):
 
     def _set_data(self, ledger, model=None):
         current = self.month.currentText()
-        initial = not self.ledger.bindings
+        initial = not self.ledger.bindings and not self.ledger.table_meta.get("roster")
         self.ledger = ledger
         self.model = model or CollectionView(ledger)
         self.months = available_months(ledger)
         if initial or current not in self.months:
-            current = max(ledger.snapshots, default=HISTORY[-1])
-        for box, values, selected in (
-                (self.month, self.months, current),
-                (self.owner, ["全部销售"] + sorted({r.owner for r in ledger.bindings if r.owner}), self.owner.currentText()),
-                (self.mode, ["收费模式"] + sorted({r.mode for r in ledger.bindings if r.mode}), self.mode.currentText())):
-            box.blockSignals(True)
-            box.clear()
-            box.addItems(values)
-            box.setCurrentIndex(values.index(selected) if selected in values else 0)
-            box.blockSignals(False)
+            current = max(ledger.snapshots, default=CUTOVER if self.model.roster.devices else HISTORY[-1])
+        with QSignalBlocker(self.month):
+            self.month.clear()
+            self.month.addItems(self.months)
+            self.month.setCurrentIndex(self.months.index(current))
         self._reset()
 
     def _reset(self):
@@ -479,21 +485,38 @@ class PaymentPage(QWidget):
         month = self.month.currentText()
         live = month >= CUTOVER
         ready = not live or month in self.ledger.snapshots
+        source_rows = self.model.rows_for(month)
+        has_roster = bool(self.model.roster.devices)
+        if self.view == TABLES:
+            self.refresh_devices.setVisible(live)
+            meta = self.ledger.table_meta
+            stamp = meta.get("roster_updated") or meta.get("updated", "")
+            self.refresh_devices.setToolTip(f"清单 {stamp}" if has_roster and stamp else "更新球桌管理清单")
+            self.refresh_devices.setEnabled(not self.task)
+            self.differences.setVisible(live and has_roster)
+            self.differences.setEnabled(not self.task)
+            self.differences.setText(f"设备差异 ({len(self.model.differences)})")
+            # 首次打开旧收款快照时补齐清单。切换月份或任务失败后不反复请求。
+            if live and source_rows and not has_roster and not self.task and self.session.auto_roster:
+                self.session.auto_roster = False
+                QTimer.singleShot(0, self, self._load_missing_roster)
+        self._fill_combo(self.owner, ["全部销售"] + sorted({r.owner for r in source_rows if r.owner}))
+        self._fill_combo(self.mode, ["收费模式"] + sorted({r.mode for r in source_rows if r.mode}))
         self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(
-            {self.model.payment(r, month) for r in self.ledger.bindings}))
+            {self.model.payment(r, month) for r in source_rows}))
         channels = sorted({b.channel_text for b in self.ledger.snapshots.get(month, [])
                            if b.channel} - {"—"})
         self._fill_combo(self.channel, ["全部渠道"] + channels)
         if self.bill_state is not None:
             self._fill_combo(self.bill_state, ["全部台账状态"] + sorted(
-                {r.state for r in self.ledger.bindings if r.state}))
+                {r.state for r in source_rows if r.state}))
         updated = self.ledger.updated.get(month) or ""
         origin = f"接口账单　{updated}".rstrip() if ready else "接口待同步"
         self.origin.setText(origin if live else "表格预填")
         index = self.month.currentIndex()
         self.before.setEnabled(not self.task and index > 0)
         self.after.setEnabled(not self.task and index < len(self.months) - 1)
-        self.sync.setEnabled(live and bool(self.ledger.bindings) and not self.task)
+        self.sync.setEnabled(live and bool(source_rows) and not self.task)
         unmatched_count = len(self.model.unmatched.get(month, []))
         has_manual = any(period == month for _, period in self.model.manual_matched)
         self.pending.setVisible(bool(unmatched_count) or has_manual)
@@ -509,7 +532,9 @@ class PaymentPage(QWidget):
         if self.view == TABLES:
             rows = self._table_rows(all_rows, unpaid, month, ready)
             note = (
-                "每条桌台绑定分别统计。2026 年 12 月起，支付状态以接口账单为准。",
+                ("按球桌管理清单统计，含退单和手动版本，排除公司测试。" if live and has_roster
+                 else "球桌清单尚未更新，暂按历史台账展示。" if live
+                 else "按历史台账的桌台绑定统计。"),
                 "按所选账期的已付状态统计，零元账单不作为收款凭证。",
                 "选月未付含试用等记录，催款球房仅汇总符合催款条件的桌台。",
                 "含买断、未填、待核对等状态。"
@@ -534,8 +559,8 @@ class PaymentPage(QWidget):
         self._fill_table(index)
         if self.task:
             return
-        if not self.ledger.bindings:
-            message = "暂无绑定，请预填历史。"
+        if not source_rows:
+            message = "暂无球桌清单。" if live else "暂无绑定，请预填历史。"
         elif not ready and (self.status_index or self.view == ROOMS
                             or self.view == TRIALS and self.only.isChecked()):
             message = "该月尚未同步，未计算收款结果。"
@@ -547,8 +572,10 @@ class PaymentPage(QWidget):
                 message += f"　当期已关联 {sum((r.row, month) in self.model.matches for r in rows)} 条"
         if self.model.unmatched.get(month):
             message += f"　{len(self.model.unmatched[month])} 笔账单待核"
-        if self.ledger.table_meta.get("warning"):
+        if live and self.ledger.table_meta.get("warning"):
             message += "　退单日期获取不完整"
+        if live and self.ledger.table_meta.get("roster_warning"):
+            message += "　球桌清单未更新"
         self.info.setText(message)
 
     def _column_headers(self, index):
@@ -642,6 +669,8 @@ class PaymentPage(QWidget):
                             shade = themeColor()
                             shade.setAlpha(28)
                             item.setBackground(shade)
+                    if headers[col] == "桌号" and self.model.device(row):
+                        item.setToolTip(f"设备 ID {self.model.device(row)['id']}")
                     if col == 0 or headers[col] in ("未付桌号", "台账编号"):
                         item.setToolTip(label)
                     table.setItem(i, col, item)
@@ -652,8 +681,20 @@ class PaymentPage(QWidget):
             table.setUpdatesEnabled(True)
         self._selection()
 
+    def _load_missing_roster(self):
+        if self.month.currentText() >= CUTOVER and not self.model.roster.devices:
+            self.session.refresh_roster()
+
+    def _show_differences(self):
+        dialog = ReconciliationDialog(self, self.month.currentText())
+        dialog.exec()
+        dialog.deleteLater()
+
     def _show_pending(self):
-        dialog = ConflictDialog(self, self.month.currentText())
+        self._open_conflict(self.month.currentText())
+
+    def _open_conflict(self, month, bill_id=None):
+        dialog = ConflictDialog(self, month, bill_id=bill_id)
         dialog.exec()
         dialog.deleteLater()
 
@@ -690,6 +731,11 @@ class PaymentPage(QWidget):
             header = (["球房", "场地号", "桌号", "销售负责人", "收费模式", "台账状态", "台账编号"]
                       + months + [f"{month}支付状态", "付款渠道", "系统合同号", "账单 ID", "减免后金额",
                                   "收费设备数", "归属方式", "合同编号", "合同开始时间", "安装时间", "退单日期"])
+            if month >= CUTOVER:
+                header.extend(["订单号", "本期实际应收", "本期优惠", "本期实际付款", "待核原因"])
+            include_device = month >= CUTOVER and self.model.roster.devices
+            if include_device:
+                header.extend(["设备 ID", "设备差异"])
             rows = []
             for r in data:
                 bill = self.model.matches.get((r.row, month))
@@ -704,6 +750,13 @@ class PaymentPage(QWidget):
                                _match_kind(self.model, r.row, month) if bill else "—",
                                meta["contract_no"], meta["contract_start"],
                                meta["install_time"], meta["cancel_date"]])
+                if month >= CUTOVER:
+                    pending = self.model.conflicts.get((r.row, month), ())
+                    rows[-1].extend([bill.order_no if bill else "", bill.bill_price if bill else "",
+                                     bill.discount_amount if bill else "", bill.bill_payable if bill else "",
+                                     "；".join(self.model.reasons[b.id] for b in pending)])
+                if include_device:
+                    rows[-1].extend([self.model.device(r)["id"], self.model.roster.flags.get(r.row, "—")])
         try:
             count = export_xlsx(path, header, rows, sheet_title=view_name)
         except (OSError, PermissionError) as error:
@@ -742,7 +795,7 @@ class PaymentPage(QWidget):
         elif self.view == TABLES and column in self.month_columns:
             dialog = MonthDetailDialog(
                 self, self.model, row, self.month_columns[column],
-                on_open_table=self._show_table_dialog)
+                on_open_table=self._show_table_dialog, on_conflict=self._open_conflict)
         else:
             dialog = TableDetailDialog(self, self.model, row, self.months)
         dialog.exec()

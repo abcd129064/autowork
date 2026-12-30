@@ -154,7 +154,7 @@ def test_shared_bill_across_orders_merges_order_context():
         "paymentRecords/": {"code": 200, "data": []},
     })
     bills = client(session).fetch(CUTOVER, lambda *_: None)
-    assert bills == [replace(entry(), contract="B1", no="002", refund=True, order="36")]
+    assert bills == [replace(entry(), contract="B1", no="002", refund=True, order="36", bill_payable="350")]
 
 
 def test_shared_bill_conflict_quarantines_without_blocking_snapshot(tmp_path):
@@ -211,7 +211,7 @@ def test_month_contract_not_order_time():
     session.mapping["leaseOrder/list"] = lambda params: (
         {"code": 200, "total": 2, "rows": [p1]} if params.get("pageNum") == 1 else
         {"code": 200, "total": 2, "rows": [p2]})
-    assert client(session).fetch(CUTOVER, lambda *_: None) == [entry()]
+    assert client(session).fetch(CUTOVER, lambda *_: None) == [entry(bill_payable="350")]
     order_list_calls = [kw for url, kw in session.calls if url.endswith("leaseOrder/list")]
     assert order_list_calls[0]["params"] == {"pageNum": 1, "pageSize": 1000}
     assert [u for u, _ in session.calls if "contractInfoList/" in u] == [
@@ -271,12 +271,13 @@ def test_login_and_sync_route(monkeypatch):
     assert all(kw["allow_redirects"] is False for _, kw in session.calls)
 
 
-def test_paid_bill_with_pay_num_difference_still_matches():
+def test_paid_bill_with_pay_num_difference_requires_assignment():
     rows = [replace(binding(), row=i + 2, no=f"00{i}") for i in range(5)]
     bill = entry(count=5, pay_count=4, state="1")
     model = CollectionView(Ledger(rows).synced(CUTOVER, [bill]))
-    assert all(model.payment(r, CUTOVER) == "已付" for r in rows)
-    assert model.unmatched[CUTOVER] == []
+    assert all(model.payment(r, CUTOVER) == "待核对" for r in rows)
+    assert model.unmatched[CUTOVER] == [bill]
+    assert "收费 4 台" in model.reasons[bill.id]
     assert not model.groups(CUTOVER)[2]
 
 
@@ -367,7 +368,7 @@ def test_dec_reminders_follow_interface_not_excel_code_or_state():
     assert view.payment(row, "2026-11") == "已付"
     assert view.groups("2026-11")[2] == []
 
-    # 人工归属同样豁免未付账单的 payNum 差异拦截，但仍尊重接口非试用、正金额与退款标记。
+    # 人工确认可少选，催款仍要求非试用、正金额且没有退款标记。
     part = entry(state="0", trial=False, payable="350", count=5, pay_count=4)
     part_linked = Ledger([row]).synced(CUTOVER, [part]).with_manual_link(part.id, [row.row])
     assert CollectionView(part_linked).groups(CUTOVER)[2] == [[row]]
@@ -763,7 +764,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
 def test_december_interface_first_auto_match():
     from windows.payment.common import _match_kind
 
-    # 合同号一致即可按接口写入：球房名错字（康熙/康溪）与台账标注桌数多于设备数都不拦截。
+    # 球房名错字不改变付款展示。台账多挂一桌时无法确定是哪两桌已付。
     rows = [
         replace(binding(), row=10, no="260-19", club="康溪盛世台球俱乐部", code="xq1"),
         replace(binding(), row=11, no="260-20", club="康溪盛世台球俱乐部", code="xq1"),
@@ -776,8 +777,9 @@ def test_december_interface_first_auto_match():
         entry(id="b2", contract="HT2", club="OUR SNOOKER", state="1", count=2, pay_count=2),
     ]
     model = CollectionView(Ledger(rows).synced(CUTOVER, bills))
-    assert model.unmatched[CUTOVER] == []
-    assert all(model.payment(r, CUTOVER) == "已付" for r in rows)
+    assert model.unmatched[CUTOVER] == [bills[1]]
+    assert all(model.payment(r, CUTOVER) == "已付" for r in rows[:2])
+    assert all(model.payment(r, CUTOVER) == "待核对" for r in rows[2:])
     assert _match_kind(model, 10, CUTOVER) == "合同匹配"
 
     # 台账未填新合同号时，同球房未被其他合同认领的空闲行数等于设备数且同场地才兜底。
@@ -799,9 +801,9 @@ def test_december_interface_first_auto_match():
     assert _match_kind(view, 20, CUTOVER) == "球房匹配"
     # 球房兜底行展示接口状态，但未进 strict_matched，不自动进催款组。
     assert all((r.row, CUTOVER) not in view.strict_matched for r in unbound[:2])
-    # FY 1 台账单对应 2 个空编号空闲行，保持待核；两行显示未匹配而非误标已付。
-    assert view.payment(unbound[2], CUTOVER) == "无合同"
-    assert view.payment(unbound[3], CUTOVER) == "无合同"
+    # 账单只收一台，球房的两台空闲桌都保留待核。
+    assert view.payment(unbound[2], CUTOVER) == "待核对"
+    assert view.payment(unbound[3], CUTOVER) == "待核对"
 
     # 同一球房只有 1 笔账单且空闲桌数对得上时，即使状态是未付也直接按接口显示未付。
     unpaid_ub = CollectionView(Ledger(unbound[:2]).synced(

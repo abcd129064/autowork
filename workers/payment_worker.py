@@ -37,6 +37,71 @@ LISTEXT_FIXED_PARAMS = {
     "contractEndStartDate": "", "contractEndEndDate": "", "startLastPlay": "", "endLastPlay": "",
     "status": "", "unlinedays": "", "nomatchdays": "", "onlineStatus": "",
 }
+_ROSTER_FIELDS = ("id", "name", "roomName", "roomCode", "sales", "tableType", "status",
+                  "createTime", "cancelOrderDate")
+
+
+def _anonymous_request(request):
+    # listext 使用独立的公开接口。requests 合并会话和本机认证信息后，再移除租赁凭据。
+    request.headers.pop("Authorization", None)
+    request.headers.pop("Cookie", None)
+    return request
+
+
+def _listext_rows(get, cancelled):
+    """按返回的实际行数取全球桌，再分别生成收款名单和退单日期。"""
+    rows, total = [], None
+    seen = set()
+    for page in range(1, 51):
+        if cancelled():
+            raise InterruptedError
+        params = {"pageNo": page, "pageSize": 1000, **LISTEXT_FIXED_PARAMS}
+        resp = get(LISTEXT_URL, params=params, headers=DEFAULT_HEADERS, auth=_anonymous_request,
+                   timeout=(5, 15), allow_redirects=False)
+        if cancelled():
+            raise InterruptedError
+        body = resp.json() if resp.status_code == 200 else {}
+        inner = body.get("data") if isinstance(body, dict) else None
+        if not isinstance(inner, dict) or text(body.get("code")) != "200":
+            raise ValueError("球桌清单获取失败。")
+
+        # 服务端可能限制每页行数。缺少编号的旧数据只能按球房和桌号检查退单日期是否重复。
+        batch = inner.get("lists")
+        count = text(inner.get("count", inner.get("total")))
+        if not isinstance(batch, list) or not count.isdecimal() or total not in (None, int(count)):
+            break
+        total = int(count)
+        for item in batch:
+            if not isinstance(item, dict):
+                raise ValueError("球桌记录格式不正确。")
+            row = {k: text(item.get(k)) for k in _ROSTER_FIELDS}
+            key = row["id"] or (row["roomCode"], row["roomName"], row["name"])
+            if key in seen:
+                raise ValueError("球桌列表重复。")
+            seen.add(key)
+            rows.append(row)
+        if len(rows) == total:
+            return rows
+        if not batch or len(rows) > total:
+            break
+    raise ValueError("球桌清单未取全。")
+
+
+def _validated_roster(rows):
+    """沿用球桌管理的编号校验与测试球房名单，保留手动版本和退单设备。"""
+    from database.table_db import TEST_ROOM_NAMES, validate_table_snapshot
+
+    # 先校验全量，不能让排除测试球房掩盖重复或缺失的设备编号。
+    validate_table_snapshot(rows)
+    roster = [row for row in rows if row["roomName"] not in TEST_ROOM_NAMES]
+    if not roster:
+        raise ValueError("球桌清单没有可用记录，保留原数据。")
+    return roster
+
+
+def fetch_roster(cancelled):
+    """单独刷新完整球桌名单，无需登录租赁后台。"""
+    return _validated_roster(_listext_rows(requests.get, cancelled))
 
 
 def service_url():
@@ -236,43 +301,8 @@ class LeaseClient:
                     out[cid] = data
         return out
 
-    def _listext_cancel_dates(self):
-        """从免认证 listext 全量分页拉取有退单/取消日期的记录（pageSize 上限 1000，分页键 pageNo）。"""
-        rows, total = [], None
-        seen = set()
-        for page in range(1, 51):
-            if self.cancelled():
-                raise InterruptedError
-            params = {"pageNo": page, "pageSize": 1000, **LISTEXT_FIXED_PARAMS}
-            resp = self.session.get(LISTEXT_URL, params=params, headers=DEFAULT_HEADERS,
-                                    timeout=(5, 15), allow_redirects=False)
-            body = resp.json() if resp.status_code == 200 else {}
-            inner = body.get("data") if isinstance(body, dict) else None
-            if not isinstance(inner, dict) or text(body.get("code")) != "200":
-                raise ValueError("球桌 listext 接口未返回成功数据。")
-            # 服务端可能限制每页行数。先按实际返回的全部桌台核对数量，再筛出有退单日期的桌台。
-            batch = inner.get("lists")
-            count = text(inner.get("count"))
-            if not isinstance(batch, list) or not count.isdigit() or total not in (None, int(count)):
-                break
-            total = int(count)
-            for item in batch:
-                if not isinstance(item, dict):
-                    raise ValueError("球桌记录格式不正确。")
-                key = text(item.get("id")) or tuple(text(item.get(k)) for k in ("roomCode", "roomName", "name"))
-                if key in seen:
-                    raise ValueError("球桌列表重复。")
-                seen.add(key)
-                if text(item.get("cancelOrderDate")):
-                    rows.append({k: text(item.get(k)) for k in ("name", "roomName", "roomCode", "cancelOrderDate")})
-            if len(seen) == total:
-                return rows
-            if not batch or len(seen) > total:
-                break
-        raise ValueError("球桌 listext 列表未取全。")
-
     def table_meta(self):
-        """拉取逐桌附加信息：安装时间、合同编号/开始时间（含子合同补查）与 listext 退单日期。"""
+        """拉取安装时间、合同档案和同一批球桌名单与退单日期。"""
         eq_rows = [e for e in self._paged(self.api_base + "equipment/list", "设备")
                    if text(e.get("delFlag")) != "2"]
         cmap = dict(self._cmap_cache or self._contract_map([]))
@@ -292,12 +322,20 @@ class LeaseClient:
                                    "startTime": text(c.get("startTime"))}
 
         try:
-            cancels = self._listext_cancel_dates()
+            rows = _listext_rows(self.session.get, self.cancelled)
             warning = ""
         except (ValueError, requests.RequestException):
             # 退单信息来自独立接口，失败时仍可显示账单和设备信息。
-            cancels = []
+            rows = []
             warning = "退单日期暂不可用。"
+
+        # 旧接口可能提供退单日期却不返回设备编号。这些日期仍可展示，但不能更新整份名单。
+        cancels = [{k: row[k] for k in ("name", "roomName", "roomCode", "cancelOrderDate")}
+                   for row in rows if row["cancelOrderDate"]]
+        try:
+            roster = _validated_roster(rows)
+        except ValueError:
+            roster = []
 
         return {
             "equipments": [{"id": e.get("id"), "tableNo": text(e.get("tableNo")),
@@ -305,6 +343,7 @@ class LeaseClient:
                             "contractNo": text(e.get("contractNo")), "installTime": text(e.get("installTime")),
                             "createTime": text(e.get("createTime"))} for e in eq_rows if text(e.get("tableNo"))],
             "contracts": contracts,
+            "roster": roster,
             "cancel_dates": cancels,
             "warning": warning,
             "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -498,11 +537,10 @@ class LeaseClient:
             trial = self._trial_flag(item0.get("isTrial"))
             if trial is None and sources:
                 trial = self._trial_flag(sources[0][0].get("isTrial"))
-            # contractInfo/list 行上 payableAmount 为 null，减免后金额取订单侧 payableAmount；
-            # 尚未生成订单的未付账单取 price（账单实际应付金额）。
-            payable = (next((text(it.get("payableAmount")) for it, _ in sources
-                             if text(it.get("payableAmount"))), "")
-                       or text(item0.get("payableAmount")) or text(item0.get("price")))
+            # 月度主表常缺减免后金额，优先取订单里的同月账单明细。原值缺失时只给旧的应付金额补值。
+            bill_payable = next((text(it.get("payableAmount")) for it, _ in sources
+                                 if text(it.get("payableAmount"))), text(item0.get("payableAmount")))
+            payable = bill_payable or text(item0.get("price"))
 
             refund = any(omap.get(oid, {}).get("paymentState") in ("REFUNDING", "REFUNDED") for oid in oids)
             channel = methods_for(oids) if state == "1" else ""
@@ -514,7 +552,9 @@ class LeaseClient:
                 order_original=(text(order0.get("originalPrice")) or text(detail.get("originalPrice"))
                                 or text(cinfo.get("totalRent"))),
                 order_price=text(order0.get("price")) or text(detail.get("price")),
-                rent=bill_field("rent"), total_rent=bill_field("totalRent")))
+                rent=bill_field("rent"), total_rent=bill_field("totalRent"),
+                bill_price=bill_field("price"), discount_amount=bill_field("discountAmount"),
+                bill_payable=bill_payable))
         return result
 
 

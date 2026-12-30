@@ -98,6 +98,7 @@ class LeaseLogin(PaymentDialog):
             self.message.setText("收款账号清除失败，请检查配置权限。")
             return
         self.session.lease_token = ""
+        self.session.can_renew_lease = True
         self.saved = None
         self.method.setCurrentIndex(0)
         self.method.removeItem(self.method.count() - 1)
@@ -187,8 +188,12 @@ class LeaseLogin(PaymentDialog):
         if self._cancelled:
             return
         self.task = None
-        if self.method.currentData() == "account" and self.remember.isChecked():
-            self.save_failed = not remember_account(self.credentials())
+        # 临时换账号或写入失败后，本机可能还存着旧账号。令牌过期时不能自动切回去。
+        stored = self.method.currentData() == "saved"
+        if not stored and self.remember.isChecked():
+            stored = remember_account(self.credentials())
+            self.save_failed = not stored
+        self.session.can_renew_lease = stored
         self.token = token
         self.session.lease_token = token
         self.accept()

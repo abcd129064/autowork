@@ -7,6 +7,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentI
 
 from core.design_tokens import DIALOG_SIZE
 from core.payment_ledger import export_xlsx
+from core.payment_roster import row_label
 from windows.payment.common import SIZE
 from windows.payment.dialogs import PaymentDialog
 
@@ -14,7 +15,7 @@ from windows.payment.dialogs import PaymentDialog
 class ConflictDialog(PaymentDialog):
     """待核与已归属账单共用同一弹窗，每次保存后继续核对下一笔。"""
 
-    def __init__(self, page, month):
+    def __init__(self, page, month, *, bill_id=None):
         width, height = DIALOG_SIZE["L"]
         super().__init__(page, f"{month} 账单归属", "保存归属", width=width, height=height)
         self.session = page.session
@@ -30,6 +31,11 @@ class ConflictDialog(PaymentDialog):
         if not self.session.model.unmatched.get(month):
             self.scope.setCurrentIndex(1)
         top.addWidget(self.scope)
+        self.bill_search = SearchLineEdit(self)
+        self.bill_search.setPlaceholderText("合同号、球房")
+        self.bill_search.setAccessibleName("合同号、球房、订单号、账单 ID")
+        self.bill_search.setMaximumWidth(SIZE["field_wide"])
+        top.addWidget(self.bill_search)
         self.hint = CaptionLabel(self)
         self.hint.setWordWrap(True)
         top.addWidget(self.hint, 1)
@@ -76,10 +82,15 @@ class ConflictDialog(PaymentDialog):
         self.buttonLayout.insertWidget(0, self.clear_btn)
         self.save_btn = self.yesButton
 
+        self.bill_search.textChanged.connect(self._reload)
         self.scope.currentIndexChanged.connect(self._reload)
         self.session.changed.connect(self._reload)
         self.finished.connect(self._disconnect)
         self._reload()
+        if bill_id:
+            index = next((i for i, b in enumerate(self.bills) if b.id == bill_id), None)
+            if index is not None:
+                self.bill_table.setCurrentCell(index, 0)
 
     def _disconnect(self, *_):
         try:
@@ -101,24 +112,33 @@ class ConflictDialog(PaymentDialog):
         manual = self.scope.currentIndex() == 1
         self.bills = ([b for b in self.session.ledger.snapshots.get(self.month, []) if b.id in assigned]
                       if manual else list(pending))
+        term = self.bill_search.text().strip().casefold()
+        if term:
+            self.bills = [b for b in self.bills if any(term in field.casefold()
+                          for field in (b.contract, b.club, b.id, b.order_no))]
         self.hint.setText(f"待核 {len(pending)} 笔　人工归属 {len(assigned)} 笔")
         self.export_btn.setEnabled(bool(pending))
         reasons = model.reasons
         self.bill_table.blockSignals(True)
         self.bill_table.clearContents()
-        headers = ["合同号", "球房", "桌数", "减免后金额", "接口状态", "付款渠道", "账单 ID", "已归属行号" if manual else "待核原因"]
+        headers = ["合同号", "球房", "已归属桌台" if manual else "待核原因", "账单状态", "设备数", "收费设备数",
+                   "本期实际应收", "本期优惠", "本期实际付款", "付款渠道", "订单号", "账单 ID"]
         self.bill_table.setColumnCount(len(headers))
         self.bill_table.setHorizontalHeaderLabels(headers)
         self.bill_table.setRowCount(len(self.bills))
         self.bill_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.bill_table.horizontalHeader().setStretchLastSection(True)
         for i, b in enumerate(self.bills):
-            why = ("、".join(map(str, self.session.ledger.manual_links[b.id])) if manual else
+            why = ("、".join(map(row_label, self.session.ledger.manual_links[b.id])) if manual else
                    reasons.get(b.id) or b.issue or "无法唯一对应桌台")
-            for j, value in enumerate([b.contract or "未填", b.club or "未知",
-                                       f"{b.count} / 收费 {b.pay_count if b.pay_count is not None else '—'}",
-                                       b.payable or "—", b.payment, b.channel_text, b.id, why]):
+            fields = [b.contract or "未填", b.club or "未知", why, b.payment, str(b.count),
+                      str(b.pay_count) if b.pay_count is not None and b.pay_count >= 0 else "—",
+                      b.bill_price or "—", b.discount_amount or "—", b.bill_payable or "—",
+                      b.channel_text, b.order_no or "—", b.id]
+            for j, value in enumerate(fields):
                 item = QTableWidgetItem(value)
+                if 4 <= j <= 8:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if len(value) > 40:
                     item.setToolTip(value)
                 self.bill_table.setItem(i, j, item)
@@ -129,7 +149,7 @@ class ConflictDialog(PaymentDialog):
 
     def _bill_selected(self):
         bill = self.current_bill()
-        self.message.setText("人工归属仅保存在本机，清除后按匹配规则重新核对。")
+        self.message.clear()
         for widget in (self.keyword, self.same_club, self.candidates, self.save_btn):
             widget.setEnabled(bill is not None)
         links = self.session.ledger.manual_links
@@ -137,14 +157,19 @@ class ConflictDialog(PaymentDialog):
         self.checked_rows.clear()
         if bill is None:
             self.candidates.clear()
-            self.target_label.setText(f"本月暂无{self.scope.currentText()}。")
+            self.target_label.setText("未找到符合条件的账单。" if self.bill_search.text().strip()
+                                      else f"本月暂无{self.scope.currentText()}。")
             return
 
         # 跨球房人工归属也要能看到原有选择，不能让默认筛选把它藏起来。
         self.checked_rows.update(links.get(bill.id, []))
+        model = self.session.model
+        self.related_rows = {n for (n, month), bills in model.conflicts.items()
+                             if month == self.month and bill in bills}
         with QSignalBlocker(self.keyword), QSignalBlocker(self.same_club):
             self.keyword.clear()
-            if any(r.club != bill.club and r.row in self.checked_rows for r in self.session.ledger.bindings):
+            visible = self.checked_rows | self.related_rows
+            if any(r.club != bill.club and r.row in visible for r in model.rows_for(self.month)):
                 self.same_club.setChecked(False)
         self._update_selection()
         self._fill_candidates()
@@ -152,9 +177,13 @@ class ConflictDialog(PaymentDialog):
     def _update_selection(self):
         bill = self.current_bill()
         if bill is not None:
+            size = len(self.checked_rows)
             self.target_label.setText(
-                f"账单 {bill.id}　{bill.club or '未知球房'}　合同 {bill.contract or '未填'}　"
-                f"{bill.payment}　账单 {bill.count} 桌　已选 {len(self.checked_rows)} 桌")
+                f"{bill.club or '未知球房'}　合同 {bill.contract or '未填'}　账单{bill.payment}　"
+                f"本期应付 {bill.payable or '—'}　最多归属 {bill.allocation_limit} 桌　已选 {size} 桌")
+            error = bill.allocation_error(size, manual=True)
+            self.save_btn.setEnabled(bool(size) and not error)
+            self.message.setText(error or "人工归属仅保存在本机，不修改后台合同和设备绑定。")
 
     def _fill_candidates(self):
         bill = self.current_bill()
@@ -165,20 +194,23 @@ class ConflictDialog(PaymentDialog):
             return
         term = self.keyword.text().strip().casefold()
         only_club = self.same_club.isChecked() and bool(bill.club)
-        ledger_rows = self.session.ledger.bindings
+        ledger_rows = self.session.model.rows_for(self.month)
         pool = [r for r in ledger_rows if not only_club or r.club == bill.club]
         if term:
             pool = [r for r in pool if any(term in s.casefold()
                                          for s in (r.no, r.club, r.venue, r.code))]
         state_rank = {"未付": 0, "无合同": 1, "待核对": 2, "已付": 3}
-        pool.sort(key=lambda r: (r.row not in self.checked_rows, r.club != bill.club, r.state != "生效中",
+        bound = self.session.ledger.bridge_by_month.get(self.month, {}).get(bill.contract, ())
+        pool.sort(key=lambda r: (r.row not in self.checked_rows, r.row not in self.related_rows,
+                                 r.no.upper() not in bound, r.club != bill.club, r.state != "生效中",
                                  state_rank.get(self.session.model.payment(r, self.month), 4), r.no))
         for r in pool:
             state = self.session.model.payment(r, self.month)
             key = (r.row, self.month)
             assigned = self.session.model.matches[key] if key in self.session.model.manual_matched else None
             manual = f"　人工归属 {assigned.id}" if assigned else ""
-            label = (f"第 {r.row} 行　{r.no}　{r.club or '未填球房'}　场地 {r.venue or '—'}　"
+            source = "接口绑定　" if r.no.upper() in bound else "待核候选　" if r.row in self.related_rows else ""
+            label = (f"{source}{row_label(r.row)}　{r.no}　{r.club or '未填球房'}　场地 {r.venue or '—'}　"
                      f"当月接口 {state}{manual}　台账参考 {r.state} / {r.code or '无编号'}")
             item = QListWidgetItem(label)
             if assigned and assigned.id != bill.id:
@@ -239,12 +271,16 @@ class ConflictDialog(PaymentDialog):
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
         header = ["账单 ID", "合同号", "球房", "桌号", "设备数", "收费设备数", "减免后金额",
-                  "接口支付状态", "付款渠道", "订单 ID", "是否人工已排除", "原因"]
+                  "接口支付状态", "付款渠道", "订单 ID", "有人工记录", "原因", "订单号",
+                  "本期实际应收", "本期优惠", "本期实际付款", "待核桌号"]
         linked_ids = set(self.session.ledger.manual_links)
         rows = [[b.id, b.contract, b.club, b.no, b.count,
                  b.pay_count if b.pay_count is not None else "", b.payable, b.payment,
                  b.channel_text, b.order, "是" if b.id in linked_ids else "",
-                 self.session.model.reasons.get(b.id) or b.issue] for b in pending]
+                 self.session.model.reasons.get(b.id) or b.issue, b.order_no,
+                 b.bill_price, b.discount_amount, b.bill_payable,
+                 "、".join(r.no for r in self.session.model.current
+                          if b in self.session.model.conflicts.get((r.row, self.month), ()))] for b in pending]
         try:
             count = export_xlsx(path, header, rows, sheet_title=f"{self.month}待核")
         except OSError as error:

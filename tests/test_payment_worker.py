@@ -5,7 +5,7 @@ import pytest
 import requests
 
 from core.payment_ledger import Binding, CollectionView, CUTOVER, HISTORY, Ledger
-from workers.payment_worker import LeaseClient, LISTEXT_URL
+from workers.payment_worker import LeaseClient, LISTEXT_URL, fetch_roster
 
 
 def page(*rows):
@@ -24,7 +24,10 @@ def bill(**changes):
 
 @pytest.fixture
 def client(monkeypatch):
+    from database import backend
+
     # 所有请求都按路由返回内存数据，未声明的接口会让用例直接失败。
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     monkeypatch.delattr(requests.sessions.Session, "request")
     routes = {
         "contractInfo/list": page(bill()),
@@ -72,6 +75,25 @@ def test_main_and_order_disagreement_cannot_trigger_collection(client, change, l
     assert model.payment(row, CUTOVER) == "待核对"
     assert model.unmatched[CUTOVER] == [result]
     assert not model.groups(CUTOVER)[2]
+
+
+@pytest.mark.parametrize("main, detail, expected", [
+    ({"discountAmount": 50, "payableAmount": 300}, {"payableAmount": "300.00"}, ("350", "50", "300.00", "300.00")),
+    ({"price": 0, "discountAmount": 0, "payableAmount": 0}, {"payableAmount": None}, ("0", "0", "0", "0")),
+    ({"price": None}, {"price": 350, "discountAmount": 350, "payableAmount": 0}, ("350", "350", "0", "0")),
+    ({"payableAmount": None}, {}, ("350", "", "", "350")),
+    ({"price": None}, {"price": None}, ("", "", "", "")),
+])
+def test_monthly_amounts_keep_raw_values_separate_from_order_price(client, main, detail, expected):
+    # 一笔订单可以覆盖多个月，订单实付不能拿来补某个月的缺失金额。
+    client.session.routes.update({
+        "contractInfo/list": page(bill(**main)),
+        "leaseOrder/list": page({"id": 7, "price": 1050}),
+        "leaseOrder/contractInfoList/7": data(bill(**detail)),
+    })
+    result, = fetch(client)
+    assert result.order_price == "1050"
+    assert (result.bill_price, result.discount_amount, result.bill_payable, result.payable) == expected
 
 
 def test_order_enrichment_only_uses_same_month_and_same_order(client):
@@ -235,6 +257,7 @@ def test_cancel_dates_count_rows_without_dates_and_continue_after_short_page(cli
     client.session.routes["listext"] = lambda params: pages[params["pageNo"] - 1]
     meta = client.table_meta()
     assert not meta["warning"] and client.session.calls.count("listext") == 2
+    assert not meta["roster"]
     cancel, = meta["cancel_dates"]
     assert cancel["name"] == "02"
 
@@ -255,4 +278,79 @@ def test_partial_cancel_data_degrades_with_warning_and_keeps_equipment(client, s
     client.session.routes["listext"] = lambda params: first if params["pageNo"] == 1 else second
     meta = client.table_meta()
     assert not meta["cancel_dates"] and meta["warning"]
+    assert not meta["roster"]
     assert meta["equipments"][0]["tableNo"] == "01"
+
+
+def test_same_listext_pages_supply_roster_and_cancel_dates(client, monkeypatch):
+    # 球桌管理按设备编号计数。同名桌、手动版本和退单设备都保留，只排除指定内部球房。
+    private = {"cameraPassExt": "offline", "remark": "private", "code": "device-code"}
+    manual = {"id": 7, "name": "001", "tableType": 2, "status": 0, "roomName": "甲测试球房",
+              "roomCode": 11, "sales": "小王", "createTime": "2026-12-01", **private}
+    returned = {"id": "8", "name": "001", "roomName": "乙球房", "status": 2,
+                "cancelOrderDate": "2026-12-15", **private}
+    rooms = (" 公司测试 ", "公司球房测试", "办公室测试", "外借测试")
+    internal = [{"id": i, "roomName": name} for i, name in enumerate(rooms, 1)]
+    pages = [listext(6, manual, *internal), listext(6, returned)]
+    client.session.routes["listext"] = lambda params: pages[params["pageNo"] - 1]
+    meta = client.table_meta()
+    assert not meta["warning"] and client.session.calls.count("listext") == 2
+    assert meta["roster"] == [
+        {"id": "7", "name": "001", "roomName": "甲测试球房", "roomCode": "11", "sales": "小王",
+         "tableType": "2", "status": "0", "createTime": "2026-12-01", "cancelOrderDate": ""},
+        {"id": "8", "name": "001", "roomName": "乙球房", "roomCode": "", "sales": "",
+         "tableType": "", "status": "2", "createTime": "", "cancelOrderDate": "2026-12-15"},
+    ]
+    assert meta["cancel_dates"] == [{"name": "001", "roomName": "乙球房", "roomCode": "",
+                                      "cancelOrderDate": "2026-12-15"}]
+
+    # 单独刷新只请求球桌清单，查询口径与同步账单时一致。
+    client.session.calls.clear()
+    monkeypatch.setattr(requests, "get", client.session.get)
+    assert fetch_roster(lambda: False) == meta["roster"]
+    assert client.session.calls == ["listext", "listext"]
+
+
+@pytest.mark.parametrize("reply", [
+    listext(0), listext(1, {"id": 0}), listext(1, {"id": -1}), listext(1, {"id": "invalid"}),
+    listext(2, {"id": 1}, {"name": "002"}), listext(2, {"id": 1}, {"id": "01"}),
+    listext(2, {"id": 1}, {"id": 1, "roomName": "公司测试"}),
+    listext(1, {"id": 1, "roomName": "公司测试"}), listext(2, {"id": 1}), {"code": 500},
+])
+def test_invalid_roster_never_replaces_previous_list_with_partial_data(client, monkeypatch, reply):
+    client.session.routes["listext"] = reply
+    assert client.table_meta()["roster"] == []
+    monkeypatch.setattr(requests, "get", client.session.get)
+    with pytest.raises(ValueError):
+        fetch_roster(lambda: False)
+
+
+def test_roster_get_removes_lease_headers_and_cookies_before_sending(client, monkeypatch):
+    # 在内存中执行 requests 的会话合并，不建立连接。
+    browser = requests.Session()
+    browser.trust_env = False
+    browser.headers.update(client.headers)
+    browser.cookies.set("lease", "offline")
+    get = client.session.get
+    client.session.routes["listext"] = listext(1, {"id": 1, "name": "001"})
+
+    def anonymous_get(url, **kwargs):
+        if url == LISTEXT_URL:
+            prepared = browser.prepare_request(requests.Request(
+                "GET", url, headers=kwargs["headers"], auth=kwargs.get("auth")))
+            assert "Authorization" not in prepared.headers and "Cookie" not in prepared.headers
+            assert not kwargs["allow_redirects"]
+            assert kwargs["params"]["status"] == kwargs["params"]["tableType"] == ""
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", anonymous_get)
+    monkeypatch.setattr(client.session, "get", anonymous_get)
+    assert fetch_roster(lambda: False) == client.table_meta()["roster"]
+
+
+def test_cancelled_roster_refresh_never_returns_the_last_page(client, monkeypatch):
+    client.session.routes["listext"] = listext(1, {"id": 1})
+    monkeypatch.setattr(requests, "get", client.session.get)
+    with pytest.raises(InterruptedError):
+        fetch_roster(lambda: bool(client.session.calls))
+    assert client.session.calls == ["listext"]

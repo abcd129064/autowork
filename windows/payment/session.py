@@ -7,7 +7,7 @@ from PySide6.QtCore import QLockFile, QObject, QStandardPaths, QThreadPool, Sign
 
 from core.payment_ledger import CUTOVER, CollectionView, Ledger, read_history
 from windows.payment.account import saved_account
-from workers.payment_worker import LeaseExpiredError, PaymentTask, authenticate, captcha, fetch_bills
+from workers.payment_worker import LeaseExpiredError, PaymentTask, authenticate, captcha, fetch_bills, fetch_roster
 
 
 @dataclass(repr=False)
@@ -67,9 +67,11 @@ class PaymentSession(QObject):
         self.task = None
         self.message = ""
         self.lease_token = ""
+        self.can_renew_lease = True
         self.ledger = Ledger()
         self.model = CollectionView(self.ledger)
         self._version = None
+        self.auto_roster = cache is None
         self.cache = Path(cache) if cache else Path(QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation)) / "AutoWork" / "device_payments.json"
         self.source = Path(source) if source else Path(QStandardPaths.writableLocation(
@@ -98,12 +100,21 @@ class PaymentSession(QObject):
 
         self.run(import_rows, "正在预填 2026 年 1 至 11 月")
 
+    def refresh_roster(self):
+        """更新球桌管理清单，不发起收款登录或重新拉取账单。"""
+        if self.task:
+            return
+        self.auto_roster = False
+        ledger = self.ledger
+        self.run(lambda cancel, _: ledger.with_roster(fetch_roster(cancel)), "正在更新球桌清单")
+
     def sync_month(self, page, month, *, token="", fresh=False):
         """优先用指定令牌或会话令牌，旧会话过期后最多重新登录一次。"""
-        if self.task or not self.ledger.bindings or month < CUTOVER:
+        if self.task or not self.model.current or month < CUTOVER:
             return
         ledger = self.ledger
         cached = self.lease_token
+        can_renew = self.can_renew_lease
 
         def sync(cancel, report):
             def fetch(access):
@@ -117,13 +128,13 @@ class PaymentSession(QObject):
                 try:
                     return fetch(cached)
                 except LeaseExpiredError as exc:
-                    if fresh:
+                    if fresh or not can_renew:
                         return _LoginRequest(page, month, message=str(exc))
 
             # 只有重新登录才取验证码。需要人工输入时把这一次的图片和 uuid 交回原窗口。
             if cancel():
                 raise InterruptedError
-            account = saved_account()
+            account = saved_account() if can_renew else None
             if not account:
                 return _LoginRequest(page, month)
             challenge = captcha()
@@ -225,7 +236,7 @@ class PaymentSession(QObject):
             result, version = result
         try:
             model = CollectionView(result)
-            if self._persist and result.bindings and result != self.ledger:
+            if self._persist and model.current and result != self.ledger:
                 version = self._save(result, version)
         except _SnapshotError as exc:
             self._failed(str(exc))

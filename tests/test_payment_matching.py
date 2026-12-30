@@ -18,6 +18,60 @@ def equipment(*pairs):
     return {"equipments": [{"contractNo": code, "tableNo": no} for code, no in pairs]}
 
 
+@pytest.mark.parametrize("source", ["contract", "club", "bridge", "both"])
+@pytest.mark.parametrize("state", ["1", "0"])
+def test_one_charge_cannot_be_applied_to_two_tables(source, state, tmp_path):
+    # 合同号、设备接口和同球房兜底都可能指向两桌。只收一台时不能挑第一张桌。
+    code = "B" if source in ("contract", "both") else ""
+    rows = [replace(r, code=code) for r in (DESK, OTHER)]
+    bill = replace(PAID, state=state, trial=state == "1")
+    meta = {}
+    if source == "bridge":
+        meta = equipment(("B", DESK.no), ("B", OTHER.no))
+    if source == "both":
+        meta = equipment(("B", OTHER.no))
+    ledger = Ledger(rows).synced(CUTOVER, [bill], meta)
+    model = CollectionView(ledger)
+    assert model.unmatched[CUTOVER] == [bill]
+    assert "收费 1 台，匹配 2 台" in model.reasons[bill.id]
+    assert all(model.payment(r, CUTOVER) == "待核对" for r in rows)
+    assert all(model.conflicts[r.row, CUTOVER] == [bill] for r in rows)
+    assert model.groups(CUTOVER)[1:] == ([], [], [])
+    assert model.paid == {2: [], 3: []} and not model.trial_flags
+
+    with pytest.raises(ValueError, match="最多可人工归属 1 桌"):
+        ledger.with_manual_link(bill.id, [2, 3])
+    saved = ledger.with_manual_link(bill.id, [3])
+    saved.save(tmp_path / "bill.json")
+    manual = CollectionView(Ledger.load(tmp_path / "bill.json"))
+    assert manual.matches == {(3, CUTOVER): bill} and not manual.unmatched[CUTOVER]
+    assert manual.payment(rows[0], CUTOVER) == "无合同"
+    assert manual.payment(rows[1], CUTOVER) == bill.payment
+    assert CollectionView(saved.with_manual_link(bill.id, [])).unmatched[CUTOVER] == [bill]
+
+
+@pytest.mark.parametrize("pay_count", [1, 0, -1, None])
+def test_old_overallocated_manual_link_keeps_selection_pending(pay_count):
+    bill = replace(PAID, pay_count=pay_count)
+    ledger = Ledger([DESK, OTHER], {CUTOVER: [bill]}, manual_links={bill.id: [2, 3]})
+    view = CollectionView(ledger)
+    assert view.unmatched[CUTOVER] == [bill] and not view.manual_matched
+    assert view.ambiguous == {(2, CUTOVER), (3, CUTOVER)}
+    assert ledger.manual_links == {bill.id: [2, 3]}
+    assert not view.matches and view.groups(CUTOVER)[1:] == ([], [], [])
+
+
+def test_more_bound_devices_than_charges_prevents_single_row_fallback():
+    pair = equipment(("B", DESK.no), ("B", OTHER.no))
+    view = CollectionView(Ledger([DESK, OTHER]).synced(CUTOVER, [PAID], pair))
+    assert view.unmatched[CUTOVER] == [PAID]
+    assert view.ambiguous == {(2, CUTOVER), (3, CUTOVER)}
+    assert not view.matches
+    # 清单只剩一张空闲桌时也不能用球房名消除接口里的超额绑定。
+    single = CollectionView(Ledger([replace(DESK, code="")]).synced(CUTOVER, [PAID], pair))
+    assert single.unmatched[CUTOVER] == [PAID] and not single.matches
+
+
 def test_reimport_follows_the_desk_instead_of_the_sheet_row(tmp_path):
     second = replace(OTHER, club="乙", venue="02")
     ledger = Ledger([DESK, second]).synced(CUTOVER, [DUE]).with_manual_link("1", [2])
@@ -35,13 +89,14 @@ def test_reimport_follows_the_desk_instead_of_the_sheet_row(tmp_path):
     [DESK, OTHER, replace(OTHER, row=4)],
 ])
 def test_reimport_needs_a_unique_match_for_every_manual_row(rows, tmp_path):
-    ledger = Ledger([DESK, OTHER]).synced(CUTOVER, [DUE]).with_manual_link("1", [2, 3])
+    pair = replace(DUE, count=2, pay_count=2)
+    ledger = Ledger([DESK, OTHER]).synced(CUTOVER, [pair]).with_manual_link("1", [2, 3])
     path = tmp_path / "ledger.json"
     ledger.imported(rows).save(path)
     loaded = Ledger.load(path)
     model = CollectionView(loaded)
     assert loaded.manual_links == {"1": []}
-    assert model.unmatched[CUTOVER] == [DUE]
+    assert model.unmatched[CUTOVER] == [pair]
     assert not model.matches and not model.groups(CUTOVER)[2]
     assert CollectionView(loaded.with_manual_link("1", [2])).manual_matched == {(2, CUTOVER)}
 
