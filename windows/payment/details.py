@@ -40,7 +40,10 @@ class TableDetailDialog(PaymentDialog):
             lines.insert(1, f"备注　{row.remark}")
         if device:
             identity = model.roster.flags.get(row.row, "球桌管理清单" if row.row < 0 else "台账一致")
-            if row.row in model.roster.replaced:
+            if row.row in model.roster.renamed:
+                old = model.roster.renamed[row.row]
+                identity = f"球房更名　{old} 改为 {device['roomName']}"
+            elif row.row in model.roster.replaced:
                 identity = "手动版已退单"
             elif row.row in model.roster.upgraded:
                 identity = "自动版"

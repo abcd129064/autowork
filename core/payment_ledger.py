@@ -541,9 +541,16 @@ class Ledger:
         return meta
 
     def with_difference_resolution(self, entry, note=""):
-        """确认历史台账多录，传入 None 撤销。各接口账期共用同一份清单。"""
-        records = self.roster().review(entry, note)
-        return replace(self, table_meta=self._resolution_meta(self.table_meta, records))
+        """确认历史台账多录或同场地更名，传入 None 撤销。"""
+        return self.with_difference_resolutions([entry], note)
+
+    def with_difference_resolutions(self, entries, note=""):
+        """同一组更名一次保存，原有人工归属跟随同一设备迁移。"""
+        entries = list(entries)
+        records = self.roster().review(entries, note)
+        if not entries[0].can_correct_name:
+            return replace(self, table_meta=self._resolution_meta(self.table_meta, records))
+        return self._replace_sources(self.bindings, self.table_meta, resolutions=records)
 
     def _billing_rows(self, roster):
         # 重新预填会改变行号。换桌或换场后，原设备的起收月不能跟着旧桌号走。
@@ -576,11 +583,11 @@ class Ledger:
             raise ValueError("起收设备与球桌清单的设备 ID、桌号或场地不符。")
         return updated
 
-    def _replace_sources(self, rows, meta):
+    def _replace_sources(self, rows, meta, *, resolutions=None):
         from core.payment_roster import DeviceRoster
 
         # 接口返回的是设备资料，处理记录来自收款台账。重新配对后只保留仍唯一命中的旧行。
-        records = self.table_meta.get("difference_resolutions", ())
+        records = self.table_meta.get("difference_resolutions", ()) if resolutions is None else resolutions
         if records or self.manual_links:
             current = DeviceRoster(rows, meta.get("roster"), records)
         if records or "difference_resolutions" in meta:
@@ -814,7 +821,7 @@ class Ledger:
         # 补齐场地或确认换版后，只迁移同一设备的人工归属，旧手动版的付款不能转给自动版。
         if any(n < 0 for nums in links.values() for n in nums):
             roster = ledger.roster()
-            paired = roster.filled | roster.replaced.keys() | roster.upgraded
+            paired = roster.filled | roster.replaced.keys() | roster.upgraded | roster.renamed.keys()
             moved = {-int(roster.devices[n]["id"]): n for n in paired}
             for key, nums in links.items():
                 targets = [moved.get(n, n) for n in nums]
@@ -917,13 +924,14 @@ def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
 class _BindingIndex:
     """先核对当月完整绑定，再查旧归属、台账合同和球房。"""
 
-    def __init__(self, bindings, changed_clubs=(), absent_codes=(), replaced=(), *, historical=False):
+    def __init__(self, bindings, changed_clubs=(), absent_codes=(), replaced=(), *, historical=False, renamed=()):
         self.by_row = {r.row: r for r in bindings}
         self.by_contract = defaultdict(list)
         self.by_no = defaultdict(list)
         self.by_club = defaultdict(list)
         self.changed_clubs = changed_clubs
         self.absent_codes = absent_codes
+        self.renamed = renamed
         for row in bindings:
             # 换版前已人工确认的账单仍按原设备查找，按桌号自动匹配时只找在用设备。
             if row.row in replaced:
@@ -932,6 +940,9 @@ class _BindingIndex:
             if historical and row.previous_no:
                 self.by_no[row.previous_no.upper()].append(row)
             self.by_club[row.club].append(row)
+            # 更名只确认设备身份，旧台账编号不能替代接口月的合同绑定。
+            if row.row in renamed:
+                continue
             for code in {s.strip() for s in re.split("[、,，]", row.code)}:
                 if code:
                     self.by_contract[code].append(row)
@@ -992,7 +1003,8 @@ class _BindingIndex:
                 continue
             rows = [r for no in numbers for r in self.by_no.get(no, ())
                     if not bill.no or r.no.upper() == bill.no.upper()]
-            if any(r.row < 0 and (not r.club or bill.club != r.club or not r.venue) for r in rows):
+            if any((r.row < 0 or r.row in self.renamed) and (not r.club or bill.club != r.club or not r.venue)
+                   for r in rows):
                 plans[bill.id] = "device_conflict", []
             elif any(r.row in reserved for r in rows):
                 plans[bill.id] = "bridge", []
@@ -1060,7 +1072,10 @@ class CollectionView:
         self._removed_by_contract = _BindingIndex(removed).by_contract
         changed = {r.club for r in removed} | {r.club for r in self.current
                                                if r.row < 0 or r.previous_no or r.row in self.roster.upgraded}
-        live_index = _BindingIndex(self.current, changed, self._removed_by_contract, self.roster.replaced)
+        changed.update(self.roster.renamed.values())
+        changed.update(r.club for r in self.current if r.row in self.roster.renamed)
+        live_index = _BindingIndex(self.current, changed, self._removed_by_contract, self.roster.replaced,
+                                   renamed=self.roster.renamed)
         past_index = (_BindingIndex(ledger.bindings, historical=True)
                       if any(m < CUTOVER for m in ledger.related_bills) else live_index)
 
@@ -1505,7 +1520,8 @@ class CollectionView:
                     and fields["install_time"][:7] <= month < fields["contract_start"][:7]):
                 return "试用"
         end = self._carry_end.get(row.row)
-        if row.row not in self._starts and row.row not in self.roster.filled and (end is None or month < end):
+        if (row.row not in self._starts and row.row not in self.roster.filled and row.row not in self.roster.renamed
+                and (end is None or month < end)):
             prior = status(row.history.get(HISTORY[-1]))
             if prior in ("买断", "退单", "免赠"):
                 return prior

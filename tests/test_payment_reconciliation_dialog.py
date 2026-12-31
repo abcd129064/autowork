@@ -1,4 +1,4 @@
-"""设备差异的双侧核对、历史多录处理和账单定位。"""
+"""设备差异的双侧核对、历史多录、球房更名和账单定位。"""
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -188,6 +188,103 @@ def test_other_kinds_cannot_be_hidden_and_duplicate_history_stays_pending(dialog
     assert not session.model.resolved_differences
 
 
+def _rename_ledger():
+    # 前三桌同组，后面分别换了场地、旧名和新名，不能跟着一起确认。
+    groups = [("A1", "老球房", "新球房")] * 3 + [
+        ("A2", "老球房", "新球房"), ("A1", "另一旧名", "新球房"), ("A1", "老球房", "另一新名")]
+    history, devices = [], []
+    for i, (venue, old, new) in enumerate(groups):
+        no = ("01-01", "01-02", "01-11", "02-01", "01-03", "01-04")[i]
+        history.append(Binding(i + 2, old, venue, no, "", "", "月收", "", "", dict.fromkeys(HISTORY, "已付")))
+        devices.append(dict(id=201 + i, name=no, roomName=new, roomCode=venue, status=0))
+    return Ledger(history, table_meta={"roster": devices})
+
+
+def test_same_site_name_correction_defaults_to_one_and_keeps_lookup_and_undo(dialog, monkeypatch):
+    from windows.payment import reconciliation
+
+    original = _rename_ledger()
+    assert dialog.session.apply_local(original)
+    dialog.kind.setCurrentText("场地不符")
+    assert dialog.confirm_btn.text() == "确认更名" and dialog.note.isVisible()
+    assert dialog.batch.isVisible() and not dialog.batch.isChecked() and "3 桌" in dialog.batch.text()
+    dialog.note.setText("门店已确认")
+    dialog.confirm_btn.click()
+    assert "已确认更名" in dialog.message.text()
+    assert len(dialog.model.differences) == 5 and not dialog.confirm_btn.isEnabled()
+    assert dialog.session.ledger.bindings == original.bindings
+    assert not dialog.table.selectedItems()
+
+    # 已处理页可按两侧名称、设备编号和备注检索，导出也保留这些核对依据。
+    dialog.scope.setCurrentItem("resolved")
+    for term in ("老球房", "新球房", "201", "门店已确认"):
+        dialog.search.setText(term)
+        assert dialog.table.rowCount() == 1
+    assert dialog.undo_btn.isEnabled() and dialog.batch.isHidden() and dialog.confirm_btn.isHidden()
+    for col, value in ((2, "201"), (3, "新球房"), (5, "老球房"), (8, "门店已确认")):
+        assert not dialog.table.isColumnHidden(col)
+        assert value in dialog.table.item(0, col).text() and value in dialog.details.toPlainText()
+    exported = []
+    monkeypatch.setattr(reconciliation.QFileDialog, "getSaveFileName", lambda *_: ("result.xlsx", ""))
+    monkeypatch.setattr(reconciliation, "export_xlsx",
+                        lambda _, headers, data, **kw: exported.extend(dict(zip(headers, r)) for r in data) or len(data))
+    dialog.export_btn.click()
+    record, = exported
+    assert (record["设备 ID"], record["当前球房"], record["历史球房"]) == ("201", "新球房", "老球房")
+    assert "门店已确认" in record["处理说明"]
+    dialog.undo_btn.click()
+    assert "已撤销更名" in dialog.message.text() and not dialog.model.resolved_differences
+    assert len(dialog.model.differences) == 6
+
+
+def test_batch_name_correction_is_limited_to_visible_group_and_undo_is_single(dialog):
+    original = _rename_ledger()
+    assert dialog.session.apply_local(original)
+    dialog.kind.setCurrentText("场地不符")
+    dialog.batch.click()
+    assert "01-01、01-02、01-11" in dialog.details.toPlainText()
+    dialog.table.selectRow(1)
+    assert not dialog.batch.isChecked()
+    dialog.batch.click()
+    dialog.search.setText("01-0")
+    assert not dialog.batch.isChecked() and "2 桌" in dialog.batch.text()
+    dialog.batch.click()
+    preview = dialog.details.toPlainText()
+    assert "01-01、01-02" in preview and all(no not in preview for no in ("01-03", "01-04", "01-11"))
+    dialog.confirm_btn.click()
+    assert "2 桌" in dialog.message.text() and not dialog.table.selectedItems()
+    assert {x.history.no for x in dialog.model.resolved_differences} == {"01-01", "01-02"}
+    assert len(dialog.model.differences) == 4 and dialog.session.ledger.bindings == original.bindings
+
+    dialog.scope.setCurrentItem("resolved")
+    assert dialog.table.rowCount() == 2 and dialog.batch.isHidden()
+    dialog.undo_btn.click()
+    assert len(dialog.model.resolved_differences) == 1 and len(dialog.model.differences) == 5
+    assert not dialog.table.selectedItems() and not dialog.undo_btn.isEnabled()
+
+
+def test_filtered_single_name_correction_and_async_save_retry(dialog, monkeypatch):
+    session = dialog.session
+    assert session.apply_local(_rename_ledger())
+    dialog.search.setText("01-01")
+    assert dialog.batch.isHidden() and dialog.confirm_btn.isEnabled()
+    dialog.search.clear()
+    dialog.batch.click()
+    dialog.note.setText("核实同一球房")
+    writes = []
+    monkeypatch.setattr(session, "shared", True)
+    monkeypatch.setattr(session, "apply_local", lambda ledger, message: writes.append(ledger) or True)
+    dialog.confirm_btn.click()
+    dialog.confirm_btn.click()
+    assert not dialog.batch.isEnabled() and len(writes) == 1
+    assert len(CollectionView(writes[0]).resolved_differences) == 3
+    session.assignment_finished.emit("未保存")
+    assert dialog.batch.isEnabled() and dialog.batch.isChecked() and dialog.note.text() == "核实同一球房"
+    assert dialog.message.text() == "未保存"
+    dialog.refresh()
+    assert not dialog.batch.isChecked()
+
+
 def test_bookkeeping_result_belongs_to_initiating_page(dialog, monkeypatch):
     from windows.payment.reconciliation import DifferencePage
 
@@ -258,20 +355,22 @@ def test_bill_jump_can_revisit_manual_assignment(dialog):
     assert opened == [bill.id] and session.ledger.manual_links == ledger.manual_links
 
 
-def test_minimum_review_window_fits_all_actions(dialog):
+@pytest.mark.parametrize("rename", [False, True])
+def test_minimum_review_window_fits_all_actions(dialog, rename):
     from windows.payment.assignment import ConflictDialog
     from windows.payment.common import SIZE
 
     # 最窄窗口下，多笔账单下拉框、备注和两组操作都要同时可用。
-    first = Bill("B01", "HT01", "历史球房", "不存在", 1, "0", False, "350", "")
+    first = Bill("B01", "HT01", "新球房" if rename else "历史球房", "不存在", 1, "0", False, "350", "")
     other = replace(first, id="B02", contract="HT02")
-    assert dialog.session.apply_local(dialog.session.ledger.synced(CUTOVER, [first, other]))
+    ledger = _rename_ledger() if rename else dialog.session.ledger
+    assert dialog.session.apply_local(ledger.synced(CUTOVER, [first, other]))
     window = ConflictDialog(dialog, CUTOVER)
     window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     window.resize(SIZE["window_min_w"], SIZE["window_min_h"])
     window.pivot.setCurrentItem("devices")
     page = window.difference_page
-    page.kind.setCurrentText("仅历史台账")
+    page.kind.setCurrentText("场地不符" if rename else "仅历史台账")
     window.show()
     QApplication.processEvents()
     try:
@@ -279,6 +378,8 @@ def test_minimum_review_window_fits_all_actions(dialog):
         assert not page.table.horizontalScrollBar().maximum()
         controls = (page.scope, page.search, page.export_btn, page.details, page.copy_btn, page.bill_choice,
                     page.bill_btn, page.note, page.confirm_btn, page.close_btn)
+        if rename:
+            controls += (page.batch,)
         for control in controls:
             assert control.isVisible() and page.rect().contains(control.geometry())
             assert not any(control.geometry().intersects(other.geometry()) for other in controls if other is not control)

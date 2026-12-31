@@ -1,10 +1,10 @@
-"""核对设备差异，保留历史收款记录和多录处理说明。"""
+"""核对设备差异，保留历史收款记录和多录、更名处理说明。"""
 from collections import Counter
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout,
                                QHeaderView, QTableWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineEdit,
+from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, LineEdit,
                             PrimaryPushButton, PushButton, SearchLineEdit, SegmentedWidget,
                             TableWidget, TextEdit)
 
@@ -69,8 +69,18 @@ def _history_text(row):
     return f"第 {row.row} 行　{row.club or '—'}　场地号 {row.venue or '—'}　桌号 {row.no or '—'}"
 
 
+def _editable(entry):
+    return bool(entry and entry.history and (entry.kind == "仅历史台账" or entry.can_correct_name))
+
+
+def _rename_key(entry):
+    if entry and entry.can_correct_name:
+        return entry.current.venue, entry.history.club, entry.current.club
+    return None
+
+
 class DifferencePage(QWidget):
-    """在核对窗口内展示设备差异，只对历史独有行开放多录确认。"""
+    """在核对窗口内处理历史多录和同场地球房更名。"""
 
     open_bill = Signal(str)
 
@@ -81,6 +91,7 @@ class DifferencePage(QWidget):
         self.model = session.model
         self.filtered_rows = []
         self._entry = None
+        self._rename_group = ()
         self._applying = False
         root = QVBoxLayout(self)
         root.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], 0)
@@ -171,10 +182,12 @@ class DifferencePage(QWidget):
         self.copy_btn = PushButton(FluentIcon.COPY, "复制桌号", self)
         self.bill_choice = ComboBox(self)
         self.bill_choice.setAccessibleName("同球房账单")
-        self.bill_choice.setFixedWidth(SIZE["field_wide"])
+        self.bill_choice.setMinimumWidth(SIZE["field_mid"])
+        self.bill_choice.setMaximumWidth(SIZE["field_wide"])
         self.bill_btn = PushButton("核对账单", self)
+        self.batch = CheckBox(self)
+        self.batch.setToolTip("限筛选结果中的同一对新旧球房名称")
         self.note = LineEdit(self)
-        self.note.setAccessibleName("多录备注")
         self.note.setPlaceholderText("备注（选填）")
         self.note.setMaxLength(100)
         self.note.setToolTip("备注最多 100 字")
@@ -185,9 +198,10 @@ class DifferencePage(QWidget):
         for button in (self.confirm_btn, self.undo_btn, self.bill_btn, self.close_btn):
             button.setMinimumWidth(SIZE["button_min_w"])
         bar.addWidget(self.copy_btn)
-        bar.addWidget(self.bill_choice)
+        bar.addWidget(self.bill_choice, 1)
         bar.addWidget(self.bill_btn)
         bar.addStretch()
+        bar.addWidget(self.batch)
         bar.addWidget(self.note, 1)
         bar.addWidget(self.confirm_btn)
         bar.addWidget(self.undo_btn)
@@ -196,6 +210,7 @@ class DifferencePage(QWidget):
 
         self.close_btn.clicked.connect(lambda: self.window().close())
         self.copy_btn.clicked.connect(self._copy)
+        self.batch.toggled.connect(self._show_details)
         self.confirm_btn.clicked.connect(lambda: self._apply(False))
         self.undo_btn.clicked.connect(lambda: self._apply(True))
         self.bill_choice.currentIndexChanged.connect(self._controls)
@@ -212,14 +227,16 @@ class DifferencePage(QWidget):
         self._filter(refresh=True)
 
     def _filter(self, *_, refresh=False):
-        # 已处理只列原表多录，切回待处理时恢复原差异类型。
+        # 更名需要对照两边的名称和设备 ID，只有多录记录时仍把空间留给处理说明。
         resolved = self.resolved
-        self.kind.setVisible(not resolved)
-        self.summary.setText("原表多录，历史收款记录保留。" if resolved else _summary(self.model))
-        for col in (2, 3, 4):
-            self.table.setColumnHidden(col, resolved)
-        self.table.setColumnHidden(len(HEADERS) - 1, not resolved)
         source = self.model.resolved_differences if resolved else self.model.differences
+        self.kind.setVisible(not resolved)
+        renamed = sum(row.can_correct_name for row in source) if resolved else 0
+        summary = "原表多录，历史收款记录保留。" if resolved else _summary(self.model)
+        self.summary.setText(f"原表多录 {len(source) - renamed}　球房更名 {renamed}" if renamed else summary)
+        for col in (2, 3, 4):
+            self.table.setColumnHidden(col, resolved and not renamed)
+        self.table.setColumnHidden(len(HEADERS) - 1, not resolved)
         kind = self.kind.currentText() if not resolved and self.kind.currentIndex() > 0 else ""
         term = self.search.text().strip().casefold()
         self.filtered_rows = [row for row in source
@@ -248,7 +265,7 @@ class DifferencePage(QWidget):
                         if value:
                             item.setToolTip(value)
                         self.table.setItem(index, col, item)
-                # 多录确认和外部刷新后不自动选中下一条，避免连点处理另一张桌。
+                # 确认和外部刷新后不自动选中下一条，避免连点处理另一张桌。
                 if count and self._entry in self.filtered_rows:
                     self.table.selectRow(self.filtered_rows.index(self._entry))
                 elif count and (not refresh or self._entry is None):
@@ -275,19 +292,44 @@ class DifferencePage(QWidget):
         self._entry = entry
         self.copy_btn.setText("复制桌号")
         self.copy_btn.setEnabled(bool(entry and _number(entry)))
+        # 筛选、换行或刷新都要重新确认范围，预览和保存共用这次筛选出的同组桌台。
+        key = _rename_key(entry)
+        self._rename_group = (tuple(row for row in self.filtered_rows if _rename_key(row) == key)
+                              if key and not self.resolved else ())
+        with QSignalBlocker(self.batch):
+            self.batch.setChecked(False)
+        self.batch.setText(f"同场地更名（共 {len(self._rename_group)} 桌）")
+        self.batch.setVisible(len(self._rename_group) > 1)
+        self.note.setAccessibleName("更名备注" if key else "多录备注")
+        self.confirm_btn.setText("确认更名" if key else "确认多录")
         self._set_bills(entry)
         self._controls()
+        self._show_details()
+
+    def _show_details(self):
+        entry = self._entry
         if not entry:
             self.details.clear()
             return
+        # 批量预览多出一行桌号，两侧的球房名和处理说明仍需一起看清。
+        extra = SIZE["control"] if self.batch.isChecked() else 0
+        self.details.setFixedHeight(SIZE["overview_card"] + extra)
         lines = []
+        if self.batch.isChecked():
+            numbers = sorted((_number(r) for r in self._rename_group), key=natural_sort_key)
+            lines.append("本次更名桌号　" + "、".join(numbers))
         if entry.current:
             row = entry.current
-            lines.append(f"球桌管理　{row.club or '—'}　场地号 {row.venue or '—'}　桌号 {row.no or '—'}")
+            device_id = text(self.model.device(row).get("id"))
+            lines.append(f"球桌管理　{row.club or '—'}　场地号 {row.venue or '—'}　"
+                         f"桌号 {row.no or '—'}　设备 ID {device_id or '—'}")
             lines.append("　".join(f"{title} {value or '—'}"
                                   for (title, _), value in zip(DEVICE_FIELDS, self._device(entry))))
         if entry.history:
             lines.append("历史台账　" + _history_text(entry.history))
+        if entry.can_correct_name:
+            note = self.model.difference_note(entry)
+            lines.append("处理说明　" + note if note else "更名后按当前球房关联设备，历史名称和收款记录保留。")
         if entry.kind == "仅历史台账":
             row = entry.history
             note = self.model.difference_note(entry)
@@ -323,7 +365,7 @@ class DifferencePage(QWidget):
             self.open_bill.emit(bill_id)
 
     def _controls(self, *_):
-        editable = bool(self._entry and self._entry.kind == "仅历史台账" and self._entry.history)
+        editable = _editable(self._entry)
         available = editable and not self._applying and not self.session.task
         self.note.setVisible(editable and not self.resolved)
         self.confirm_btn.setVisible(editable and not self.resolved)
@@ -331,27 +373,37 @@ class DifferencePage(QWidget):
         self.confirm_btn.setEnabled(available and not self.resolved)
         self.undo_btn.setEnabled(available and self.resolved)
         self.bill_btn.setEnabled(bool(self.bill_choice.currentData()) and not self._applying)
-        for control in (self.table, self.scope, self.kind, self.search, self.note, self.bill_choice):
+        for control in (self.table, self.scope, self.kind, self.search, self.batch, self.note, self.bill_choice):
             control.setEnabled(not self._applying)
 
     def _apply(self, undo):
         entry = self._selected()
-        if (self._applying or self.session.task or not entry or entry.kind != "仅历史台账"
-                or not entry.history or self.resolved != undo):
+        if (self._applying or self.session.task or not _editable(entry) or self._entry != entry
+                or self.resolved != undo):
             return
         if self.model is not self.session.model:
             self.refresh()
             self.message.setText("收款数据已更新，请重新核对。")
             return
+        group = self._rename_group if self.batch.isChecked() and not undo else ()
+        note = None if undo else self.note.text().strip()
         try:
-            ledger = self.session.ledger.with_difference_resolution(entry, None if undo else self.note.text().strip())
+            if len(group) > 1:
+                ledger = self.session.ledger.with_difference_resolutions(group, note)
+            else:
+                ledger = self.session.ledger.with_difference_resolution(entry, note)
         except ValueError as error:
             self.message.setText(str(error))
             return
 
         # 本机保存同步返回。共享保存由发起操作的页面接收结果，失败时保留原选择和备注。
         target = f"第 {entry.history.row} 行　{entry.history.no}"
-        message = f"{target} 已撤销多录确认。" if undo else f"{target} 已确认原表多录。"
+        if entry.can_correct_name:
+            if len(group) > 1:
+                target = f"{entry.current.venue}　{len(group)} 桌"
+            message = f"{target} 已撤销更名。" if undo else f"{target} 已确认更名。"
+        else:
+            message = f"{target} 已撤销多录确认。" if undo else f"{target} 已确认原表多录。"
         self._applying = True
         self._controls()
         self.message.setText("正在保存设备差异")
