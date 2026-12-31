@@ -44,7 +44,7 @@ def available_months(ledger):
 
 def _match_kind(model, row_no, month, *, detailed=False):
     if (row_no, month) in model.manual_matched:
-        return "人工归属（冲突处理指定）" if detailed else "人工归属"
+        return "沿用原人工归属" if detailed else "人工归属"
     if (row_no, month) in getattr(model, "bridge_matched", ()):
         return "合同绑定设备自动归属" if detailed else "合同设备匹配"
     if (row_no, month) in model.club_matched:

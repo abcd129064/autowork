@@ -114,7 +114,7 @@ def test_roster_refresh_and_next_month_do_not_reassign_saved_gift_after_sql_roun
         _assert_split(model, "2027-01", january, "01-1")
 
 
-def test_corrected_binding_completes_partial_history_but_does_not_move_an_extra_desk():
+def test_verified_backend_binding_adds_or_removes_desks_despite_outdated_history():
     first, second = _history(2)
     old = replace(second, code="OLD")
     bill = _bill(2, 2)
@@ -124,8 +124,31 @@ def test_corrected_binding_completes_partial_history_but_does_not_move_an_extra_
 
     source["equipments"].pop()
     single = _bill(1, 1)
-    conflict = CollectionView(Ledger([first, second]).synced(CUTOVER, [single], source))
+    changed = Ledger([first, second]).synced(CUTOVER, [single], source)
+    view = CollectionView(changed)
+    assert view.matches == {(first.row, CUTOVER): single} and not view.unmatched[CUTOVER]
+    assert view.bridge_matched == view.strict_matched == {(first.row, CUTOVER)}
+    assert view.payment(second, CUTOVER) != "已付"
+    assert second.code == single.contract
+
+
+def test_removed_extra_binding_without_charging_evidence_stays_pending():
+    source = _source(0, 40)
+    source["equipments"].pop()
+    source["roster"][0].pop("feeStatus")
+    single = _bill(1, 1)
+    conflict = CollectionView(Ledger(_history(2)).synced(CUTOVER, [single], source))
     assert conflict.unmatched[CUTOVER] == [single] and not conflict.matches
+    assert not conflict.gifts and not conflict.strict_matched
+
+
+def test_completing_partial_history_does_not_expand_collection():
+    first, second = _history(2)
+    bill = _bill(2, 2, "0")
+    for rows in ([], [first, replace(second, code="OLD")]):
+        model = CollectionView(Ledger(rows).synced(CUTOVER, [bill], _source(0, 40)))
+        assert len(model.matches) == 2 and not model.unmatched[CUTOVER]
+        assert not model.strict_matched and not model.groups(CUTOVER)[2]
 
 
 def test_fee_marked_free_cannot_be_used_for_manual_charges_or_collection():
@@ -149,16 +172,42 @@ def test_gift_replaces_trial_in_current_filters_only():
     assert second in model.groups(CUTOVER, mode="免赠")[0]
 
 
-def test_deleted_manual_device_is_a_reference_until_the_whole_bill_is_reassigned():
+@pytest.mark.parametrize("state", ["1", "0"])
+def test_corrected_gift_uses_verified_charged_desk_without_changing_manual_history(state):
+    bill = _bill(2, 1, state)
+    original = Ledger(_history(2)).synced(CUTOVER, [bill], _source(0, 50)).with_manual_link(bill.id, [2])
+    changed = original.synced(CUTOVER, [bill], _source(50, 40))
+    meta = json.loads(json.dumps(pack_meta(changed), sort_keys=True))
+    for ledger in (changed, decode(meta, encode(changed))):
+        model = CollectionView(ledger)
+        _assert_split(model, CUTOVER, bill, "01-1")
+        assert ledger.manual_links == original.manual_links == {bill.id: [2]}
+        assert not model.manual_matched
+        assert model.bridge_matched == model.strict_matched == {(3, CUTOVER)}
+        assert model.eligible(ledger.bindings[1], CUTOVER) == (state == "0")
+
+
+def test_deleted_manual_device_keeps_original_reference_after_verified_reassignment():
     ledger = Ledger(_history(2)).synced(CUTOVER, [_bill(2, 2)], _source(0, 0))
     original = ledger.with_manual_link("D1", [2, 3])
-    changed = original.synced(CUTOVER, [_bill(1, 1)], _source(0))
-    model = CollectionView(changed)
-    assert not model.matches and changed.manual_links == {"D1": []}
-    assert "01-1、01-2" in model.reasons["D1"]
-    assert changed.table_meta["invalid_manual"]["D1"][1]["device"] == "102"
-    again = changed.synced(CUTOVER, [_bill(1, 1)], _source(0))
-    assert again.table_meta["invalid_manual"] == changed.table_meta["invalid_manual"]
+    # 仅刷新清单时原人工归属整笔失效，不能把旧的两台账单直接分给余下的一台。
+    pending = original.with_roster(_source(0)["roster"])
+    view = CollectionView(pending)
+    assert not view.matches and pending.manual_links == {"D1": []}
+    assert "01-1、01-2" in view.reasons["D1"]
+    assert pending.table_meta["invalid_manual"]["D1"][1]["device"] == "102"
+
+    # 当月合同与收费数都更新后按后台计费，失效记录仍可回查。
+    bill = _bill(1, 1)
+    changed = pending.synced(CUTOVER, [bill], _source(0))
+    again = changed.synced(CUTOVER, [bill], _source(0))
+    for current in (changed, again, decode(pack_meta(again), encode(again))):
+        model = CollectionView(current)
+        assert model.matches == {(2, CUTOVER): bill}
+        assert not model.unmatched[CUTOVER] and not model.manual_matched
+        assert model.bridge_matched == model.strict_matched == {(2, CUTOVER)}
+        assert current.manual_links == pending.manual_links == {"D1": []}
+        assert current.table_meta["invalid_manual"] == pending.table_meta["invalid_manual"]
     assert "invalid_manual" not in again.with_manual_link("D1", []).table_meta
     assert "invalid_manual" not in again.with_manual_link("D1", [2]).table_meta
 

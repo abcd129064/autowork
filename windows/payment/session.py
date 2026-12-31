@@ -137,7 +137,7 @@ class PaymentSession(QObject):
             for dialog in window.findChildren(PaymentDialog))
 
     def poll_now(self):
-        """检查服务器版本，版本未变时保留当前页码和未提交的勾选。"""
+        """检查服务器版本，版本未变时保留当前页码和筛选。"""
         if not self.shared or self._closed or self.task or self._dialog_open():
             return
         if self.needs_reload:
@@ -285,9 +285,9 @@ class PaymentSession(QObject):
         self.status.emit(message)
 
     def apply_local(self, ledger, message="已更新"):
-        """本地修改立即落盘，共享模式在服务器确认后通知归属窗口。"""
+        """本地修改立即落盘，共享模式在服务器确认后通知核对窗口。"""
         if self.task:
-            self._notify("正在同步账单，请完成后再修改归属。")
+            self._notify("正在同步收款数据，暂时无法保存。")
             return False
         if self.needs_reload:
             self._load_shared()
@@ -302,7 +302,7 @@ class PaymentSession(QObject):
             self._notify(str(exc))
             return False
         except (ValueError, KeyError, OSError, TypeError, AttributeError):
-            self._notify("归属保存失败，未修改原数据。")
+            self._notify("收款数据保存失败，未修改原数据。")
             return False
         self.ledger, self.model = ledger, model
         self._notify(message)

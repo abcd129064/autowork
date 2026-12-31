@@ -70,7 +70,7 @@ def _history_text(row):
 
 
 class DifferencePage(QWidget):
-    """在冲突处理窗口内核对设备差异，只对历史独有行开放多录确认。"""
+    """在核对窗口内展示设备差异，只对历史独有行开放多录确认。"""
 
     open_bill = Signal(str)
 
@@ -306,8 +306,7 @@ class DifferencePage(QWidget):
         clubs = {r.club for r in rows if r and r.club}
         bills = [b for b in self.model.unmatched.get(self.month, ()) if b.club in clubs]
         if clubs and not bills:
-            assigned = {self.model.matches[key].id for key in self.model.manual_matched if key[1] == self.month}
-            bills = [b for b in self.model.ledger.bills_for(self.month) if b.club in clubs and b.id in assigned]
+            bills = [b for b in self.model.manual_records.get(self.month, ()) if b.club in clubs]
         with QSignalBlocker(self.bill_choice):
             self.bill_choice.clear()
             if len(bills) > 1:

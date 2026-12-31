@@ -176,12 +176,95 @@ def test_reimport_needs_a_unique_match_for_every_manual_row(rows, tmp_path):
     assert CollectionView(loaded.with_manual_link("1", [2])).manual_matched == {(2, CUTOVER)}
 
 
-def test_pending_manual_link_stays_pending_until_reassigned_or_cleared():
+def test_pending_manual_link_without_verified_binding_stays_pending():
     ledger = Ledger([DESK, replace(DESK, row=3)]).synced(CUTOVER, [DUE]).with_manual_link("1", [2])
     pending = ledger.imported([DESK]).imported([DESK])
     assert pending.manual_links == {"1": []}
     assert CollectionView(pending).unmatched[CUTOVER] == [DUE]
     assert CollectionView(pending.with_manual_link("1", [])).strict_matched == {(2, CUTOVER)}
+
+
+def _bound_to(target, rows=(DESK, OTHER)):
+    roster = [{"name": row.no, "id": str(row.row + 100), "roomName": row.club, "roomCode": row.venue,
+               "status": 0, "feeStatus": 40} for row in rows]
+    return {"roster": roster, "equipments": [
+        {"contractNo": DUE.contract, "tableNo": target.no, "clubName": target.club},
+    ]}
+
+
+@pytest.mark.parametrize("state", ["0", "1"])
+def test_verified_rebinding_overrides_current_manual_link_but_keeps_historical_payment(state, tmp_path):
+    bill = replace(DUE, state=state)
+    historical = replace(DUE, id="past", state="1")
+    initial = _bound_to(DESK)
+    initial["related_bills"] = {HISTORY[-1]: [historical]}
+    original = Ledger([DESK, OTHER]).synced(CUTOVER, [bill], initial)
+    linked = original.with_manual_link(bill.id, [DESK.row]).with_manual_link(historical.id, [DESK.row])
+    corrected = linked.synced(CUTOVER, [bill], _bound_to(OTHER))
+    path = tmp_path / "rebound.json"
+    corrected.save(path)
+
+    # 合同由 A 桌改绑到 B 桌，历史补缴仍归 A 桌，两笔人工记录都能回查。
+    for ledger in (corrected, Ledger.load(path)):
+        assert ledger.bindings == [DESK, OTHER]
+        assert ledger.manual_links == {bill.id: [DESK.row], historical.id: [DESK.row]}
+        view = CollectionView(ledger)
+        assert not view.unmatched[CUTOVER]
+        assert view.matches == {(DESK.row, HISTORY[-1]): historical, (OTHER.row, CUTOVER): bill}
+        assert view.manual_matched == {(DESK.row, HISTORY[-1])}
+        assert view.bridge_matched == view.strict_matched == {(OTHER.row, CUTOVER)}
+        assert view.payment(DESK, HISTORY[-1]) == "已付"
+        assert view.payment(OTHER, CUTOVER) == bill.payment
+        assert not view.eligible(DESK, CUTOVER)
+        assert view.groups(CUTOVER)[2] == ([[OTHER]] if state == "0" else [])
+
+
+@pytest.mark.parametrize("problem", ["no_fee", "missing_count", "different_desk", "duplicate_contract", "two_bills"])
+def test_unverified_or_ambiguous_rebinding_does_not_revive_invalid_manual_link(problem):
+    source = _bound_to(OTHER)
+    bills = [DUE]
+    if problem == "no_fee":
+        source["roster"][1].pop("feeStatus")
+    elif problem == "missing_count":
+        bills = [replace(DUE, pay_count=None)]
+    elif problem == "different_desk":
+        bills = [replace(DUE, no=DESK.no)]
+    elif problem == "duplicate_contract":
+        source["equipments"].append({**source["equipments"][0], "contractNo": PAID.contract})
+    else:
+        bills.append(replace(DUE, id="next", order="12"))
+    links = {bill.id: [] for bill in bills}
+    ledger = Ledger([DESK, OTHER], manual_links=links).synced(CUTOVER, bills, source)
+    model = CollectionView(ledger)
+    assert ledger.manual_links == links and model.unmatched[CUTOVER] == bills
+    assert not model.matches and not model.groups(CUTOVER)[2]
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_cross_venue_rebinding_does_not_silently_transfer_a_payment(manual):
+    other_site = replace(OTHER, venue="02")
+    rows = [DESK, other_site]
+    paid = replace(DUE, state="1")
+    previous = Ledger(rows).synced(CUTOVER, [paid], _bound_to(DESK, rows))
+    if manual:
+        previous = previous.with_manual_link(paid.id, [DESK.row])
+    changed = previous.synced(CUTOVER, [paid], _bound_to(other_site, rows))
+    view = CollectionView(changed)
+    assert changed.manual_links == previous.manual_links
+    assert view.unmatched[CUTOVER] == [paid] and "场地不一致" in view.reasons[paid.id]
+    assert view.payment(other_site, CUTOVER) != "已付"
+    assert (other_site.row, CUTOVER) not in view.matches
+
+
+@pytest.mark.parametrize("bills", [[DUE, PAID], [PAID, DUE]])
+def test_rebinding_does_not_take_another_bills_manual_desk(bills):
+    original = Ledger([DESK, OTHER]).synced(CUTOVER, bills, _bound_to(DESK))
+    linked = original.with_manual_link(DUE.id, [DESK.row]).with_manual_link(PAID.id, [OTHER.row])
+    changed = linked.synced(CUTOVER, bills, _bound_to(OTHER))
+    view = CollectionView(changed)
+    assert changed.manual_links == {DUE.id: [DESK.row], PAID.id: [OTHER.row]}
+    assert view.unmatched[CUTOVER] == bills
+    assert not view.matches and not view.groups(CUTOVER)[2]
 
 
 def test_manual_ownership_is_exclusive_within_one_month():

@@ -150,7 +150,7 @@ class MonthDetailDialog(PaymentDialog):
         self.copy_contract = self.yesButton
         self.copy_contract.setEnabled(bool(self.bill and self.bill.contract))
         if self.pending and on_conflict:
-            self.yesButton.setText("冲突处理")
+            self.yesButton.setText("冲突核对")
             self.yesButton.setEnabled(True)
             self.accepted.connect(lambda: on_conflict(month, self.pending[0].id) if self.resolve else None)
 
@@ -233,8 +233,8 @@ class MonthDetailDialog(PaymentDialog):
                 ]
             why = {
                 "待同步": "该账期尚未同步接口账单，点「同步账单」后再查看。",
-                "待核对": "该桌当月匹配到多笔候选账单或存在归属歧义，请到「冲突处理」确认归属。",
-                "无合同": "当月已同步的接口账单中无该桌对应合同账单（合同编号未填或需在冲突处理中人工指定）。",
+                "待核对": "当月账单与桌台无法唯一对应。请在后台网页核对合同绑定和设备类型，更正后重新同步账单。",
+                "无合同": "当月未匹配到合同账单。请在后台网页核对合同和设备绑定。",
             }.get(self.state, "该月暂无对应接口账单。")
             return [("支付状态（接口）", self.state), ("说明", why)]
 

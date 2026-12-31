@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QApplication, QDialog, QStyle, QStyleOptionViewItem, QWidget
+from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QWidget
 from qfluentwidgets import (CaptionLabel, ComboBox, LineEdit, ListWidget, MessageBoxBase,
                             PasswordLineEdit, PushButton, SubtitleLabel, TextEdit)
 
@@ -233,7 +233,7 @@ def _show_assignment(dialog, page):
     QApplication.processEvents()
     assert dialog.isWindow() and dialog.window() is not page.window()
     assert isinstance(dialog.titleBar, FluentTitleBar)
-    assert dialog.titleBar.maxBtn.isVisible() and "账单归属" in dialog.windowTitle()
+    assert dialog.titleBar.maxBtn.isVisible() and "账单核对" in dialog.windowTitle()
     dialog.resize(dialog.minimumSize())
     QApplication.processEvents()
     assert dialog.size() == dialog.minimumSize()
@@ -241,36 +241,51 @@ def _show_assignment(dialog, page):
     assert dialog.bill_table.isVisible() and dialog.candidates.isVisible()
     assert dialog.bill_table.horizontalScrollBar().maximum() == 0
     assert dialog.candidates.horizontalScrollBar().maximum() == 0
-    assert dialog.save_btn.isVisible()
+    buttons = {button.text() for button in dialog.findChildren(QAbstractButton)}
+    assert buttons.isdisjoint({"保存归属", "清除归属"})
+    assert all(word in dialog.message.text() for word in ("后台", "合同", "设备类型", "同步账单"))
 
 
-def test_assignment_saves_without_dismissing_list(page):
+def _assert_read_only(item):
+    assert item.data(Qt.ItemDataRole.CheckStateRole) is None
+    assert not item.flags() & (Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
+
+
+def test_candidate_mouse_and_keyboard_never_assign_or_save(page, monkeypatch):
     from windows.payment.assignment import ConflictDialog
 
+    before = page.session.cache.read_bytes()
+    saved = Mock(wraps=page.session.apply_local)
+    monkeypatch.setattr(page.session, "apply_local", saved)
+    changed = QSignalSpy(page.session.changed)
     dialog = ConflictDialog(page, CUTOVER)
     _show_assignment(dialog, page)
-    candidates = dialog.findChild(ListWidget)
-    assert candidates.isVisible() and candidates.count() == 2
-    target = candidates.item(0)
-    number = target.data(Qt.ItemDataRole.UserRole)
-    option = QStyleOptionViewItem()
-    candidates.itemDelegate().initStyleOption(option, candidates.indexFromItem(target))
-    option.rect = candidates.visualItemRect(target)
-    check = candidates.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, candidates)
-    QTest.mouseClick(candidates.viewport(), Qt.MouseButton.LeftButton, pos=check.center())
-    assert target.checkState() == Qt.CheckState.Checked
-    dialog.save_btn.click()
-    assert dialog.isVisible()
-    assert Ledger.load(page.session.cache).manual_links == {"101": [number]}
-    assert (number, CUTOVER) in page.model.manual_matched
+    candidates = dialog.candidates
+    assert isinstance(candidates, ListWidget) and candidates.count() == 2
+    # 旧版整行点击和空格键都能勾选，逐次验证，避免两次切换抵消后漏检。
+    for i in range(candidates.count()):
+        candidates.setCurrentRow(i)
+        target = candidates.item(i)
+        _assert_read_only(target)
+        rect = candidates.visualItemRect(target)
+        assert rect.isValid()
+        QTest.mouseClick(candidates.viewport(), Qt.MouseButton.LeftButton, pos=rect.center())
+        _assert_read_only(target)
+        QTest.keyClick(candidates, Qt.Key.Key_Space)
+        _assert_read_only(target)
+        QTest.keyClick(candidates, Qt.Key.Key_Return)
+    assert dialog.isVisible() and dialog.current_bill().id == "101"
     dialog.cancelButton.click()
     assert not dialog.isVisible()
+    saved.assert_not_called()
+    assert not changed.count() and page.session.cache.read_bytes() == before
+    assert not page.ledger.manual_links and not page.model.manual_matched
 
 
-def test_conflict_window_resizes_preserves_drafts_and_skips_occupied_desks(page):
+def test_conflict_window_resizes_and_copies_only_current_contract(page, monkeypatch):
     source = page.ledger.snapshots[CUTOVER][0]
     other = replace(source, id="102", contract="B2")
-    # 留三桌，两笔各收一桌。保存一笔后另一笔仍有两张候选桌，不能自动归属。
+    # 两笔账单共用三张候选桌，切换账单不能改变待核结果。
     rows = [*page.ledger.bindings, replace(page.ledger.bindings[0], row=4, no="003")]
     assert page.session.apply_local(Ledger(rows).synced(CUTOVER, [source, other]))
     dialog = page._open_conflict(CUTOVER)
@@ -288,22 +303,19 @@ def test_conflict_window_resizes_preserves_drafts_and_skips_occupied_desks(page)
     QApplication.processEvents()
     assert dialog.splitter.sizes()[0] == 380 and dialog.compare.sizes()[0] == 340
 
-    # 同一张桌暂时存在两笔草稿里。保存一笔后，另一笔不能残留无法取消的勾选。
-    item = dialog.candidates.item(0)
-    QTest.mouseClick(dialog.candidates.viewport(), Qt.MouseButton.LeftButton,
-                     pos=dialog.candidates.visualItemRect(item).center())
-    number = item.data(Qt.ItemDataRole.UserRole)
-    assert dialog.checked_rows == {number}
+    assert dialog.current_bill() == source and dialog.candidates.count() == 3
     dialog.next_btn.click()
-    assert dialog.current_bill() == other and not dialog.checked_rows
+    assert dialog.current_bill() == other and dialog.candidates.count() == 3
+    copied = []
+    with monkeypatch.context() as patch:
+        patch.setattr(QApplication, "clipboard", staticmethod(lambda: SimpleNamespace(setText=copied.append)))
+        dialog.copy_contract.click()
+    assert copied == [other.contract] and dialog.copy_contract.text() == "已复制"
     dialog.prev_btn.click()
-    assert dialog.checked_rows == {number}
+    assert dialog.current_bill() == source and dialog.copy_contract.text() == "复制合同号"
     assert page._open_conflict(CUTOVER, other.id) is dialog
-    dialog.candidates.item(0).setCheckState(Qt.CheckState.Checked)
-    dialog.save_btn.click()
-    assert dialog.current_bill() == source and not dialog.checked_rows
-    assert not dialog.save_btn.isEnabled()
-    assert page.session.ledger.manual_links == {other.id: [number]}
+    assert dialog.current_bill() == other
+    assert page.model.unmatched[CUTOVER] == [source, other] and not page.session.ledger.manual_links
     dialog.close()
 
 
@@ -322,12 +334,15 @@ def test_conflict_scopes_and_confirmed_billing_start_in_detail(page):
     for index, expected in enumerate((1, 2, 3)):
         dialog.desk_scope.setCurrentIndex(index)
         assert dialog.candidates.count() == expected
-    dialog.candidates.item(0).setCheckState(Qt.CheckState.Checked)
     dialog.keyword.setText("003")
-    assert dialog.candidates.count() == 1 and dialog.checked_rows == {row.row}
+    assert dialog.candidates.count() == 1
+    assert dialog.candidates.item(0).data(Qt.ItemDataRole.UserRole) == third.row
+    dialog.keyword.clear()
     assert page.session.apply_local(ledger.with_billing_start(
         row.club, row.venue, "B1", "2027-01", {row.row: row.no}))
-    assert not dialog.checked_rows and "重置" in dialog.message.text()
+    dialog.desk_scope.setCurrentIndex(2)
+    assert {dialog.candidates.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(dialog.candidates.count())} == {other.row, third.row}
     for month in (HISTORY[-1], CUTOVER):
         detail = MonthDetailDialog(page, page.session.model, row, month)
         assert detail.value_of("起收月") == "2027-01"
@@ -371,13 +386,16 @@ def test_version_change_details_and_assignment_only_offer_new_table(page):
     other = Bill("102", "B", row.club, "", 1, "1", False, "350", "36")
     assert page.session.apply_local(ledger.synced(CUTOVER, [other]))
     dialog = ConflictDialog(page, CUTOVER, bill_id=other.id)
-    assert not dialog.checked_rows and dialog.candidates.count() == 1
-    assert dialog.candidates.item(0).data(Qt.ItemDataRole.UserRole) == new.row
+    assert dialog.candidates.count() == 1
+    candidate = dialog.candidates.item(0)
+    _assert_read_only(candidate)
+    assert candidate.data(Qt.ItemDataRole.UserRole) == new.row
+    assert "自动版" in candidate.text() and "设备 ID 2" in candidate.text()
     dialog.deleteLater()
 
 
-def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, monkeypatch):
-    from windows.payment import assignment
+def test_quantity_conflict_stays_pending_until_verified_binding_is_synced(page, monkeypatch):
+    from windows.payment import assignment, session
     from windows.payment.details import MonthDetailDialog
 
     # 同一合同在台账出现两次，当前月设备接口只绑定第二桌。
@@ -388,7 +406,7 @@ def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, m
     other = replace(bill, id="102", contract="B2", club="乙球房", order_no="DD002")
     meta = {"equipments": [{"contractNo": bill.contract, "tableNo": rows[1].no}]}
     assert page.session.apply_local(Ledger(rows).synced(CUTOVER, [other, bill], meta))
-    assert page.pending.text() == "冲突处理 (2)"
+    assert page.pending.text() == "冲突核对 (2)"
     opened = []
     month = MonthDetailDialog(page, page.model, rows[0], CUTOVER,
                               on_conflict=lambda period, key: opened.append((period, key, month.isVisible())))
@@ -396,7 +414,7 @@ def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, m
     assert month.value_of("支付状态") == "待核对"
     assert "收费 1 台" in month.value_of("待核原因")
     assert month.value_of("候选订单号") == "DD001"
-    assert month.yesButton.text() == "冲突处理"
+    assert month.yesButton.text() == "冲突核对"
     _finish(month, month.yesButton.click, QDialog.DialogCode.Accepted)
     assert opened == [(CUTOVER, bill.id, False)]
 
@@ -407,15 +425,23 @@ def test_quantity_conflict_opens_exact_bill_and_only_pays_selected_table(page, m
     assert dialog.bill_table.rowCount() == 1
     assert "接口绑定" in dialog.candidates.item(0).text()
     assert "待核候选" in dialog.candidates.item(1).text()
-    for i in (0, 1):
-        dialog.candidates.item(i).setCheckState(Qt.CheckState.Checked)
-    assert not dialog.save_btn.isEnabled() and "最多可人工归属 1 桌" in dialog.message.text()
-    dialog.candidates.item(1).setCheckState(Qt.CheckState.Unchecked)
-    dialog.save_btn.click()
-    assert [page.model.payment(r, CUTOVER) for r in rows] == ["无合同", "已付"]
-    assert page.model.unmatched[CUTOVER] == [other]
+    assert [page.model.payment(r, CUTOVER) for r in rows] == ["待核对", "待核对"]
+    assert page.model.unmatched[CUTOVER] == [other, bill] and not page.ledger.manual_links
     dialog.cancelButton.click()
     assert not dialog.isVisible()
+
+    # 后台补齐当月设备清单，明确同一合同只收第二桌。实际同步后第一桌不能跟着变为已付。
+    roster = [dict(id=r.row, name=r.no, roomName=r.club, roomCode=r.venue, status=0, feeStatus=0)
+              for r in rows]
+    meta = {"roster": roster, "equipments": [
+        {"contractNo": bill.contract, "tableNo": rows[1].no, "clubName": bill.club}]}
+    pool = SimpleNamespace(start=lambda task: None)
+    monkeypatch.setattr(session, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
+    monkeypatch.setattr(session, "fetch_bills", lambda *args, **kwargs: ([other, bill], meta))
+    page.session.sync_month(page, CUTOVER, token="test")
+    page.session.task.run()
+    assert [page.model.payment(r, CUTOVER) for r in rows] == ["无合同", "已付"]
+    assert page.model.unmatched[CUTOVER] == [other] and not page.ledger.manual_links
     detail = MonthDetailDialog(page, page.model, rows[1], CUTOVER)
     assert detail.value_of("本期实际应收（账单 price）") == "350 元"
     assert detail.value_of("本期优惠（账单 discountAmount）") == "0 元"
@@ -450,7 +476,7 @@ def test_historical_settlement_keeps_excel_value_and_opens_conflict(page):
     assert detail.value_of("付款渠道") == "微信" and detail.value_of("归属方式")
     _finish(detail, detail.cancelButton.click, QDialog.DialogCode.Rejected)
 
-    # 同一合同多出一桌后保留原值，冲突处理定位到旧账期的那一笔。
+    # 同一合同多出一桌后保留原值，冲突核对定位到旧账期的那一笔。
     other = replace(row, row=3, no="002")
     assert page.session.apply_local(Ledger([row, other]).synced("2027-01", [january], meta))
     opened = Mock()
@@ -459,7 +485,7 @@ def test_historical_settlement_keeps_excel_value_and_opens_conflict(page):
     assert conflict.value_of("支付状态") == "待核对" and conflict.value_of("待核原因")
     assert conflict.value_of("Excel 原值") == "未付"
     assert conflict.value_of("候选订单号") == "DD001"
-    assert conflict.yesButton.text() == "冲突处理"
+    assert conflict.yesButton.text() == "冲突核对"
     _finish(conflict, conflict.yesButton.click, QDialog.DialogCode.Accepted)
     opened.assert_called_once_with(month, paid.id)
 

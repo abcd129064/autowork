@@ -82,6 +82,16 @@ def store(tmp_path, monkeypatch):
         app.sendPostedEvents(client, QEvent.Type.DeferredDelete)
 
 
+@pytest.fixture
+def difference(store):
+    # 只有第一桌仍在球桌管理，第二桌可以确认原表多录。
+    row = store.ledger.bindings[0]
+    store.ledger = store.ledger.with_roster([
+        dict(id=101, name=row.no, roomName=row.club, roomCode=row.venue, status=0)])
+    entry, = store.ledger.roster().differences
+    return entry
+
+
 def test_empty_server_never_imports_local_files_and_can_retry(store, tmp_path):
     cache = tmp_path / "AutoWork" / "device_payments.json"
     cache.parent.mkdir(exist_ok=True)
@@ -127,7 +137,7 @@ def test_page_reload_after_read_failure_and_local_mode_label(store, monkeypatch)
         store.app.sendPostedEvents(host, QEvent.Type.DeferredDelete)
 
 
-def test_two_clients_revision_check_does_not_write_or_reload_unchanged_data(store):
+def test_two_clients_revision_check_does_not_write_or_reload_unchanged_data(store, difference):
     office, home = store.open(), store.open()
     assert store.reads == 2
     office.poll_now()
@@ -135,7 +145,7 @@ def test_two_clients_revision_check_does_not_write_or_reload_unchanged_data(stor
     assert store.probes == 1 and store.reads == 2 and office.task is None
 
     # 发起保存时首页仍显示上次成功的结果，数据库确认后才更新两个窗口。
-    updated = office.ledger.with_manual_link("101", [2])
+    updated = office.ledger.with_difference_resolution(difference)
     assert office.apply_local(updated) and office.saving
     assert not store.writes and office.ledger == home.ledger != updated
     office.cancel()
@@ -156,7 +166,8 @@ def test_empty_change_and_interrupted_sync_do_not_publish_or_fall_back_to_local(
     original = client.ledger
     assert not client.apply_local(Ledger())
     assert "为空" in client.message and not store.writes
-    client.run(lambda *_: original.with_manual_link("101", [2]), "同步")
+    january = replace(original.snapshots[CUTOVER][0], id="102")
+    client.run(lambda *_: original.synced("2027-01", [january]), "同步")
     client.task.run()
     store.error = "共享收款数据写入失败"
     client.task.run()
@@ -167,27 +178,28 @@ def test_empty_change_and_interrupted_sync_do_not_publish_or_fall_back_to_local(
     assert store.writes == [4] and client.message == store.error
 
 
-def test_stale_save_reloads_new_version_without_replaying_edits(store):
+def test_stale_save_reloads_new_version_without_replaying_edits(store, difference):
     office, home = store.open(), store.open()
-    assert office.apply_local(office.ledger.with_manual_link("101", [2]))
-    assert home.apply_local(home.ledger.with_manual_link("101", [3]))
+    original = office.ledger
+    assert office.apply_local(office.ledger.with_difference_resolution(difference, "公司已核实"))
+    assert home.apply_local(home.ledger.with_difference_resolution(difference, "家中核对"))
     office.task.run()
     home.task.run()
     assert home.needs_reload and "未保存" in home.message
     home.task.run()
     assert "未保存" in home.message and home.ledger == office.ledger
-    assert store.ledger.manual_links == {"101": [2]} and store.writes == [4, 4]
-    assert home.apply_local(home.ledger.with_manual_link("101", []))
+    assert "公司已核实" in home.model.difference_note(difference) and store.writes == [4, 4]
+    assert home.apply_local(home.ledger.with_difference_resolution(difference, None))
     home.task.run()
-    assert not store.ledger.manual_links and store.writes == [4, 4, 5]
+    assert store.ledger == original and store.writes == [4, 4, 5]
 
 
-def test_changes_to_connection_require_a_fresh_read_even_with_same_revision(store, monkeypatch):
+def test_changes_to_connection_require_a_fresh_read_even_with_same_revision(store, difference, monkeypatch):
     monkeypatch.setattr(store.api.backend, "mysql_settings_generation", lambda: 1)
     client = store.open()
-    assert client.apply_local(client.ledger.with_manual_link("101", [2]))
+    assert client.apply_local(client.ledger.with_difference_resolution(difference, "原连接"))
     monkeypatch.setattr(store.api.backend, "mysql_settings_generation", lambda: 2)
-    store.ledger = store.ledger.with_manual_link("101", [3])
+    store.ledger = store.ledger.with_difference_resolution(difference, "新连接")
     client.task.run()
     assert not store.writes and client.needs_reload
     client.task.run()
@@ -210,7 +222,7 @@ def test_background_check_is_deferred_while_dialog_is_open(store, monkeypatch):
     assert store.reads == 2 and not store.writes
 
 
-def test_mysql_reads_probes_and_commits_run_outside_ui_thread(store, monkeypatch):
+def test_mysql_reads_probes_and_commits_run_outside_ui_thread(store, difference, monkeypatch):
     pool = QThreadPool()
     monkeypatch.setattr(store.api, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
     calls = {}
@@ -236,7 +248,7 @@ def test_mysql_reads_probes_and_commits_run_outside_ui_thread(store, monkeypatch
     client.poll_now()
     assert pool.waitForDone(2000)
     store.app.processEvents()
-    assert client.apply_local(client.ledger.with_manual_link("101", [2]))
+    assert client.apply_local(client.ledger.with_difference_resolution(difference))
     assert pool.waitForDone(2000)
     store.app.processEvents()
     assert calls.keys() == {"load", "revision", "save"} and get_ident() not in calls.values()
@@ -273,7 +285,7 @@ def test_explicit_import_roster_and_bills_write_only_after_success(store, monkey
     assert not client.cache.exists()
 
 
-def test_assignment_failure_keeps_checks_and_retry_updates_ledger(store):
+def test_difference_resolution_failure_preserves_note_and_can_retry(store, difference):
     from windows.payment.assignment import ConflictDialog
 
     host = QWidget()
@@ -281,29 +293,29 @@ def test_assignment_failure_keeps_checks_and_retry_updates_ledger(store):
     host.session = client = store.open()
     dialog = ConflictDialog(host, CUTOVER)
     try:
-        item = dialog.candidates.item(0)
-        item.setCheckState(Qt.CheckState.Checked)
-        chosen = item.data(Qt.ItemDataRole.UserRole)
-        assert "共享" in dialog.message.text() and "本机" not in dialog.message.text()
+        dialog.pivot.setCurrentItem("devices")
+        review = dialog.difference_page
+        review.note.setText("原表重复录入")
         store.error = "服务器连接失败"
-        dialog.save_btn.click()
-        assert not dialog.save_btn.isEnabled() and not client.ledger.manual_links
+        review.confirm_btn.click()
+        assert not review.confirm_btn.isEnabled() and client.saving
         client.task.run()
-        assert dialog.message.text() == store.error and dialog.save_btn.isEnabled()
-        assert dialog.checked_rows == dialog.drafts["101"] == {chosen}
-        assert not client.ledger.manual_links and not client.cache.exists()
+        assert review.message.text() == store.error and review.confirm_btn.isEnabled()
+        assert review.note.text() == "原表重复录入" and client.model.differences == [difference]
+        assert not client.model.resolved_differences and not client.cache.exists()
         store.error = ""
-        dialog.save_btn.click()
+        review.confirm_btn.click()
         client.task.run()
-        assert not dialog.drafts and dialog.splitter.isEnabled()
-        assert store.ledger.manual_links == {"101": [chosen]} and store.writes == [4, 4]
+        assert not client.model.differences and client.model.resolved_differences == [difference]
+        assert "原表重复录入" in client.model.difference_note(difference)
+        assert client.ledger == store.ledger and store.writes == [4, 4] and not store.ledger.manual_links
     finally:
         dialog.close()
         host.deleteLater()
         store.app.sendPostedEvents(host, QEvent.Type.DeferredDelete)
 
 
-def test_shared_gift_filter_and_legacy_gift_assignment_can_only_be_cleared(store, monkeypatch):
+def test_shared_gift_filter_and_legacy_assignment_kept_for_review_only(store, monkeypatch):
     from windows.payment.assignment import ConflictDialog
     from windows.payment.common import TABLES
     from windows.payment.page import PaymentPage
@@ -323,26 +335,30 @@ def test_shared_gift_filter_and_legacy_gift_assignment_can_only_be_cleared(store
         assert [r.no for r in page.filtered_rows] == ["002"]
         assert page.table.item(0, page.headers.index("收费模式")).text() == "免赠"
         assert page.mode.findText("免赠") > 0
-        # 另一台电脑同步了免赠资料，旧版人工归属仍引用这张桌，允许原地撤销。
+        # 旧版曾把账单分给免赠桌。当期后台绑定和收费数已核实，原记录只供核对。
         number = page.filtered_rows[0].row
         store.ledger = replace(store.ledger, manual_links={bill.id: [number]})
         store.version += 1
         client.poll_now()
         client._probe.run()
         client.task.run()
+        charged, gift = sorted(client.model.current, key=lambda row: row.no)
+        assert client.model.payment(charged, CUTOVER) == "已付"
+        assert client.model.payment(gift, CUTOVER) == "免赠"
+        assert (number, CUTOVER) not in client.model.manual_matched
         dialog = ConflictDialog(host, CUTOVER)
+        dialog.scope.setCurrentIndex(1)
+        assert dialog.current_bill() == bill
+        assert all(word in dialog.reason.text() for word in ("按后台绑定", "原人工归属", gift.no))
         item = next(dialog.candidates.item(i) for i in range(dialog.candidates.count())
                     if dialog.candidates.item(i).data(Qt.ItemDataRole.UserRole) == number)
         assert "免赠" in item.text() and item.flags() & Qt.ItemFlag.ItemIsEnabled
-        assert dialog.checked_rows == {number} and not dialog.save_btn.isEnabled()
-        item.setCheckState(Qt.CheckState.Unchecked)
-        assert not dialog.checked_rows and not item.flags() & Qt.ItemFlag.ItemIsEnabled
-        item.setCheckState(Qt.CheckState.Checked)
-        assert not dialog.checked_rows
-        dialog.clear_btn.click()
-        client.task.run()
-        assert not store.ledger.manual_links
+        assert not item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+        assert item.data(Qt.ItemDataRole.CheckStateRole) is None
+        assert not hasattr(dialog, "clear_btn") and not hasattr(dialog, "save_btn")
         dialog.close()
+        assert client.ledger.manual_links == store.ledger.manual_links == {bill.id: [number]}
+        assert not store.writes and client.task is None
     finally:
         host.deleteLater()
         store.app.sendPostedEvents(host, QEvent.Type.DeferredDelete)

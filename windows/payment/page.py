@@ -165,7 +165,7 @@ class PaymentPage(QWidget):
             self.differences.clicked.connect(self._show_differences)
             toolbar.addWidget(self.refresh_devices)
             toolbar.addWidget(self.differences)
-        self.pending = PushButton("冲突处理", self)
+        self.pending = PushButton("冲突核对", self)
         self.pending.clicked.connect(self._show_pending)
         toolbar.addWidget(self.pending)
         self.export_btn = PushButton(FluentIcon.SAVE, "导出", self)
@@ -533,9 +533,9 @@ class PaymentPage(QWidget):
         self.sync.setText("重新读取" if self.session.needs_reload else "同步账单")
         self.sync.setEnabled(not self.task and (self.session.needs_reload or live and bool(source_rows)))
         unmatched_count = len(self.model.unmatched.get(month, []))
-        has_manual = any(period == month for _, period in self.model.manual_matched)
+        has_manual = bool(self.model.manual_records.get(month))
         self.pending.setVisible(bool(unmatched_count) or has_manual)
-        self.pending.setText(f"冲突处理 ({unmatched_count})" if unmatched_count else "人工归属")
+        self.pending.setText(f"冲突核对 ({unmatched_count})" if unmatched_count else "人工归属")
         all_rows, unpaid, rooms, trials = self.model.groups(
             month, self.search.text(),
             self.owner.currentText() if self.owner.currentIndex() > 0 else "",
@@ -718,7 +718,7 @@ class PaymentPage(QWidget):
         self._open_conflict(self.month.currentText())
 
     def _open_conflict(self, month, bill_id=None, *, differences=False):
-        # 同一账期只开一扇核对窗口。回到详情再打开时保留分栏宽度和勾选。
+        # 同一账期只开一扇核对窗口，保留分栏宽度和当前账单。
         dialog = next((w for w in self.findChildren(ConflictDialog)
                        if w.month == month and w.isVisible()), None)
         if dialog is None:

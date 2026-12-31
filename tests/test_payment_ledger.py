@@ -504,8 +504,9 @@ def test_groups_extra_filters():
 
 
 def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
-    import os
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from database import backend
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
@@ -529,19 +530,20 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
         assert "当月接口" in dialog.candidates.item(0).text()
         assert "台账参考" in dialog.candidates.item(0).text()
         assert tables.bill_state.itemText(0) == "全部台账状态"
-        for i in range(dialog.candidates.count()):
-            item = dialog.candidates.item(i)
-            if item.data(Qt.ItemDataRole.UserRole) == unbound.row:
-                item.setCheckState(Qt.CheckState.Checked)
-        assert "已选 1 桌" in dialog.target_label.text()
-        dialog._save_link()
-        assert session.ledger.manual_links == {bill.id: [unbound.row]}
+        assert not any(dialog.candidates.item(i).flags() & Qt.ItemFlag.ItemIsUserCheckable
+                       for i in range(dialog.candidates.count()))
+        assert not session.cache.exists()
+
+        # 旧快照仍能查看已存的人工归属，核对页不提供改绑和清除操作。
+        previous = session.ledger.with_manual_link(bill.id, [unbound.row])
+        assert session.apply_local(previous)
         assert tables.model.payment(unbound, CUTOVER) == "已付"
         assert dialog.bill_table.rowCount() == 0
         assert not tables.pending.isHidden() and tables.pending.text() == "人工归属"
         assert not dialog.export_btn.isEnabled()
         dialog.scope.setCurrentIndex(1)
-        assert dialog.current_bill() == bill and dialog.clear_btn.isEnabled()
+        assert dialog.current_bill() == bill and "001" in dialog.reason.text()
+        assert "沿用" in dialog.reason.text()
 
         saved = []
         target = tmp_path / "export.xlsx"
@@ -565,28 +567,18 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
         wb.close()
         dialog.close()
 
-        # 最后一笔归属保存后仍能重新打开、改绑和清除，恢复到待核清单。
         reopened = mod.ConflictDialog(tables, CUTOVER)
         assert reopened.current_bill() == bill
-        for i in range(reopened.candidates.count()):
-            item = reopened.candidates.item(i)
-            checked = item.data(Qt.ItemDataRole.UserRole) == neighbor.row
-            item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-        reopened.save_btn.click()
-        assert session.ledger.manual_links[bill.id] == [neighbor.row]
-        reopened.clear_btn.click()
-        assert bill.id not in Ledger.load(session.cache).manual_links
-        assert reopened.export_btn.isEnabled()
-        reopened.scope.setCurrentIndex(0)
-        assert reopened.current_bill() == bill
+        assert not hasattr(reopened, "clear_btn") and not hasattr(reopened, "save_btn")
         reopened.close()
+        assert Ledger.load(session.cache) == previous
         dialog.deleteLater()
     finally:
         hub.close()
         hub.deleteLater()
 
 
-def test_existing_assignment_cannot_be_overwritten_and_errors_stay_in_dialog(tmp_path, monkeypatch):
+def test_previous_manual_record_and_new_binding_are_both_visible(tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from database import backend
@@ -595,7 +587,7 @@ def test_existing_assignment_cannot_be_overwritten_and_errors_stay_in_dialog(tmp
     from windows.payment import PaymentHub, PaymentSession
     from windows.payment.assignment import ConflictDialog
 
-    # 旧快照缺更新时间，退单日期接口降级，已归属行和另一个待核账单应能同时管理。
+    # 退单日期接口降级时仍可对照旧归属与另一笔待核账单。
     row = binding()
     other = replace(row, no="002", row=3)
     linked, pending = entry(), entry(id="203", issue="支付状态不一致")
@@ -612,20 +604,28 @@ def test_existing_assignment_cannot_be_overwritten_and_errors_stay_in_dialog(tmp
         assert dialog.current_bill() == pending
         items = {dialog.candidates.item(i).data(Qt.ItemDataRole.UserRole): dialog.candidates.item(i)
                  for i in range(dialog.candidates.count())}
-        assert not (items[row.row].flags() & Qt.ItemFlag.ItemIsEnabled)
-        dialog._apply(pending.id, [row.row], "已保存")
-        assert "已人工归属" in dialog.message.text()
-        assert session.ledger.manual_links == {linked.id: [row.row]}
+        assert "人工归属" in items[row.row].text()
+        assert all(item.data(Qt.ItemDataRole.CheckStateRole) is None for item in items.values())
 
-        # 模拟本地文件不可写，错误应保留在对话框，方便原地重试。
-        def denied(*_):
-            raise PermissionError
-
-        monkeypatch.setattr(session, "_save", denied)
-        items[other.row].setCheckState(Qt.CheckState.Checked)
-        dialog.save_btn.click()
-        assert "保存失败" in dialog.message.text()
-        assert dialog.checked_rows == {other.row} and pending.id not in session.ledger.manual_links
+        # 后台改绑后，旧桌号保留在人工记录中，付款只计入本期已核实的设备。
+        devices = [dict(id=i, name=r.no, roomName=r.club, roomCode=r.venue, tableType=i,
+                        status=0, feeStatus=0) for i, r in enumerate((row, other), 1)]
+        meta = {"roster": devices, "equipments": [
+            dict(contractNo=linked.contract, clubName=linked.club, tableNo=other.no)]}
+        paid = replace(linked, pay_count=1, state="1")
+        updated = session.ledger.synced(CUTOVER, [paid], meta)
+        assert session.apply_local(updated)
+        assert not page.pending.isHidden() and not session.model.manual_matched
+        dialog.locate(linked.id)
+        assert dialog.current_bill() == paid and dialog.scope.currentIndex() == 1
+        assert "按后台绑定" in dialog.reason.text() and row.no in dialog.reason.text()
+        assert other.no in dialog.binding_label.text()
+        assert session.model.payment(other, CUTOVER) == "已付"
+        assert session.model.payment(row, CUTOVER) != "已付"
+        assert dialog.candidates.count() == 2
+        assert "手动版" in dialog.candidates.item(0).text() and "设备 ID 2" in dialog.candidates.item(0).text()
+        assert "原人工归属" in dialog.candidates.item(1).text()
+        assert Ledger.load(session.cache).manual_links == {paid.id: [row.row]}
     finally:
         dialog.close()
         hub.close()

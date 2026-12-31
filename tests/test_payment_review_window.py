@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget
 
 from core.payment_ledger import Bill, Binding, CUTOVER, HISTORY, Ledger
 from test_payment_db import server
@@ -79,14 +80,6 @@ def _open_differences(page):
     return dialog
 
 
-def _select_first_desk(dialog):
-    item = dialog.candidates.item(0)
-    number = item.data(Qt.ItemDataRole.UserRole)
-    item.setCheckState(Qt.CheckState.Checked)
-    assert dialog.drafts == {"102": {number}}
-    return number
-
-
 def test_two_entry_points_share_window_and_locate_exact_bill(page):
     dialog = _open_differences(page)
     assert page._open_conflict(CUTOVER, "102") is dialog
@@ -104,18 +97,31 @@ def test_two_entry_points_share_window_and_locate_exact_bill(page):
     assert dialog.stack.currentWidget() is dialog.bill_page
 
 
-def test_jump_to_assigned_bill_switches_from_pending_scope(page):
-    assert page.session.apply_local(page.ledger.with_manual_link("101", [2]))
+def test_jump_to_legacy_assignment_allows_review_without_clearing(page):
+    # 模拟旧版保存的记录。显示原归属时只允许核对，删除键和空格都不能改动原数据。
+    legacy = replace(page.ledger, manual_links={"101": [2]})
+    assert page.session.apply_local(legacy)
+    before = page.session.cache.read_bytes()
     dialog = _open_differences(page)
     dialog.difference_page.open_bill.emit("101")
     assert dialog.stack.currentWidget() is dialog.bill_page
     assert dialog.scope.currentIndex() == 1 and dialog.current_bill().id == "101"
-    assert dialog.checked_rows == {2}
+    assert dialog.scope.currentText() == "人工归属"
+    assert (2, CUTOVER) in page.model.manual_matched and "沿用原人工归属" in dialog.reason.text()
+    items = [dialog.candidates.item(i) for i in range(dialog.candidates.count())]
+    target = next(item for item in items if item.data(Qt.ItemDataRole.UserRole) == 2)
+    assert "人工归属" in target.text()
+    assert not any(button.text() in ("保存归属", "清除归属") for button in dialog.findChildren(QAbstractButton))
+    dialog.candidates.setCurrentItem(target)
+    QTest.keyClick(dialog.candidates, Qt.Key.Key_Space)
+    QTest.keyClick(dialog.candidates, Qt.Key.Key_Delete)
+    assert target.data(Qt.ItemDataRole.CheckStateRole) is None
+    assert page.session.cache.read_bytes() == before and page.ledger.manual_links == {"101": [2]}
 
 
-def test_marking_extra_history_row_preserves_unsaved_bill_selection(page):
+def test_marking_extra_history_row_preserves_current_bill(page):
     dialog = page._open_conflict(CUTOVER, "102")
-    number = _select_first_desk(dialog)
+    assert dialog.current_bill().id == "102"
 
     assert _open_differences(page) is dialog
     entry, = page.model.differences
@@ -124,8 +130,8 @@ def test_marking_extra_history_row_preserves_unsaved_bill_selection(page):
     dialog.difference_page.confirm_btn.click()
     assert not page.model.differences and page.model.resolved_differences == [entry]
     assert dialog.stack.currentWidget() is dialog.difference_page
-    assert page._open_conflict(CUTOVER, "102") is dialog
-    assert dialog.checked_rows == dialog.drafts["102"] == {number}
+    assert page._open_conflict(CUTOVER) is dialog
+    assert dialog.current_bill().id == "102"
     assert not page.ledger.manual_links and page.ledger.bindings == original.bindings
 
 
@@ -159,9 +165,11 @@ def test_shared_resolution_reaches_other_session_without_changing_bills(app, ser
             client.start()
             client.task.run()
             assert client.ledger == original
-        # 家里窗口有未保存的勾选，公司只确认多录，账单和桌台行号均未改变。
+        # 家里正在核对第二笔账单，公司只确认多录，不应跳回第一笔。
         dialog = ConflictDialog(host, CUTOVER, bill_id="102")
-        number = _select_first_desk(dialog)
+        dialog.desk_scope.setCurrentIndex(2)
+        dialog.keyword.setText("002")
+        assert dialog.current_bill().id == "102"
         entry, = office.model.differences
         updated = office.ledger.with_difference_resolution(entry, note="历史表重复录入")
         assert office.apply_local(updated) and office.saving
@@ -175,7 +183,10 @@ def test_shared_resolution_reaches_other_session_without_changing_bills(app, ser
         assert home.ledger == updated and not home.model.differences
         resolved, = home.model.resolved_differences
         assert "历史表重复录入" in home.model.difference_note(resolved)
-        assert dialog.checked_rows == dialog.drafts["102"] == {number}
+        assert dialog.current_bill().id == "102" and dialog.stack.currentWidget() is dialog.bill_page
+        assert dialog.keyword.text() == "002" and dialog.desk_scope.currentIndex() == 2
+        assert dialog.candidates.count() == 1
+        assert dialog.candidates.item(0).data(Qt.ItemDataRole.UserRole) == 3
         assert home.ledger.snapshots == original.snapshots and home.ledger.bindings == original.bindings
         assert not home.cache.exists() and payment_db.revision() == 2
     finally:

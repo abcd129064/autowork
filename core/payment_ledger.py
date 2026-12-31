@@ -702,7 +702,7 @@ def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
 
 
 class _BindingIndex:
-    """按人工、合同号、合同设备、球房的顺序查找候选桌台。"""
+    """先核对当月完整绑定，再查旧归属、台账合同和球房。"""
 
     def __init__(self, bindings, changed_clubs=(), absent_codes=(), replaced=(), *, historical=False):
         self.by_row = {r.row: r for r in bindings}
@@ -724,22 +724,31 @@ class _BindingIndex:
                     self.by_contract[code].append(row)
 
     def candidates(self, bills, links, tables, *, historical=False, verified=None):
-        # 人工归属先占用对应行，失效的人工记录留在结果里等待重新指定。
-        plans = {b.id: ("manual", [self.by_row[n] for n in links[b.id] if n in self.by_row])
-                 for b in bills if b.id in links}
-        manual = {r.row for _, rows in plans.values() for r in rows}
+        # 当月后台已经逐台核实的绑定优先。旧人工记录只作对照，不再占用原桌或改写存档。
+        plans = {}
+        for bill in bills:
+            bound = (verified or {}).get(bill.id)
+            prior = [self.by_row[n] for n in links.get(bill.id, ()) if n in self.by_row]
+            if bound:
+                # 同名球房可能有多个场地，跨场时新旧两侧都保留待核，不能直接转移付款。
+                site = bound[0].club, bound[0].venue
+                direct = self.by_contract.get(bill.contract, ())
+                other = [r for r in prior or direct if (r.club, r.venue) != site]
+                if other:
+                    plans[bill.id] = "site_conflict", bound + other
+                elif bill.id not in links and {r.row for r in direct} == {r.row for r in bound}:
+                    plans[bill.id] = "contract", bound
+                else:
+                    plans[bill.id] = "bridge", bound
+            elif bill.id in links:
+                plans[bill.id] = "manual", prior
+        manual = {r.row for kind, rows in plans.values() if kind == "manual" for r in rows}
         for bill in bills:
             if bill.id in plans:
                 continue
             direct = [r for r in self.by_contract.get(bill.contract, ())
                       if not bill.no or r.no.upper() == bill.no.upper()
                       or (historical and r.previous_no.upper() == bill.no.upper())]
-            # 旧表只记了部分桌台时，采用本月完整核实的绑定。旧表多出或换了桌号仍留待核对。
-            bound = (verified or {}).get(bill.id)
-            if bound and not any(r.row in manual for r in bound):
-                if {r.row for r in direct} < {r.row for r in bound}:
-                    plans[bill.id] = "bridge", bound
-                    continue
             if direct:
                 plans[bill.id] = "contract", [r for r in direct if r.row not in manual]
 
@@ -805,6 +814,7 @@ class CollectionView:
         self.reasons = {}
         self.conflicts = defaultdict(list)
         self.manual_matched = set()
+        self.manual_records = {}
         self.club_matched = set()
         self.bridge_matched = set()
         self.strict_matched = set()
@@ -842,6 +852,7 @@ class CollectionView:
             historical = month < CUTOVER
             index = past_index if historical else live_index
             bills = [b for b in ledger.bills_for(month) if not is_test_bill(b) and (b.contract or b.club)]
+            self.manual_records[month] = [b for b in bills if b.id in ledger.manual_links]
             tables = ledger.bridge_by_month.get(month, {})
             fees = {}
             if not historical and ledger.table_meta.get("fee_by_month", {}).get(month):
@@ -905,7 +916,9 @@ class CollectionView:
                         self.conflicts[number, month].append(bill)
                     continue
 
-                # 仅当月完整核实的起收设备可凭绑定进入催款。其他绑定仍只展示付款状态。
+                # 后台纠正的旧归属可按新桌催款。仅靠绑定补齐缺行的账单沿用原来的催款限制。
+                corrected = complete and (bill.id in ledger.manual_links or any(
+                    r.no.upper() not in numbers for r in index.by_contract.get(bill.contract, ())))
                 verified = rule and bill.pay_count == bill.count and not ledger.table_meta.get("roster_warning")
                 for row in rows:
                     key = row.row, month
@@ -919,7 +932,7 @@ class CollectionView:
                         self.manual_matched.add(key)
                     elif kind == "bridge":
                         self.bridge_matched.add(key)
-                        if verified:
+                        if verified or (corrected and not rule):
                             self.strict_matched.add(key)
                     elif kind == "club":
                         self.club_matched.add(key)
@@ -979,10 +992,13 @@ class CollectionView:
     def _verified_bindings(self, index, bills, tables, fees):
         """校验全量绑定、唯一场地和逐桌收费标记，不按台数差值推断哪桌免赠。"""
         usage = Counter(no for numbers in tables.values() for no in numbers)
+        contracts = Counter(b.contract for b in bills)
         result = {}
         for bill in bills:
             numbers = tables.get(bill.contract)
-            if not numbers or bill.no or bill.issue or (bill.pay_count or 0) <= 0:
+            if not numbers or contracts[bill.contract] != 1 or bill.issue or (bill.pay_count or 0) <= 0:
+                continue
+            if bill.no and set(numbers) != {bill.no.upper()}:
                 continue
             if any(usage[no] != 1 or len(index.by_no[no]) != 1 for no in numbers):
                 continue
@@ -1009,14 +1025,18 @@ class CollectionView:
                 old = self.ledger.table_meta.get("invalid_manual", {}).get(bill.id, [])
                 if old:
                     names = "、".join(d["no"] or row_label(d["row"]) for d in old)
-                    return f"原人工归属 {names}，桌台已变更，请重新指定"
-                return "人工归属的桌台已变更或无法唯一对应，请重新指定"
+                    return f"原人工归属 {names}，桌台已变更，当前绑定待核对"
+                return "原人工归属的桌台已变更或无法唯一对应"
             if shared:
-                return f"{'、'.join(shared)}重复人工归属，请重新指定"
+                return f"{'、'.join(shared)}存在重复的人工归属记录"
+            if len(rows) > bill.allocation_limit:
+                return f"原人工归属 {len(rows)} 桌，超过本期可收费台数"
             return bill.allocation_error(len(rows), manual=True)
 
         if bill.issue:
             return bill.issue
+        if kind == "site_conflict":
+            return "原桌台与当月合同绑定的球房或场地不一致"
         if kind == "history_conflict":
             return "补缴账单的合同号和桌号与历史台账不符"
         # 合同号命中不代表每桌都计费。拦截整笔，避免把一台的付款分给多台。
