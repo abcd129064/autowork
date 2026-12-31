@@ -22,7 +22,7 @@ class TableDetailDialog(PaymentDialog):
         self.month_buttons = {}
         root = self.viewLayout
 
-        paid = model.paid[row.row]
+        paid = [month for month in model.paid[row.row] if month in months]
         latest = model.trial_flags.get(row.row)
         meta = model.table_fields(row)
         lines = [

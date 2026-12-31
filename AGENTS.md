@@ -24,6 +24,7 @@
 | 查设备收款主窗口和弹出面板 | `windows/payment/hub.py` 注册三个子页，`windows/payment/session.py` 管理共用快照，独立入口为 `windows/payment_panel.py` |
 | 查设备收款共享存储 | `database/payment_db.py` 复用项目 MySQL 工厂，`database/payment_codec.py` 转换台账，九张专用表见 `database/payment_schema.sql`。测试须替换连接和 MySQL 开关，不能连生产库 |
 | 核对设备收款台数 | `core/payment_roster.py` 对照球桌管理清单和历史台账，`windows/payment/reconciliation.py` 展示差异 |
+| 查设备收款年度统计与导出 | `core/payment_year.py` 汇总自然年数据，`windows/payment/annual.py` 生成年度明细和催款文案，收款各页共用 `core/payment_ledger.py` 的 Excel 导出样式 |
 | 检查文档/脚本里的路径引用有没有断链 | `python tools/check_refs.py --all`（**必须 rc=0**） |
 | 只读盘点某个目录 | `python tools/inventory.py <目录> [--deep]` |
 | 审计 API.md 与代码是否脱节 | `python tools/api_doc_audit.py` |

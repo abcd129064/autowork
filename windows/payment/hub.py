@@ -1,5 +1,5 @@
 """设备收款一级导航与三个 Pivot 子页。"""
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from qfluentwidgets import FluentIcon, isDarkTheme, qconfig
 
 from core.design_tokens import ui_color
@@ -28,7 +28,7 @@ class PaymentHub(PivotPage):
         self.trial_page = self.addPage(PaymentPage(self, TRIALS), "已付仍试用", FluentIcon.INFO)
         self.lock_pivot_width()
         for page in self.pages():
-            page.month.currentIndexChanged.connect(self._sync_month)
+            page.periodChanged.connect(self._sync_period)
         if session is None:
             QTimer.singleShot(0, self, self.session.start)
 
@@ -39,13 +39,11 @@ class PaymentHub(PivotPage):
         super().showEvent(event)
         self.session.poll_now()
 
-    def _sync_month(self, index):
+    def _sync_period(self, period):
         # 弹出面板会把子页移出 stack，仍按注册列表同步账期。
         for page in self.pages():
-            if page.month.currentIndex() != index:
-                with QSignalBlocker(page.month):
-                    page.month.setCurrentIndex(index)
-                page._reset()
+            if page is not self.sender():
+                page.set_period(period, notify=False)
 
     def create_popout(self, parent):
         return PaymentHub(parent, session=self.session)

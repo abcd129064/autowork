@@ -2,21 +2,24 @@
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout,
                                QHeaderView, QLabel, QTableWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon,
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, RoundMenu,
                             PrimaryPushButton, PushButton, SearchLineEdit, TableWidget, ToolButton,
-                            isDarkTheme, qconfig, themeColor)
+                            isDarkTheme, qconfig, setCustomStyleSheet, themeColor)
 
 from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_qss
 from core.flow_widgets import make_flow_toolbar
 from core.payment_ledger import CUTOVER, HISTORY, CollectionView, Ledger, export_xlsx
+from core.payment_year import PaymentYear
 from core.perf import apply_table_smooth_mode
 from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
 from database.table_db import natural_sort_key
 from windows.payment.assignment import ConflictDialog
+from windows.payment.annual import (annual_cells, annual_headers, annual_export, annual_reminder,
+                                    annual_sort_value, coverage)
 from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, PAGE_SIZE_OPTIONS,
                                     DEFAULT_PAGE_SIZE, TABLE_ROW_HEIGHT, TABLE_HEAD_HEIGHT,
                                     COLUMN_WIDTHS, EXTRA_COL_TIPS, STATUS_SORT_ORDER, available_months,
@@ -30,6 +33,8 @@ from windows.payment.summary import Summary
 class PaymentPage(QWidget):
     """按逐桌明细、催款球房或试用核对展示同一份收款记录。"""
 
+    periodChanged = Signal(str)
+
     def __init__(self, hub, view):
         super().__init__(hub)
         self.setObjectName(view)
@@ -38,6 +43,7 @@ class PaymentPage(QWidget):
         self.view = view
         self.session = hub.session
         self.ledger = Ledger()
+        self.annual = None
         self.page = 0
         self.page_size = DEFAULT_PAGE_SIZE
         self.status_index = 0
@@ -74,18 +80,29 @@ class PaymentPage(QWidget):
         head.setSpacing(SPACE["xs"])
         self.heading = QLabel("账期", self)
         head.addWidget(self.heading)
+        self.period_mode = ComboBox(self)
+        self.period_mode.addItems(["按月", "按年"])
+        self.period_mode.setFixedWidth(SIZE["button_min_w"])
+        self.period_mode.setAccessibleName("账期范围")
+        self.period_mode.currentIndexChanged.connect(self._change_mode)
+        head.addWidget(self.period_mode)
         self.before = ToolButton(FluentIcon.LEFT_ARROW, self)
         self.before.setToolTip("上月")
         self.month = ComboBox(self)
         self.month.setAccessibleName("账期")
         self.month.setFixedWidth(SIZE["field_narrow"])
+        self.year = ComboBox(self)
+        self.year.setAccessibleName("年度")
+        self.year.setFixedWidth(SIZE["field_narrow"])
+        self.year.hide()
         self.after = ToolButton(FluentIcon.RIGHT_ARROW, self)
         self.after.setToolTip("下月")
-        self.before.clicked.connect(lambda: self.month.setCurrentIndex(self.month.currentIndex() - 1))
-        self.after.clicked.connect(lambda: self.month.setCurrentIndex(self.month.currentIndex() + 1))
-        self.month.currentIndexChanged.connect(self._reset)
+        self.before.clicked.connect(lambda: self._move_period(-1))
+        self.after.clicked.connect(lambda: self._move_period(1))
+        self.month.currentTextChanged.connect(self.set_period)
+        self.year.currentTextChanged.connect(self.set_period)
         self.origin = CaptionLabel(self)
-        for widget in (self.before, self.month, self.after, self.origin):
+        for widget in (self.before, self.month, self.year, self.after, self.origin):
             head.addWidget(widget)
         head.addStretch()
         self.import_btn = PushButton(FluentIcon.FOLDER, "预填历史", self)
@@ -242,7 +259,13 @@ class PaymentPage(QWidget):
         if self.session.needs_reload:
             self.session.poll_now()
             return
-        month = self.month.currentText()
+        if self.annual:
+            months = [m for m in self.annual.months if m >= CUTOVER and m in self.months]
+            self._month_menu(self.sync, months, self._sync_one)
+            return
+        self._sync_one(self.month.currentText())
+
+    def _sync_one(self, month):
         if self.task or not self.model.current or month < CUTOVER:
             return
         token = os.environ.get("AUTOWORK_LEASE_TOKEN", "").strip()
@@ -283,6 +306,8 @@ class PaymentPage(QWidget):
         self.stop.setVisible(running and not self.session.saving)
         self.stop.setEnabled(running and not self.session.saving and not self.task.cancel.is_set())
         self.month.setEnabled(not running)
+        self.year.setEnabled(not running)
+        self.period_mode.setEnabled(not running)
         self.import_btn.setEnabled(not running and not self.session.needs_reload)
         self.account.setEnabled(not running)
         if self.view == TABLES:
@@ -301,17 +326,62 @@ class PaymentPage(QWidget):
 
     def _set_data(self, ledger, model=None):
         current = self.month.currentText()
+        year = self.year.currentText() if self.annual else ""
         initial = not self.ledger.bindings and not self.ledger.table_meta.get("roster")
         self.ledger = ledger
         self.model = model or CollectionView(ledger)
         self.months = available_months(ledger)
         if initial or current not in self.months:
             current = max(ledger.snapshots, default=CUTOVER if self.model.roster.devices else HISTORY[-1])
-        with QSignalBlocker(self.month):
+        years = sorted({m[:4] for m in self.months})
+        with QSignalBlocker(self.month), QSignalBlocker(self.year):
             self.month.clear()
             self.month.addItems(self.months)
             self.month.setCurrentIndex(self.months.index(current))
+            self.year.clear()
+            self.year.addItems(years)
+            self.year.setCurrentText(year if year in years else current[:4])
+        self.set_period(self.year.currentText() if year else current, notify=False)
+
+    def _change_mode(self, index):
+        self.set_period(self.month.currentText()[:4] if index else self.month.currentText())
+
+    def _move_period(self, delta):
+        selector = self.year if self.annual else self.month
+        selector.setCurrentIndex(selector.currentIndex() + delta)
+
+    def set_period(self, value, *, notify=True):
+        """按账期文本联动子页，年度切换时保留可返回的月度账期。"""
+        yearly = len(value) == 4
+        if not value or (yearly and self.year.findText(value) < 0) or (not yearly and value not in self.months):
+            return
+        month = self.month.currentText() if yearly else value
+        if month[:4] != value[:4]:
+            candidates = [m for m in self.months if m.startswith(value)]
+            month = max((m for m in candidates if m in self.ledger.snapshots), default=candidates[-1])
+        with QSignalBlocker(self.month), QSignalBlocker(self.year), QSignalBlocker(self.period_mode):
+            self.month.setCurrentText(month)
+            self.year.setCurrentText(value[:4])
+            self.period_mode.setCurrentIndex(int(yearly))
+        self.annual = PaymentYear(self.model, value) if yearly else None
+        self.month.setVisible(not yearly)
+        self.year.setVisible(yearly)
+        self.before.setToolTip("上年" if yearly else "上月")
+        self.after.setToolTip("下年" if yearly else "下月")
+        self.pay_state.setToolTip("年内任一月符合条件" if yearly else "按选月支付状态筛选")
+        if self.view == TABLES:
+            self.wide.setVisible(not yearly)
+            # 月份列只保留少量内边距，窄列也要能区分待同步、待核对和退款待核。
+            pad = SPACE["2xs"]
+            style = f"TableWidget::item {{padding-left: {pad}px; padding-right: {pad}px;}}" if yearly else ""
+            setCustomStyleSheet(self.table, style, style)
+        elif self.view == TRIALS:
+            self.only.setVisible(not yearly)
+        if self._sort_key and self._sort_key[:4].isdigit() and self._sort_key[:4] != value[:4]:
+            self._sort_key = ""
         self._reset()
+        if notify:
+            self.periodChanged.emit(value)
 
     def _reset(self):
         self.delay.stop()
@@ -321,7 +391,7 @@ class PaymentPage(QWidget):
     def copy_filters(self, source=None):
         # 弹出时带上当前条件，之后两边各自筛选。重置只清本页条件。
         if source is not None:
-            self.month.setCurrentIndex(source.month.currentIndex())
+            self.set_period(source.annual.year if source.annual else source.month.currentText())
         with QSignalBlocker(self.search), QSignalBlocker(self.owner), QSignalBlocker(self.mode):
             self.search.setText(source.search.text() if source else "")
             self.owner.setCurrentIndex(source.owner.currentIndex() if source else 0)
@@ -396,7 +466,7 @@ class PaymentPage(QWidget):
     def _period_header(self, col):
         # 双击月份表头才切换选中账期；单击留给三态排序，避免排序时把整页月份切走。
         if col in self.month_columns:
-            self.month.setCurrentIndex(self.months.index(self.month_columns[col]))
+            self.set_period(self.month_columns[col])
 
     def _on_header_clicked(self, column):
         """与球房管理一致的三态排序：升序、降序、还原默认桌号自然升序。"""
@@ -413,6 +483,12 @@ class PaymentPage(QWidget):
         self._render()
 
     def _sort_value(self, item, title, month):
+        if self.annual:
+            key = annual_sort_value(self.annual, self.view, item, title)
+            if key is not None:
+                return key
+            if title in self.annual.months:
+                return STATUS_SORT_ORDER.get(self.annual.payment(item, title), 99)
         row = item[0] if self.view == ROOMS else item
         if title == "球房":
             return natural_sort_key(row.club)
@@ -457,6 +533,9 @@ class PaymentPage(QWidget):
 
     def _sort_rows(self, rows, month):
         title = self._sort_key
+        # 一家球房可能横跨两份清单，先统一桌号顺序，列表、导出和催款文案用同一份明细。
+        if self.annual and self.view == ROOMS:
+            rows = [sorted(group, key=lambda r: natural_sort_key(r.no)) for group in rows]
         base_no = (lambda item: natural_sort_key(item[0].no)) if self.view == ROOMS else (
             lambda item: natural_sort_key(item.no))
         out = sorted(rows, key=base_no)
@@ -468,9 +547,16 @@ class PaymentPage(QWidget):
         self.details.setEnabled(bool(self.table.selectedItems()))
 
     def _table_rows(self, all_rows, unpaid, month, ready):
-        # 只按选中月份的展示值分组。接口未同步时没有可判断的支付状态。
+        # 年内同桌不同月可以既有已付、也有未付。其他状态只收两类都没有的桌。
         buckets = [all_rows, [], unpaid, []]
-        if ready:
+        labels = ("全部桌台", "年内已付", "年内未付", "其他状态") if self.annual else LABELS
+        if self.annual and ready:
+            for row in all_rows:
+                if self.annual.paid_months(row):
+                    buckets[1].append(row)
+                elif not self.annual.unpaid_months(row):
+                    buckets[3].append(row)
+        elif ready:
             for row in all_rows:
                 state = self.model.payment(row, month)
                 if state == "已付":
@@ -478,6 +564,7 @@ class PaymentPage(QWidget):
                 elif state != "未付":
                     buckets[3].append(row)
         for i, card in enumerate(self.cards):
+            card.title.setText(labels[i])
             card.setChecked(i == self.status_index)
             card.count(len(buckets[i]) if not i or ready else None)
         return buckets[self.status_index]
@@ -492,10 +579,21 @@ class PaymentPage(QWidget):
 
     def _render(self):
         month = self.month.currentText()
-        live = month >= CUTOVER
+        annual = self.annual
+        periods = annual.months if annual else [month]
+        live = periods[-1] >= CUTOVER
         related = self.ledger.related_bills.get(month)
-        ready = not live or month in self.ledger.snapshots or bool(related)
-        source_rows = self.model.rows_for(month)
+        source_rows = annual.rows if annual else self.model.rows_for(month)
+        if annual:
+            origin, ready = coverage(annual)
+        else:
+            ready = not live or month in self.ledger.snapshots or bool(related)
+            updated = self.ledger.updated.get(month) or ""
+            origin = f"接口账单　{updated}".rstrip() if ready else "接口待同步"
+            if not live:
+                origin = "表格预填、接口补缴" if related else "表格预填"
+            elif related and month not in self.ledger.snapshots:
+                origin = "跨月订单（部分账单）"
         has_roster = bool(self.model.roster.devices)
         if self.view == TABLES:
             self.refresh_devices.setVisible(live)
@@ -511,39 +609,35 @@ class PaymentPage(QWidget):
                 self.session.auto_roster = False
                 QTimer.singleShot(0, self, self._load_missing_roster)
         self._fill_combo(self.owner, ["全部销售"] + sorted({r.owner for r in source_rows if r.owner}))
-        modes = {self.model.charge_mode(r, month) for r in source_rows}
+        modes = annual.modes if annual else {self.model.charge_mode(r, month) for r in source_rows}
         self._fill_combo(self.mode, ["收费模式"] + sorted(modes - {""}))
-        self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(
-            {self.model.payment(r, month) for r in source_rows}))
-        channels = sorted({b.channel_text for b in self.ledger.bills_for(month) if b.channel} - {"—"})
+        states = annual.states if annual else {self.model.payment(r, month) for r in source_rows}
+        self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(states))
+        channels = sorted({b.channel_text for m in periods for b in self.ledger.bills_for(m) if b.channel} - {"—"})
         self._fill_combo(self.channel, ["全部渠道"] + channels)
         if self.bill_state is not None:
             self._fill_combo(self.bill_state, ["全部台账状态"] + sorted(
                 {r.state for r in source_rows if r.state}))
-        updated = self.ledger.updated.get(month) or ""
-        origin = f"接口账单　{updated}".rstrip() if ready else "接口待同步"
-        if not live:
-            origin = "表格预填、接口补缴" if related else "表格预填"
-        elif related and month not in self.ledger.snapshots:
-            origin = "跨月订单（部分账单）"
         self.origin.setText(origin)
-        index = self.month.currentIndex()
+        selector = self.year if annual else self.month
+        index = selector.currentIndex()
         self.before.setEnabled(not self.task and index > 0)
-        self.after.setEnabled(not self.task and index < len(self.months) - 1)
-        self.sync.setText("重新读取" if self.session.needs_reload else "同步账单")
-        self.sync.setEnabled(not self.task and (self.session.needs_reload or live and bool(source_rows)))
-        unmatched_count = len(self.model.unmatched.get(month, []))
-        has_manual = bool(self.model.manual_records.get(month))
+        self.after.setEnabled(not self.task and index < selector.count() - 1)
+        self.sync.setText("重新读取" if self.session.needs_reload else "同步单月" if annual else "同步账单")
+        self.sync.setEnabled(not self.task and (self.session.needs_reload or live and bool(self.model.current)))
+        unmatched_count = sum(len(self.model.unmatched.get(m, ())) for m in periods)
+        has_manual = any(self.model.manual_records.get(m) for m in periods)
         self.pending.setVisible(bool(unmatched_count) or has_manual)
         self.pending.setText(f"冲突核对 ({unmatched_count})" if unmatched_count else "人工归属")
-        all_rows, unpaid, rooms, trials = self.model.groups(
-            month, self.search.text(),
-            self.owner.currentText() if self.owner.currentIndex() > 0 else "",
-            self.mode.currentText() if self.mode.currentIndex() > 0 else "",
+        filters = dict(
+            keyword=self.search.text(),
+            owner=self.owner.currentText() if self.owner.currentIndex() > 0 else "",
+            mode=self.mode.currentText() if self.mode.currentIndex() > 0 else "",
             pay_state=self.pay_state.currentText() if self.pay_state.currentIndex() > 0 else "",
             channel=self.channel.currentText() if self.channel.currentIndex() > 0 else "",
             bill_state=(self.bill_state.currentText()
                         if self.bill_state is not None and self.bill_state.currentIndex() > 0 else ""))
+        all_rows, unpaid, rooms, trials = annual.groups(**filters) if annual else self.model.groups(month, **filters)
         if self.view == TABLES:
             rows = self._table_rows(all_rows, unpaid, month, ready)
             note = (
@@ -558,8 +652,14 @@ class PaymentPage(QWidget):
             rows = rooms
             note = "同一场地只列一次。催款前请核实当期应付、减免与到账情况。"
         else:
-            rows = [r for r in trials if month in self.model.paid[r.row]] if self.only.isChecked() else trials
+            rows = [r for r in trials if month in self.model.paid[r.row]] if not annual and self.only.isChecked() else trials
             note = "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
+        if annual:
+            note = {
+                TABLES: "每桌只列一次。不同月份有已付和未付时，两项都计入。待同步月份不算未付。",
+                ROOMS: "按球房和场地汇总可催款月份。未付桌数按桌去重，逐月列出欠费桌号。",
+                TRIALS: "仅列年内有实际付款且当前仍处于试用状态的桌台。首个和最近已付月限所选年度。",
+            }[self.view]
         self.description.setText(note)
         self.headers = self._column_headers(index)
         if self.view == TABLES and any(r.remark for r in rows):
@@ -580,6 +680,8 @@ class PaymentPage(QWidget):
             message = self.session.message or "等待读取共享收款数据。"
         elif not source_rows:
             message = "暂无球桌清单。" if live else "暂无绑定，请预填历史。"
+        elif annual and not ready:
+            message = "该年暂无已同步账单。"
         elif not ready and (self.status_index or self.view == ROOMS
                             or self.view == TRIALS and self.only.isChecked()):
             message = "该月尚未同步，未计算收款结果。"
@@ -587,10 +689,10 @@ class PaymentPage(QWidget):
             message = f"共 {count} 家球房　{sum(map(len, rows))} 桌待核实"
         else:
             message = f"共 {count:,} 条　{len({r.venue for r in rows if r.venue})} 家球房"
-            if self.view == TABLES and live and ready:
+            if self.view == TABLES and live and ready and not annual:
                 message += f"　当期已关联 {sum((r.row, month) in self.model.matches for r in rows)} 条"
-        if self.model.unmatched.get(month):
-            message += f"　{len(self.model.unmatched[month])} 笔账单待核"
+        if unmatched_count:
+            message += f"　{unmatched_count} 笔账单待核"
         if live and self.ledger.table_meta.get("warning"):
             message += "　退单日期获取不完整"
         if live and self.ledger.table_meta.get("roster_warning"):
@@ -598,6 +700,8 @@ class PaymentPage(QWidget):
         self._show_info(message)
 
     def _column_headers(self, index):
+        if self.annual:
+            return annual_headers(self.annual, self.view)
         if self.view == ROOMS:
             return ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
         headers = ["球房", "桌号", "销售负责人", "收费模式", "付款渠道"]
@@ -616,7 +720,8 @@ class PaymentPage(QWidget):
         self.month_columns = {}
         self.current_months = []
         if self.view == TABLES:
-            self.month_columns = {i: h for i, h in enumerate(headers) if h in self.months}
+            months = self.annual.months if self.annual else self.months
+            self.month_columns = {i: h for i, h in enumerate(headers) if h in months}
             self.current_months = list(self.month_columns.values())
 
         table.setUpdatesEnabled(False)
@@ -628,21 +733,28 @@ class PaymentPage(QWidget):
             header = table.horizontalHeader()
             header.setMinimumSectionSize(64)
             header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            header.setStretchLastSection(False)
+            header.setStretchLastSection(bool(self.annual and self.view == ROOMS))
             signature = (self.view, tuple(headers))
             if signature != self._width_signature:
                 for col, title in enumerate(headers):
                     width = COLUMN_WIDTHS["球房"] if title == "备注" else COLUMN_WIDTHS.get(title, 88)
+                    # 年份已在账期栏，缩短月份表头，给十二个月份留出并排空间。
+                    if self.annual and col in self.month_columns:
+                        width = header.minimumSectionSize() + SPACE["2xs"]
+                    elif self.annual and title == "未付桌号":
+                        width = SIZE["resolver"]
                     table.setColumnWidth(col, width)
                 self._width_signature = signature
             for col, key in enumerate(headers):
                 item = table.horizontalHeaderItem(col)
                 if col in self.month_columns:
+                    if self.annual:
+                        item.setText(f"{int(key[-2:])}月")
                     source = "表格预填" if key < CUTOVER else "接口账单"
                     if key in self.ledger.related_bills:
                         source = "表格预填、接口补缴" if key < CUTOVER else "含跨月订单"
                     item.setToolTip(f"{key}　{source}")
-                    if key == self.month.currentText():
+                    if not self.annual and key == self.month.currentText():
                         item.setForeground(themeColor())
                 elif key in EXTRA_COL_TIPS:
                     item.setToolTip(EXTRA_COL_TIPS[key])
@@ -654,7 +766,12 @@ class PaymentPage(QWidget):
             else:
                 header.setSortIndicatorShown(False)
             for i, value in enumerate(self.group_rows):
-                if self.view == ROOMS:
+                if self.annual:
+                    row = value[0] if self.view == ROOMS else value
+                    cells = annual_cells(self.annual, self.view, value, compact=True)
+                    if "备注" in headers:
+                        cells.append(row.remark)
+                elif self.view == ROOMS:
                     row = value[0]
                     owners = "、".join(sorted({r.owner for r in value if r.owner}))
                     cells = [row.club, row.venue, owners, str(len(value)), "、".join(r.no for r in value)]
@@ -677,19 +794,19 @@ class PaymentPage(QWidget):
                         if "备注" in headers:
                             cells.append(row.remark)
                 for col, label in enumerate(cells):
-                    item = QTableWidgetItem(label or "—")
-                    if self.view == ROOMS and col == 3:
+                    item = QTableWidgetItem((label or "—").replace("\n", "　"))
+                    if headers[col] in ("未付桌数", "已付月数", "未付月数"):
                         item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if col in self.month_columns:
                         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                        item.setToolTip(f"双击查看 {self.month_columns[col]} 支付详情")
+                        item.setToolTip(f"{self.month_columns[col]}　{label}")
                         role = {"已付": "success", "未付": "warning", "待核对": "danger"}.get(label)
                         if role:
                             color = QColor(SEMANTIC[role])
                             item.setForeground(color.lighter(135) if isDarkTheme() else color.darker(128))
                         elif label in ("待同步", "无合同", "/"):
                             item.setForeground(QColor(ui_color("secondary", isDarkTheme())))
-                        if self.month_columns[col] == self.month.currentText():
+                        if not self.annual and self.month_columns[col] == self.month.currentText():
                             shade = themeColor()
                             shade.setAlpha(28)
                             item.setBackground(shade)
@@ -697,7 +814,7 @@ class PaymentPage(QWidget):
                         item.setToolTip(f"设备 ID {self.model.device(row)['id']}\n{row.remark}".rstrip())
                     if headers[col] == "退单日期" and not label and row.row in self.model.roster.replaced:
                         item.setToolTip("手动版已退单，日期未提供")
-                    if col == 0 or headers[col] in ("未付桌号", "台账编号", "备注"):
+                    if col == 0 or headers[col] in ("未付桌号", "台账编号", "备注", "欠费月份", "已付月份", "分月未付桌号"):
                         item.setToolTip(label)
                     table.setItem(i, col, item)
                 table.setRowHeight(i, TABLE_ROW_HEIGHT)
@@ -708,13 +825,32 @@ class PaymentPage(QWidget):
         self._selection()
 
     def _load_missing_roster(self):
-        if self.month.currentText() >= CUTOVER and not self.model.roster.devices:
+        if (self.annual or self.month.currentText() >= CUTOVER) and not self.model.roster.devices:
             self.session.refresh_roster()
 
     def _show_differences(self):
-        return self._open_conflict(self.month.currentText(), differences=True)
+        month = self.month.currentText()
+        if self.annual:
+            # 设备清单没有年度版本，核对入口沿用本年最近的接口月，避免跳到尚未到来的十二月。
+            months = [m for m in self.annual.months if m >= CUTOVER and m in self.months]
+            month = max((m for m in months if m in self.ledger.snapshots), default=months[-1])
+        return self._open_conflict(month, differences=True)
+
+    def _month_menu(self, button, months, callback):
+        # 同步与核对都要指定具体月份，不能把年度字符串当作账期传给后台。
+        menu = RoundMenu(parent=button)
+        for month in reversed(months):
+            action = Action(month, menu)
+            action.triggered.connect(lambda _, m=month: callback(m))
+            menu.addAction(action)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _show_pending(self):
+        if self.annual:
+            months = [m for m in self.annual.months
+                      if self.model.unmatched.get(m) or self.model.manual_records.get(m)]
+            return self._month_menu(self.pending, months, self._open_conflict)
         self._open_conflict(self.month.currentText())
 
     def _open_conflict(self, month, bill_id=None, *, differences=False):
@@ -738,7 +874,7 @@ class PaymentPage(QWidget):
 
     def _export(self):
         from core.utils import show_info_bar
-        month = self.month.currentText()
+        month = self.annual.year if self.annual else self.month.currentText()
         view_name = {TABLES: "逐桌明细", ROOMS: "催款球房", TRIALS: "已付仍试用"}[self.view]
         default = str(Path.home() / "Desktop" / f"设备收款_{view_name}_{month}.xlsx")
         if not Path(default).parent.is_dir():
@@ -749,7 +885,9 @@ class PaymentPage(QWidget):
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
         data = self.filtered_rows
-        if self.view == ROOMS:
+        if self.annual:
+            header, rows = annual_export(self.annual, self.view, data, self.headers)
+        elif self.view == ROOMS:
             header = ["球房", "场地号", "销售负责人", "未付桌数", "未付桌号"]
             rows = [[g[0].club, g[0].venue, "、".join(sorted({r.owner for r in g if r.owner})),
                      str(len(g)), "、".join(r.no for r in g)] for g in data]
@@ -814,7 +952,8 @@ class PaymentPage(QWidget):
                       title="导出成功", parent=self, duration=5000)
 
     def _show_table_dialog(self, row):
-        TableDetailDialog(self, self.model, row, self.months).present()
+        months = self.annual.months if self.annual else self.months
+        TableDetailDialog(self, self.model, row, months).present()
 
     def _open_summary(self, index):
         if not 0 <= index < len(self.group_rows):
@@ -828,6 +967,10 @@ class PaymentPage(QWidget):
         if not 0 <= index < len(self.group_rows):
             return
         row = self.group_rows[index]
+        if self.annual and self.view == ROOMS:
+            message, draft = annual_reminder(self.annual, row)
+            ReminderDialog(self, "催款明细", message, draft, "复制文案").present()
+            return
         if self.view == ROOMS:
             month = self.month_columns.get(column, self.month.currentText())
             tables = "、".join(r.no for r in row)
@@ -843,5 +986,5 @@ class PaymentPage(QWidget):
                 self, self.model, row, self.month_columns[column],
                 on_open_table=self._show_table_dialog, on_conflict=self._open_conflict)
         else:
-            dialog = TableDetailDialog(self, self.model, row, self.months)
+            return self._show_table_dialog(row)
         dialog.present()

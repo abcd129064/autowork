@@ -1,4 +1,4 @@
-"""逐桌明细的选月支付状态筛选卡。"""
+"""逐桌明细的月度与年度支付状态筛选卡。"""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
@@ -68,4 +68,4 @@ class Summary(QAbstractButton):
     def count(self, value):
         label = "—" if value is None else f"{value:,}"
         self.number.setText(label)
-        self.setAccessibleName(f"{LABELS[self.index]} {label}")
+        self.setAccessibleName(f"{self.title.text()} {label}")

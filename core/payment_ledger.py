@@ -1483,6 +1483,9 @@ class CollectionView:
         if month < CUTOVER:
             return status(row.history.get(month))
         device = self.device(row)
+        # 仅清单中新增的设备，安装前没有对应账单的月份不参与核对。
+        if row.row < 0 and month < text(device.get("createTime"))[:7]:
+            return "/"
         cancelled = text(device.get("cancelOrderDate"))[:7]
         if (row.row, month) in self._retired or (text(device.get("status")) == "2" and cancelled and cancelled <= month):
             return "退单"
@@ -1509,6 +1512,10 @@ class CollectionView:
         return "无合同" if month in self.ledger.snapshots else "待同步"
 
     def trial(self, row):
+        # 历史付款仍保留，已拆除或已从当前清单移出的桌台无须再核对试用状态。
+        device = self.device(row)
+        if self.roster.devices and (not device or text(device.get("status")) == "2"):
+            return False
         if row.row in self.roster.replaced:
             return False
         latest = self.trial_flags.get(row.row)
