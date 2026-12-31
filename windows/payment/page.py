@@ -240,6 +240,9 @@ class PaymentPage(QWidget):
             self.session.import_history(Path(path))
 
     def _sync(self):
+        if self.session.needs_reload:
+            self.session.poll_now()
+            return
         month = self.month.currentText()
         if self.task or not self.model.current or month < CUTOVER:
             return
@@ -256,10 +259,13 @@ class PaymentPage(QWidget):
         dialog = LeaseLogin(self, manage=request is None,
                             challenge=request.challenge if request else None,
                             error=request.message if request else "")
-        accepted = dialog.exec()
+        dialog.finished.connect(lambda result: self._login_finished(dialog, request, result))
+        dialog.present()
+
+    def _login_finished(self, dialog, request, accepted):
+        # 登录和同步分两次返回，令牌只交给最初发起请求的页面。
         token = dialog.secret.text().strip() if accepted and not dialog.token else ""
         dialog.secret.clear()
-        dialog.deleteLater()
         if not accepted:
             if request:
                 self.session._notify("已取消登录，保留原数据。")
@@ -275,20 +281,24 @@ class PaymentPage(QWidget):
 
     def _status(self, message):
         running = self.task is not None
-        self.stop.setVisible(running)
-        self.stop.setEnabled(running and not self.task.cancel.is_set())
+        self.stop.setVisible(running and not self.session.saving)
+        self.stop.setEnabled(running and not self.session.saving and not self.task.cancel.is_set())
         self.month.setEnabled(not running)
-        self.import_btn.setEnabled(not running)
+        self.import_btn.setEnabled(not running and not self.session.needs_reload)
         self.account.setEnabled(not running)
         if self.view == TABLES:
-            self.refresh_devices.setEnabled(not running)
+            self.refresh_devices.setEnabled(not running and not self.session.needs_reload)
             self.differences.setEnabled(not running)
         if running:
             for widget in (self.before, self.after, self.sync):
                 widget.setEnabled(False)
         elif message:
             self._render()
-        self.info.setText(message)
+        self._show_info(message)
+
+    def _show_info(self, message):
+        mode = "MySQL 共享" if self.session.shared else "仅保存在本机"
+        self.info.setText(f"{mode}　{message}".rstrip())
 
     def _set_data(self, ledger, model=None):
         current = self.month.currentText()
@@ -382,9 +392,7 @@ class PaymentPage(QWidget):
         return max(1, (len(self.filtered_rows) + self.page_size - 1) // self.page_size)
 
     def _jump_page(self):
-        dialog = JumpDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
+        JumpDialog(self).present()
 
     def _period_header(self, col):
         # 双击月份表头才切换选中账期；单击留给三态排序，避免排序时把整页月份切走。
@@ -421,7 +429,7 @@ class PaymentPage(QWidget):
         if title == "未付桌号":
             return natural_sort_key(row.no)
         if title == "收费模式":
-            return natural_sort_key(row.mode)
+            return natural_sort_key(self.model.charge_mode(row, month))
         if title == "台账状态":
             return (row.state or "").lower()
         if title == "台账编号":
@@ -495,7 +503,7 @@ class PaymentPage(QWidget):
             meta = self.ledger.table_meta
             stamp = meta.get("roster_updated") or meta.get("updated", "")
             self.refresh_devices.setToolTip(f"清单 {stamp}" if has_roster and stamp else "更新球桌管理清单")
-            self.refresh_devices.setEnabled(not self.task)
+            self.refresh_devices.setEnabled(not self.task and not self.session.needs_reload)
             self.differences.setVisible(live and has_roster)
             self.differences.setEnabled(not self.task)
             self.differences.setText(f"设备差异 ({len(self.model.differences)})")
@@ -504,7 +512,8 @@ class PaymentPage(QWidget):
                 self.session.auto_roster = False
                 QTimer.singleShot(0, self, self._load_missing_roster)
         self._fill_combo(self.owner, ["全部销售"] + sorted({r.owner for r in source_rows if r.owner}))
-        self._fill_combo(self.mode, ["收费模式"] + sorted({r.mode for r in source_rows if r.mode}))
+        modes = {self.model.charge_mode(r, month) for r in source_rows}
+        self._fill_combo(self.mode, ["收费模式"] + sorted(modes - {""}))
         self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(
             {self.model.payment(r, month) for r in source_rows}))
         channels = sorted({b.channel_text for b in self.ledger.bills_for(month) if b.channel} - {"—"})
@@ -522,7 +531,8 @@ class PaymentPage(QWidget):
         index = self.month.currentIndex()
         self.before.setEnabled(not self.task and index > 0)
         self.after.setEnabled(not self.task and index < len(self.months) - 1)
-        self.sync.setEnabled(live and bool(source_rows) and not self.task)
+        self.sync.setText("重新读取" if self.session.needs_reload else "同步账单")
+        self.sync.setEnabled(not self.task and (self.session.needs_reload or live and bool(source_rows)))
         unmatched_count = len(self.model.unmatched.get(month, []))
         has_manual = any(period == month for _, period in self.model.manual_matched)
         self.pending.setVisible(bool(unmatched_count) or has_manual)
@@ -567,7 +577,9 @@ class PaymentPage(QWidget):
         self._fill_table(index)
         if self.task:
             return
-        if not source_rows:
+        if self.session.needs_reload:
+            message = self.session.message or "等待读取共享收款数据。"
+        elif not source_rows:
             message = "暂无球桌清单。" if live else "暂无绑定，请预填历史。"
         elif not ready and (self.status_index or self.view == ROOMS
                             or self.view == TRIALS and self.only.isChecked()):
@@ -584,7 +596,7 @@ class PaymentPage(QWidget):
             message += "　退单日期获取不完整"
         if live and self.ledger.table_meta.get("roster_warning"):
             message += "　球桌清单未更新"
-        self.info.setText(message)
+        self._show_info(message)
 
     def _column_headers(self, index):
         if self.view == ROOMS:
@@ -649,8 +661,10 @@ class PaymentPage(QWidget):
                     cells = [row.club, row.venue, owners, str(len(value)), "、".join(r.no for r in value)]
                 else:
                     row = value
-                    bill = self.model.matches.get((row.row, self.month.currentText()))
-                    cells = [row.club, row.no, row.owner, row.mode, bill.channel_text if bill else "—"]
+                    month = self.month.currentText()
+                    bill = self.model.matches.get((row.row, month))
+                    cells = [row.club, row.no, row.owner, self.model.charge_mode(row, month),
+                             bill.channel_text if bill else "—"]
                     if self.view == TRIALS:
                         paid = self.model.paid[row.row]
                         source = self.model.trial_flags.get(row.row)
@@ -699,9 +713,7 @@ class PaymentPage(QWidget):
             self.session.refresh_roster()
 
     def _show_differences(self):
-        dialog = ReconciliationDialog(self, self.month.currentText())
-        dialog.exec()
-        dialog.deleteLater()
+        ReconciliationDialog(self, self.month.currentText()).present()
 
     def _show_pending(self):
         self._open_conflict(self.month.currentText())
@@ -747,7 +759,7 @@ class PaymentPage(QWidget):
                 paid = self.model.paid[r.row]
                 source = self.model.trial_flags.get(r.row)
                 bill = self.model.matches.get((r.row, month))
-                rows.append([r.club, r.venue, r.no, r.owner, r.mode, paid[0], paid[-1],
+                rows.append([r.club, r.venue, r.no, r.owner, self.model.charge_mode(r, month), paid[0], paid[-1],
                              source[0] + " 账单" if source else "表格收费模式", r.state, r.code,
                              bill.channel_text if bill else "—"])
         else:
@@ -769,7 +781,7 @@ class PaymentPage(QWidget):
             for r in data:
                 bill = self.model.matches.get((r.row, month))
                 meta = self.model.table_fields(r)
-                rows.append([r.club, r.venue, r.no, r.owner, r.mode, r.state, r.code]
+                rows.append([r.club, r.venue, r.no, r.owner, self.model.charge_mode(r, month), r.state, r.code]
                             + [self.model.payment(r, m) for m in months]
                             + [self.model.payment(r, month),
                                bill.channel_text if bill else "—",
@@ -800,9 +812,7 @@ class PaymentPage(QWidget):
                       title="导出成功", parent=self, duration=5000)
 
     def _show_table_dialog(self, row):
-        dialog = TableDetailDialog(self, self.model, row, self.months)
-        dialog.exec()
-        dialog.deleteLater()
+        TableDetailDialog(self, self.model, row, self.months).present()
 
     def _open_summary(self, index):
         if not 0 <= index < len(self.group_rows):
@@ -832,5 +842,4 @@ class PaymentPage(QWidget):
                 on_open_table=self._show_table_dialog, on_conflict=self._open_conflict)
         else:
             dialog = TableDetailDialog(self, self.model, row, self.months)
-        dialog.exec()
-        dialog.deleteLater()
+        dialog.present()

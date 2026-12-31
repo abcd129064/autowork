@@ -126,9 +126,12 @@ class LeaseLogin(PaymentDialog):
         self._cancelled = True
         if self.task:
             self.task.cancel.set()
+            self.task = None
         super().reject()
 
     def _failed(self, message):
+        if self._cancelled:
+            return
         self.task = None
         self._busy(False)
         self.uuid = None

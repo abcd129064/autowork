@@ -75,6 +75,8 @@ def _listext_rows(get, cancelled):
             if not isinstance(item, dict):
                 raise ValueError("球桌记录格式不正确。")
             row = {k: text(item.get(k)) for k in _ROSTER_FIELDS}
+            if text(item.get("feeStatus")):
+                row["feeStatus"] = text(item["feeStatus"])
             key = row["id"] or (row["roomCode"], row["roomName"], row["name"])
             if key in seen:
                 raise ValueError("球桌列表重复。")
@@ -318,8 +320,8 @@ class LeaseClient:
         for cid, c in cmap.items():
             if not isinstance(c, dict):
                 continue
-            contracts[str(cid)] = {"contractNo": text(c.get("contractNo")),
-                                   "startTime": text(c.get("startTime"))}
+            contracts[str(cid)] = {field: text(c.get(field)) for field in (
+                "contractNo", "startTime", "clubName", "contractState", "equipmentNum", "payNum")}
 
         try:
             rows = _listext_rows(self.session.get, self.cancelled)

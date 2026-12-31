@@ -88,9 +88,7 @@ class TableDetailDialog(PaymentDialog):
         return False
 
     def open_month(self, month):
-        dialog = MonthDetailDialog(self, self.model, self.row, month, back_to_table=True)
-        dialog.exec()
-        dialog.deleteLater()
+        MonthDetailDialog(self, self.model, self.row, month, back_to_table=True).present()
 
 
 class MonthDetailDialog(PaymentDialog):
@@ -205,6 +203,8 @@ class MonthDetailDialog(PaymentDialog):
                 ])
             return pairs
         if bill is None:
+            if (row.row, month) in model.gifts:
+                return [("支付状态", self.state), ("来源", "球桌管理标记免赠，已与本月合同绑定和收费台数核对")]
             if row.row < 0:
                 pairs = [("支付状态", self.state), ("设备 ID", str(-row.row)), ("来源", "球桌管理清单")]
                 if row.row in model.roster.flags:

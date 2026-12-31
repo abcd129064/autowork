@@ -39,7 +39,7 @@
 | `table_rent(bill)` | 返回 `(本桌金额文本, 口径说明)`：优先接口 `rent` 单价；缺失时按减免后金额或 `totalRent` 均摊折算并在说明中注明「折算」。 |
 | `read_history(path)` | 从“支付情况”按表头读取 2026-01 至 11 月。展开实际纵向合并，排除测试销售、测试球房名称和空桌号。每条绑定保留来源行号，重复桌号不合并。忽略表内 12 月及以后的支付值。 |
 | `Ledger(bindings, snapshots, updated, manual_links, table_meta, bridge_by_month, related_bills, billing_starts)` | 各参数均可省略。`imported(rows)` 替换历史表和绑定，按球房、场地号、桌号、台账编号在新旧表中唯一对应时迁移人工归属。整笔无法迁移时保留空行号列表，等待重新指定或清除。`synced(period, bills, table_meta)` 替换所选月的完整快照，保留该月合同到桌号的映射 `bridge_by_month`。同一订单的其他月份存入 `related_bills`。桌台附加字段取最新 `table_meta`。旧快照没有分月映射时，按原设备资料初始化历史月份。`with_manual_link(bill_id, rows)` 返回新实例，空行号列表表示主动清除。无效行、同月重复占用或超出可归属台数会抛 `ValueError`。 |
-| `Ledger.with_billing_start(club, venue, contract, month, devices)` | 在本机按合同号保存已核实的起收月，`devices` 为球桌管理设备 ID 到桌号的映射。重新预填、刷新清单和同步保留约定。仅球房、场地号、设备 ID 和桌号全部一致时生效，新增或换机不会继承。旧快照默认为空。 |
+| `Ledger.with_billing_start(club, venue, contract, month, devices)` | 按合同号保存已核实的起收月，`devices` 为球桌管理设备 ID 到桌号的映射。重新预填、刷新清单和同步保留约定。仅球房、场地号、设备 ID 和桌号全部一致时生效，新增或换机不会继承。旧快照默认为空。 |
 | `CollectionView.billing_start(row)` | 返回已核实的起收月，其他桌台返回空串。此前各月显示“/”，不计算未付、催款、首次付款和已付仍试用，也不能手动归属。原始账单和 Excel 原值保留，异常实付和退款仍可核对。起收月起按当月账单判断，完整的合同绑定和设备清单逐台一致且设备数等于收费数时允许按严格匹配核对催款。 |
 | `Ledger.with_roster(devices)` | 只替换球桌管理清单和退单信息，保留各月账单与历史表。清单存放在 `table_meta["roster"]`。已有清单时，更新清单或重新预填按设备 ID、球房、场地号、桌号迁移人工归属。任一桌无法唯一迁移时整笔保留待核。 |
 | `CollectionView(ledger)` | `rows_for(month)` 按月选择统计范围，`device(row)` 返回对应设备资料，`differences` 仅保留需核对的设备差异。测试单和缺合同号、缺球房名的孤立账单不参与核对。`groups(..., pay_state="", channel="", bill_state="")` 支持按账期支付状态、付款渠道中文名、台账状态筛选。匹配次序和异常处理见下文。 |
@@ -56,13 +56,17 @@
 **接口月按以下顺序核对。**
 
 1. 人工归属使用 `manual_links` 中的账单 ID 和行号。有效归属记入 `manual_matched`。可只确认部分桌台，不能超过设备数和收费设备数中的较小值。旧快照中的重叠、失效或超额归属回到待核清单，原有选择可重新核实。
-2. 按台账编号匹配合同号。自动归属要求候选桌数与 `equipmentNum` 和当月 `payNum` 一致。`payNum` 缺失时只校验设备数，零或非法值不能当缺失处理。合同号、球房、台数一致且有场地号才记入 `strict_matched`。
-3. 合同号未命中时，按当月设备绑定的桌号匹配同一场地的空闲桌，桌数须等于 `equipmentNum`。记入 `bridge_matched`，显示“合同设备匹配”。设备已被占用、绑定台数不符或台账与接口绑定的桌号不同，都要整笔待核，不能转用球房名匹配。
+2. 按台账编号匹配合同号。常规账单要求候选桌数与 `equipmentNum` 和当月 `payNum` 一致。`payNum` 缺失时只校验设备数，零或非法值不能当缺失处理。合同号、球房、台数一致且有场地号才记入 `strict_matched`。
+3. 合同号未命中或旧台账只记了部分桌台时，核对当月设备绑定。以完整绑定补足旧行须满足单一场地、同球房、桌号唯一、无重复占用、逐桌设备 ID 和收费标记可核实。已核实的接口绑定记入 `bridge_matched`，显示“合同设备匹配”。两边各有不同桌号、绑定台数不符时仍整笔待核，不能转用球房名匹配。
 4. 设备资料不足时，仅在球房清单无增减或换场时按同球房、同场地且空闲桌数等于设备数兜底，记入 `club_matched`。账单明确提供桌号时，所有自动匹配都须符合该桌号。
-   若合同所列历史桌号已全部移出，账单未指定桌号且没有设备绑定，同球房同场地仅剩一台在用桌时，该桌可显示“待核对”并查看候选账单。这个提示不占用桌台，不改变已有归属，不计入已付、未付和催款。历史补缴仍按旧账期核对。
+   若合同所列历史桌号已全部移出、当月账单未指定桌号且没有设备绑定，同球房同场地仅剩一台在用桌，默认只提示“待核对”。仅当球桌管理、租赁清单均只有这一桌，唯一生效合同与当月唯一账单的设备和收费数均为一台，且设备和合同未晚于该账期时，才允许按球房展示付款状态，仍不自动催款。历史补缴仍按旧账期核对。
 5. 台数不一致、同桌同月多单争用、桌号复用、返回字段冲突等按整笔待核，保存在 `unmatched` 和 `reasons[bill_id]`。`conflicts[(行号, 账期)]` 记录候选账单。相关桌台显示“待核对”，该笔不计入已付、未付、催款或首次付款。无匹配且无歧义时，优先检查已生效的退单日期。未关联历史台账的设备在已同步月显示“待核对”。已关联设备延续历史的“买断”“退单”“免赠”，其余已同步月显示“无合同”，未同步月显示“待同步”。
 
-“选月未付”在 2026-11 及以前按补缴核对后的状态统计，2026-12 起取接口 `paymentState=0`。“催款球房”按场地号汇总，要求球房和场地号齐全，排除桌号重复。历史月限台账编号齐全、场地唯一、生效中的月收、季收、年收。接口月要求非试用、应付金额为正、无退款标记。球桌管理已退单的设备保留在逐桌明细中，不计入催款。自动催款要求场地唯一且属于 `strict_matched`，接口有 `payNum` 时须与设备数一致，缺失时沿用旧规则。人工确认可指定具体桌台，仍受收费设备数上限约束。复制文案不会发送消息。
+**免赠核对**
+
+`CollectionView.is_gift(row, month)` 读取同步该月时球桌管理 `listext` 的 `feeStatus=50`。不按数量差额或旧表收费模式指定免赠桌。合同、设备 ID、球房、场地、桌号和全部绑定可核实，且非免赠桌数等于正数 `payNum` 时，允许 `equipmentNum` 为全部绑定数或仅收费桌数。免赠桌放入 `gifts`，显示“免赠”，不分摊金额、不计入已付、未付或催款，也不能新增人工归属。其余桌台按账单支付状态判断。免赠与收费台数冲突仍需核对。刷新清单或同步其他月不改变已保存的分月标记。
+
+“选月未付”在 2026-11 及以前按补缴核对后的状态统计，2026-12 起取接口 `paymentState=0`。“催款球房”按场地号汇总，要求球房和场地号齐全，排除桌号重复。历史月限台账编号齐全、场地唯一、生效中的月收、季收、年收。接口月要求非试用、应付金额为正、无退款标记。球桌管理已退单的设备保留在逐桌明细中，不计入催款。自动催款要求场地唯一且属于 `strict_matched`，接口有 `payNum` 时须与实际收费桌数一致，缺失时沿用旧规则。人工确认可指定具体桌台，仍受收费设备数上限约束。复制文案不会发送消息。
 
 **设备拆除与合同失效**
 
@@ -795,7 +799,7 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 | `fetch_bills(auth, month, cancelled, progress, *, with_meta=False)` | 2026-12 之前拒绝请求。以 `GET /system/contractInfo/list?year=…&month=…` 为主表，按总数核对分页，保留尚未生成订单的账单。由 `contract/list` 和 `contract/{contractId}` 补齐合同、球房。单查成功但详情为空、缺失或返回其他合同 ID 时，跳过这份详情，继续用账单和订单核对归属。有详情但未回传 ID 时按请求 ID 归档。租赁接口拒绝访问或合同补查请求失败时中止同步，保留旧快照。返回账单列表，`with_meta=True` 时返回 `(bills, table_meta)`。 |
 | `fetch_roster(cancelled)` | 只读查询 `listext`，不使用租赁登录凭据。按分页总数和球桌管理的设备 ID 规则校验全量后，排除 `TEST_ROOM_NAMES` 中的公司测试球房。失败或空清单不覆盖上次结果。 |
 | `LeaseClient.table_meta()` | 通过 `system/equipment/list` 和合同档案获取桌号、球房、合同号、安装与合同开始时间。最多 12 个线程补查子合同。缺档或错号的详情不并入合同表，其余设备和合同照常处理。球桌清单 `listext` 按 `pageNo` 翻页，以全部返回行数校验 `count` 后生成 `roster`，并提取非空 `cancelOrderDate`。重复、缺页、总数变化或请求失败时返回 `warning`。清单校验失败时 `Ledger.synced` 沿用上次完整名单，页面提示清单未更新。 |
-| `Ledger.table_meta` | 持久化在 `device_payments.json` 的 `table_meta` 字段（默认 `{}`）。`Ledger.synced(period, bills, table_meta=None)` 传 `None` 时保留旧值；`imported`/`with_manual_link` 同样保留。 |
+| `Ledger.table_meta` | 存入共享库的 `payment_ledger_state.table_meta`，本地模式存入 `device_payments.json`。除清单及合同档案外，`fee_by_month` 记录按账期保存的收费标记和绑定依据，`invalid_manual` 保留失效人工归属原行号、桌号和设备 ID，重选或清除后移除。 |
 | `CollectionView.table_fields(row)` | 返回该桌预计算的 `install_time / contract_start / contract_no / cancel_date`（空给 `""`）。设备按 `tableNo`（忽略大小写）匹配，有清单后要求球房名一致且桌号无重复，多记录取最新 `createTime`。安装时间缺失时取球桌管理的 `createTime`。合同编号与开始时间取设备实际绑定的合同，未绑定时留空。台账编号只作为历史参考和账单归属候选。有清单时按设备 ID 取退单日期，旧快照按桌号、场地号和球房名匹配 `cancel_dates`。逐桌明细列表新增「合同编号 / 合同开始时间 / 安装时间 / 退单日期」四列（位于付款渠道与月份列之间，支持三态排序与导出），整台详情摘要同步展示。 |
 | `merge_channel(*values)` | 合并多个渠道字符串，按 `+` 拆分去重排序后重新连接。 |
 | `LeaseClient(base, token, session, cancelled)` | 只读请求，取消时抛出 `InterruptedError`。按 `leaseOrder/list` 中的月份或账单指定订单 ID 读取 `contractInfoList/{orderId}`。同账期的额外账单可以并入，排除主表或明细标有 `delFlag=2` 的记录、测试单、失效合同的未付账单、合同号及球房名均空的孤立账单。 |
@@ -1279,6 +1283,21 @@ UpdateDownloadWorker(base_url, entry, app_dir, main_exe, local_version)
 ---
 
 ## database/ 数据层
+
+### database.payment_db
+
+收款复用 `database.backend.create_mysql_connection()`。专用 MySQL 表的定义见 `database/payment_schema.sql`，由管理员预建，不加入 SQLite 回写。只迁移指定的收款台账，不迁移登录凭据、验证码、令牌和其他模块的配置。
+
+| 入口 | 约定 |
+| --- | --- |
+| `enabled()` | 读取项目的 MySQL 开关。 |
+| `initialize(ledger)` | 首次迁移专用。九张表必须全空，事务内回读一致才提交版本 1。客户端不自动执行。 |
+| `load()` / `revision()` | 前者在同一事务读取完整台账与版本号，后者仅查询版本。未迁移、连接失败、结构不兼容时抛 `PaymentStoreError`。 |
+| `save(ledger, expected_revision)` | 锁定版本记录，旧版本抛 `RevisionConflict`。按外键顺序更新变动的数据组，提交前回读核对。相同内容不增加版本。 |
+
+### database.payment_codec
+
+`encode(ledger)` 生成八张明细表的参数行，`pack_meta(ledger)` 保留设备资料、空集合、原始顺序和无法唯一落入人工明细的待核选择。`decode(table_meta, rows)` 按来源和顺序还原台账。历史状态保留原文，金额列保留四位小数并另存原始金额，不能精确表示时只保存原文。
 
 ### database.table_db
 
@@ -1906,7 +1925,7 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 ### windows.payment.dialogs
 
-`PaymentDialog(parent, title, action, *, cancel="关闭", width=None, height=None)` 统一使用 QFW `MessageBoxBase` 的遮罩、标题和底部按钮区。遮罩跟随当前主窗口或独立面板，内容随宿主尺寸收缩。登录、跳页、催款明细、整台详情、单月详情和账单归属共用此基类。导入和导出 Excel 时保留系统文件选择器。
+`PaymentDialog(parent, title, action, *, cancel="关闭", width=None, height=None)` 使用 QFW `MessageBoxBase` 的遮罩、标题和底部按钮区。登录、跳页、催款明细、整台详情和单月详情通过 `present()` 非阻塞显示，以 `finished` 返回结果。重复打开会激活已有弹窗，宿主主动隐藏时关闭下属遮罩，最小化保留输入。弹窗内 Tab 不穿透遮罩。导入和导出 Excel 时保留系统文件选择器。
 
 `JumpDialog(page)` 校验页码，输入无效时保留输入框并显示错误。`ReminderDialog(parent, title, message, copy_text, label)` 展示只读明细，仅将催款文案复制到剪贴板。复制、保存或清除归属后仍可继续核对。归属候选使用 QFW `ListWidget`。
 
@@ -1914,7 +1933,7 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 “冲突处理”打开独立的 `ConflictDialog(page, month, bill_id=...)`，同一页面和账期复用窗口。支持最大化、还原和拖动分栏。左栏按合同号、球房、订单号或账单 ID 搜索待核账单及人工归属。中栏列出接口账单，右栏优先显示待核候选，可切换同球房或全部桌台，按桌号、球房、场地号或台账编号筛选。无候选时默认同球房。桌台行区分设备绑定、当月状态和台账参考，其他账单已人工占用的桌台不可选。
 
-切换账单时保留本窗口的勾选草稿，保存成功后继续同一位置的下一笔，失败时保留勾选。其他窗口更新数据时清空未保存草稿并提示。全部处理完毕后入口显示“人工归属”，可重新指定或清除。导出待核只含筛选后尚未解决的账单和对应候选桌号。人工归属只写本地快照，不修改后台合同。
+切换账单时保留本窗口的勾选草稿，保存成功后继续同一位置的下一笔，失败时保留勾选。其他窗口更新数据时清空未保存草稿并提示。免赠桌不能新增勾选，旧归属可取消。全部处理完毕后入口显示“人工归属”，可重新指定或清除。导出待核只含筛选后尚未解决的账单和对应候选桌号。人工归属保存到当前收款台账，不修改后台合同。
 
 ### windows.payment.details
 
@@ -1933,7 +1952,9 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 ### windows.payment.session
 
-`PaymentSession(parent, cache, source)` 管理两窗共用的后台任务与本地快照。启动读取失败或取消后，预填会先重读已有快照。写入前用同目录文件锁校验快照版本，再用临时文件替换。文件损坏或已被其他进程更新时拒绝覆盖。`apply_local(ledger, message)` 保存人工归属，成功时通知两窗刷新。
+`PaymentSession(parent, cache, source)` 管理两窗共用的后台任务。未指定缓存且项目启用 MySQL 时，启动只读共享台账，前台激活和每 20 秒检查版本，后台任务和遮罩弹窗期间暂停轮询。版本冲突时拒绝覆盖并重读。连接失败保留现有显示，禁止改写本机旧快照。`apply_local(ledger, message)` 在共享模式下将归属交给后台保存，提交成功后两窗一起刷新。进入提交阶段后不再接受取消。
+
+显式指定缓存或未启用 MySQL 时使用本地文件。写入前用同目录文件锁校验版本，再用临时文件替换。文件损坏或已被其他进程更新时拒绝覆盖。
 
 旧快照缺少清单时，首次查看接口月自动尝试一次 `refresh_roster()`。手动更新清单无需登录收款后台，失败或取消后保留原快照。同步账单时也会刷新清单。
 
@@ -1943,7 +1964,7 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 `PaymentWindow(parent)` 是独立运行用的 Pivot 窗口，`main()` 创建并运行该窗口。
 
-首次打开且没有本地快照时，从桌面的“设备支付状态.xlsx”预填历史。可在窗口内重新选择表格。默认定位最近接口快照月，没有快照时定位 2026-11。接口月由“同步账单”或窗口内 F5 触发。核对详情可复制桌号和催款文案，不改表格、试用状态或后台账单。
+仅在本地模式首次打开且没有快照时，从桌面的“设备支付状态.xlsx”预填历史。可在窗口内重新选择表格。默认定位最近接口快照月，没有快照时定位 2026-11。接口月由“同步账单”或窗口内 F5 触发。核对详情可复制桌号和催款文案，不改表格、试用状态或后台账单。
 
 ### windows.payment_panel
 

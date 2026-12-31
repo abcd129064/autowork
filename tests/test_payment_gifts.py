@@ -1,0 +1,179 @@
+"""按账期核对球桌管理的免赠标记、合同绑定和实际收费台数。"""
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from core.payment_ledger import Bill, Binding, CollectionView, CUTOVER, HISTORY, Ledger
+from database import backend
+from database.payment_codec import decode, encode, pack_meta
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+
+
+def _source(*fees):
+    roster = [{"id": 100 + i, "name": f"01-{i}", "roomName": "甲球房", "roomCode": "01",
+               "status": 0, "feeStatus": fee} for i, fee in enumerate(fees, 1)]
+    equipments = [{"contractNo": "C1", "tableNo": d["name"], "clubName": d["roomName"]} for d in roster]
+    return {"roster": roster, "equipments": equipments}
+
+
+def _bill(count, charged, state="1", key="D1"):
+    return Bill(key, "C1", "甲球房", "", count, state, False, str(350 * charged), "O1", pay_count=charged)
+
+
+def _history(size):
+    # 故意把首桌的旧模式设为免赠，核对接口月只认相应账期的球桌管理记录。
+    return [Binding(i + 1, "甲球房", "01", f"01-{i}", "C1", "小王", "免赠" if i == 1 else "月收",
+                    "生效中", "普通", dict.fromkeys(HISTORY, "/")) for i in range(1, size + 1)]
+
+
+def _assert_split(model, month, bill, gift_no):
+    rows = model.rows_for(month)
+    gift = next(row for row in rows if row.no == gift_no)
+    charged = [row for row in rows if row != gift]
+    assert len(charged) == bill.pay_count
+    assert not model.unmatched[month]
+    assert {k: v for k, v in model.matches.items() if k[1] == month} == {
+        (row.row, month): bill for row in charged}
+    assert {k: v for k, v in model.gifts.items() if k[1] == month} == {(gift.row, month): bill}
+    assert model.payment(gift, month) == "免赠"
+    assert not model.eligible(gift, month) and month not in model.paid[gift.row]
+    assert all(model.payment(row, month) == bill.payment for row in charged)
+    assert model.groups(month)[1] == (charged if bill.payment == "未付" else [])
+
+
+@pytest.mark.parametrize("state", ["1", "0"])
+@pytest.mark.parametrize("has_history", [False, True])
+def test_five_bound_four_billed_only_charged_desks_take_payment_state(state, has_history):
+    ledger = Ledger(_history(5) if has_history else [])
+    bill = _bill(5, 4, state)
+    data = _source(0, 40, 50, 80, 90)
+    model = CollectionView(ledger.synced(CUTOVER, [bill], data))
+    _assert_split(model, CUTOVER, bill, "01-3")
+
+
+def test_equipment_count_can_exclude_gift_when_every_desk_is_bound():
+    bill = _bill(2, 2)
+    model = CollectionView(Ledger().synced(CUTOVER, [bill], _source(0, 50, 40)))
+    _assert_split(model, CUTOVER, bill, "01-2")
+
+
+@pytest.mark.parametrize("fees, charged", [((0, 40), 1), ((0, 50, 90), 1)])
+def test_missing_gifts_cannot_be_inferred_from_historical_mode(fees, charged):
+    bill = _bill(len(fees), charged)
+    ledger = Ledger(_history(len(fees))).synced(CUTOVER, [bill], _source(*fees))
+    model = CollectionView(ledger)
+    assert model.unmatched[CUTOVER] == [bill]
+    assert not model.gifts and not model.matches
+    assert all(model.payment(row, CUTOVER) == "待核对" for row in model.current)
+
+
+@pytest.mark.parametrize("problem", ["club", "rental_club", "venue", "duplicate", "rental_duplicate", "incomplete"])
+def test_gift_needs_a_unique_complete_binding_in_one_venue(problem):
+    data = _source(0, 50)
+    roster = data["roster"]
+    if problem == "club":
+        roster[1]["roomName"] = "乙球房"
+    elif problem == "rental_club":
+        data["equipments"][1]["clubName"] = "乙球房"
+    elif problem == "venue":
+        roster[1]["roomCode"] = "02"
+    elif problem == "duplicate":
+        roster.append({**roster[1], "id": 999})
+    elif problem == "rental_duplicate":
+        data["equipments"].append(dict(data["equipments"][1]))
+    else:
+        data["equipments"].pop()
+    bill = _bill(2, 1)
+    model = CollectionView(Ledger().synced(CUTOVER, [bill], data))
+    assert model.unmatched[CUTOVER] == [bill]
+    assert not model.gifts and not model.matches
+
+
+def test_roster_refresh_and_next_month_do_not_reassign_saved_gift_after_sql_roundtrip():
+    december = _bill(2, 1)
+    january = _bill(2, 1, state="0", key="J1")
+    first = Ledger(_history(2)).synced(CUTOVER, [december], _source(0, 50))
+    changed = _source(50, 0)
+    refreshed = first.with_roster(changed["roster"])
+    _assert_split(CollectionView(refreshed), CUTOVER, december, "01-2")
+
+    # 同一合同次月改送另一桌，SQL 回读后两个账期仍各自保留原始归属。
+    latest = refreshed.synced("2027-01", [january], changed)
+    meta = json.loads(json.dumps(pack_meta(latest), sort_keys=True))
+    loaded = decode(meta, encode(latest))
+    assert loaded == latest
+    for ledger in (latest, loaded):
+        model = CollectionView(ledger)
+        _assert_split(model, CUTOVER, december, "01-2")
+        _assert_split(model, "2027-01", january, "01-1")
+
+
+def test_corrected_binding_completes_partial_history_but_does_not_move_an_extra_desk():
+    first, second = _history(2)
+    old = replace(second, code="OLD")
+    bill = _bill(2, 2)
+    source = _source(0, 40)
+    model = CollectionView(Ledger([first, old]).synced(CUTOVER, [bill], source))
+    assert len(model.matches) == 2 and not model.unmatched[CUTOVER]
+
+    source["equipments"].pop()
+    single = _bill(1, 1)
+    conflict = CollectionView(Ledger([first, second]).synced(CUTOVER, [single], source))
+    assert conflict.unmatched[CUTOVER] == [single] and not conflict.matches
+
+
+def test_fee_marked_free_cannot_be_used_for_manual_charges_or_collection():
+    bill = _bill(2, 2, "0")
+    ledger = Ledger(_history(2)).synced(CUTOVER, [bill], _source(40, 50))
+    model = CollectionView(ledger)
+    assert model.unmatched[CUTOVER] == [bill] and not model.matches
+    assert model.is_gift(model.current[1], CUTOVER)
+    with pytest.raises(ValueError, match="免赠"):
+        ledger.with_manual_link(bill.id, [3])
+    assert not model.groups(CUTOVER)[2]
+
+
+def test_gift_replaces_trial_in_current_filters_only():
+    first, second = _history(2)
+    second = replace(second, mode="试用", history=dict.fromkeys(HISTORY, "已付"))
+    model = CollectionView(Ledger([first, second]).synced(CUTOVER, [_bill(2, 1)], _source(0, 50)))
+    assert model.charge_mode(second, HISTORY[-1]) == "试用"
+    assert model.charge_mode(second, CUTOVER) == "免赠"
+    assert not model.trial(second) and not model.groups(CUTOVER)[3]
+    assert second in model.groups(CUTOVER, mode="免赠")[0]
+
+
+def test_deleted_manual_device_is_a_reference_until_the_whole_bill_is_reassigned():
+    ledger = Ledger(_history(2)).synced(CUTOVER, [_bill(2, 2)], _source(0, 0))
+    original = ledger.with_manual_link("D1", [2, 3])
+    changed = original.synced(CUTOVER, [_bill(1, 1)], _source(0))
+    model = CollectionView(changed)
+    assert not model.matches and changed.manual_links == {"D1": []}
+    assert "01-1、01-2" in model.reasons["D1"]
+    assert changed.table_meta["invalid_manual"]["D1"][1]["device"] == "102"
+    again = changed.synced(CUTOVER, [_bill(1, 1)], _source(0))
+    assert again.table_meta["invalid_manual"] == changed.table_meta["invalid_manual"]
+    assert "invalid_manual" not in again.with_manual_link("D1", []).table_meta
+    assert "invalid_manual" not in again.with_manual_link("D1", [2]).table_meta
+
+
+@pytest.mark.parametrize("contract_size, bill_size, resolved", [(2, 2, False), (1, 2, False), (2, 1, False), (1, 1, True)])
+def test_unbound_contract_after_removal_needs_one_active_contract_and_one_desk(contract_size, bill_size, resolved):
+    old = _history(3)
+    rows = [replace(old[0], code="", mode="试用"), *old[1:]]
+    source = _source(40)
+    source["equipments"][0]["contractNo"] = ""
+    source["roster"][0]["createTime"] = "2026-12-02"
+    source["contracts"] = {"9": {"contractNo": "C1", "clubName": "甲球房", "contractState": "EFFECTIVE",
+                                 "equipmentNum": contract_size, "payNum": contract_size, "startTime": "2026-10-01"}}
+    bill = _bill(bill_size, bill_size, "0")
+    model = CollectionView(Ledger(rows).synced(CUTOVER, [bill], source))
+    assert model.payment(rows[0], CUTOVER) == ("未付" if resolved else "待核对")
+    assert bool(model.matches) == resolved
+    assert not model.groups(CUTOVER)[2]

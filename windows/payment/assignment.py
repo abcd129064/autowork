@@ -1,4 +1,4 @@
-"""在独立窗口对照租赁账单和候选桌台，人工归属只写入本地快照。"""
+"""在独立窗口对照租赁账单和候选桌台，人工归属不改变后台合同。"""
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QSize
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout,
@@ -137,7 +137,7 @@ class ConflictDialog(FramelessWindow):
         self.bills = []
         self.checked_rows = set()
         self.drafts = {}
-        self._applying = False
+        self._applying = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(SPACE["2xs"], self.titleBar.height(), SPACE["2xs"], SPACE["sm"])
@@ -164,6 +164,7 @@ class ConflictDialog(FramelessWindow):
         self.bill_search.textChanged.connect(self._reload)
         self.scope.currentIndexChanged.connect(self._reload)
         self.session.changed.connect(self._data_changed)
+        self.session.assignment_finished.connect(self._apply_finished)
         self._reload()
         if bill_id:
             self.locate(bill_id)
@@ -329,6 +330,7 @@ class ConflictDialog(FramelessWindow):
 
     def closeEvent(self, event):
         self.session.changed.disconnect(self._data_changed)
+        self.session.assignment_finished.disconnect(self._apply_finished)
         super().closeEvent(event)
 
     def locate(self, bill_id):
@@ -350,6 +352,7 @@ class ConflictDialog(FramelessWindow):
             self.drafts.clear()
         else:
             # 同桌可能暂时出现在多笔草稿中，保存一笔后从其余草稿中取消勾选。
+            self.drafts.pop(self._applying, None)
             model = self.session.model
             taken = {n: model.matches[n, m].id for n, m in model.manual_matched if m == self.month}
             for bill_id, numbers in self.drafts.items():
@@ -363,6 +366,7 @@ class ConflictDialog(FramelessWindow):
         previous = self.current_bill()
         position = max(self.bill_table.currentRow(), 0)
         model = self.session.model
+        self._gift_rows = {r.row for r in model.rows_for(self.month) if model.is_gift(r, self.month)}
         pending = model.unmatched.get(self.month, [])
         assigned = {model.matches[key].id for key in model.manual_matched if key[1] == self.month}
         manual = self.scope.currentIndex() == 1
@@ -455,9 +459,11 @@ class ConflictDialog(FramelessWindow):
         names = "、".join(numbers)
         self.chosen.setText(names or "尚未选择桌台")
         self.chosen.setToolTip(names)
-        error = bill.allocation_error(size, manual=True)
+        error = ("所选桌台当月标记为免赠，不能分摊账单。"
+                 if self.checked_rows & self._gift_rows else bill.allocation_error(size, manual=True))
         self.save_btn.setEnabled(bool(size) and not error)
-        self.message.setText(error or "人工归属仅保存在本机，不修改后台合同和设备绑定。")
+        destination = "在多台电脑间共享" if self.session.shared else "仅保存在本机"
+        self.message.setText(error or f"人工归属{destination}，不修改后台合同和设备绑定。")
 
     def _fill_candidates(self):
         bill = self.current_bill()
@@ -497,6 +503,10 @@ class ConflictDialog(FramelessWindow):
                     source = "手动版已退单"
                 elif assigned:
                     source = f"人工归属 {assigned.id}"
+                # 收费台数有冲突时仍展示“待核对”，把免赠标记单独放在桌号旁。
+                gift = r.row in self._gift_rows
+                if gift and state != "免赠":
+                    source = f"免赠　{source}".rstrip()
                 place = f"{r.club or '未填球房'}　场地 {r.venue or '—'}"
                 reference = f"台账参考　{r.state}　{r.code or '无编号'}"
                 label = f"{source}　{row_label(r.row)}　{r.no}　{place}　当月接口 {state}　{reference}"
@@ -504,7 +514,7 @@ class ConflictDialog(FramelessWindow):
                 item.setToolTip(label)
                 title = "　".join(s for s in (r.no, source, r.venue if only_club else place) if s)
                 item.setData(_LINES, [title, reference, state, row_label(r.row)])
-                if assigned and assigned.id != bill.id:
+                if (assigned and assigned.id != bill.id) or (gift and r.row not in self.checked_rows):
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                 else:
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -515,6 +525,11 @@ class ConflictDialog(FramelessWindow):
 
     def _item_toggled(self, item):
         number = item.data(Qt.ItemDataRole.UserRole)
+        # 旧归属允许取消，取消后不能再次把免赠桌加入收费名单。
+        if number in self._gift_rows:
+            with QSignalBlocker(self.candidates):
+                item.setCheckState(Qt.CheckState.Unchecked)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
         if item.checkState() == Qt.CheckState.Checked:
             self.checked_rows.add(number)
         else:
@@ -523,21 +538,33 @@ class ConflictDialog(FramelessWindow):
         self._update_selection()
 
     def _apply(self, bill_id, rows, message):
+        if self._applying:
+            return
         try:
             ledger = self.session.ledger.with_manual_link(bill_id, rows)
         except ValueError as error:
             self.message.setText(str(error))
             return
-        # 会话同步发出 changed。先撤下本笔草稿，保存失败再恢复，其他账单的选择保持不变。
-        draft = self.drafts.pop(bill_id, None)
-        self._applying = True
-        try:
-            saved = self.session.apply_local(ledger, message)
-        finally:
-            self._applying = False
-        if not saved and draft is not None:
-            self.drafts[bill_id] = draft
-        self.message.setText(message if saved else self.session.message)
+        # 草稿一直保留到 changed 通知。共享模式保存期间锁定该窗口，失败后仍可继续编辑。
+        self._applying = bill_id
+        accepted = self.session.apply_local(ledger, message)
+        if not accepted or not self.session.shared:
+            self._applying = None
+            self.message.setText(message if accepted else self.session.message)
+        elif self._applying:
+            for widget in (self.splitter, self.save_btn, self.clear_btn):
+                widget.setEnabled(False)
+            self.message.setText(self.session.message)
+
+    def _apply_finished(self, message):
+        if not self._applying:
+            return
+        self._applying = None
+        self.splitter.setEnabled(True)
+        bill = self.current_bill()
+        self.clear_btn.setEnabled(bill is not None and bill.id in self.session.ledger.manual_links)
+        self._update_selection()
+        self.message.setText(message)
 
     def _save_link(self):
         bill = self.current_bill()

@@ -277,6 +277,47 @@ def _contract_tables(meta):
     return {key: sorted(numbers) for key, numbers in tables.items()}
 
 
+def _period_fees(meta, period):
+    """按设备 ID 固定球桌管理的收费标记，租赁设备只用于核实合同绑定。"""
+    rentals = defaultdict(list)
+    contracts = meta.get("contracts") or {}
+    singles = defaultdict(list)
+    for info in contracts.values():
+        if info.get("contractState") == "EFFECTIVE":
+            singles[text(info.get("clubName"))].append(info)
+    for item in meta.get("equipments") or []:
+        rentals[text(item.get("tableNo")).upper()].append(item)
+
+    # 个别旧合同没有绑定桌号。仅在两套清单、有效合同和账单均为一对一时允许核对旧桌迁出。
+    managed = [d for d in meta.get("roster") or [] if text(d.get("status")) == "0"]
+    totals = Counter(text(d.get("roomName")) for d in managed)
+    rental_totals = Counter(text(e.get("clubName")) for group in rentals.values() for e in group)
+    result = {}
+    for device in managed:
+        fee = text(device.get("feeStatus"))
+        no, club = text(device.get("name")).upper(), text(device.get("roomName"))
+        if not fee or not no or not club or text(device.get("createTime"))[:7] > period:
+            continue
+        record = {"no": no, "club": club, "venue": text(device.get("roomCode")), "fee": fee}
+        result[text(device["id"])] = record
+        entries = rentals.get(no, ())
+        if len(entries) != 1 or text(entries[0].get("clubName")) != club:
+            continue
+        eq = entries[0]
+        cid, code = text(eq.get("contractId")), text(eq.get("contractNo"))
+        linked = text(contracts.get(cid, {}).get("contractNo"))
+        if (code and linked and code != linked) or text(eq.get("installTime"))[:7] > period:
+            continue
+        if code or linked:
+            record["bound"] = code or linked
+        elif not cid and totals[club] == rental_totals[club] == len(singles[club]) == 1:
+            active = singles[club][0]
+            if (text(active.get("equipmentNum")) == text(active.get("payNum")) == "1"
+                    and text(active.get("startTime"))[:7] <= period):
+                record["single"] = text(active.get("contractNo"))
+    return result
+
+
 @dataclass(frozen=True)
 class _BillingStart:
     club: str
@@ -411,13 +452,24 @@ class Ledger:
         live = mapping(previous.rows, current.rows)
         past = mapping(self.bindings, rows, True) if past_ids else {}
         updated.manual_links = {}
+        # 失效的归属保留原桌号供核对，不能把费用自动分给剩下的桌台。
+        invalid = dict(self.table_meta.get("invalid_manual", {}))
+        old_desks = {r.row: r for r in previous.rows}
+        old_history = {r.row: r for r in self.bindings}
         for key, nums in self.manual_links.items():
             moved = past if key in past_ids else live
             updated.manual_links[key] = sorted(moved[n] for n in nums) if all(n in moved for n in nums) else []
+            if nums and not updated.manual_links[key]:
+                source = old_history if key in past_ids else old_desks
+                invalid[key] = [{"row": n, "no": source[n].no if n in source else "",
+                                 "device": "" if key in past_ids else text(previous.devices.get(n, {}).get("id"))}
+                                for n in nums]
+        if invalid:
+            updated.table_meta = {**meta, "invalid_manual": invalid}
         return updated
 
     def renumbered(self, history_row, device_id):
-        """按已确认的设备 ID 更正本机台账桌号，不改原表和后台。"""
+        """按已确认的设备 ID 更正收款台账桌号，不改原表和后台。"""
         roster = self.roster()
         old = next((d.history for d in roster.differences
                     if d.kind == "仅历史台账" and d.history.row == history_row), None)
@@ -470,6 +522,16 @@ class Ledger:
         tables = self.bridge_by_month.get(period) if table_meta is None else None
         if tables is None:
             tables = _contract_tables(meta)
+        # 免赠按整月同步时的设备 ID 和合同固定。刷新清单或同步其他账期不倒推原月。
+        periods = dict(self.table_meta.get("fee_by_month", {}))
+        if table_meta is not None and meta.get("roster"):
+            fees = _period_fees(meta, period)
+            if fees:
+                periods[period] = fees
+            else:
+                periods.pop(period, None)
+        if periods:
+            meta["fee_by_month"] = periods
         # 清单接口独立于租赁账单。取数失败时用上次完整清单，不能把总数退回旧表。
         if "roster" in meta and not meta["roster"]:
             meta = {**meta, "roster_warning": True}
@@ -488,10 +550,16 @@ class Ledger:
 
     def with_manual_link(self, bill_id, rows):
         links = self.manual_links.copy()
+        meta = self.table_meta
+        if bill_id in meta.get("invalid_manual", {}):
+            meta = {**meta, "invalid_manual": dict(meta["invalid_manual"])}
+            del meta["invalid_manual"][bill_id]
+            if not meta["invalid_manual"]:
+                del meta["invalid_manual"]
         wanted = {int(r) for r in rows}
         if not bill_id or not wanted:
             links.pop(bill_id, None)
-            return replace(self, manual_links=links)
+            return replace(self, manual_links=links, table_meta=meta)
 
         # 同桌可跨月收款，同月只能人工指定给一笔账单。
         historical = any(b.id == bill_id for m, group in self.related_bills.items() if m < CUTOVER for b in group)
@@ -509,6 +577,9 @@ class Ledger:
                 continue
             if any(month < starts[n].month for n in wanted if n in starts):
                 raise ValueError("账期早于桌台起收月，不能人工归属。")
+            if roster and any(self._fee(row, roster, month).get("fee") == "50"
+                              for row in candidates if row.row in wanted):
+                raise ValueError("所选桌台当月标记为免赠，不能分摊账单。")
             for other in bills:
                 if other.id == bill_id or is_test_bill(other) or not (other.contract or other.club):
                     continue
@@ -520,7 +591,15 @@ class Ledger:
             if error:
                 raise ValueError(error)
         links[bill_id] = sorted(wanted)
-        return replace(self, manual_links=links)
+        return replace(self, manual_links=links, table_meta=meta)
+
+    def _fee(self, row, roster, month):
+        # 不能让同号新设备或换场后的桌台继承旧设备的免赠资格。
+        period = self.table_meta.get("fee_by_month", {}).get(month, {})
+        record = period.get(text(roster.devices.get(row.row, {}).get("id")))
+        if record and (row.no.upper(), row.club, row.venue) == (record["no"], record["club"], record["venue"]):
+            return record
+        return {}
 
     def save(self, path):
         """同目录替换，写入失败时旧快照保持完整。"""
@@ -621,7 +700,7 @@ class _BindingIndex:
                 if code:
                     self.by_contract[code].append(row)
 
-    def candidates(self, bills, links, tables, *, historical=False):
+    def candidates(self, bills, links, tables, *, historical=False, verified=None):
         # 人工归属先占用对应行，失效的人工记录留在结果里等待重新指定。
         plans = {b.id: ("manual", [self.by_row[n] for n in links[b.id] if n in self.by_row])
                  for b in bills if b.id in links}
@@ -632,6 +711,12 @@ class _BindingIndex:
             direct = [r for r in self.by_contract.get(bill.contract, ())
                       if not bill.no or r.no.upper() == bill.no.upper()
                       or (historical and r.previous_no.upper() == bill.no.upper())]
+            # 旧表只记了部分桌台时，采用本月完整核实的绑定。旧表多出或换了桌号仍留待核对。
+            bound = (verified or {}).get(bill.id)
+            if bound and not any(r.row in manual for r in bound):
+                if {r.row for r in direct} < {r.row for r in bound}:
+                    plans[bill.id] = "bridge", bound
+                    continue
             if direct:
                 plans[bill.id] = "contract", [r for r in direct if r.row not in manual]
 
@@ -692,6 +777,7 @@ class CollectionView:
     def __init__(self, ledger):
         self.ledger = ledger
         self.matches = {}
+        self.gifts = {}
         self.unmatched = defaultdict(list)
         self.reasons = {}
         self.conflicts = defaultdict(list)
@@ -700,6 +786,7 @@ class CollectionView:
         self.bridge_matched = set()
         self.strict_matched = set()
         self.trial_flags = {}
+        self._latest_fee_month = max(ledger.table_meta.get("fee_by_month", {}), default="")
         # 历史行保持原样。接口月只在管理清单内匹配，缺失或换场的旧桌不再参与分配。
         self.roster = ledger.roster()
         self.differences = self.roster.differences
@@ -732,13 +819,28 @@ class CollectionView:
             index = past_index if historical else live_index
             bills = [b for b in ledger.bills_for(month) if not is_test_bill(b) and (b.contract or b.club)]
             tables = ledger.bridge_by_month.get(month, {})
-            plans = index.candidates(bills, ledger.manual_links, tables, historical=historical)
+            fees = {}
+            if not historical and ledger.table_meta.get("fee_by_month", {}).get(month):
+                fees = {r.row: ledger._fee(r, self.roster, month) for r in self.current}
+            bindings = self._verified_bindings(index, bills, tables, fees) if fees else {}
+            plans = index.candidates(bills, ledger.manual_links, tables, historical=historical, verified=bindings)
+            clubs = Counter(b.club for b in bills)
+            for bill in bills:
+                kind, rows = plans[bill.id]
+                if kind != "club_changed" or rows or bill.issue or bill.no or clubs[bill.club] != 1:
+                    continue
+                candidate = self._removed_contract_candidate(bill, index, month)
+                if (candidate and bill.contract and bill.count == bill.pay_count == 1
+                        and fees.get(candidate.row, {}).get("single") == bill.contract):
+                    plans[bill.id] = "club", [candidate]
             claims = Counter(r.row for _, rows in plans.values() for r in rows)
             early = {n for n, rule in self._starts.items() if month < rule.month}
             for bill in bills:
                 kind, rows = plans[bill.id]
                 numbers = tables.get(bill.contract, ())
                 rule = ledger.billing_starts.get(bill.contract)
+                gifts = {r.row for r in rows if fees.get(r.row, {}).get("fee") == "50"}
+                complete = bill.id in bindings and {r.row for r in rows} == {r.row for r in bindings[bill.id]}
                 # 起收前的未付单不形成欠款，实付和退款仍留在待核清单供追溯。
                 if (any(r.row in early for r in rows)
                         or (not rows and rule and bill.club == rule.club and month < rule.month)):
@@ -746,8 +848,20 @@ class CollectionView:
                             and all(r.row in early and r.club == bill.club for r in rows)):
                         continue
                     reason = "账期早于桌台起收月"
+                elif gifts and (not complete or kind == "manual"):
+                    bound_rows = [r for no in numbers for r in index.by_no.get(no, ())]
+                    if bill.issue:
+                        reason = bill.issue
+                    elif (len({r.venue for r in rows + bound_rows}) > 1
+                          or any(r.club != bill.club for r in rows + bound_rows)):
+                        reason = "合同绑定涉及不同球房或场地，需核对收费桌台"
+                    elif bill.pay_count is None or bill.pay_count < 0:
+                        reason = "含免赠桌，账单收费台数缺失或无效"
+                    else:
+                        reason = f"匹配 {len(rows)} 台，免赠 {len(gifts)} 台，账单收费 {bill.pay_count} 台，需核对归属"
                 else:
-                    reason = self._conflict_reason(bill, kind, rows, claims, numbers, month)
+                    reason = self._conflict_reason(bill, kind, rows, claims, numbers, month,
+                                                   gift_count=len(gifts))
                 if reason:
                     # 部分争用时，余下的桌数可能恰好等于设备数。整笔待核，避免误入催款。
                     self.unmatched[month].append(bill)
@@ -771,6 +885,9 @@ class CollectionView:
                 verified = rule and bill.pay_count == bill.count and not ledger.table_meta.get("roster_warning")
                 for row in rows:
                     key = row.row, month
+                    if row.row in gifts:
+                        self.gifts[key] = bill
+                        continue
                     self.matches[key] = bill
                     if not historical and bill.trial is not None:
                         self.trial_flags[row.row] = month, bill.trial
@@ -782,14 +899,14 @@ class CollectionView:
                             self.strict_matched.add(key)
                     elif kind == "club":
                         self.club_matched.add(key)
-                    elif ((not rule or verified) and len(rows) == bill.count
+                    elif ((not rule or verified) and (len(rows) == bill.count or gifts)
                           and row.club and row.club == bill.club and row.venue):
                         self.strict_matched.add(key)
 
         # 首次出现接口账单或归属冲突后，历史买断、退单和免赠不再延续。
         self.ambiguous = set(self.conflicts)
         self._carry_end = {}
-        for keys in (self.matches, self.ambiguous):
+        for keys in (self.matches, self.ambiguous, self.gifts):
             for number, period in keys:
                 if period >= CUTOVER:
                     self._carry_end[number] = min(period, self._carry_end.get(number, period))
@@ -824,12 +941,48 @@ class CollectionView:
             return None
         return row
 
-    def _conflict_reason(self, bill, kind, rows, claims, numbers, month):
+    def is_gift(self, row, month):
+        """当期清单已标记免赠的桌台不能再人工分摊费用。"""
+        return month >= CUTOVER and self.ledger._fee(row, self.roster, month).get("fee") == "50"
+
+    def charge_mode(self, row, month):
+        """接口月的免赠标记用于列表、筛选和导出，原台账保留旧值。"""
+        return "免赠" if self.is_gift(row, month) else row.mode
+
+    def _verified_bindings(self, index, bills, tables, fees):
+        """校验全量绑定、唯一场地和逐桌收费标记，不按台数差值推断哪桌免赠。"""
+        usage = Counter(no for numbers in tables.values() for no in numbers)
+        result = {}
+        for bill in bills:
+            numbers = tables.get(bill.contract)
+            if not numbers or bill.no or bill.issue or (bill.pay_count or 0) <= 0:
+                continue
+            if any(usage[no] != 1 or len(index.by_no[no]) != 1 for no in numbers):
+                continue
+            rows = [index.by_no[no][0] for no in numbers]
+            if (not bill.club or len({r.venue for r in rows}) != 1
+                    or any(not r.venue or r.club != bill.club for r in rows)):
+                continue
+            marks = [fees.get(r.row, {}) for r in rows]
+            if any(d.get("bound") != bill.contract or d.get("fee") not in ("0", "40", "50", "80", "90")
+                   for d in marks):
+                continue
+            # 有些账单设备数包含免赠，有些只列收费设备。两种都必须核齐全部非免赠桌。
+            charged = sum(d["fee"] != "50" for d in marks)
+            if charged == bill.pay_count and bill.count in (charged, len(rows)):
+                result[bill.id] = rows
+        return result
+
+    def _conflict_reason(self, bill, kind, rows, claims, numbers, month, *, gift_count=0):
         # 旧缓存可能有重叠归属，或一笔账单指向的桌台只有部分还在表中。
         from core.payment_roster import row_label
         shared = [row_label(r.row) for r in rows if claims[r.row] > 1]
         if kind == "manual":
             if not rows or len(rows) != len(self.ledger.manual_links[bill.id]):
+                old = self.ledger.table_meta.get("invalid_manual", {}).get(bill.id, [])
+                if old:
+                    names = "、".join(d["no"] or row_label(d["row"]) for d in old)
+                    return f"原人工归属 {names}，桌台已变更，请重新指定"
                 return "人工归属的桌台已变更或无法唯一对应，请重新指定"
             if shared:
                 return f"{'、'.join(shared)}重复人工归属，请重新指定"
@@ -840,7 +993,7 @@ class CollectionView:
         if kind == "history_conflict":
             return "补缴账单的合同号和桌号与历史台账不符"
         # 合同号命中不代表每桌都计费。拦截整笔，避免把一台的付款分给多台。
-        if rows:
+        if rows and not gift_count:
             error = bill.allocation_error(len(rows))
             if error:
                 return error
@@ -975,6 +1128,8 @@ class CollectionView:
             return "/"
         if (row.row, month) in self.ambiguous:
             return "待核对"
+        if (row.row, month) in self.gifts:
+            return "免赠"
         bill = self.matches.get((row.row, month))
         if bill:
             return bill.payment
@@ -1009,6 +1164,9 @@ class CollectionView:
     def trial(self, row):
         if row.row in self.roster.replaced:
             return False
+        latest = self.trial_flags.get(row.row)
+        if (not latest or self._latest_fee_month >= latest[0]) and self.is_gift(row, self._latest_fee_month):
+            return False
         return self.trial_flags.get(row.row, ("表格", row.row not in self._starts and row.mode == "试用"))[1]
 
     def eligible(self, row, month):
@@ -1033,7 +1191,7 @@ class CollectionView:
     def groups(self, month, keyword="", owner="", mode="", *, pay_state="", channel="", bill_state=""):
         term = keyword.strip().casefold()
         rows = [r for r in self.rows_for(month) if (not owner or r.owner == owner)
-                and (not mode or r.mode == mode) and (not bill_state or r.state == bill_state)
+                and (not mode or self.charge_mode(r, month) == mode) and (not bill_state or r.state == bill_state)
                 and (not pay_state or self.payment(r, month) == pay_state)
                 and (not channel or (self.matches.get((r.row, month)) is not None
                                      and self.matches[r.row, month].channel_text == channel))
