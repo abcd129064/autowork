@@ -4,17 +4,18 @@
 from database.record_identity import write_ref
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHeaderView, QAbstractItemView,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHeaderView,
                               QFileDialog, QTableWidgetItem, QStackedWidget)
 
-from qfluentwidgets import TableWidget, FluentIcon, MessageBox, RoundMenu, Action, PushButton
+from qfluentwidgets import FluentIcon, MessageBox, RoundMenu, Action, PushButton
 
 from core.design_tokens import UI_V2
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import apply_table_smooth_mode
-from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
+from core.table_shortcuts import bind_refresh_shortcut
 from core.utils import show_info_bar
 from windows.stat_charts import StatsOpener, _ledger_options
+from windows.record_widgets import RecordTable
 from windows.table_skeleton import TableSkeleton
 
 from windows.run_video.common import TABLE_COLUMNS, _popup_ani_type
@@ -100,31 +101,16 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         self._search_timer.setSingleShot(True)
         self._search_timer.timeout.connect(self._on_filter_changed)
 
-        self._table = TableWidget(self)
+        self._table = RecordTable(self, _ROW_HEIGHT, extended=True)
         install_ops_links(self._table, self._on_ops_link)
         self._apply_smooth_mode()
-        bind_table_copy_shortcut(self._table)
         bind_refresh_shortcut(self, self.refresh_async)
-        self._table.setColumnCount(len(TABLE_COLUMNS))
-        self._table.setHorizontalHeaderLabels([c[1] for c in TABLE_COLUMNS])
-        for setter, val in (
-                (self._table.setSelectionBehavior, QAbstractItemView.SelectionBehavior.SelectRows),
-                (self._table.setSelectionMode, QAbstractItemView.SelectionMode.ExtendedSelection),
-                (self._table.setEditTriggers, QAbstractItemView.EditTrigger.NoEditTriggers),
-                (self._table.setContextMenuPolicy, Qt.ContextMenuPolicy.CustomContextMenu),
-                (self._table.setAlternatingRowColors, True), (self._table.setWordWrap, False)):
-            setter(val)
-        vh = self._table.verticalHeader()
-        vh.setVisible(False)
-        vh.setDefaultSectionSize(_ROW_HEIGHT)
+        self._table.set_columns(TABLE_COLUMNS)
+        self._table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._table.doubleClicked.connect(lambda _idx: self._on_edit())
         self._table.customContextMenuRequested.connect(self._show_context_menu)
 
         header = self._table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(False)  # 操作列固定宽，描述列吃剩余宽度
-        for i, (_k, _h, w) in enumerate(TABLE_COLUMNS):
-            self._table.setColumnWidth(i, w)
         desc_col = next(i for i, (k, _h, _w) in enumerate(TABLE_COLUMNS) if k == "description")
         header.setSectionResizeMode(desc_col, QHeaderView.ResizeMode.Stretch)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

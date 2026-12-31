@@ -1,8 +1,9 @@
 """离屏核对按年切换、催款文案和三个页签导出的账期。"""
 import pytest
 from openpyxl import load_workbook
-from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel
 
 from core.payment_ledger import Bill, Binding, CollectionView, CUTOVER, HISTORY, Ledger
 
@@ -66,6 +67,90 @@ def test_year_and_month_switch_across_tabs_and_independent_popout(hub):
     tables._period_header(tables.headers.index("2026-11"))
     assert all(p.annual is None and p.month.currentText() == "2026-11" for p in hub.pages())
     assert not tables.wide.isHidden() and not trials.only.isHidden()
+
+
+def test_shared_summary_card_details_and_keyboard_filter(hub):
+    from windows.record_widgets import RecordTable
+
+    page = hub.tables_page
+    assert all(isinstance(p.table, RecordTable) for p in hub.pages())
+    assert [c.detail.text() for c in page.cards] == [
+        "1 家球房", "占全部桌台 50.0%", "可催款 1 家球房", "其中待核对 0 桌"]
+    for card in page.cards:
+        assert all(not label.pixmap() or label.pixmap().isNull() for label in card.findChildren(QLabel))
+    QTest.keyClick(page.cards[1], Qt.Key_Space)
+    assert page.status_index == 1 and len(page.filtered_rows) == 1
+    assert page.cards[0].number.text() == "2"
+
+
+def test_dragged_width_follows_field_across_month_and_year(hub):
+    from core.design_tokens import WINDOW_MIN_H, WINDOW_MIN_W
+
+    hub.resize(WINDOW_MIN_W, WINDOW_MIN_H)
+    hub.show()
+    page = hub.tables_page
+    page.set_period(CUTOVER)
+    QApplication.processEvents()
+    table = page.table
+    header = table.horizontalHeader()
+    col = page.headers.index("桌号")
+    start = QPoint(header.sectionViewportPosition(col) + header.sectionSize(col) - 1, header.height() // 2)
+    width = table.columnWidth(col)
+    end = start + QPoint(62, 0)
+    QTest.mouseMove(header.viewport(), start)
+    QTest.mousePress(header.viewport(), Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(header.viewport(), end)
+    QTest.mouseRelease(header.viewport(), Qt.LeftButton, Qt.NoModifier, end)
+    assert table.columnWidth(col) == width + 62 and not page._sort_key
+
+    # 展开月份会改变列的位置，两个视图中同一个月的宽度要分开记。
+    table.setColumnWidth(page.headers.index(CUTOVER), 125)
+    bar = table.horizontalScrollBar()
+    bar.setValue(bar.maximum())
+    offset = bar.value()
+    page.wide.click()
+    page._on_header_clicked(col)
+    QApplication.processEvents()
+    assert bar.value() == offset > 0 and table.columnWidth(col) == width + 62
+    assert table.columnWidth(page.headers.index(CUTOVER)) == 125
+    page.set_period("2026")
+    assert table.columnWidth(col) == width + 62 and table.columnWidth(page.headers.index(CUTOVER)) != 125
+    table.setColumnWidth(page.headers.index(CUTOVER), 110)
+    page.set_period("2026-09")
+    assert table.columnWidth(col) == width + 62 and table.columnWidth(page.headers.index(CUTOVER)) == 125
+    page.set_period("2026")
+    assert table.columnWidth(page.headers.index(CUTOVER)) == 110
+    assert not hub.rooms_page.table.horizontalHeader().stretchLastSection()
+
+
+def test_compact_and_full_width_keep_month_and_manual_columns_visible(hub):
+    from core.design_tokens import WINDOW_MIN_H, WINDOW_MIN_W
+
+    # 预留主窗口导航和标题栏的空间，再检查实际可用的首屏。
+    compact = (WINDOW_MIN_W - 49, WINDOW_MIN_H - 49)
+    hub.resize(*compact)
+    hub.show()
+    page = hub.tables_page
+    page.set_period(CUTOVER)
+    QApplication.processEvents()
+    table = page.table
+    table.setColumnWidth(0, 215)
+    for size in (compact, (1920, 1080), compact):
+        hub.resize(*size)
+        QApplication.processEvents()
+        assert table.columnWidth(0) == 215
+        assert table.viewport().width() >= table.columnViewportPosition(page.headers.index(CUTOVER)) + 88
+        assert table.viewport().height() >= 4 * table.rowHeight(0)
+        assert page.filter_bar.height() < 2 * page.search.height()
+        assert page.heading.text() == "账期" and page.heading.y() < page.cards[0].y()
+        assert page.wide.geometry().bottom() < page.cards[0].y()
+        assert page.rect().contains(page.action_bar.geometry())
+        assert not page.filter_bar.geometry().intersects(page.action_bar.geometry())
+        assert (page.action_bar.y() > page.filter_bar.y() + page.search.height()) == (size == compact)
+        assert not page.table.geometry().intersects(page.details.geometry())
+        assert not any("background:" in w.styleSheet() for w in (hub, *hub.pages()))
+        if size != compact:
+            assert table.horizontalHeader().length() == table.viewport().width()
 
 
 def test_year_exports_all_filtered_rows_and_monthly_reminder(hub, monkeypatch, tmp_path):

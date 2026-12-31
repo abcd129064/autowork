@@ -1,11 +1,12 @@
 """逐桌明细的月度与年度支付状态筛选卡。"""
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
-from qfluentwidgets import FluentIcon, isDarkTheme, themeColor
+from PySide6.QtWidgets import QAbstractButton, QSizePolicy
+from qfluentwidgets import isDarkTheme, themeColor
 
 from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_hover_colors, ui_qss
-from windows.payment.common import SPACE, SIZE, LABELS
+from windows.payment.common import LABELS
+from windows.record_widgets import metric_labels
 
 
 class Summary(QAbstractButton):
@@ -16,23 +17,14 @@ class Summary(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(SIZE["overview_card"])
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(UI_V2["size"]["field_mid"])
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.index = index
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(*([SPACE["md"]] * 4))
-        layout.setSpacing(SPACE["sm"])
-        self.glyph = QLabel(self)
-        layout.addWidget(self.glyph)
-        text = QVBoxLayout()
-        text.setSpacing(SPACE["2xs"])
-        self.title = QLabel(LABELS[index], self)
-        self.number = QLabel("—", self)
-        text.addWidget(self.title)
-        text.addWidget(self.number)
-        layout.addLayout(text, 1)
-        for child in self.findChildren(QLabel):
+        self.title, self.number, self.detail = metric_labels(self, LABELS[index], detail=True)
+        for child in (self.title, self.number, self.detail):
             child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._number_color = None
+        self.count(None)
         self.restyle()
 
     def paintEvent(self, event):
@@ -40,11 +32,9 @@ class Summary(QAbstractButton):
         dark = isDarkTheme()
         accent = themeColor()
         border = ui_hover_colors(dark)["line"] if self.underMouse() else ui_color("line", dark)
-        fill = QColor(ui_color("control", dark))
-        if self.isChecked():
-            fill = QColor(accent)
-            fill.setAlphaF(0.12)
-        if self.isChecked() or self.hasFocus():
+        # 全部桌台是默认范围，只有筛选生效时才给对应卡片加主题色边框。
+        fill = QColor(ui_color("card" if dark else "control", dark))
+        if (self.index and self.isChecked()) or self.hasFocus():
             border = accent
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -57,15 +47,25 @@ class Summary(QAbstractButton):
     def restyle(self):
         dark = isDarkTheme()
         self.update()
-        self.title.setStyleSheet(ui_qss("body") + f"color:{ui_color('body', dark)};")
-        style = UI_V2["type"]["number"]
-        self.number.setStyleSheet(f"font-size:{style['size']}px;font-weight:{style['weight']};"
-                                  f"color:{ui_color('number', dark)};")
-        icon = (FluentIcon.LIBRARY, FluentIcon.ACCEPT, FluentIcon.HISTORY, FluentIcon.MORE)[self.index]
-        color = SEMANTIC[("info", "success", "warning", "info")[self.index]]
-        self.glyph.setPixmap(icon.icon(color=QColor(color)).pixmap(SPACE["lg"]))
+        self.title.setStyleSheet(ui_qss("body") + f"color:{ui_color('title', dark)};")
+        self.detail.setStyleSheet(ui_qss("caption") + f"color:{ui_color('secondary', dark)};")
+        self._style_number()
 
-    def count(self, value):
+    def _style_number(self):
+        dark = isDarkTheme()
+        color = ui_color("secondary", dark)
+        if self.index == 2 and self.number.text() not in ("—", "0"):
+            danger = QColor(SEMANTIC["danger"])
+            color = (danger.lighter(135) if dark else danger).name()
+        if color != self._number_color:
+            self._number_color = color
+            size = UI_V2["type"]["number"]["size"]
+            weight = UI_V2["type"]["body"]["weight"]
+            self.number.setStyleSheet(f"font-size:{size}px;font-weight:{weight};color:{color};")
+
+    def count(self, value, detail=""):
         label = "—" if value is None else f"{value:,}"
         self.number.setText(label)
-        self.setAccessibleName(f"{self.title.text()} {label}")
+        self.detail.setText(detail)
+        self._style_number()
+        self.setAccessibleName(f"{self.title.text()} {label} {detail}".strip())

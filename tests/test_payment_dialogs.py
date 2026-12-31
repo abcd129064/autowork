@@ -291,6 +291,10 @@ def test_conflict_window_resizes_and_copies_only_current_contract(page, monkeypa
     dialog = page._open_conflict(CUTOVER)
     _show_assignment(dialog, page)
     assert page._open_conflict(CUTOVER) is dialog
+    # 离屏 Qt 没有 Win32 句柄，跳过系统模糊效果的刷新，仍由 Qt 执行最大化和还原。
+    if QApplication.platformName() == "offscreen" and hasattr(dialog, "refreshBackgroundBlurEffect"):
+        from qframelesswindow.windows import win_utils
+        monkeypatch.setattr(win_utils, "isMaximized", lambda hwnd: False)
     dialog.showMaximized()
     QApplication.processEvents()
     assert dialog.isMaximized()

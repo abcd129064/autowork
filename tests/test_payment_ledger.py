@@ -754,7 +754,8 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QHeaderView
     QApplication.instance() or QApplication([])
-    from windows.payment import PaymentHub, PaymentSession, page as mod
+    from windows.management.common import _FIXED_ROW_HEIGHT, _SortableTableWidget
+    from windows.payment import PaymentHub, PaymentSession
 
     rows, bills = [], []
     for i in range(120):
@@ -778,9 +779,11 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
         tables.month.setCurrentText(CUTOVER)
         table = tables.table
         header = table.horizontalHeader()
-        # 紧凑尺寸：固定行高 34、表头 30、非 Stretch 均分
-        assert table.verticalHeader().defaultSectionSize() == mod.TABLE_ROW_HEIGHT == 34
-        assert table.rowHeight(0) == 34 and header.height() == 30
+        # 和球桌管理共用行高与 QFW 表头，按字段记宽度。
+        assert isinstance(table, _SortableTableWidget)
+        assert table.verticalHeader().defaultSectionSize() == table.rowHeight(0) == _FIXED_ROW_HEIGHT
+        assert header.defaultAlignment() & Qt.AlignHCenter
+        assert table.horizontalHeaderItem(0).data(Qt.TextAlignmentRole) is None
         assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.Interactive
         assert table.columnWidth(1) == 88
 

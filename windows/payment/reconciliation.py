@@ -2,16 +2,16 @@
 from collections import Counter
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout,
                                QHeaderView, QTableWidgetItem, QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, LineEdit,
                             PrimaryPushButton, PushButton, SearchLineEdit, SegmentedWidget,
-                            TableWidget, TextEdit)
+                            TextEdit)
 
 from core.payment_ledger import export_xlsx, text
-from core.table_shortcuts import bind_table_copy_shortcut
 from database.table_db import natural_sort_key
 from windows.payment.common import COLUMN_WIDTHS, SIZE, SPACE
+from windows.record_widgets import RecordTable
 
 
 KINDS = ("仅历史台账", "场地不符", "重复桌号", "场地缺失")
@@ -144,19 +144,12 @@ class DifferencePage(QWidget):
         self.export_btn.clicked.connect(self._export)
 
     def _setup_table(self, root):
-        self.table = TableWidget(self)
+        self.table = RecordTable(self)
         self.table.setColumnCount(len(HEADERS))
         self.table.setHorizontalHeaderLabels(HEADERS)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(SIZE["table_row"])
 
         # 两侧球房列平分剩余空间，场地号与行号在小窗口里也能同时核对。
         header = self.table.horizontalHeader()
-        header.setStretchLastSection(False)
         venue_width = COLUMN_WIDTHS["场地号"] + SPACE["lg"]
         for col, size in enumerate((venue_width, COLUMN_WIDTHS["桌号"], COLUMN_WIDTHS["场地号"],
                                     None, venue_width, None, venue_width, SIZE["field_narrow"], None)):
@@ -164,7 +157,6 @@ class DifferencePage(QWidget):
                 self.table.setColumnWidth(col, size)
             else:
                 header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
-        bind_table_copy_shortcut(self.table)
         self.table.itemSelectionChanged.connect(self._selection)
         root.addWidget(self.table, 1)
 

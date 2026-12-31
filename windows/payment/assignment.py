@@ -6,17 +6,16 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QGr
                                QTableWidgetItem, QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, ListWidget, Pivot,
                             PushButton, SearchLineEdit, StrongBodyLabel,
-                            SubtitleLabel, TableWidget, TransparentPushButton, TransparentToolButton,
+                            SubtitleLabel, TransparentPushButton, TransparentToolButton,
                             isDarkTheme, qconfig)
 from qfluentwidgets.components.widgets.list_view import ListItemDelegate
 from qfluentwidgets.components.widgets.table_view import TableItemDelegate
-from qfluentwidgets.window.fluent_window import FluentTitleBar
-from qframelesswindow import FramelessWindow
+from qfluentwidgets.window.fluent_window import FluentTitleBar, FluentWidget
 
 from core.design_tokens import DIALOG_SIZE, SEMANTIC, UI_V2, ui_color, with_alpha
 from core.payment_ledger import CUTOVER, export_xlsx, money_text, text
 from core.payment_roster import row_label
-from core.table_shortcuts import bind_table_copy_shortcut
+from windows.record_widgets import RecordTable
 from windows.payment.common import SIZE, SPACE
 from windows.payment.reconciliation import DifferencePage
 
@@ -124,7 +123,7 @@ def _plain(label):
     return label
 
 
-class ConflictDialog(FramelessWindow):
+class ConflictDialog(FluentWidget):
     """同一账期复用核对窗口，账单页只读，设备差异页独立处理原表多录。"""
 
     def __init__(self, page, month, *, bill_id=None):
@@ -226,20 +225,14 @@ class ConflictDialog(FramelessWindow):
         self.bill_search.setPlaceholderText("合同号、球房")
         self.bill_search.setAccessibleName("合同号、球房、订单号、账单 ID")
         layout.addWidget(self.bill_search)
-        self.bill_table = TableWidget(pane)
+        self.bill_table = RecordTable(pane, _HEIGHT)
         self.bill_table.setItemDelegate(_BillDelegate(self.bill_table))
         self.bill_table.setColumnCount(1)
         self.bill_table.setAccessibleName("账单列表")
-        self.bill_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.bill_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.bill_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.bill_table.verticalHeader().hide()
-        self.bill_table.verticalHeader().setDefaultSectionSize(_HEIGHT)
         self.bill_table.horizontalHeader().hide()
         self.bill_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.bill_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.bill_table.itemSelectionChanged.connect(self._bill_selected)
-        bind_table_copy_shortcut(self.bill_table)
         layout.addWidget(self.bill_table, 1)
         self.hint = CaptionLabel(pane)
         layout.addWidget(self.hint)
@@ -320,7 +313,7 @@ class ConflictDialog(FramelessWindow):
         self.desk_title = StrongBodyLabel("桌台核对", pane)
         bar.addWidget(self.desk_title)
         self.keyword = SearchLineEdit(pane)
-        self.keyword.setPlaceholderText("桌号、球房")
+        self.keyword.setPlaceholderText("搜索桌台")
         self.keyword.setAccessibleName("桌号、球房、场地号、设备 ID、台账编号")
         self.keyword.setMinimumWidth(SIZE["button_min_w"])
         self.keyword.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -372,7 +365,6 @@ class ConflictDialog(FramelessWindow):
     def _style(self):
         dark = isDarkTheme()
         palette = self.palette()
-        palette.setColor(QPalette.ColorRole.Window, QColor(ui_color("page", dark)))
         palette.setColor(QPalette.ColorRole.WindowText, QColor(ui_color("title", dark)))
         self.setPalette(palette)
         self.splitter.setStyleSheet(f"QSplitter::handle {{background: {ui_color('line', dark)};}}")

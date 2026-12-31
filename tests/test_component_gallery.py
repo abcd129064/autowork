@@ -306,7 +306,7 @@ def test_catalog_contracts_and_text_rules(qapp):
     custom_names = {s["name"] for g in c_groups for s in g["entries"]}
     for required in ("FittedSpinBox", "FittedDoubleSpinBox", "SettingRow",
                      "SettingGroup", "YesNoSegment", "TagPill", "RateRing",
-                     "LeanTableDelegate", "install_ops_links", "TableSkeleton",
+                     "LeanTableDelegate", "install_ops_links", "TableSkeleton", "RecordTable", "metric_labels",
                      "TaskFeedback", "FlowToolbarScrollArea", "PivotPage"):
         assert required in custom_names, required
 

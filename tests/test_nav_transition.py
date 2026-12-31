@@ -786,10 +786,13 @@ def test_standalone_payment_panel_uses_own_pivot_and_performance_scope(qapp, tmp
     monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     from windows.payment_panel import PaymentWindow
     from windows.pivot_page import PivotPage
+    from qfluentwidgets.window.fluent_window import FluentWidget
 
     window = PaymentWindow(cache=tmp_path / "empty.json", source=tmp_path / "absent.xlsx")
     try:
         assert isinstance(window, PivotPage) and window.isWindow()
+        assert isinstance(window, FluentWidget)
+        assert window.layout().contentsMargins().top() >= window.titleBar.height()
         assert window.objectName() == "paymentHub" and window.btn_popout.isHidden()
         assert [p.objectName() for p in window.pages()] == ["paymentTables", "paymentRooms", "paymentTrials"]
         assert all(p.testAttribute(Qt.WidgetAttribute.WA_StyledBackground) for p in [window, *window.pages()])
@@ -818,7 +821,7 @@ def test_payment_cards_keep_labels_under_business_qss(qapp, theme):
         parent.setStyleSheet(path.read_text(encoding="utf-8"))
         qapp.processEvents()
         assert card.height() == UI_V2["size"]["overview_card"]
-        for label in (card.title, card.number):
+        for label in (card.title, card.number, card.detail):
             assert label.isVisible() and label.height() >= label.fontMetrics().height()
             assert card.rect().contains(label.geometry())
     finally:

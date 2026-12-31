@@ -13,6 +13,7 @@ from core.design_tokens import SEMANTIC, UI_V2, ui_color
 from core.theme_qss import current_accent_hex, set_transparent_bg
 from core.utils import show_info_bar
 from windows.component_gallery.cards import SIZE, SPACE, entry, make_secondary_label
+from windows.record_widgets import RecordTable, metric_labels
 
 _TABLE_CARD_W = 488
 _TABLE_CARD_H = 292
@@ -268,6 +269,14 @@ def _metric_group():
         c.setFixedWidth(236)
         return c
 
+    def metric(par):
+        card = CardWidget(par)
+        _, number, detail = metric_labels(card, "全部桌台", detail=True)
+        number.setText("186")
+        detail.setText("62 家球房")
+        card.setFixedWidth(SIZE["resolver"])
+        return card
+
     def cardbox(par):
         c = CardBox(parent=par)
         c.lay.addWidget(StrongBodyLabel("CardBox 卡片外壳", c))
@@ -282,12 +291,27 @@ def _metric_group():
               ring, source="windows.worklog.common", width=200, height=196),
         entry("SummaryCard", "量化汇总卡片，由图标块、标题与数值单位组成",
               summary, source="windows.worklog.common", width=276, height=164),
+        entry("metric_labels", "跑视频和收款共用的无图标概览卡布局，可附一行分项",
+              metric, source="windows.record_widgets", width=SIZE["field_wide"],
+              height=SIZE["overview_card"] + UI_V2["space"]["3xl"]),
         entry("CardBox", "不用 QSS 自己画出来的卡片底，主题重刷不会被盖掉",
               cardbox, source="windows.worklog.common", width=276, height=164),
     ]}
 
 
 # 表格、委托与骨架
+def _record_table_card(par):
+    table = RecordTable(par)
+    table.set_columns([("club", "球房", SIZE["field_mid"]), ("no", "桌号", SIZE["button_min_w"]),
+                       ("state", "支付状态", SIZE["field_narrow"])])
+    rows = [("星辰台球", "01-02", "已付"), ("星辰台球", "01-03", "未付"), ("银河球社", "02-01", "待核对")]
+    table.setRowCount(len(rows))
+    for row, values in enumerate(rows):
+        for col, value in enumerate(values):
+            table.setItem(row, col, QTableWidgetItem(value))
+    return table
+
+
 def _lean_table_card(par):
     from core.lean_table_delegate import LeanTableDelegate
     t = TableWidget(par)
@@ -413,6 +437,9 @@ def _readonly_select_card(par):
 
 def _table_group():
     return {"key": "c_table", "title": "表格与委托", "desc": "轻量委托、操作列链接、骨架屏与只读选择方案", "entries": [
+        entry("RecordTable", "只读记录表，支持整行复制和按字段保留手动列宽",
+              _record_table_card, source="windows.record_widgets",
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
         entry("LeanTableDelegate", "轻量表格绘制委托，缓存文字渲染位图以提升绘制效率",
               _lean_table_card, source="core.lean_table_delegate",
               width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),

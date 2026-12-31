@@ -1,8 +1,7 @@
 """设备收款一级导航与三个 Pivot 子页。"""
 from PySide6.QtCore import Qt, QTimer
-from qfluentwidgets import FluentIcon, isDarkTheme, qconfig
+from qfluentwidgets import FluentIcon
 
-from core.design_tokens import ui_color
 from windows.payment.assignment import ConflictDialog
 from windows.payment.common import TABLES, ROOMS, TRIALS
 from windows.payment.page import PaymentPage
@@ -18,8 +17,6 @@ class PaymentHub(PivotPage):
         self.setObjectName("paymentHub")
         self.setWindowTitle("设备收款")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._apply_background()
-        qconfig.themeChangedFinished.connect(self._apply_background)
         self.session = session or PaymentSession(self, cache, source)
         self._popout_initialized = False
 
@@ -31,9 +28,6 @@ class PaymentHub(PivotPage):
             page.periodChanged.connect(self._sync_period)
         if session is None:
             QTimer.singleShot(0, self, self.session.start)
-
-    def _apply_background(self):
-        self.setStyleSheet(f"QWidget#paymentHub{{background:{ui_color('page', isDarkTheme())};}}")
 
     def showEvent(self, event):
         super().showEvent(event)

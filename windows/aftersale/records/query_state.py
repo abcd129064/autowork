@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """记录页纯逻辑：这里只放「输入 → 输出」的确定性函数：筛选条件汇集、分页文案、时间截短、行 tooltip 拼串、列号 → 数据键映射。"""
 
-from datetime import datetime  # noqa: F401  （保留给未来时间辅助函数）
+from core.record_metrics import format_rate_pct, pager_text, pages_of
 
 # 类型下拉的「全部」哨兵。它与空串是两回事：空串代表不过滤，把「全部类型」原样下传会被当成真实类型值去查，一条都匹配不到
 ALL_TYPES_LABEL = "全部类型"
@@ -26,32 +26,6 @@ def build_filters(cycle, type_text, resolved, is_initiative,
         "is_our_problem": is_our_problem,
         "keyword": str(keyword or "").strip(),
     }
-
-
-def pages_of(total: int, page_size: int) -> int:
-    """总页数，至少 1 页；page_size 为 0 时按 1 兜底防止除零。空表也必须给 1 页，否则页脚会显示 0/0。"""
-    size = max(1, int(page_size or 1))
-    return max(1, (int(total or 0) + size - 1) // size)
-
-
-def pager_text(page_no: int, total: int, page_size: int) -> str:
-    """页脚只显示页码；总数由左侧统计标签承载，改格式要同步改测试。页数统一走 pages_of，避免这里和翻页按钮的可点范围算出不一致。"""
-    return "%d / %d" % (page_no, pages_of(total, page_size))
-
-
-def format_rate_pct(count: int, total: int) -> str:
-    """占比文案：小样本保留 1 位小数、大样本半进位取整，避免 round(12.5)=12。"""
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-    total = int(total or 0)
-    count = int(count or 0)
-    if total <= 0 or count <= 0:
-        return "0%"
-    if count >= total:
-        return "100%"
-    exact = count * 100.0 / total
-    if total < 20:
-        return "%.1f%%" % exact
-    return "%d%%" % int(exact + 0.5)
 
 
 def col_key(col: int, table_columns, check_col: int = 0):

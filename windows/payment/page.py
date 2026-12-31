@@ -3,31 +3,32 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout,
-                               QHeaderView, QLabel, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, RoundMenu,
-                            PrimaryPushButton, PushButton, SearchLineEdit, TableWidget, ToolButton,
+                            PrimaryPushButton, PushButton, SearchLineEdit, ToolButton,
                             isDarkTheme, qconfig, setCustomStyleSheet, themeColor)
 
-from core.design_tokens import SEMANTIC, UI_V2, ui_color, ui_qss
+from core.design_tokens import UI_V2, ui_color, ui_qss
 from core.flow_widgets import make_flow_toolbar
 from core.payment_ledger import CUTOVER, HISTORY, CollectionView, Ledger, export_xlsx
 from core.payment_year import PaymentYear
 from core.perf import apply_table_smooth_mode
-from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
+from core.record_metrics import format_rate_pct, pager_text, pages_of
+from core.table_shortcuts import bind_refresh_shortcut
 from database.table_db import natural_sort_key
 from windows.payment.assignment import ConflictDialog
 from windows.payment.annual import (annual_cells, annual_headers, annual_export, annual_reminder,
                                     annual_sort_value, coverage)
 from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, PAGE_SIZE_OPTIONS,
-                                    DEFAULT_PAGE_SIZE, TABLE_ROW_HEIGHT, TABLE_HEAD_HEIGHT,
+                                    DEFAULT_PAGE_SIZE,
                                     COLUMN_WIDTHS, EXTRA_COL_TIPS, STATUS_SORT_ORDER, available_months,
-                                    _match_kind)
+                                    _match_kind, _state_color_item)
 from windows.payment.details import TableDetailDialog, MonthDetailDialog
 from windows.payment.dialogs import JumpDialog, ReminderDialog
 from windows.payment.login import LeaseLogin
 from windows.payment.summary import Summary
+from windows.record_widgets import RecordTable
 
 
 class PaymentPage(QWidget):
@@ -38,7 +39,7 @@ class PaymentPage(QWidget):
     def __init__(self, hub, view):
         super().__init__(hub)
         self.setObjectName(view)
-        # 子页移到弹出面板后独立绘制背景，避免深色文字主题落在浅色窗口底上。
+        # 主窗口和弹出窗口都由 Fluent 宿主绘制底色，子页不再覆盖云母材质。
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.view = view
         self.session = hub.session
@@ -53,7 +54,6 @@ class PaymentPage(QWidget):
         self.headers = []
         self._sort_key = ""
         self._sort_desc = False
-        self._width_signature = None
         self._setup()
         self._style()
         qconfig.themeChangedFinished.connect(self._style)
@@ -74,12 +74,16 @@ class PaymentPage(QWidget):
 
     def _setup(self):
         root = QVBoxLayout(self)
-        root.setSpacing(SPACE["sm"])
-        root.setContentsMargins(*([SPACE["md"]] * 4))
+        root.setSpacing(SPACE["xs"])
+        root.setContentsMargins(SPACE["md"], SPACE["xs"], SPACE["md"], SPACE["sm"])
+        # 三个子页的账期固定在左上角，切换视图时保持操作位置一致。
         head = QHBoxLayout()
         head.setSpacing(SPACE["xs"])
         self.heading = QLabel("账期", self)
         head.addWidget(self.heading)
+        self.origin = CaptionLabel(self)
+        self.origin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.origin.setWordWrap(True)
         self.period_mode = ComboBox(self)
         self.period_mode.addItems(["按月", "按年"])
         self.period_mode.setFixedWidth(SIZE["button_min_w"])
@@ -90,10 +94,10 @@ class PaymentPage(QWidget):
         self.before.setToolTip("上月")
         self.month = ComboBox(self)
         self.month.setAccessibleName("账期")
-        self.month.setFixedWidth(SIZE["field_narrow"])
+        self.month.setFixedWidth(SIZE["button_min_w"] + SPACE["lg"])
         self.year = ComboBox(self)
         self.year.setAccessibleName("年度")
-        self.year.setFixedWidth(SIZE["field_narrow"])
+        self.year.setFixedWidth(self.month.width())
         self.year.hide()
         self.after = ToolButton(FluentIcon.RIGHT_ARROW, self)
         self.after.setToolTip("下月")
@@ -101,10 +105,14 @@ class PaymentPage(QWidget):
         self.after.clicked.connect(lambda: self._move_period(1))
         self.month.currentTextChanged.connect(self.set_period)
         self.year.currentTextChanged.connect(self.set_period)
-        self.origin = CaptionLabel(self)
-        for widget in (self.before, self.month, self.year, self.after, self.origin):
+        for widget in (self.before, self.month, self.year, self.after):
             head.addWidget(widget)
-        head.addStretch()
+        if self.view == TABLES:
+            self.wide = CheckBox("全部月份", self)
+            self.wide.toggled.connect(self._reset)
+            head.addWidget(self.wide)
+        head.addWidget(self.origin, 1)
+        head.addSpacing(SPACE["xs"])
         self.import_btn = PushButton(FluentIcon.FOLDER, "预填历史", self)
         self.import_btn.clicked.connect(self._choose)
         self.account = ToolButton(FluentIcon.PEOPLE, self)
@@ -130,10 +138,13 @@ class PaymentPage(QWidget):
                 self.cards.append(card)
             root.addLayout(cards)
 
-        scroll, _, toolbar = make_flow_toolbar(self)
+        self.filter_bar, _, toolbar = make_flow_toolbar(self)
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setHorizontalSpacing(SPACE["xs"])
+        toolbar.setVerticalSpacing(SPACE["xs"])
         self.search = SearchLineEdit(self)
         self.search.setPlaceholderText("球房、桌号、编号")
-        self.search.setFixedWidth(SPACE["lg"] * 10)
+        self.search.setFixedWidth(SIZE["resolver"] - SPACE["md"])
         self.delay = QTimer(self)
         self.delay.setSingleShot(True)
         self.delay.setInterval(UI_V2["motion"]["duration_ms"])
@@ -141,8 +152,9 @@ class PaymentPage(QWidget):
         self.search.textChanged.connect(lambda: self.delay.start())
         self.search.returnPressed.connect(self._reset)
         self.owner, self.mode = ComboBox(self), ComboBox(self)
+        short_width = SIZE["button_min_w"] + SPACE["md"]
         for box in (self.owner, self.mode):
-            box.setFixedWidth(SIZE["field_narrow"])
+            box.setFixedWidth(short_width)
             box.currentIndexChanged.connect(self._reset)
         self.pay_state = ComboBox(self)
         self.pay_state.setToolTip("按选月支付状态筛选")
@@ -151,7 +163,7 @@ class PaymentPage(QWidget):
         self.channel.setToolTip("取自所选账期的支付渠道")
         self.channel.setAccessibleName("付款渠道")
         for box in (self.pay_state, self.channel):
-            box.setFixedWidth(SIZE["field_narrow"])
+            box.setFixedWidth(SIZE["field_narrow"] if box is self.pay_state else short_width)
             box.currentIndexChanged.connect(self._reset)
         self.bill_state = None
         if self.view == TABLES:
@@ -167,48 +179,49 @@ class PaymentPage(QWidget):
         if self.bill_state is not None:
             toolbar.addWidget(self.bill_state)
         toolbar.addWidget(reset)
-        if self.view == TABLES:
-            self.wide = CheckBox("全部月份", self)
-            self.wide.toggled.connect(self._reset)
-            toolbar.addWidget(self.wide)
-        elif self.view == TRIALS:
+        if self.view == TRIALS:
             self.only = CheckBox("仅选月已付", self)
             self.only.toggled.connect(self._reset)
             toolbar.addWidget(self.only)
+
+        self.action_bar = QWidget(self)
+        actions = QHBoxLayout(self.action_bar)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(SPACE["xs"])
         if self.view == TABLES:
             self.refresh_devices = PushButton("更新清单", self)
             self.refresh_devices.clicked.connect(self.session.refresh_roster)
             self.differences = PushButton("设备差异", self)
             self.differences.clicked.connect(self._show_differences)
-            toolbar.addWidget(self.refresh_devices)
-            toolbar.addWidget(self.differences)
+            actions.addWidget(self.refresh_devices)
+            actions.addWidget(self.differences)
         self.pending = PushButton("冲突核对", self)
         self.pending.clicked.connect(self._show_pending)
-        toolbar.addWidget(self.pending)
+        actions.addWidget(self.pending)
         self.export_btn = PushButton(FluentIcon.SAVE, "导出", self)
         self.export_btn.clicked.connect(self._export)
-        toolbar.addWidget(self.export_btn)
-        root.addWidget(scroll)
+        actions.addWidget(self.export_btn)
 
         self.description = CaptionLabel(self)
         self.description.setWordWrap(True)
-        root.addWidget(self.description)
-        self.table = TableWidget(self)
+        self.query_layout = QGridLayout()
+        self.query_layout.setSpacing(SPACE["xs"])
+        self.query_layout.setColumnStretch(0, 1)
+        self.query_layout.addWidget(self.filter_bar, 0, 0)
+        self.query_layout.addWidget(self.description, 1, 0)
+        self.query_layout.addWidget(self.action_bar, 0, 1)
+        self._actions_below = False
+        root.addLayout(self.query_layout)
+        self.table = RecordTable(self)
+        self._compact = None
         self.apply_smooth_mode()
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setAlternatingRowColors(True)
-        self.table.setWordWrap(False)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(TABLE_ROW_HEIGHT)
-        self.table.horizontalHeader().setFixedHeight(TABLE_HEAD_HEIGHT)
-        self.table.horizontalHeader().setSectionsClickable(True)
-        self.table.horizontalHeader().sectionClicked.connect(self._on_header_clicked)
-        self.table.horizontalHeader().sectionDoubleClicked.connect(self._period_header)
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(SIZE["control"])
+        header.setSectionsClickable(True)
+        header.sectionClicked.connect(self._on_header_clicked)
+        header.sectionDoubleClicked.connect(self._period_header)
         self.table.cellDoubleClicked.connect(self._open)
         self.table.itemSelectionChanged.connect(self._selection)
-        bind_table_copy_shortcut(self.table)
         bind_refresh_shortcut(self, self._sync)
         root.addWidget(self.table, 1)
 
@@ -240,10 +253,30 @@ class PaymentPage(QWidget):
             foot.addWidget(widget)
         root.addLayout(foot)
 
+    def _fit_filters(self):
+        # 按实际控件宽度决定是否把操作移到说明行，避免窄窗口只剩一个按钮换行。
+        content = self.contentsRect().marginsRemoved(self.layout().contentsMargins())
+        available = content.width() - self.action_bar.sizeHint().width() - SPACE["xs"]
+        below = self.filter_bar.heightForWidth(available) > self.search.height() + SPACE["xs"]
+        if below != self._actions_below:
+            self._actions_below = below
+            self.query_layout.addWidget(self.filter_bar, 0, 0, 1, 2 if below else 1)
+            self.query_layout.addWidget(self.action_bar, int(below), 1)
+        self.filter_bar.refreshHeight()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_filters()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_filters()
+
     def _style(self):
         dark = isDarkTheme()
-        self.setStyleSheet(f"QWidget#{self.view}{{background:{ui_color('page', dark)};}}")
         self.heading.setStyleSheet(ui_qss("title") + f"color:{ui_color('title', dark)};")
+        self.origin.setStyleSheet(ui_qss("caption") + f"color:{ui_color('secondary', dark)};")
+        self.description.setStyleSheet(ui_qss("caption") + f"color:{ui_color('secondary', dark)};")
         for card in self.cards:
             card.restyle()
         if self.month.count():
@@ -371,12 +404,15 @@ class PaymentPage(QWidget):
         self.pay_state.setToolTip("年内任一月符合条件" if yearly else "按选月支付状态筛选")
         if self.view == TABLES:
             self.wide.setVisible(not yearly)
-            # 月份列只保留少量内边距，窄列也要能区分待同步、待核对和退款待核。
-            pad = SPACE["2xs"]
-            style = f"TableWidget::item {{padding-left: {pad}px; padding-right: {pad}px;}}" if yearly else ""
-            setCustomStyleSheet(self.table, style, style)
         elif self.view == TRIALS:
             self.only.setVisible(not yearly)
+        # 年度月份列用较小的内边距，让四字状态也能完整显示。
+        compact = yearly and self.view == TABLES
+        if compact != self._compact:
+            self._compact = compact
+            pad = SPACE["2xs"]
+            style = f"TableWidget::item {{padding-left: {pad}px; padding-right: {pad}px;}}" if compact else ""
+            setCustomStyleSheet(self.table, style, style)
         if self._sort_key and self._sort_key[:4].isdigit() and self._sort_key[:4] != value[:4]:
             self._sort_key = ""
         self._reset()
@@ -458,7 +494,7 @@ class PaymentPage(QWidget):
         return True
 
     def _total_pages(self):
-        return max(1, (len(self.filtered_rows) + self.page_size - 1) // self.page_size)
+        return pages_of(len(self.filtered_rows), self.page_size)
 
     def _jump_page(self):
         JumpDialog(self).present()
@@ -546,7 +582,7 @@ class PaymentPage(QWidget):
     def _selection(self):
         self.details.setEnabled(bool(self.table.selectedItems()))
 
-    def _table_rows(self, all_rows, unpaid, month, ready):
+    def _table_rows(self, all_rows, unpaid, rooms, month, ready):
         # 年内同桌不同月可以既有已付、也有未付。其他状态只收两类都没有的桌。
         buckets = [all_rows, [], unpaid, []]
         labels = ("全部桌台", "年内已付", "年内未付", "其他状态") if self.annual else LABELS
@@ -563,10 +599,27 @@ class PaymentPage(QWidget):
                     buckets[1].append(row)
                 elif state != "未付":
                     buckets[3].append(row)
+        # 分母和可催款球房沿用当前查询结果，切换卡片只影响下方的列表。
+        details = [f"{len({r.venue for r in all_rows if r.venue}):,} 家球房", "", "", ""]
+        if ready:
+            if all_rows:
+                paid = len(buckets[1])
+                rate = format_rate_pct(paid, len(all_rows))
+                # 少数几桌时避免取整成全部已付或全部未付。
+                if 0 < paid < len(all_rows):
+                    rate = {"0%": "不足 1%", "100%": "超过 99%"}.get(rate, rate)
+                details[1] = f"占全部桌台 {rate}"
+            details[2] = f"可催款 {len(rooms):,} 家球房"
+            if self.annual:
+                pending = sum(any(self.annual.payment(r, m) == "待核对" for m in self.annual.months)
+                              for r in buckets[3])
+            else:
+                pending = sum(self.model.payment(r, month) == "待核对" for r in buckets[3])
+            details[3] = f"其中待核对 {pending:,} 桌"
         for i, card in enumerate(self.cards):
             card.title.setText(labels[i])
             card.setChecked(i == self.status_index)
-            card.count(len(buckets[i]) if not i or ready else None)
+            card.count(len(buckets[i]) if not i or ready else None, details[i])
         return buckets[self.status_index]
 
     def _fill_combo(self, box, values):
@@ -629,6 +682,8 @@ class PaymentPage(QWidget):
         has_manual = any(self.model.manual_records.get(m) for m in periods)
         self.pending.setVisible(bool(unmatched_count) or has_manual)
         self.pending.setText(f"冲突核对 ({unmatched_count})" if unmatched_count else "人工归属")
+        if self.isVisible():
+            self._fit_filters()
         filters = dict(
             keyword=self.search.text(),
             owner=self.owner.currentText() if self.owner.currentIndex() > 0 else "",
@@ -639,7 +694,7 @@ class PaymentPage(QWidget):
                         if self.bill_state is not None and self.bill_state.currentIndex() > 0 else ""))
         all_rows, unpaid, rooms, trials = annual.groups(**filters) if annual else self.model.groups(month, **filters)
         if self.view == TABLES:
-            rows = self._table_rows(all_rows, unpaid, month, ready)
+            rows = self._table_rows(all_rows, unpaid, rooms, month, ready)
             note = (
                 ("按球桌管理清单统计，含退单和手动版本，排除公司测试。" if live and has_roster
                  else "球桌清单尚未更新，暂按历史台账展示。" if live
@@ -666,10 +721,10 @@ class PaymentPage(QWidget):
             self.headers.append("备注")
         self.filtered_rows = self._sort_rows(list(rows), month)
         count = len(self.filtered_rows)
-        pages = max(1, (count + self.page_size - 1) // self.page_size)
+        pages = self._total_pages()
         self.page = max(0, min(self.page, pages - 1))
         self.group_rows = (self.filtered_rows[self.page * self.page_size:(self.page + 1) * self.page_size])
-        self.pager.setText(f"{self.page + 1} / {pages}")
+        self.pager.setText(pager_text(self.page + 1, count, self.page_size))
         self.pager.setToolTip(f"第 {self.page + 1} / {pages} 页，每页 {self.page_size} 条")
         self.prev.setEnabled(self.page > 0)
         self.next.setEnabled(self.page + 1 < pages)
@@ -709,10 +764,20 @@ class PaymentPage(QWidget):
             return headers + ["首个已付月", "最近已付月", "试用依据", "台账状态", "台账编号"]
         start = min(max(index - 3, 0), len(self.months) - 5)
         months = self.months if self.wide.isChecked() else self.months[start:start + 5]
-        return headers + ["合同编号", "合同开始时间", "安装时间", "退单日期"] + list(reversed(months))
+        return [*headers[:2], *reversed(months), *headers[2:], "合同编号", "合同开始时间", "安装时间", "退单日期"]
+
+    def _column_spec(self, col, title):
+        # 年度月份用短标题，和月度明细分开记宽度。球房、桌号等公共字段跨视图沿用。
+        if self.annual and col in self.month_columns:
+            return ("annual", title[-2:]), f"{int(title[-2:])}月", SPACE["3xl"] + SPACE["2xs"]
+        if self.annual and title == "未付桌号":
+            return ("annual", title), title, SIZE["resolver"]
+        width = COLUMN_WIDTHS["球房"] if title == "备注" else COLUMN_WIDTHS.get(title, SIZE["button_min_w"])
+        return title, title, width
 
     def _fill_table(self, index):
         table = self.table
+        offset = table.horizontalScrollBar().value()
         table.clearSelection()
         table.setCurrentCell(-1, -1)
         headers = self.headers or self._column_headers(index)
@@ -727,44 +792,23 @@ class PaymentPage(QWidget):
         table.setUpdatesEnabled(False)
         try:
             table.clearContents()
-            table.setColumnCount(len(headers))
-            table.setHorizontalHeaderLabels(headers)
+            table.set_columns([self._column_spec(i, title) for i, title in enumerate(headers)],
+                              expand=("球房", "未付桌号", "分月未付桌号", "合同编号", "销售负责人", "台账编号", "备注"))
             table.setRowCount(len(self.group_rows))
-            header = table.horizontalHeader()
-            header.setMinimumSectionSize(64)
-            header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            header.setStretchLastSection(bool(self.annual and self.view == ROOMS))
-            signature = (self.view, tuple(headers))
-            if signature != self._width_signature:
-                for col, title in enumerate(headers):
-                    width = COLUMN_WIDTHS["球房"] if title == "备注" else COLUMN_WIDTHS.get(title, 88)
-                    # 年份已在账期栏，缩短月份表头，给十二个月份留出并排空间。
-                    if self.annual and col in self.month_columns:
-                        width = header.minimumSectionSize() + SPACE["2xs"]
-                    elif self.annual and title == "未付桌号":
-                        width = SIZE["resolver"]
-                    table.setColumnWidth(col, width)
-                self._width_signature = signature
             for col, key in enumerate(headers):
                 item = table.horizontalHeaderItem(col)
                 if col in self.month_columns:
-                    if self.annual:
-                        item.setText(f"{int(key[-2:])}月")
                     source = "表格预填" if key < CUTOVER else "接口账单"
                     if key in self.ledger.related_bills:
                         source = "表格预填、接口补缴" if key < CUTOVER else "含跨月订单"
                     item.setToolTip(f"{key}　{source}")
-                    if not self.annual and key == self.month.currentText():
-                        item.setForeground(themeColor())
-                elif key in EXTRA_COL_TIPS:
-                    item.setToolTip(EXTRA_COL_TIPS[key])
+                    current = not self.annual and key == self.month.currentText()
+                    item.setForeground(QBrush(themeColor()) if current else QBrush())
+                else:
+                    item.setToolTip(EXTRA_COL_TIPS.get(key, key))
             sort_col = headers.index(self._sort_key) if self._sort_key in headers else -1
-            if sort_col >= 0:
-                header.setSortIndicatorShown(True)
-                order = Qt.SortOrder.DescendingOrder if self._sort_desc else Qt.SortOrder.AscendingOrder
-                header.setSortIndicator(sort_col, order)
-            else:
-                header.setSortIndicatorShown(False)
+            order = Qt.SortOrder.DescendingOrder if self._sort_desc else Qt.SortOrder.AscendingOrder
+            table.setSortIndicator(sort_col, order)
             for i, value in enumerate(self.group_rows):
                 if self.annual:
                     row = value[0] if self.view == ROOMS else value
@@ -790,21 +834,17 @@ class PaymentPage(QWidget):
                         meta = self.model.table_fields(row)
                         cells.extend([meta["contract_no"], meta["contract_start"],
                                       meta["install_time"], meta["cancel_date"]])
-                        cells.extend(self.model.payment(row, m) for m in self.month_columns.values())
+                        cells[2:2] = [self.model.payment(row, m) for m in self.current_months]
                         if "备注" in headers:
                             cells.append(row.remark)
                 for col, label in enumerate(cells):
-                    item = QTableWidgetItem((label or "—").replace("\n", "　"))
+                    display = (label or "—").replace("\n", "　")
+                    item = _state_color_item(display) if col in self.month_columns else QTableWidgetItem(display)
                     if headers[col] in ("未付桌数", "已付月数", "未付月数"):
                         item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if col in self.month_columns:
-                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                         item.setToolTip(f"{self.month_columns[col]}　{label}")
-                        role = {"已付": "success", "未付": "warning", "待核对": "danger"}.get(label)
-                        if role:
-                            color = QColor(SEMANTIC[role])
-                            item.setForeground(color.lighter(135) if isDarkTheme() else color.darker(128))
-                        elif label in ("待同步", "无合同", "/"):
+                        if label in ("待同步", "无合同", "/"):
                             item.setForeground(QColor(ui_color("secondary", isDarkTheme())))
                         if not self.annual and self.month_columns[col] == self.month.currentText():
                             shade = themeColor()
@@ -814,12 +854,12 @@ class PaymentPage(QWidget):
                         item.setToolTip(f"设备 ID {self.model.device(row)['id']}\n{row.remark}".rstrip())
                     if headers[col] == "退单日期" and not label and row.row in self.model.roster.replaced:
                         item.setToolTip("手动版已退单，日期未提供")
-                    if col == 0 or headers[col] in ("未付桌号", "台账编号", "备注", "欠费月份", "已付月份", "分月未付桌号"):
+                    elif col == 0 or headers[col] in ("未付桌号", "台账编号", "备注", "欠费月份", "已付月份", "分月未付桌号",
+                                                      "合同编号", "合同开始时间", "安装时间", "退单日期"):
                         item.setToolTip(label)
                     table.setItem(i, col, item)
-                table.setRowHeight(i, TABLE_ROW_HEIGHT)
             table.scrollToTop()
-            table.horizontalScrollBar().setValue(0)
+            table.horizontalScrollBar().setValue(offset)
         finally:
             table.setUpdatesEnabled(True)
         self._selection()

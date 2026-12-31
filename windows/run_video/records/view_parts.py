@@ -2,14 +2,14 @@
 """跑视频记录页纯展示部件：指标卡构建/选中态与四态占位面板（零 cellWidget）。"""
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, PushButton,
                             isDarkTheme, setCustomStyleSheet)
 
 from core.design_tokens import UI_V2, ui_color
 from core.theme_qss import current_accent_hex
+from windows.record_widgets import metric_labels
 
 _CARD_SPECS = (("total", "总记录"), ("问题", "问题"), ("未复现", "未复现"),
                ("精度", "精度"), ("使用", "使用"))
@@ -17,24 +17,12 @@ _CARD_SPECS = (("total", "总记录"), ("问题", "问题"), ("未复现", "未�
 
 def build_stats_cards(page, parent, root_layout) -> None:
     """构建 5 张等宽概览卡并挂到 page._cards / page._card_widgets。"""
-    s, sz = UI_V2["space"], UI_V2["size"]
     row = QHBoxLayout()
-    row.setSpacing(s["sm"])
+    row.setSpacing(UI_V2["space"]["sm"])
     page._cards, page._card_widgets = {}, {}
     for key, title in _CARD_SPECS:
         card = CardWidget(parent)
-        card.setFixedHeight(int(sz["overview_card"]))
-        vbox = QVBoxLayout(card)
-        vbox.setContentsMargins(s["md"], s["xs"], s["md"], s["xs"])
-        vbox.setSpacing(s["2xs"])
-        vbox.addWidget(CaptionLabel(title, card))
-        vbox.addStretch(1)
-        num = QLabel("0", card)
-        font = QFont()
-        font.setPixelSize(UI_V2["type"]["number"]["size"])
-        font.setWeight(QFont.Weight.DemiBold)  # 600
-        num.setFont(font)
-        vbox.addWidget(num)
+        _, num, _ = metric_labels(card, title)
         row.addWidget(card, 1)
         page._cards[key], page._card_widgets[key] = num, card
         card.setCursor(Qt.CursorShape.PointingHandCursor)

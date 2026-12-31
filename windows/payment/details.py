@@ -1,11 +1,11 @@
 """桌台历史与单月账单详情。"""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QTableWidgetItem
-from qfluentwidgets import BodyLabel, CaptionLabel, PushButton, TableWidget, TextEdit, TransparentPushButton
+from PySide6.QtWidgets import QApplication, QHeaderView, QTableWidgetItem
+from qfluentwidgets import BodyLabel, CaptionLabel, PushButton, TextEdit, TransparentPushButton
 
 from core.design_tokens import DIALOG_SIZE
 from core.payment_ledger import CUTOVER, money_text, table_rent, table_share
-from core.table_shortcuts import bind_table_copy_shortcut
+from windows.record_widgets import RecordTable
 from windows.payment.common import SPACE, SIZE, _match_kind, _state_color_item, _missing_money
 from windows.payment.dialogs import PaymentDialog
 
@@ -58,12 +58,7 @@ class TableDetailDialog(PaymentDialog):
         summary.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         root.addWidget(summary, 2)
 
-        self.month_table = TableWidget(self)
-        self.month_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.month_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.month_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.month_table.verticalHeader().hide()
-        self.month_table.verticalHeader().setDefaultSectionSize(SIZE["table_row"])
+        self.month_table = RecordTable(self)
         self.month_table.setColumnCount(3)
         self.month_table.setHorizontalHeaderLabels(["账期", "支付状态", "操作"])
         self.month_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -117,11 +112,7 @@ class MonthDetailDialog(PaymentDialog):
         head.setWordWrap(True)
         root.addWidget(head)
 
-        self.table = TableWidget(self)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(SIZE["table_row"])
+        self.table = RecordTable(self)
         self.table.setColumnCount(2)
         self.table.setHorizontalHeaderLabels(["项目", "内容"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -135,7 +126,6 @@ class MonthDetailDialog(PaymentDialog):
             value_item.setToolTip(value)
             self.table.setItem(i, 0, key_item)
             self.table.setItem(i, 1, value_item)
-        bind_table_copy_shortcut(self.table)
         self.table.cellDoubleClicked.connect(self._copy_value)
         root.addWidget(self.table, 1)
 

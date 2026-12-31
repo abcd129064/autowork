@@ -16,13 +16,12 @@ TABLES, ROOMS, TRIALS = "paymentTables", "paymentRooms", "paymentTrials"
 LABELS = ("全部桌台", "选月已付", "选月未付", "其他状态")
 PAGE_SIZE_OPTIONS = (30, 60, 100, 200)
 DEFAULT_PAGE_SIZE = 200
-TABLE_ROW_HEIGHT = 34
-TABLE_HEAD_HEIGHT = 30
 COLUMN_WIDTHS = {
     "球房": 170, "桌号": 88, "场地号": 96, "销售负责人": 92, "收费模式": 88,
     "付款渠道": 88, "未付桌数": 80, "未付桌号": 380, "首个已付月": 96, "最近已付月": 96,
     "试用依据": 128, "台账状态": 92, "台账编号": 140,
-    "合同编号": 152, "合同开始时间": 112, "安装时间": 112, "退单日期": 112,
+    "合同编号": 152, "合同开始时间": SIZE["field_narrow"],
+    "安装时间": SIZE["field_mid"], "退单日期": SPACE["3xl"] * 2,
     "欠费月份": SIZE["field_mid"], "已付月份": SIZE["field_mid"],
 }
 COLUMN_WIDTHS["已付月数"] = COLUMN_WIDTHS["未付月数"] = COLUMN_WIDTHS["未付桌数"]

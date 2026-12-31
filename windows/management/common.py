@@ -21,7 +21,7 @@ from PySide6.QtCore import (Qt, QItemSelectionModel, QDate, QPoint, QPropertyAni
     QEasingCurve, QTimer, QEvent, QThread, Signal, QRectF, QSize, QDateTime)
 from PySide6.QtGui import (QColor, QShortcut, QKeySequence, QPalette, QCursor,
     QPainter, QPen, QFont, QFontMetrics, QBrush)
-from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
+from qfluentwidgets import (SearchLineEdit, PushButton,
     PrimaryPushButton, ToolButton, FluentIcon, ComboBox, RoundMenu, CheckBox,
     Action, TransparentDropDownPushButton, LineEdit, PlainTextEdit,
     FluentWindow, NavigationItemPosition, ProgressBar, TitleLabel,
@@ -46,6 +46,7 @@ from workers.collect_worker import (CollectFilesWorker, ZipUploadWorker,
 from database import table_db
 from windows.mysql_sync_card import MysqlSyncCard
 from windows.management.image_viewer import is_image_file
+from windows.record_widgets import RECORD_ROW_HEIGHT as _FIXED_ROW_HEIGHT, SortableTableWidget as _SortableTableWidget
 
 logger = logging.getLogger(__name__)
 
@@ -486,22 +487,6 @@ class _DBQueryWorker(QThread):
 
 # 通用组件
 
-class _SortableTableWidget(TableWidget):
-    """服务端分页排序表格：拦截客户端排序，改由页面携带排序参数重查数据库。注意：排序入口必须走 _on_header_clicked 直连路径，不能用 sortByColumn 触发。"""
-
-    def sortByColumn(self, column, order):
-        """拦截一切客户端排序，只同步表头箭头。"""
-        # 永远不做客户端排序，仅同步表头箭头
-        hh = self.horizontalHeader()
-        hh.setSortIndicatorShown(column >= 0)
-        if column >= 0:
-            hh.setSortIndicator(column, order)
-
-    def setSortIndicator(self, column, order):
-        """仅更新表头箭头。"""
-        self.sortByColumn(column, order)
-
-
 class _ReadOnlySelectDelegate(LeanTableDelegate):
     """双击单元格进入只读编辑态：支持光标拖选文本并复制，禁止修改。"""
 
@@ -838,10 +823,6 @@ def _copy_table_selection(table):
     if parts:
         lines.append("\t".join(parts))
     QApplication.clipboard().setText("\n".join(lines))
-
-
-# 统一固定行高：原 resizeRowsToContents 对每行做内容同步测量，千行大表加载/滚动/窗口缩放都明显卡顿；改为固定行高，长文本省略号 + tooltip
-_FIXED_ROW_HEIGHT = 38
 
 
 def _fit_table_rows(table):
