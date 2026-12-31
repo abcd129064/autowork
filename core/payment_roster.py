@@ -1,5 +1,5 @@
 """按球桌管理设备 ID 逐台核对历史绑定，保留同号设备和两侧差异。"""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -12,6 +12,11 @@ class DeskDifference:
     current: Binding | None
     history: Binding | None
     candidates: tuple[Binding, ...] = ()
+
+
+def _history_key(row):
+    # 行号会随重新预填变化，同一球房换了场地或合同也需要重新核对。
+    return text(row.club), text(row.venue), text(row.no).upper(), text(row.code)
 
 
 def _version_pair(group, previous):
@@ -48,10 +53,12 @@ def _version_pair(group, previous):
 class DeviceRoster:
     """按桌号和场地配对，手动改自动时分别保留两台设备的历史。"""
 
-    def __init__(self, history, devices):
+    def __init__(self, history, devices, resolutions=()):
         self.rows = []
         self.devices = {}
         self.differences = []
+        self.resolved_differences = []
+        self._notes = {}
         self.flags = {}
         self.filled = set()
         self.replaced = {}
@@ -92,6 +99,50 @@ class DeviceRoster:
             if no not in current:
                 self.differences.extend(DeskDifference("仅历史台账", None, row) for row in group
                                         if len(group) != 1 or (row.club, row.venue, no) not in moved)
+        if resolutions:
+            self._match_resolutions(resolutions)
+
+    def _match_resolutions(self, records):
+        # 只有原差异仍存在且唯一时才沿用处理记录。桌号再次出现后，旧确认就失效。
+        missing = [d for d in self.differences if d.kind == "仅历史台账"]
+        counts = Counter(_history_key(d.history) for d in missing)
+        for record in records:
+            key = tuple(record["identity"])
+            if counts[key] == 1:
+                self._notes[key] = record["note"]
+        self.resolved_differences = [d for d in missing if _history_key(d.history) in self._notes]
+        self.differences = [d for d in self.differences
+                            if d.kind != "仅历史台账" or _history_key(d.history) not in self._notes]
+
+    def difference_note(self, entry):
+        if entry.kind != "仅历史台账" or not entry.history:
+            return ""
+        note = self._notes.get(_history_key(entry.history))
+        return "" if note is None else f"原表多录　{note}".rstrip()
+
+    def resolution_records(self, notes=None):
+        notes = self._notes if notes is None else notes
+        return [{"identity": list(key), "note": note} for key, note in notes.items()]
+
+    def review(self, entry, note):
+        """仅处理旧台账多录，不移除设备、不更改历史账单。"""
+        if entry.kind != "仅历史台账" or not entry.history:
+            raise ValueError("只有仅历史台账的记录可以确认多录。")
+        key = _history_key(entry.history)
+        notes = self._notes.copy()
+        if note is None:
+            if entry not in self.resolved_differences:
+                raise ValueError("这条差异已变化，请重新核对。")
+            del notes[key]
+        else:
+            if entry not in self.differences:
+                raise ValueError("这条差异已变化，请重新核对。")
+            if sum(d.kind == entry.kind and _history_key(d.history) == key for d in self.differences) != 1:
+                raise ValueError("历史台账有多条相同记录，无法唯一确认。")
+            if not isinstance(note, str) or len(note.strip()) > 100:
+                raise ValueError("备注不能超过 100 字。")
+            notes[key] = note.strip()
+        return self.resolution_records(notes)
 
     def _include(self, device, previous, count):
         club = text(device.get("roomName"))

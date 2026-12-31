@@ -1,22 +1,21 @@
-"""只读核对球桌管理与历史台账的设备差异。"""
+"""核对设备差异，保留历史收款记录和多录处理说明。"""
 from collections import Counter
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QHBoxLayout,
-                               QHeaderView, QTableWidgetItem)
-from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, PushButton,
-                            SearchLineEdit, TableWidget, TextEdit)
+                               QHeaderView, QTableWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, LineEdit,
+                            PrimaryPushButton, PushButton, SearchLineEdit, SegmentedWidget,
+                            TableWidget, TextEdit)
 
-from core.design_tokens import DIALOG_SIZE
 from core.payment_ledger import export_xlsx, text
 from core.table_shortcuts import bind_table_copy_shortcut
 from database.table_db import natural_sort_key
 from windows.payment.common import COLUMN_WIDTHS, SIZE, SPACE
-from windows.payment.dialogs import PaymentDialog
 
 
 KINDS = ("仅历史台账", "场地不符", "重复桌号", "场地缺失")
-HEADERS = ("差异类型", "桌号", "设备 ID", "当前球房", "当前场地号", "历史球房", "历史场地号", "台账行号")
+HEADERS = ("差异类型", "桌号", "设备 ID", "当前球房", "当前场地号", "历史球房", "历史场地号", "台账行号", "处理说明")
 DEVICE_FIELDS = (("设备状态", "status"), ("球桌类型", "tableType"), ("安装时间", "createTime"))
 DEVICE_LABELS = {"status": {"0": "正常启动", "2": "退单"}, "tableType": {"2": "手动版本"}}
 
@@ -43,6 +42,8 @@ def _number(entry):
 def _matches(entry, model, keyword):
     if entry.current and keyword in text(model.device(entry.current).get("id")):
         return True
+    if keyword in model.difference_note(entry).casefold():
+        return True
     return any(keyword in text(field).casefold()
                for row in (entry.current, entry.history, *entry.candidates) if row
                for field in (row.club, row.no, row.venue, row.row if row.row > 0 else ""))
@@ -57,7 +58,7 @@ def _cells(entry, model):
         source = "候选 " + "、".join(text(r.row) for r in entry.candidates)
     return [entry.kind, _number(entry), text(device.get("id")), text(current.club) if current else "",
             text(current.venue) if current else "", text(history.club) if history else "",
-            text(history.venue) if history else "", source]
+            text(history.venue) if history else "", source, model.difference_note(entry)]
 
 
 def _candidate_text(entry):
@@ -68,40 +69,71 @@ def _history_text(row):
     return f"第 {row.row} 行　{row.club or '—'}　场地号 {row.venue or '—'}　桌号 {row.no or '—'}"
 
 
-class ReconciliationDialog(PaymentDialog):
-    """按差异类型和两侧的设备信息筛选，导出顺序与显示顺序一致。"""
+class DifferencePage(QWidget):
+    """在冲突处理窗口内核对设备差异，只对历史独有行开放多录确认。"""
 
-    def __init__(self, page, month):
-        width, height = DIALOG_SIZE["L"]
-        super().__init__(page, f"{month} 设备差异核对", "复制桌号", width=width, height=height)
+    open_bill = Signal(str)
+
+    def __init__(self, parent, session, month):
+        super().__init__(parent)
+        self.session = session
         self.month = month
-        self.model = page.model
+        self.model = session.model
         self.filtered_rows = []
-        self.summary = BodyLabel(_summary(self.model), self.widget)
-        self.summary.setWordWrap(True)
-        self.summary.setToolTip("各项按差异记录统计，重号按设备计")
-        self.viewLayout.addWidget(self.summary)
+        self._entry = None
+        self._applying = False
+        root = QVBoxLayout(self)
+        root.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], 0)
+        root.setSpacing(SPACE["sm"])
+        self._setup_filters(root)
+        self._setup_table(root)
+        self._setup_actions(root)
+        self.session.changed.connect(self.refresh)
+        self.session.status.connect(self._controls)
+        self.session.assignment_finished.connect(self._apply_finished)
+        self.refresh()
 
+    def _setup_filters(self, root):
         bar = QHBoxLayout()
         bar.setSpacing(SPACE["sm"])
-        self.kind = ComboBox(self.widget)
+        self.scope = SegmentedWidget(self)
+        self.scope.addItem("pending", "待处理")
+        self.scope.addItem("resolved", "已处理")
+        self.scope.setCurrentItem("pending")
+        self.kind = ComboBox(self)
         self.kind.setAccessibleName("差异类型")
         self.kind.addItems(["全部差异", *KINDS])
-        self.kind.setFixedWidth(SIZE["field_mid"])
-        self.search = SearchLineEdit(self.widget)
-        self.search.setAccessibleName("球房、桌号、场地号、设备 ID、台账行号")
+        self.kind.setFixedWidth(SIZE["field_narrow"])
+        self.search = SearchLineEdit(self)
+        self.search.setAccessibleName("球房、桌号、场地号、设备 ID、台账行号、处理说明")
         self.search.setPlaceholderText("球房、桌号、行号")
         self.search.setMaximumWidth(SIZE["field_wide"])
-        self.count = CaptionLabel(self.widget)
-        self.export_btn = PushButton(FluentIcon.SAVE, "导出差异", self.widget)
+        self.count = CaptionLabel(self)
+        self.export_btn = PushButton(FluentIcon.SAVE, "导出差异", self)
+        bar.addWidget(self.scope, 0, Qt.AlignmentFlag.AlignLeft)
         bar.addWidget(self.kind)
         bar.addWidget(self.search, 1)
-        bar.addStretch()
         bar.addWidget(self.count)
+        bar.addStretch()
         bar.addWidget(self.export_btn)
-        self.viewLayout.addLayout(bar)
+        root.addLayout(bar)
+        status = QHBoxLayout()
+        self.summary = BodyLabel(self)
+        self.summary.setToolTip("各项按差异记录统计，重号按设备计")
+        self.message = CaptionLabel(self)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.message.setWordWrap(True)
+        status.addWidget(self.summary)
+        status.addWidget(self.message, 1)
+        root.addLayout(status)
+        self.scope.currentItemChanged.connect(self._filter)
+        self.kind.currentIndexChanged.connect(self._filter)
+        self.search.textChanged.connect(self._filter)
+        self.export_btn.clicked.connect(self._export)
 
-        self.table = TableWidget(self.widget)
+    def _setup_table(self, root):
+        self.table = TableWidget(self)
         self.table.setColumnCount(len(HEADERS))
         self.table.setHorizontalHeaderLabels(HEADERS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -116,34 +148,81 @@ class ReconciliationDialog(PaymentDialog):
         header.setStretchLastSection(False)
         venue_width = COLUMN_WIDTHS["场地号"] + SPACE["lg"]
         for col, size in enumerate((venue_width, COLUMN_WIDTHS["桌号"], COLUMN_WIDTHS["场地号"],
-                                    None, venue_width, None, venue_width, SIZE["field_narrow"])):
+                                    None, venue_width, None, venue_width, SIZE["field_narrow"], None)):
             if size:
                 self.table.setColumnWidth(col, size)
             else:
                 header.setSectionResizeMode(col, QHeaderView.ResizeMode.Stretch)
         bind_table_copy_shortcut(self.table)
-        self.viewLayout.addWidget(self.table, 1)
+        self.table.itemSelectionChanged.connect(self._selection)
+        root.addWidget(self.table, 1)
 
-        self.empty = BodyLabel(self.widget)
+        self.empty = BodyLabel(self)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.viewLayout.addWidget(self.empty, 1)
-        self.details = TextEdit(self.widget)
+        root.addWidget(self.empty, 1)
+        self.details = TextEdit(self)
         self.details.setReadOnly(True)
         self.details.setFixedHeight(SIZE["overview_card"])
-        self.viewLayout.addWidget(self.details)
-        self.message = CaptionLabel(self.buttonGroup)
-        self.buttonLayout.insertWidget(0, self.message)
+        root.addWidget(self.details)
 
-        self.kind.currentIndexChanged.connect(self._filter)
-        self.search.textChanged.connect(self._filter)
-        self.table.itemSelectionChanged.connect(self._selection)
-        self.export_btn.clicked.connect(self._export)
-        self._filter()
+    def _setup_actions(self, root):
+        bar = QHBoxLayout()
+        bar.setSpacing(SPACE["sm"])
+        self.copy_btn = PushButton(FluentIcon.COPY, "复制桌号", self)
+        self.bill_choice = ComboBox(self)
+        self.bill_choice.setAccessibleName("同球房账单")
+        self.bill_choice.setFixedWidth(SIZE["field_wide"])
+        self.bill_btn = PushButton("核对账单", self)
+        self.note = LineEdit(self)
+        self.note.setAccessibleName("多录备注")
+        self.note.setPlaceholderText("备注（选填）")
+        self.note.setMaxLength(100)
+        self.note.setToolTip("备注最多 100 字")
+        self.note.setMaximumWidth(SIZE["field_wide"])
+        self.confirm_btn = PrimaryPushButton("确认多录", self)
+        self.undo_btn = PushButton("撤销处理", self)
+        self.close_btn = PushButton("关闭", self)
+        for button in (self.confirm_btn, self.undo_btn, self.bill_btn, self.close_btn):
+            button.setMinimumWidth(SIZE["button_min_w"])
+        bar.addWidget(self.copy_btn)
+        bar.addWidget(self.bill_choice)
+        bar.addWidget(self.bill_btn)
+        bar.addStretch()
+        bar.addWidget(self.note, 1)
+        bar.addWidget(self.confirm_btn)
+        bar.addWidget(self.undo_btn)
+        bar.addWidget(self.close_btn)
+        root.addLayout(bar)
 
-    def _filter(self):
-        kind = self.kind.currentText() if self.kind.currentIndex() > 0 else ""
+        self.close_btn.clicked.connect(lambda: self.window().close())
+        self.copy_btn.clicked.connect(self._copy)
+        self.confirm_btn.clicked.connect(lambda: self._apply(False))
+        self.undo_btn.clicked.connect(lambda: self._apply(True))
+        self.bill_choice.currentIndexChanged.connect(self._controls)
+        self.bill_btn.clicked.connect(self._open_bill)
+
+    @property
+    def resolved(self):
+        return self.scope.currentRouteKey() == "resolved"
+
+    def refresh(self, *_):
+        self.model = self.session.model
+        self.scope.widget("pending").setText(f"待处理 {len(self.model.differences):,}")
+        self.scope.widget("resolved").setText(f"已处理 {len(self.model.resolved_differences):,}")
+        self._filter(refresh=True)
+
+    def _filter(self, *_, refresh=False):
+        # 已处理只列原表多录，切回待处理时恢复原差异类型。
+        resolved = self.resolved
+        self.kind.setVisible(not resolved)
+        self.summary.setText("原表多录，历史收款记录保留。" if resolved else _summary(self.model))
+        for col in (2, 3, 4):
+            self.table.setColumnHidden(col, resolved)
+        self.table.setColumnHidden(len(HEADERS) - 1, not resolved)
+        source = self.model.resolved_differences if resolved else self.model.differences
+        kind = self.kind.currentText() if not resolved and self.kind.currentIndex() > 0 else ""
         term = self.search.text().strip().casefold()
-        self.filtered_rows = [row for row in self.model.differences
+        self.filtered_rows = [row for row in source
                               if (not kind or row.kind == kind) and (not term or _matches(row, self.model, term))]
         count = len(self.filtered_rows)
         self.count.setText(f"共 {count:,} 条")
@@ -151,25 +230,29 @@ class ReconciliationDialog(PaymentDialog):
         self.table.setVisible(bool(count))
         self.details.setVisible(bool(count))
         self.empty.setVisible(not count)
-        self.empty.setText("没有符合条件的差异" if self.model.differences else "暂无设备差异记录")
-        self.message.clear()
+        self.empty.setText("没有符合条件的差异" if source else
+                           "暂无已处理的设备差异" if resolved else "暂无待处理的设备差异")
 
         # 更新列表期间不读取旧选区，避免复制到筛选前的桌号。
         self.table.setUpdatesEnabled(False)
         try:
             with QSignalBlocker(self.table):
+                self.table.clearSelection()
                 self.table.clearContents()
                 self.table.setRowCount(count)
                 for index, entry in enumerate(self.filtered_rows):
                     for col, value in enumerate(_cells(entry, self.model)):
                         item = QTableWidgetItem(value or "—")
-                        if col == len(HEADERS) - 1:
+                        if HEADERS[col] == "台账行号":
                             item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                        if value:
+                            item.setToolTip(value)
                         self.table.setItem(index, col, item)
-                if count:
-                    self.table.setCurrentCell(0, 0)
+                # 多录确认和外部刷新后不自动选中下一条，避免连点处理另一张桌。
+                if count and self._entry in self.filtered_rows:
+                    self.table.selectRow(self.filtered_rows.index(self._entry))
+                elif count and (not refresh or self._entry is None):
                     self.table.selectRow(0)
-                    self.table.scrollToTop()
         finally:
             self.table.setUpdatesEnabled(True)
         self._selection()
@@ -186,8 +269,14 @@ class ReconciliationDialog(PaymentDialog):
 
     def _selection(self):
         entry = self._selected()
-        self.yesButton.setText("复制桌号")
-        self.yesButton.setEnabled(bool(entry and _number(entry)))
+        if self._entry != entry:
+            self.note.clear()
+            self.message.clear()
+        self._entry = entry
+        self.copy_btn.setText("复制桌号")
+        self.copy_btn.setEnabled(bool(entry and _number(entry)))
+        self._set_bills(entry)
+        self._controls()
         if not entry:
             self.details.clear()
             return
@@ -201,7 +290,8 @@ class ReconciliationDialog(PaymentDialog):
             lines.append("历史台账　" + _history_text(entry.history))
         if entry.kind == "仅历史台账":
             row = entry.history
-            lines.append("球桌管理中没有同号设备，历史收款记录保留。")
+            note = self.model.difference_note(entry)
+            lines.append("处理说明　" + note if note else "球桌管理中没有同号设备，历史收款记录保留。")
             if row.club and row.venue:
                 numbers = {r.no for r in self.model.current if r.club == row.club and r.venue == row.venue and r.no}
                 if numbers:
@@ -210,25 +300,92 @@ class ReconciliationDialog(PaymentDialog):
             lines.append("候选历史行　" + _candidate_text(entry))
         self.details.setPlainText("\n".join(lines))
 
-    def validate(self):
+    def _set_bills(self, entry):
+        # 优先定位同球房待核账单。没有待核时才回查人工归属，避免打开无法核对的自动匹配项。
+        rows = (entry.current, entry.history, *entry.candidates) if entry else ()
+        clubs = {r.club for r in rows if r and r.club}
+        bills = [b for b in self.model.unmatched.get(self.month, ()) if b.club in clubs]
+        if clubs and not bills:
+            assigned = {self.model.matches[key].id for key in self.model.manual_matched if key[1] == self.month}
+            bills = [b for b in self.model.ledger.bills_for(self.month) if b.club in clubs and b.id in assigned]
+        with QSignalBlocker(self.bill_choice):
+            self.bill_choice.clear()
+            if len(bills) > 1:
+                self.bill_choice.addItem("选择账单")
+            for bill in bills:
+                label = f"账单 {bill.id}　{bill.contract or '未绑合同'}　{bill.club}"
+                self.bill_choice.addItem(label, userData=bill.id)
+        self.bill_choice.setVisible(len(bills) > 1)
+        self.bill_btn.setVisible(bool(bills))
+
+    def _open_bill(self):
+        bill_id = self.bill_choice.currentData()
+        if bill_id and self._selected() and not self._applying:
+            self.open_bill.emit(bill_id)
+
+    def _controls(self, *_):
+        editable = bool(self._entry and self._entry.kind == "仅历史台账" and self._entry.history)
+        available = editable and not self._applying and not self.session.task
+        self.note.setVisible(editable and not self.resolved)
+        self.confirm_btn.setVisible(editable and not self.resolved)
+        self.undo_btn.setVisible(editable and self.resolved)
+        self.confirm_btn.setEnabled(available and not self.resolved)
+        self.undo_btn.setEnabled(available and self.resolved)
+        self.bill_btn.setEnabled(bool(self.bill_choice.currentData()) and not self._applying)
+        for control in (self.table, self.scope, self.kind, self.search, self.note, self.bill_choice):
+            control.setEnabled(not self._applying)
+
+    def _apply(self, undo):
+        entry = self._selected()
+        if (self._applying or self.session.task or not entry or entry.kind != "仅历史台账"
+                or not entry.history or self.resolved != undo):
+            return
+        if self.model is not self.session.model:
+            self.refresh()
+            self.message.setText("收款数据已更新，请重新核对。")
+            return
+        try:
+            ledger = self.session.ledger.with_difference_resolution(entry, None if undo else self.note.text().strip())
+        except ValueError as error:
+            self.message.setText(str(error))
+            return
+
+        # 本机保存同步返回。共享保存由发起操作的页面接收结果，失败时保留原选择和备注。
+        target = f"第 {entry.history.row} 行　{entry.history.no}"
+        message = f"{target} 已撤销多录确认。" if undo else f"{target} 已确认原表多录。"
+        self._applying = True
+        self._controls()
+        self.message.setText("正在保存设备差异")
+        accepted = self.session.apply_local(ledger, message)
+        if not accepted or not self.session.shared:
+            self._apply_finished(message if accepted else self.session.message)
+
+    def _apply_finished(self, message):
+        if self._applying:
+            self._applying = False
+            self._controls()
+            self.message.setText(message)
+
+    def _copy(self):
         entry = self._selected()
         if entry and _number(entry):
             QApplication.clipboard().setText(_number(entry))
-            self.yesButton.setText("已复制")
-        return False
+            self.copy_btn.setText("已复制")
 
     def _export(self):
         if not self.filtered_rows:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "导出设备差异", f"设备差异_{self.month}.xlsx",
+        # 文件选择期间共享账本可能更新，导出用户打开对话框时看到的这一批。
+        prefix = "设备差异_已处理" if self.resolved else "设备差异"
+        headers = [*HEADERS, *(name for name, _ in DEVICE_FIELDS), "候选历史行"]
+        rows = [[*_cells(row, self.model), *self._device(row), _candidate_text(row)]
+                for row in self.filtered_rows]
+        path, _ = QFileDialog.getSaveFileName(self, "导出设备差异", f"{prefix}_{self.month}.xlsx",
                                               "Excel 工作簿 (*.xlsx)")
         if not path:
             return
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
-        headers = [*HEADERS, *(name for name, _ in DEVICE_FIELDS), "候选历史行"]
-        rows = [[*_cells(row, self.model), *self._device(row), _candidate_text(row)]
-                for row in self.filtered_rows]
         try:
             count = export_xlsx(path, headers, rows, sheet_title="设备差异")
         except PermissionError:

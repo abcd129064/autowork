@@ -1,10 +1,12 @@
 """在独立窗口对照租赁账单和候选桌台，人工归属不改变后台合同。"""
+from dataclasses import replace
+
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QSize
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout,
-                               QHeaderView, QListWidgetItem, QSizePolicy, QSplitter,
+                               QHeaderView, QListWidgetItem, QSizePolicy, QSplitter, QStackedWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, ListWidget,
+from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, FluentIcon, ListWidget, Pivot,
                             PrimaryPushButton, PushButton, SearchLineEdit, StrongBodyLabel,
                             SubtitleLabel, TableWidget, TransparentPushButton, TransparentToolButton,
                             isDarkTheme, qconfig, themeColor)
@@ -18,6 +20,7 @@ from core.payment_ledger import CUTOVER, export_xlsx, money_text
 from core.payment_roster import row_label
 from core.table_shortcuts import bind_table_copy_shortcut
 from windows.payment.common import SIZE, SPACE
+from windows.payment.reconciliation import DifferencePage
 
 
 _LINES = Qt.ItemDataRole.UserRole + 1
@@ -117,7 +120,7 @@ def _plain(label):
 
 
 class ConflictDialog(FramelessWindow):
-    """左侧逐笔定位，右侧对照账单与候选桌台，保存后继续下一笔。"""
+    """同一账期共用一扇核对窗口，设备处理和账单归属各自保存。"""
 
     def __init__(self, page, month, *, bill_id=None):
         super().__init__(page)
@@ -126,7 +129,6 @@ class ConflictDialog(FramelessWindow):
             self.updateFrameless()
         self.setTitleBar(FluentTitleBar(self))
         self.setWindowIcon(page.window().windowIcon())
-        self.setWindowTitle(f"设备收款    {month} 账单归属")
         self.setMinimumSize(SIZE["window_min_w"], SIZE["window_min_h"])
         area = page.screen().availableGeometry()
         self.resize(min(area.width(), DIALOG_SIZE["L"][0] + SIZE["field_mid"]),
@@ -134,6 +136,7 @@ class ConflictDialog(FramelessWindow):
         self.move(area.center() - self.rect().center())
         self.session = page.session
         self.month = month
+        self._bill_source = self._source_for_bills()
         self.bills = []
         self.checked_rows = set()
         self.drafts = {}
@@ -142,8 +145,32 @@ class ConflictDialog(FramelessWindow):
         root = QVBoxLayout(self)
         root.setContentsMargins(SPACE["2xs"], self.titleBar.height(), SPACE["2xs"], SPACE["sm"])
         root.setSpacing(SPACE["sm"])
-        self.splitter = _splitter(self)
-        root.addWidget(self.splitter, 1)
+        self.pivot = Pivot(self)
+        self.stack = QStackedWidget(self)
+        root.addWidget(self.pivot, 0, Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(self.stack, 1)
+        self.bill_page = QWidget(self.stack)
+        self.stack.addWidget(self.bill_page)
+        self.pivot.addItem("bills", "账单归属", icon=FluentIcon.DOCUMENT)
+        self.difference_page = None
+        if month >= CUTOVER:
+            self.difference_page = DifferencePage(self.stack, self.session, month)
+            self.stack.addWidget(self.difference_page)
+            self.pivot.addItem("devices", "设备差异", icon=FluentIcon.LIBRARY)
+            self.difference_page.open_bill.connect(self.locate)
+        else:
+            self.pivot.hide()
+        self.pivot.currentItemChanged.connect(self._switch_page)
+        self._update_counts()
+        self.pivot.setCurrentItem("bills")
+        self._switch_page("bills")
+
+        # 将账单的分栏和操作区放在同一页，切换页签不会重建表格或丢失未保存的选择。
+        bills = QVBoxLayout(self.bill_page)
+        bills.setContentsMargins(0, 0, 0, 0)
+        bills.setSpacing(SPACE["sm"])
+        self.splitter = _splitter(self.bill_page)
+        bills.addWidget(self.splitter, 1)
         self._setup_queue()
         body, layout = _panel(self.splitter, SIZE["dialog_min_w"])
         layout.setContentsMargins(0, 0, 0, 0)
@@ -152,7 +179,7 @@ class ConflictDialog(FramelessWindow):
         layout.addWidget(self.compare, 1)
         self._setup_facts()
         self._setup_desks()
-        self._setup_actions(root)
+        self._setup_actions(bills)
         self.splitter.setSizes([SIZE["field_wide"], self.width() - SIZE["field_wide"]])
         self.compare.setSizes([SIZE["field_wide"], self.width() - 2 * SIZE["field_wide"]])
         for split in (self.splitter, self.compare):
@@ -168,6 +195,27 @@ class ConflictDialog(FramelessWindow):
         self._reload()
         if bill_id:
             self.locate(bill_id)
+
+    def _switch_page(self, key):
+        devices = key == "devices" and self.difference_page is not None
+        self.stack.setCurrentWidget(self.difference_page if devices else self.bill_page)
+        title = "设备差异" if devices else "账单归属"
+        self.setWindowTitle(f"设备收款    {self.month} {title}")
+
+    def _update_counts(self):
+        model = self.session.model
+        self.pivot.setItemText("bills", f"账单归属 ({len(model.unmatched.get(self.month, ()))})")
+        if self.difference_page is not None:
+            self.pivot.setItemText("devices", f"设备差异 ({len(model.differences)})")
+
+    def _source_for_bills(self):
+        # 只确认或撤销多录时，桌台与账单未变，原勾选仍然有效。
+        ledger = self.session.ledger
+        if "difference_resolutions" not in ledger.table_meta:
+            return ledger
+        meta = dict(ledger.table_meta)
+        meta.pop("difference_resolutions")
+        return replace(ledger, table_meta=meta)
 
     def _setup_queue(self):
         pane, layout = _panel(self.splitter, SIZE["field_mid"] + SIZE["button_min_w"])
@@ -334,8 +382,11 @@ class ConflictDialog(FramelessWindow):
         super().closeEvent(event)
 
     def locate(self, bill_id):
-        # 从单月详情跳转时，原有筛选可能把指定账单挡在列表外。
-        self.scope.setCurrentIndex(0)
+        # 已经归属的账单在人工归属列表内，需先切换范围再定位。
+        self.pivot.setCurrentItem("bills")
+        assigned = any(key[1] == self.month and self.session.model.matches[key].id == bill_id
+                       for key in self.session.model.manual_matched)
+        self.scope.setCurrentIndex(1 if assigned else 0)
         self.bill_search.clear()
         index = next((i for i, b in enumerate(self.bills) if b.id == bill_id), None)
         if index is not None:
@@ -346,6 +397,11 @@ class ConflictDialog(FramelessWindow):
         return self.bills[row] if 0 <= row < len(self.bills) else None
 
     def _data_changed(self, *_):
+        self._update_counts()
+        current = self._source_for_bills()
+        if not self._applying and current == self._bill_source:
+            return
+        self._bill_source = current
         # 其他窗口可能已换过整份清单，旧行号不能继续作为待保存的选择。
         discarded = bool(self.drafts) and not self._applying
         if not self._applying:

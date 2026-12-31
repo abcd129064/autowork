@@ -390,7 +390,22 @@ class Ledger:
     def roster(self):
         from core.payment_roster import DeviceRoster
 
-        return DeviceRoster(self.bindings, self.table_meta.get("roster"))
+        return DeviceRoster(self.bindings, self.table_meta.get("roster"),
+                            self.table_meta.get("difference_resolutions", ()))
+
+    @staticmethod
+    def _resolution_meta(meta, records):
+        meta = dict(meta)
+        if records:
+            meta["difference_resolutions"] = records
+        else:
+            meta.pop("difference_resolutions", None)
+        return meta
+
+    def with_difference_resolution(self, entry, note=""):
+        """确认历史台账多录，传入 None 撤销。各接口账期共用同一份清单。"""
+        records = self.roster().review(entry, note)
+        return replace(self, table_meta=self._resolution_meta(self.table_meta, records))
 
     def _billing_rows(self, roster):
         # 重新预填会改变行号。换桌或换场后，原设备的起收月不能跟着旧桌号走。
@@ -424,12 +439,20 @@ class Ledger:
         return updated
 
     def _replace_sources(self, rows, meta):
+        from core.payment_roster import DeviceRoster
+
+        # 接口返回的是设备资料，处理记录来自收款台账。重新配对后只保留仍唯一命中的旧行。
+        records = self.table_meta.get("difference_resolutions", ())
+        if records or self.manual_links:
+            current = DeviceRoster(rows, meta.get("roster"), records)
+        if records or "difference_resolutions" in meta:
+            meta = self._resolution_meta(meta, current.resolution_records() if records else ())
         updated = replace(self, bindings=rows, table_meta=meta)
         if not self.manual_links:
             return updated
 
         # 清单已启用时按设备 ID 和场地核对。重新预填使设备从清单独有变成已配对时，人工归属跟着转到新行。
-        previous, current = self.roster(), updated.roster()
+        previous = self.roster()
         use_ids = bool(previous.devices and current.devices)
 
         def identity(row, roster):
@@ -790,6 +813,7 @@ class CollectionView:
         # 历史行保持原样。接口月只在管理清单内匹配，缺失或换场的旧桌不再参与分配。
         self.roster = ledger.roster()
         self.differences = self.roster.differences
+        self.resolved_differences = self.roster.resolved_differences
         self._starts = ledger._billing_rows(self.roster)
         # 起收前的试用记录只供历史查询，接口月的试用状态由账单给出。
         self.current = [replace(r, mode="") if r.row in self._starts and r.mode == "试用" else r
@@ -921,6 +945,9 @@ class CollectionView:
 
     def device(self, row):
         return self.roster.devices.get(row.row, {})
+
+    def difference_note(self, entry):
+        return self.roster.difference_note(entry)
 
     def billing_start(self, row):
         """返回该设备已确认的起收月，未确认时为空。"""

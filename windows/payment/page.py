@@ -24,7 +24,6 @@ from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, 
 from windows.payment.details import TableDetailDialog, MonthDetailDialog
 from windows.payment.dialogs import JumpDialog, ReminderDialog
 from windows.payment.login import LeaseLogin
-from windows.payment.reconciliation import ReconciliationDialog
 from windows.payment.summary import Summary
 
 
@@ -713,21 +712,24 @@ class PaymentPage(QWidget):
             self.session.refresh_roster()
 
     def _show_differences(self):
-        ReconciliationDialog(self, self.month.currentText()).present()
+        return self._open_conflict(self.month.currentText(), differences=True)
 
     def _show_pending(self):
         self._open_conflict(self.month.currentText())
 
-    def _open_conflict(self, month, bill_id=None):
+    def _open_conflict(self, month, bill_id=None, *, differences=False):
         # 同一账期只开一扇核对窗口。回到详情再打开时保留分栏宽度和勾选。
         dialog = next((w for w in self.findChildren(ConflictDialog)
                        if w.month == month and w.isVisible()), None)
         if dialog is None:
             dialog = ConflictDialog(self, month, bill_id=bill_id)
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.pivot.setCurrentItem("devices" if differences else "bills")
             dialog.show()
         elif bill_id:
             dialog.locate(bill_id)
+        else:
+            dialog.pivot.setCurrentItem("devices" if differences else "bills")
         if dialog.isMinimized():
             dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)
         dialog.raise_()
