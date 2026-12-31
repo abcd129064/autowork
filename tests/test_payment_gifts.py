@@ -95,6 +95,112 @@ def test_gift_needs_a_unique_complete_binding_in_one_venue(problem):
     assert not model.gifts and not model.matches
 
 
+def _shared_source():
+    # 合同和租赁设备都在签约球房名下，球桌管理保留第二家店自己的名称和场地号。
+    data = _source(0, 50, 0, 0, 0, 0, 0)
+    data["contracts"] = {"19": dict(contractNo="C1", clubName="甲球房", startTime="2026-09-01",
+                                    equipmentNum="7", payNum="6", contractState="EFFECTIVE")}
+    for i, (device, rental) in enumerate(zip(data["roster"], data["equipments"])):
+        if i >= 5:
+            device.update(name=f"02-{i}", roomName="甲球房（东店）", roomCode="02")
+        rental.update(id=30 + i, contractId=19, tableNo=device["name"], installTime="2026-06-16")
+    return data
+
+
+@pytest.mark.parametrize("state", ["1", "0"])
+def test_shared_contract_keeps_each_site_and_excludes_the_gift(state):
+    bill = _bill(7, 6, state)
+    ledger = Ledger(_history(5)).synced(CUTOVER, [bill], _shared_source())
+    # 旧版已保存两店的当月绑定和逐桌收费标记，但分店缺少 bound。
+    old = replace(ledger, table_meta={k: v for k, v in ledger.table_meta.items() if k != "shared_by_month"})
+    assert "bound" not in old.table_meta["fee_by_month"][CUTOVER]["106"]
+    for source in (old, ledger, decode(pack_meta(ledger), encode(ledger))):
+        model = CollectionView(source)
+        _assert_split(model, CUTOVER, bill, "01-2")
+        assert len(model.groups(CUTOVER, keyword="c1")[0]) == 7
+        branch = [r for r in model.current if r.venue == "02"]
+        assert len(branch) == 2 and all(r.club == "甲球房（东店）" for r in branch)
+        for row in branch:
+            assert model.table_fields(row)["contract_no"] == "C1"
+            assert model.table_fields(row)["contract_start"] == "2026-09-01"
+            assert (row.row, CUTOVER) in model.bridge_matched
+        assert not model.groups(CUTOVER)[2] and not model.manual_matched
+    assert "shared_by_month" not in old.table_meta
+
+
+@pytest.mark.parametrize("problem", ["count", "pay", "owner", "contract_id", "other_store", "duplicate",
+                                     "other_binding", "missing_fee", "wrong_gift", "two_bills", "stale",
+                                     "ambiguous_site", "future", "duplicate_contract", "wrong_bill"])
+def test_shared_contract_requires_complete_monthly_evidence(problem):
+    data = _shared_source()
+    bills = [_bill(7, 6)]
+    contract = data["contracts"]["19"]
+    last = data["equipments"][-1]
+    if problem == "count":
+        contract["equipmentNum"] = 6
+    elif problem == "pay":
+        contract["payNum"] = 7
+    elif problem == "owner":
+        last["clubName"] = "另一球房"
+    elif problem == "contract_id":
+        last["contractId"] = 20
+    elif problem == "other_store":
+        data["roster"][-1]["roomName"] = "乙球房（东店）"
+    elif problem == "ambiguous_site":
+        data["roster"][-1]["roomName"] = "甲球房（西店）"
+    elif problem == "future":
+        contract["startTime"] = "2027-01-01"
+    elif problem == "duplicate_contract":
+        data["contracts"]["20"] = dict(contract)
+    elif problem == "wrong_bill":
+        bills = [_bill(6, 6)]
+    elif problem == "duplicate":
+        data["equipments"].append(dict(last))
+    elif problem == "other_binding":
+        data["equipments"].append(dict(last, contractNo="C2"))
+    elif problem == "missing_fee":
+        data["roster"][-1].pop("feeStatus")
+    elif problem == "wrong_gift":
+        data["roster"][1]["feeStatus"] = 0
+    elif problem == "two_bills":
+        bills.append(_bill(7, 6, key="D2"))
+    ledger = Ledger(_history(5)).synced(CUTOVER, bills, data)
+    if problem == "stale":
+        ledger = ledger.synced(CUTOVER, bills, dict(data, roster=[]))
+        ledger = ledger.with_roster(data["roster"])
+    view = CollectionView(ledger)
+    assert view.unmatched[CUTOVER] == bills and not view.matches and not view.gifts
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_same_history_code_cannot_confirm_a_shared_contract_on_its_own(confirmed):
+    data = _shared_source()
+    data["roster"][1]["feeStatus"] = 0
+    data["contracts"]["19"]["payNum"] = 7
+    if not confirmed:
+        data["equipments"][-1]["contractId"] = None
+    rows = [replace(row, club=d["roomName"], venue=d["roomCode"], no=d["name"])
+            for row, d in zip(_history(7), data["roster"])]
+    bill = _bill(7, 7)
+    view = CollectionView(Ledger(rows).synced(CUTOVER, [bill], data))
+    assert view.unmatched[CUTOVER] == ([] if confirmed else [bill])
+    assert len(view.matches) == (7 if confirmed else 0)
+
+
+def test_next_month_rebinding_does_not_move_shared_payment_or_expose_old_contract():
+    bill = _bill(7, 6)
+    first = Ledger(_history(5)).synced(CUTOVER, [bill], _shared_source())
+    jan = _shared_source()
+    jan["equipments"][-1].update(contractId=None, contractNo="")
+    next_bill = replace(bill, id="D2")
+    later = first.synced("2027-01", [next_bill], jan)
+    view = CollectionView(decode(pack_meta(later), encode(later)))
+    _assert_split(view, CUTOVER, bill, "01-2")
+    assert len(view.groups(CUTOVER, keyword="C1")[0]) == 7
+    assert view.unmatched["2027-01"] == [next_bill]
+    assert not view.table_fields(view.current[-1])["contract_no"]
+
+
 def test_roster_refresh_and_next_month_do_not_reassign_saved_gift_after_sql_roundtrip():
     december = _bill(2, 1)
     january = _bill(2, 1, state="0", key="J1")

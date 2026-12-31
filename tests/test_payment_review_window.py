@@ -141,6 +141,73 @@ def test_historical_period_has_only_bill_review(page):
     dialog = page._open_conflict(HISTORY[-1], "103")
     assert dialog.stack.count() == 1 and dialog.stack.currentWidget() is dialog.bill_page
     assert dialog.current_bill().id == "103"
+    assert dialog.count_labels["实际绑定数"].text() == "—"
+
+
+def test_contract_bill_and_binding_counts_follow_bill_not_filter(page, monkeypatch, tmp_path):
+    from openpyxl import load_workbook
+    from windows.payment import assignment
+
+    # 两桌都绑了合同，本期账单只收一桌。同球房还存在另一份合同。
+    original = page.ledger
+    first, second = original.snapshots[CUTOVER]
+    meta = {**original.table_meta, "contracts": {
+        "1": dict(contractNo="B1", clubName=first.club, equipmentNum="2"),
+        "2": dict(contractNo="B2", clubName=first.club, equipmentNum=4),
+    }, "equipments": [dict(contractId=1, tableNo=no) for no in ("001", "002", "002")]}
+    ledger = original.synced(CUTOVER, [replace(first, pay_count=1), replace(second, count=3, pay_count=-1)], meta)
+    assert page.session.apply_local(ledger)
+    dialog = page._open_conflict(CUTOVER, "101")
+    dialog.keyword.setText("001")
+    assert dialog.candidates.count() == 1
+    assert {k: v.text() for k, v in dialog.count_labels.items()} == {
+        "合同设备数": "2 台", "账单设备数": "1 台", "实际绑定数": "2 台"}
+    assert dialog.facts["收费设备数"].text() == "1 台"
+    assert dialog.binding_label.text().endswith("001、002")
+
+    # 切换账单后，窗口和导出按各自的合同显示。没有绑定和没有数据分开处理。
+    dialog.next_btn.click()
+    assert dialog.current_bill().id == "102"
+    assert dialog.counts == (4, 3, 0)
+    assert dialog.binding_label.text().endswith("未绑定")
+    path = tmp_path / "pending.xlsx"
+
+    def refresh_while_choosing_path(*_):
+        assert page.session.apply_local(original)
+        return str(path), ""
+
+    monkeypatch.setattr(assignment.QFileDialog, "getSaveFileName", refresh_while_choosing_path)
+    monkeypatch.setattr("core.utils.show_info_bar", lambda *a, **kw: None)
+    dialog.export_btn.click()
+    assert dialog.counts == (None, 1, None)
+    book = load_workbook(path)
+    try:
+        header, *rows = book.active.values
+        columns = (*dialog.count_labels, "接口绑定桌号", "收费设备数")
+        assert [[row[header.index(k)] for k in columns] for row in rows] == [
+            ["2", "1", "2", "001、002", "1"], ["4", "3", "0", None, None]]
+    finally:
+        book.close()
+    dialog.bill_search.setText("无匹配")
+    assert not dialog.count_bar.isVisible()
+
+
+def test_unknown_counts_and_month_specific_bindings():
+    from windows.payment.assignment import _review_counts
+
+    ledger = _ledger()
+    bill = ledger.snapshots[CUTOVER][0]
+    # 旧账期只有空映射，后续月份传回的设备清单不能证明该月为零。
+    ledger.table_meta.update(contracts=None, equipments=[dict(contractNo="B2", tableNo="003")])
+    assert _review_counts(ledger, CUTOVER, bill) == ((None, 1, None), ())
+    contract = dict(contractNo=bill.contract, clubName=bill.club, equipmentNum="2")
+    ledger.table_meta["contracts"] = {"0": None, "1": contract}
+    ledger.bridge_by_month.update({CUTOVER: {"B1": ["01-a", "01-A"]}, "2027-01": {"B1": ["002", "003"]}})
+    assert _review_counts(ledger, CUTOVER, bill) == ((2, 1, 1), ("01-A",))
+    assert _review_counts(ledger, "2027-01", bill) == ((2, 1, 2), ("002", "003"))
+    assert _review_counts(ledger, CUTOVER, replace(bill, contract="")) == ((None, 1, None), ())
+    ledger.table_meta["contracts"]["2"] = dict(contract, equipmentNum="3")
+    assert _review_counts(ledger, CUTOVER, bill) == ((None, 1, None), ())
 
 
 def test_shared_resolution_reaches_other_session_without_changing_bills(app, server, tmp_path, monkeypatch):

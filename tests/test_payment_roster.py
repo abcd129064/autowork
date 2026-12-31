@@ -73,6 +73,62 @@ def test_new_installations_only_report_incomplete_sites_and_duplicate_numbers():
         (-11, "场地缺失"), (-12, "重复桌号"), (-13, "重复桌号")]
 
 
+def test_new_unbound_desks_show_no_contract_only_for_synced_month():
+    # 同一球房的一桌已绑合同，另一桌未绑。无账单时要按各自的设备记录判断。
+    devices = [desk(11, "A", status="0", createTime="2026-12-26"),
+               desk(12, "B", status="0"), desk(13, "C", status="2", cancelOrderDate="2026-12-28")]
+    meta = {"roster": devices, "equipments": [
+        dict(tableNo="A", clubName="甲球房", contractNo="", contractId=None),
+        dict(tableNo="B", clubName="甲球房", contractNo="B1", contractId=1),
+        dict(tableNo="C", clubName="甲球房")],
+        "contracts": {"1": dict(clubName="甲球房", contractNo="B1", contractState="EFFECTIVE")}}
+    ledger = Ledger().synced(CUTOVER, [], meta)
+    view = CollectionView(ledger)
+    added = view.current[0]
+    assert [view.payment(r, CUTOVER) for r in view.current] == ["无合同", "待核对", "退单"]
+    assert view.payment(added, HISTORY[-1]) == "/" and view.payment(added, "2027-01") == "待同步"
+    assert view.groups(CUTOVER, pay_state="无合同") == ([added], [], [], [])
+    assert not view.eligible(added, CUTOVER) and not view.paid[added.row]
+    assert not view.differences and not view.unmatched[CUTOVER]
+
+    # 当月重新同步后，真实账单和绑定优先。
+    updated = [dict(meta["equipments"][0], contractNo="A1"), *meta["equipments"][1:]]
+    paid = CollectionView(ledger.synced(CUTOVER, [bill(1, "A1", "1")], dict(meta, equipments=updated)))
+    assert paid.payment(added, CUTOVER) == "已付"
+
+    # 下期才签约和付款，回看已同步的 12 月仍是无合同。
+    contracts = {**meta["contracts"], "2": dict(contractNo="A1", clubName=added.club,
+                                               contractState="EFFECTIVE", startTime="2027-01-01")}
+    january = ledger.synced("2027-01", [bill(2, "A1", "1")], dict(meta, equipments=updated, contracts=contracts))
+    later = CollectionView(january)
+    assert later.payment(added, CUTOVER) == "无合同"
+    assert later.payment(added, "2027-01") == "已付"
+
+
+def test_new_desk_remains_pending_if_contract_or_identity_is_uncertain():
+    device = desk(11, "A", status="0")
+    rental = dict(tableNo="A", clubName="甲球房")
+    contract = dict(clubName="甲球房", contractNo="test-code", contractState="EFFECTIVE")
+    for equipments, contracts in [
+            ([], {}), ([rental, rental], {}), ([dict(rental, clubName="其他球房")], {}),
+            ([dict(rental, contractId=22)], {}), ([rental], {"1": contract})]:
+        meta = dict(roster=[device], equipments=equipments, contracts=contracts)
+        view = CollectionView(Ledger().synced(CUTOVER, [], meta))
+        assert view.payment(view.current[0], CUTOVER) == "待核对"
+
+    # 下月才起租的球房合同不能反推本月有合同。异常账单和当月绑定则仍然要核对。
+    meta = dict(roster=[device], equipments=[rental], contracts={"1": dict(contract, startTime="2027-01-01")})
+    ledger = Ledger().synced(CUTOVER, [], meta)
+    view = CollectionView(ledger)
+    assert view.payment(view.current[0], CUTOVER) == "无合同"
+    for no in ("", "A"):
+        issue = replace(bill(1, "B1"), issue="账单字段冲突", no=no)
+        view = CollectionView(ledger.synced(CUTOVER, [issue], meta))
+        assert view.payment(view.current[0], CUTOVER) == "待核对"
+    earlier = replace(ledger, bridge_by_month={CUTOVER: {"B1": ["A"]}})
+    assert CollectionView(earlier).payment(view.current[0], CUTOVER) == "待核对"
+
+
 def test_confirmed_renumber_keeps_history_and_separates_monthly_bills(tmp_path):
     old = history(2, "T-01")
     devices = [desk(10, "02"), desk(11, "03")]

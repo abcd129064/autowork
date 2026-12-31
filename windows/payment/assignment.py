@@ -14,7 +14,7 @@ from qfluentwidgets.window.fluent_window import FluentTitleBar
 from qframelesswindow import FramelessWindow
 
 from core.design_tokens import DIALOG_SIZE, SEMANTIC, UI_V2, ui_color, with_alpha
-from core.payment_ledger import CUTOVER, export_xlsx, money_text
+from core.payment_ledger import CUTOVER, export_xlsx, money_text, text
 from core.payment_roster import row_label
 from core.table_shortcuts import bind_table_copy_shortcut
 from windows.payment.common import SIZE, SPACE
@@ -23,6 +23,32 @@ from windows.payment.reconciliation import DifferencePage
 
 _LINES = Qt.ItemDataRole.UserRole + 1
 _HEIGHT = SIZE["table_row"] + SIZE["chip"]
+_COUNT_TIPS = {
+    "合同设备数": "最近同步的合同档案",
+    "账单设备数": "本期账单缺项时沿用合同设备数",
+    "实际绑定数": "本账期绑定的去重桌号数，含免赠",
+}
+
+
+def _review_counts(ledger, month, bill):
+    """核对页和待核导出共用三项台数，未知值留空。"""
+    code = bill.contract
+    if not code:
+        return (None, bill.count, None), ()
+
+    # 档案以合同 ID 为键。合同号重名时用球房区分，不借用同球房的其他合同。
+    contracts = ledger.table_meta.get("contracts") or {}
+    records = [c for c in contracts.values() if isinstance(c, dict) and text(c.get("contractNo")) == code]
+    matches = [c for c in records if not bill.club or text(c.get("clubName")) in ("", bill.club)]
+    raw = text(matches[0].get("equipmentNum")) if len(matches) == 1 else ""
+    contract_count = int(raw) if raw.isdecimal() else None
+
+    # 绑定快照只按合同号索引。历史补缴、旧缓存缺清单或重号时，不能把缺失显示成零台。
+    tables = ledger.bridge_by_month.get(month)
+    if month < CUTOVER or not tables or len(records) > 1:
+        return (contract_count, bill.count, None), ()
+    numbers = tuple(dict.fromkeys(text(no).upper() for no in tables.get(code, ()) if text(no)))
+    return (contract_count, bill.count, len(numbers)), numbers
 
 
 class _CompareRows:
@@ -240,6 +266,28 @@ class ConflictDialog(FramelessWindow):
         self.reason.setMinimumHeight(SIZE["control"])
         layout.addWidget(self.reason)
 
+        # 三项台数跟随所选账单，右侧筛选只改变可见桌台。
+        self.count_bar = QWidget(self)
+        counts = QHBoxLayout(self.count_bar)
+        counts.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], 0)
+        counts.setSpacing(SPACE["md"])
+        self.count_labels = {}
+        for name, tip in _COUNT_TIPS.items():
+            group = QHBoxLayout()
+            group.setSpacing(SPACE["xs"])
+            label = CaptionLabel(name, self.count_bar)
+            label.setToolTip(tip)
+            value = StrongBodyLabel(self.count_bar)
+            value.setAccessibleName(name)
+            value.setToolTip(tip)
+            value.setMinimumHeight(SIZE["chip"])
+            group.addWidget(label)
+            group.addWidget(value)
+            group.addStretch()
+            counts.addLayout(group, 1)
+            self.count_labels[name] = value
+        layout.addWidget(self.count_bar)
+
     def _setup_facts(self):
         pane, layout = _panel(self.compare, SIZE["field_mid"] + SIZE["overview_card"])
         heading = QHBoxLayout()
@@ -254,7 +302,7 @@ class ConflictDialog(FramelessWindow):
         grid.setHorizontalSpacing(SPACE["xs"])
         grid.setVerticalSpacing(SPACE["xs"])
         grid.setColumnStretch(1, 1)
-        for index, name in enumerate(("合同号", "账单 ID", "订单号", "付款渠道", "设备数", "收费设备数",
+        for index, name in enumerate(("合同号", "账单 ID", "订单号", "付款渠道", "收费设备数",
                                       "本期应收", "本期优惠", "本期实付", "应付参考")):
             label = CaptionLabel(name, pane)
             value = _plain(BodyLabel("—", pane))
@@ -339,11 +387,14 @@ class ConflictDialog(FramelessWindow):
         self.reason.setStyleSheet(f"background: {with_alpha(tone, .12)};"
                                   f"color: {ui_color('title', isDarkTheme())};"
                                   f"padding: {SPACE['2xs']}px {SPACE['sm']}px;")
-        different = bill.pay_count is not None and bill.count != bill.pay_count
+        # 仅标出与另两项不一致的数值。收费数单独比较，免赠不减少实际绑定数。
         foreground = ui_color("title", isDarkTheme())
-        for name in ("设备数", "收费设备数"):
-            highlight = f"background: {with_alpha(tone, .12)};" if different and pending else ""
-            self.facts[name].setStyleSheet(f"color: {foreground}; {highlight}")
+        highlight = f"background: {with_alpha(tone, .12)};" if pending else ""
+        for label, count in zip(self.count_labels.values(), self.counts):
+            distinct = count is not None and None not in self.counts and self.counts.count(count) == 1
+            label.setStyleSheet(f"color: {foreground}; {highlight if distinct else ''}")
+        different = bill.pay_count is not None and bill.pay_count >= 0 and bill.count != bill.pay_count
+        self.facts["收费设备数"].setStyleSheet(f"color: {foreground}; {highlight if different else ''}")
 
     def closeEvent(self, event):
         self.session.changed.disconnect(self._data_changed)
@@ -415,6 +466,7 @@ class ConflictDialog(FramelessWindow):
                              if self.month >= CUTOVER else "历史补缴只读。后台核对合同和设备类型后，需在付款月份重新同步账单。")
         self.compare.setVisible(bill is not None)
         self.reason.setVisible(bill is not None)
+        self.count_bar.setVisible(bill is not None)
         if bill is None:
             self._displayed_id = None
             self.candidates.clear()
@@ -444,8 +496,11 @@ class ConflictDialog(FramelessWindow):
             elif "原人工归属" not in reason:
                 reason = f"{reason}　{record}"
         self.reason.setText(reason or "账单与桌台未能唯一对应")
+        self.counts, self.bound = _review_counts(self.session.ledger, self.month, bill)
+        for label, count in zip(self.count_labels.values(), self.counts):
+            label.setText(f"{count} 台" if count is not None else "—")
         self._style_facts()
-        fields = [bill.contract, bill.id, bill.order_no, bill.channel_text, f"{bill.count} 台",
+        fields = [bill.contract, bill.id, bill.order_no, bill.channel_text,
                   f"{bill.pay_count} 台" if bill.pay_count is not None and bill.pay_count >= 0 else "",
                   *[money_text(v) if v else "" for v in (
                       bill.bill_price, bill.discount_amount, bill.bill_payable, bill.payable)]]
@@ -454,8 +509,8 @@ class ConflictDialog(FramelessWindow):
             label.setToolTip(value or "")
 
         # 接口绑定来自所选账期，台账编号只作参考。保留已移除的原人工桌号方便对照。
-        self.bound = self.session.ledger.bridge_by_month.get(self.month, {}).get(bill.contract, ())
-        summary = "接口绑定桌号　" + ("、".join(self.bound) or "未提供")
+        missing = "未绑定" if self.counts[2] == 0 else "未提供"
+        summary = "接口绑定桌号　" + ("、".join(self.bound) or missing)
         self.binding_label.setText(summary)
         self.binding_label.setToolTip(summary)
         self.binding_label.setVisible(self.month >= CUTOVER)
@@ -541,7 +596,10 @@ class ConflictDialog(FramelessWindow):
 
     def _export_pending(self):
         from core.utils import show_info_bar
+        # 选路径期间共享台账可能刷新，整份导出沿用打开对话框时的快照。
         pending = self.pending
+        model = self.session.model
+        ledger = self.session.ledger
         if not pending:
             self.message.setText("当前没有可导出的待核账单。")
             return
@@ -551,17 +609,20 @@ class ConflictDialog(FramelessWindow):
             return
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
-        header = ["账单 ID", "合同号", "球房", "桌号", "设备数", "收费设备数", "减免后金额",
+        header = ["账单 ID", "合同号", "球房", "桌号", "账单设备数", "收费设备数", "减免后金额",
                   "接口支付状态", "付款渠道", "订单 ID", "有人工记录", "原因", "订单号",
-                  "本期实际应收", "本期优惠", "本期实际付款", "待核桌号"]
-        linked_ids = set(self.session.ledger.manual_links)
-        rows = [[b.id, b.contract, b.club, b.no, b.count,
-                 b.pay_count if b.pay_count is not None else "", b.payable, b.payment,
-                 b.channel_text, b.order, "是" if b.id in linked_ids else "",
-                 self.session.model.reasons.get(b.id) or b.issue, b.order_no,
-                 b.bill_price, b.discount_amount, b.bill_payable,
-                 "、".join(r.no for r in self.session.model.rows_for(self.month)
-                          if b in self.session.model.conflicts.get((r.row, self.month), ()))] for b in pending]
+                  "本期实际应收", "本期优惠", "本期实际付款", "待核桌号",
+                  "合同设备数", "实际绑定数", "接口绑定桌号"]
+        rows = []
+        for b in pending:
+            (contract, count, actual), numbers = _review_counts(ledger, self.month, b)
+            candidates = "、".join(r.no for r in model.rows_for(self.month)
+                                  if b in model.conflicts.get((r.row, self.month), ()))
+            charged = b.pay_count if b.pay_count is not None and b.pay_count >= 0 else None
+            rows.append([b.id, b.contract, b.club, b.no, count, charged, b.payable, b.payment,
+                         b.channel_text, b.order, "是" if b.id in ledger.manual_links else "",
+                         model.reasons.get(b.id) or b.issue, b.order_no, b.bill_price,
+                         b.discount_amount, b.bill_payable, candidates, contract, actual, "、".join(numbers)])
         try:
             count = export_xlsx(path, header, rows, sheet_title=f"{self.month}待核")
         except OSError as error:
