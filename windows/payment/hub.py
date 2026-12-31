@@ -35,6 +35,10 @@ class PaymentHub(PivotPage):
     def _apply_background(self):
         self.setStyleSheet(f"QWidget#paymentHub{{background:{ui_color('page', isDarkTheme())};}}")
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.session.poll_now()
+
     def _sync_month(self, index):
         # 弹出面板会把子页移出 stack，仍按注册列表同步账期。
         for page in self.pages():
@@ -68,7 +72,7 @@ class PaymentHub(PivotPage):
                     window.close()
         # 关闭弹出面板时主窗口仍在使用同一任务。
         if self.session.parent() is self:
-            self.session.cancel()
+            self.session.shutdown()
         else:
             self._popout_initialized = False
 

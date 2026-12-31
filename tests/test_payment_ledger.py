@@ -447,7 +447,7 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
     assert td.month_buttons[CUTOVER].text() == "查看详情"
 
     opened = []
-    monkeypatch.setattr(mod.MonthDetailDialog, "exec", lambda self: opened.append(self.month))
+    monkeypatch.setattr(mod.MonthDetailDialog, "present", lambda self: opened.append(self.month))
     td.month_buttons[CUTOVER].click()
     assert opened == [CUTOVER]
 
@@ -476,8 +476,8 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
         tables._render()
         tables.group_rows = [row]
         opened.clear()
-        monkeypatch.setattr(mod.MonthDetailDialog, "exec", lambda self: opened.append(("month", self.month)))
-        monkeypatch.setattr(mod.TableDetailDialog, "exec", lambda self: opened.append(("table", self.row.no)))
+        monkeypatch.setattr(mod.MonthDetailDialog, "present", lambda self: opened.append(("month", self.month)))
+        monkeypatch.setattr(mod.TableDetailDialog, "present", lambda self: opened.append(("table", self.row.no)))
         col = next(c for c, m in tables.month_columns.items() if m == CUTOVER)
         tables._open(0, col)
         tables._open_summary(0)
@@ -821,10 +821,14 @@ def test_december_interface_first_auto_match():
 def test_payment_pager_size_options_and_jump(tmp_path, monkeypatch):
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QDialog
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
     from qfluentwidgets import CaptionLabel, LineEdit, PrimaryPushButton
+    from database import backend
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     QApplication.instance() or QApplication([])
     from windows.payment import PaymentHub, PaymentSession
+    from windows.payment.dialogs import JumpDialog
 
     rows = [replace(binding(), row=100 + i, no=f"T{i:03}", club=f"分页球房{i:03}", code=f"C{i:03}")
             for i in range(205)]
@@ -856,22 +860,21 @@ def test_payment_pager_size_options_and_jump(tmp_path, monkeypatch):
 
         assert not tables._go_page("²") and not tables._go_page("9" * 5000)
         # 跳页弹窗：非法输入留在弹窗内提示，合法输入跳页并关闭。
-        real_exec = QDialog.exec
-        def fake_exec(dlg):
-            edit = dlg.findChild(LineEdit)
-            ok = next(b for b in dlg.findChildren(PrimaryPushButton) if b.text() == "跳转")
-            error = dlg.findChild(CaptionLabel, "jumpError")
-            assert error.isHidden()
-            edit.setText("99")
-            ok.click()
-            assert not dlg.result() and not error.isHidden() and tables.page == 6
-            edit.setText("3")
-            ok.click()
-            return 1
-        monkeypatch.setattr(QDialog, "exec", fake_exec)
+        hub.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        hub.show()
         tables._jump_page()
+        dlg = hub.findChild(JumpDialog)
+        edit = dlg.findChild(LineEdit)
+        ok = next(b for b in dlg.findChildren(PrimaryPushButton) if b.text() == "跳转")
+        error = dlg.findChild(CaptionLabel, "jumpError")
+        assert error.isHidden()
+        edit.setText("99")
+        ok.click()
+        assert dlg.isVisible() and not dlg.result() and not error.isHidden() and tables.page == 6
+        edit.setText("3")
+        ok.click()
+        assert not dlg.isVisible()
         assert tables.page == 2 and tables.pager.text() == "3 / 7"
-        monkeypatch.setattr(QDialog, "exec", real_exec)
 
         # 切回 200 条/页回到第 1 页；导出仍按全量筛选结果而非当前页。
         tables.size_combo.setCurrentText("200 条/页")
