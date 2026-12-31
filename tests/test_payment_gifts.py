@@ -248,6 +248,97 @@ def test_removed_extra_binding_without_charging_evidence_stays_pending():
     assert not conflict.gifts and not conflict.strict_matched
 
 
+def _retired_source():
+    data = _source(40, 40, 30)
+    data["contracts"] = {"19": dict(contractNo="C1", clubName="甲球房", startTime="2026-11-04",
+                                    equipmentNum="2", payNum="2", contractState="EFFECTIVE")}
+    for rental in data["equipments"][:2]:
+        rental["contractId"] = 19
+    data["equipments"][-1].update(contractNo="", contractId=None)
+    data["roster"][-1].update(status=2, cancelOrderDate="2026-12-17")
+    return data
+
+
+def test_retired_unbound_table_explains_billed_count_without_rewriting_the_bill():
+    # 账单仍列三台，合同、当月绑定和实际收费均为两台。下一期欠款也只涉及在用桌。
+    rows = _history(3)
+    rows[-1].history[HISTORY[-1]] = "已付"
+    paid, due = _bill(3, 2), _bill(3, 2, "0", "D2")
+    first = Ledger(rows).synced(CUTOVER, [paid], _retired_source())
+    second = first.synced("2027-01", [due], _retired_source())
+    old = replace(second, table_meta={k: v for k, v in second.table_meta.items() if k != "retired_by_month"})
+    for source in (old, second, decode(pack_meta(second), encode(second))):
+        model = CollectionView(source)
+        for month, bill in [(CUTOVER, paid), ("2027-01", due)]:
+            assert not model.unmatched[month]
+            assert [model.payment(r, month) for r in rows] == [bill.payment, bill.payment, "退单"]
+            assert source.bridge_by_month[month]["C1"] == ["01-1", "01-2"]
+            assert source.bills_for(month) == [bill] and bill.count == 3
+            assert (rows[-1].row, month) not in model.conflicts
+        assert model.groups("2027-01")[1:3] == (rows[:2], [rows[:2]])
+        assert not model.gifts and model.paid[rows[-1].row] == [HISTORY[-1]]
+
+
+@pytest.mark.parametrize("problem", ["future", "missing", "invalid", "active", "still_bound", "other_contract",
+                                     "duplicate", "site", "contract_count", "contract_pay", "bill_count",
+                                     "wrong_id", "incomplete", "unavailable", "charged_gift", "two_bills"])
+def test_retirement_must_explain_the_entire_discrepancy(problem):
+    data = _retired_source()
+    device, rental = data["roster"][-1], data["equipments"][-1]
+    bills = [_bill(3, 2)]
+    if problem in ("future", "missing", "invalid"):
+        device["cancelOrderDate"] = {"future": "2027-01-01", "missing": "", "invalid": "2026-11-31"}[problem]
+    elif problem == "active":
+        device["status"] = 0
+    elif problem == "still_bound":
+        rental.update(contractId=19, contractNo="C1")
+    elif problem == "other_contract":
+        rental.update(contractId=20, contractNo="C2")
+    elif problem == "duplicate":
+        data["roster"].append(dict(device, id=200))
+    elif problem == "site":
+        device["roomCode"] = "02"
+    elif problem == "contract_count":
+        data["contracts"]["19"]["equipmentNum"] = "3"
+    elif problem == "contract_pay":
+        data["contracts"]["19"]["payNum"] = "1"
+    elif problem == "bill_count":
+        bills = [_bill(4, 2)]
+    elif problem == "wrong_id":
+        data["equipments"][0]["contractId"] = 20
+    elif problem == "incomplete":
+        data["equipments"].pop()
+    elif problem == "charged_gift":
+        data["roster"][0]["feeStatus"] = 50
+    elif problem == "two_bills":
+        bills.append(_bill(3, 2, key="D2"))
+    ledger = Ledger(_history(3)).synced(CUTOVER, bills, data)
+    if problem == "unavailable":
+        ledger = ledger.synced(CUTOVER, bills, dict(data, roster=[])).with_roster(data["roster"])
+    view = CollectionView(ledger)
+    assert view.unmatched[CUTOVER] == bills and not view.matches and not view.gifts
+
+
+def test_later_unbinding_does_not_settle_a_previous_conflict_and_rebinding_keeps_paid_month():
+    paid = _bill(3, 2)
+    previous = _retired_source()
+    previous["roster"][-1].update(status=0, cancelOrderDate="")
+    pending = Ledger(_history(3)).synced(CUTOVER, [paid], previous)
+    current = _retired_source()
+    refreshed = pending.with_roster(current["roster"])
+    assert CollectionView(refreshed).unmatched[CUTOVER] == [paid]
+
+    # 重新同步原月后才核销，次月给退单桌换合同不能改掉原月两台的付款。
+    fixed = refreshed.synced(CUTOVER, [paid], current)
+    january = _retired_source()
+    january["roster"][-1].update(status=0, feeStatus=40, cancelOrderDate="")
+    january["equipments"][-1].update(contractId=20, contractNo="C2")
+    latest = fixed.synced("2027-01", [_bill(3, 2, "0", "D2")], january)
+    view = CollectionView(decode(pack_meta(latest), encode(latest)))
+    assert [view.payment(r, CUTOVER) for r in view.current] == ["已付", "已付", "退单"]
+    assert len(view.unmatched["2027-01"]) == 1
+
+
 def test_completing_partial_history_does_not_expand_collection():
     first, second = _history(2)
     bill = _bill(2, 2, "0")

@@ -76,6 +76,10 @@
 
 **设备拆除与合同失效**
 
+部分设备拆除后，账单的 `equipmentNum` 可能仍含退单桌。仅当生效合同的设备数、合同和账单的收费数、当月实际绑定数及非免赠桌数全部一致，且同场地原台账多出的每一桌均能唯一核实时，才按剩余绑定桌收费。多出的桌台须已解除租赁绑定，球桌管理为 `status=2`，退单日期在合同开始后且不晚于账期末。退单桌保留在明细中，不参与分摊和催款。比如账单列 3 台、收费 2 台，合同和绑定也均为 2 台，若第 3 台满足退单条件，则只有 2 台继承账单的付款状态。原账单设备数保留为 3。
+
+退单依据随整月同步保存。旧快照须有该月的收费和绑定记录，且最新合同与当月绑定桌号一致才能补核。仅刷新清单不重算已保存的退单依据。退单日期缺失、仍有绑定或台数差额不能完全解释时，整笔继续待核。
+
 合同为 `EXPIRED` 时，所选月已付账单保留，未付账单跳过。归属明确时，已付或退款待核优先于退单，整台详情另列退单日期。后续未匹配到有效账单时，若设备 `status=2` 且 `cancelOrderDate` 已生效，显示“退单”。账单本身标记 `delFlag=2` 时从当月有效账单中排除。已有整月数据却返回全月空结果时，同步报错并保留旧快照。
 
 “已付仍试用”列出已付月份非空且试用标记仍为真的绑定。试用依据取最近已匹配账单的明确 isTrial 值，缺失时用原表收费模式。接口月的已付候选要求 paymentState 为 1 且 payableAmount 为正，零元和退款记录不作收款凭证。首个已付月按账期展示，精确到账时间及当前设备状态仍需后台复核。
@@ -811,7 +815,7 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 | `fetch_bills(auth, month, cancelled, progress, *, with_meta=False)` | 2026-12 之前拒绝请求。以 `GET /system/contractInfo/list?year=…&month=…` 为主表，按总数核对分页，保留尚未生成订单的账单。由 `contract/list` 和 `contract/{contractId}` 补齐合同、球房。单查成功但详情为空、缺失或返回其他合同 ID 时，跳过这份详情，继续用账单和订单核对归属。有详情但未回传 ID 时按请求 ID 归档。租赁接口拒绝访问或合同补查请求失败时中止同步，保留旧快照。返回账单列表，`with_meta=True` 时返回 `(bills, table_meta)`。 |
 | `fetch_roster(cancelled)` | 只读查询 `listext`，不使用租赁登录凭据。按分页总数和球桌管理的设备 ID 规则校验全量后，排除 `TEST_ROOM_NAMES` 中的公司测试球房。失败或空清单不覆盖上次结果。 |
 | `LeaseClient.table_meta()` | 通过 `system/equipment/list` 和合同档案获取桌号、球房、合同号、安装与合同开始时间。最多 12 个线程补查子合同。缺档或错号的详情不并入合同表，其余设备和合同照常处理。球桌清单 `listext` 按 `pageNo` 翻页，以全部返回行数校验 `count` 后生成 `roster`，并提取非空 `cancelOrderDate`。重复、缺页、总数变化或请求失败时返回 `warning`。清单校验失败时 `Ledger.synced` 沿用上次完整名单，页面提示清单未更新。 |
-| `Ledger.table_meta` | 存入共享库的 `payment_ledger_state.table_meta`，本地模式存入 `device_payments.json`。除清单及合同档案外，`fee_by_month` 按账期保存收费标记和绑定依据，`shared_by_month` 按账期和合同号保留多店合同的签约球房、合同 ID、设备数和收费设备数，`invalid_manual` 保留失效人工归属原行号、桌号和设备 ID 供查阅。 |
+| `Ledger.table_meta` | 存入共享库的 `payment_ledger_state.table_meta`，本地模式存入 `device_payments.json`。除清单及合同档案外，`fee_by_month` 按账期保存收费标记和绑定依据，`shared_by_month` 按账期和合同号保留多店合同的签约球房、合同 ID、设备数和收费设备数，`retired_by_month` 按账期、合同号和桌号保存已解绑退单桌的设备 ID 和退单日期，`invalid_manual` 保留失效人工归属原行号、桌号和设备 ID 供查阅。 |
 | `CollectionView.table_fields(row)` | 返回该桌预计算的 `install_time / contract_start / contract_no / cancel_date`（空给 `""`）。设备按 `tableNo`（忽略大小写）匹配，有清单后要求球房名一致且桌号无重复，多记录取最新 `createTime`。安装时间缺失时取球桌管理的 `createTime`。合同编号与开始时间取设备实际绑定的合同，未绑定时留空。台账编号只作为历史参考和账单归属候选。有清单时按设备 ID 取退单日期，旧快照按桌号、场地号和球房名匹配 `cancel_dates`。逐桌明细列表新增「合同编号 / 合同开始时间 / 安装时间 / 退单日期」四列（位于付款渠道与月份列之间，支持三态排序与导出），整台详情摘要同步展示。 |
 | `merge_channel(*values)` | 合并多个渠道字符串，按 `+` 拆分去重排序后重新连接。 |
 | `LeaseClient(base, token, session, cancelled)` | 只读请求，取消时抛出 `InterruptedError`。按 `leaseOrder/list` 中的月份或账单指定订单 ID 读取 `contractInfoList/{orderId}`。同账期的额外账单可以并入，排除主表或明细标有 `delFlag=2` 的记录、测试单、失效合同的未付账单、合同号及球房名均空的孤立账单。 |

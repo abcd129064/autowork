@@ -318,17 +318,10 @@ def _period_fees(meta, period):
     return result
 
 
-def _shared_contracts(meta, period, tables, fees):
-    """核实统一登记在签约球房名下的多店设备，按账期保留合同依据。"""
-    if not tables or not fees:
-        return {}
-    desks = defaultdict(list)
-    for record in fees.values():
-        desks[record["no"]].append(record)
-    groups = {code: nos for code, nos in tables.items()
-              if len({d["venue"] for no in nos for d in desks[no]}) > 1}
+def _confirmed_contracts(meta, period, groups):
+    """逐一核实生效合同、设备数量和租赁设备上的合同 ID。"""
     if not groups:
-        return {}
+        return
 
     # 绑定表会合并相同桌号，另查租赁原始记录，防止重复设备或合同重号被掩盖。
     contracts = defaultdict(list)
@@ -340,9 +333,8 @@ def _shared_contracts(meta, period, tables, fees):
         if isinstance(eq, dict):
             rentals[text(eq.get("tableNo")).upper()].append(eq)
 
-    result = {}
     for code, nos in groups.items():
-        if len(contracts[code]) != 1 or any(len(desks[n]) != 1 or len(rentals[n]) != 1 for n in nos):
+        if len(contracts[code]) != 1 or any(len(rentals[n]) != 1 for n in nos):
             continue
         cid, info = contracts[code][0]
         owner = text(info.get("clubName"))
@@ -351,6 +343,29 @@ def _shared_contracts(meta, period, tables, fees):
                 or not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", start[:7]) or start[:7] > period
                 or text(info.get("equipmentNum")) != str(len(nos))):
             continue
+        equipment = [rentals[n][0] for n in nos]
+        if any(text(e.get("contractId")) != cid or text(e.get("contractNo")) != code
+               or text(e.get("clubName")) != owner or text(e.get("installTime"))[:7] > period
+               for e in equipment):
+            continue
+        yield code, cid, info, rentals
+
+
+def _shared_contracts(meta, period, tables, fees):
+    """核实统一登记在签约球房名下的多店设备，按账期保留合同依据。"""
+    if not tables or not fees:
+        return {}
+    desks = defaultdict(list)
+    for record in fees.values():
+        desks[record["no"]].append(record)
+    groups = {code: nos for code, nos in tables.items()
+              if len({d["venue"] for no in nos for d in desks[no]}) > 1}
+    result = {}
+    for code, cid, info, _ in _confirmed_contracts(meta, period, groups):
+        nos = groups[code]
+        if any(len(desks[n]) != 1 for n in nos):
+            continue
+        owner = text(info.get("clubName"))
         # 至少一处是签约球房。门店名称仅用于排除异店误绑，不能靠名称相似分配账单。
         records = [desks[n][0] for n in nos]
         branch = re.compile(re.escape(owner) + r"[(（][^()（）]+店[)）]")
@@ -359,14 +374,64 @@ def _shared_contracts(meta, period, tables, fees):
                 or any(not d["venue"] or (d["club"] != owner and not branch.fullmatch(d["club"]))
                        for d in records)):
             continue
-        equipment = [rentals[n][0] for n in nos]
-        if any(text(e.get("contractId")) != cid or text(e.get("contractNo")) != code
-               or text(e.get("clubName")) != owner or text(e.get("installTime"))[:7] > period
-               for e in equipment):
-            continue
         charged = sum(d["fee"] != "50" for d in records)
         if charged and text(info.get("payNum")) == str(charged):
             result[code] = {"club": owner, "cid": cid, "count": len(nos), "charged": charged}
+    return result
+
+
+def _retired_tables(meta, period, tables, fees, bills, history):
+    """账单仍列旧设备数时，仅采纳同合同、已退单且租赁端已解绑的差额。"""
+    if not fees or not meta.get("roster") or meta.get("roster_warning"):
+        return {}
+    pending = {b.contract: b for b in bills if b.contract and not b.issue and not b.no
+               and 0 < (b.pay_count or 0) < b.count and len(tables.get(b.contract, ())) == b.pay_count}
+    if not pending:
+        return {}
+
+    # 旧快照只存了当月的绑定和收费标记。当前合同已换桌时，不能拿新资料解释原月差额。
+    current = _contract_tables(meta)
+    groups = {code: tables[code] for code in pending if current.get(code) == tables[code]}
+    devices = defaultdict(list)
+    for device in meta["roster"]:
+        devices[text(device.get("name")).upper()].append(device)
+    prior = defaultdict(list)
+    for row in history:
+        if row.code in groups:
+            prior[row.code].append(row)
+    bound = {no for numbers in tables.values() for no in numbers}
+
+    result = {}
+    for code, _, info, rentals in _confirmed_contracts(meta, period, groups):
+        bill = pending[code]
+        rows = prior[code]
+        numbers = {r.no.upper() for r in rows}
+        if (text(info.get("payNum")) != str(bill.pay_count) or text(info.get("clubName")) != bill.club
+                or len(rows) != bill.count or len(numbers) != bill.count or not numbers.issuperset(groups[code])
+                or len({r.venue for r in rows}) != 1 or any(r.club != bill.club or not r.venue for r in rows)):
+            continue
+
+        # 退单时仍绑定、同号复用、只有退单标识或当月还有收费记录，都不能从账单中扣掉。
+        removed = {}
+        for no in numbers.difference(groups[code]):
+            if no in bound or len(devices[no]) != 1 or len(rentals[no]) != 1:
+                break
+            device, rental = devices[no][0], rentals[no][0]
+            device_id = text(device.get("id"))
+            if (not device_id or device_id in fees or text(device.get("status")) != "2"
+                    or text(device.get("roomName")) != bill.club or text(device.get("roomCode")) != rows[0].venue
+                    or text(rental.get("clubName")) != bill.club or text(rental.get("contractId"))
+                    or text(rental.get("contractNo"))):
+                break
+            try:
+                cancelled = date.fromisoformat(text(device.get("cancelOrderDate"))[:10]).isoformat()
+            except ValueError:
+                break
+            if cancelled[:7] > period or cancelled < text(info.get("startTime"))[:10]:
+                break
+            removed[no] = {"id": device_id, "date": cancelled}
+        else:
+            result[code] = removed
     return result
 
 
@@ -456,6 +521,15 @@ class Ledger:
             if shared:
                 periods[month] = shared
         return periods
+
+    def _retired_periods(self):
+        # 旧版有多期完整账单。逐月对照已存绑定，不能用一月的退单倒推十二月。
+        if "retired_by_month" in self.table_meta:
+            return dict(self.table_meta["retired_by_month"])
+        fees = self.table_meta.get("fee_by_month", {})
+        return {month: _retired_tables(self.table_meta, month, self.bridge_by_month.get(month, {}),
+                                       fees.get(month), bills, self.bindings)
+                for month, bills in self.snapshots.items()}
 
     @staticmethod
     def _resolution_meta(meta, records):
@@ -596,6 +670,8 @@ class Ledger:
             raise ValueError("球桌清单为空，保留原数据。")
         meta = {**self.table_meta, "roster": devices, "roster_updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "cancel_dates": [r for r in devices if r.get("cancelOrderDate")], "warning": "", "roster_warning": False}
+        if self.snapshots and "retired_by_month" not in meta:
+            meta["retired_by_month"] = self._retired_periods()
         return self._replace_sources(self.bindings, meta)
 
     def synced(self, period, bills, table_meta=None):
@@ -628,6 +704,9 @@ class Ledger:
                 shared[period] = current
             # 空结果也要记录，防止随后只刷新清单时用上次收费标记重新放行本月。
             meta["shared_by_month"] = shared
+            retired = self._retired_periods()
+            retired[period] = _retired_tables(meta, period, tables, periods.get(period), bills, self.bindings)
+            meta["retired_by_month"] = retired
         # 清单接口独立于租赁账单。取数失败时用上次完整清单，不能把总数退回旧表。
         if "roster" in meta and not meta["roster"]:
             meta = {**meta, "roster_warning": True}
@@ -885,6 +964,7 @@ class CollectionView:
         self.ledger = ledger
         self.matches = {}
         self.gifts = {}
+        self._retired = set()
         self.unmatched = defaultdict(list)
         self.reasons = {}
         self.conflicts = defaultdict(list)
@@ -906,6 +986,7 @@ class CollectionView:
         removed = [r for r in ledger.bindings if self.roster.devices and r.row not in self.roster.devices]
         self.all_rows = [*self.current, *removed]
         shared_periods = ledger._shared_periods()
+        retired_periods = ledger._retired_periods()
         self.table_fields_cache, unbound = self._build_table_fields(ledger.table_meta, shared_periods)
         self.repeats = Counter(r.no.upper() for r in self.current if r.row not in self.roster.replaced)
         self.history_repeats = Counter(r.no.upper() for r in ledger.bindings)
@@ -934,7 +1015,8 @@ class CollectionView:
             if not historical and ledger.table_meta.get("fee_by_month", {}).get(month):
                 fees = {r.row: ledger._fee(r, self.roster, month) for r in self.current}
             shared = shared_periods.get(month, {})
-            bindings = self._verified_bindings(index, bills, tables, fees, shared) if fees else {}
+            retired = retired_periods.get(month, {})
+            bindings = self._verified_bindings(index, bills, tables, fees, shared, retired) if fees else {}
             plans = index.candidates(bills, ledger.manual_links, tables, historical=historical, verified=bindings)
             clubs = Counter(b.club for b in bills)
             for bill in bills:
@@ -974,8 +1056,7 @@ class CollectionView:
                     else:
                         reason = f"匹配 {len(rows)} 台，免赠 {len(gifts)} 台，账单收费 {bill.pay_count} 台，需核对归属"
                 else:
-                    reason = self._conflict_reason(bill, kind, rows, claims, numbers, month,
-                                                   gift_count=len(gifts))
+                    reason = self._conflict_reason(bill, kind, rows, claims, numbers, month, complete=complete)
                 if reason:
                     # 部分争用时，余下的桌数可能恰好等于设备数。整笔待核，避免误入催款。
                     self.unmatched[month].append(bill)
@@ -999,6 +1080,9 @@ class CollectionView:
                 corrected = complete and (bill.id in ledger.manual_links or any(
                     r.no.upper() not in numbers for r in index.by_contract.get(bill.contract, ())))
                 verified = rule and bill.pay_count == bill.count and not ledger.table_meta.get("roster_warning")
+                # 同一台设备次月重新启用时，保留原账期核实过的退单状态。
+                if complete and bill.count > len(rows):
+                    self._retired.update((index.by_no[no][0].row, month) for no in retired[bill.contract])
                 for row in rows:
                     key = row.row, month
                     if row.row in gifts:
@@ -1072,7 +1156,7 @@ class CollectionView:
         """接口月的免赠标记用于列表、筛选和导出，原台账保留旧值。"""
         return "免赠" if self.is_gift(row, month) else row.mode
 
-    def _verified_bindings(self, index, bills, tables, fees, shared):
+    def _verified_bindings(self, index, bills, tables, fees, shared, retired):
         """校验全量绑定、场地和逐桌收费标记，不按台数差值推断哪桌免赠。"""
         usage = Counter(no for numbers in tables.values() for no in numbers)
         contracts = Counter(b.contract for b in bills)
@@ -1103,11 +1187,28 @@ class CollectionView:
                 continue
             # 有些账单设备数包含免赠，有些只列收费设备。两种都必须核齐全部非免赠桌。
             charged = sum(d["fee"] != "50" for d in marks)
-            if charged == bill.pay_count and bill.count in (charged, len(rows)):
+            if charged != bill.pay_count:
+                continue
+            if bill.count in (charged, len(rows)):
+                result[bill.id] = rows
+                continue
+
+            # 保留账单原始设备数。超出绑定的每一台都必须能还原为这份合同已解绑的退单桌。
+            removed = retired.get(bill.contract)
+            if not removed or charged != len(rows) or bill.count != charged + len(removed):
+                continue
+            prior = index.by_contract.get(bill.contract, ())
+            extra = [r for r in prior if r.no.upper() not in numbers]
+            if (len(prior) == bill.count and len(extra) == len(removed)
+                    and all(r.club == bill.club and r.venue == rows[0].venue and r.row not in self.roster.flags
+                            and not r.previous_no and r.row not in self.roster.upgraded for r in prior)
+                    and all(len(index.by_no[r.no.upper()]) == 1
+                            and removed.get(r.no.upper(), {}).get("id") == text(self.device(r).get("id"))
+                            for r in extra)):
                 result[bill.id] = rows
         return result
 
-    def _conflict_reason(self, bill, kind, rows, claims, numbers, month, *, gift_count=0):
+    def _conflict_reason(self, bill, kind, rows, claims, numbers, month, *, complete=False):
         # 旧缓存可能有重叠归属，或一笔账单指向的桌台只有部分还在表中。
         from core.payment_roster import row_label
         shared = [row_label(r.row) for r in rows if claims[r.row] > 1]
@@ -1130,8 +1231,8 @@ class CollectionView:
             return "原桌台与当月合同绑定的球房或场地不一致"
         if kind == "history_conflict":
             return "补缴账单的合同号和桌号与历史台账不符"
-        # 合同号命中不代表每桌都计费。拦截整笔，避免把一台的付款分给多台。
-        if rows and not gift_count:
+        # 完整绑定已逐桌核过收费数、免赠和退单。其余匹配仍须与原账单台数一致。
+        if rows and not complete:
             error = bill.allocation_error(len(rows))
             if error:
                 return error
@@ -1322,7 +1423,7 @@ class CollectionView:
             return status(row.history.get(month))
         device = self.device(row)
         cancelled = text(device.get("cancelOrderDate"))[:7]
-        if text(device.get("status")) == "2" and cancelled and cancelled <= month:
+        if (row.row, month) in self._retired or (text(device.get("status")) == "2" and cancelled and cancelled <= month):
             return "退单"
         # 手动版可能只有退单标识。换版前的账期不倒推退单日期，明确账单仍优先。
         if row.row in self.roster.replaced and not cancelled:
