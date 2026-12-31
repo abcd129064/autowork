@@ -822,33 +822,94 @@ class Ledger:
         return ledger
 
 
-def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
-    """按当前筛选结果导出工作簿，单元格统一按文本写入防止编号被改写。"""
-    from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+def _export_width(value):
+    """按 Excel 列宽估算字符占位，汉字和全角符号各占两格。"""
+    from unicodedata import east_asian_width
+
+    return len(value) + sum(east_asian_width(ch) in ("W", "F") for ch in value)
+
+
+def _export_layout(ws, titles, rows):
     from openpyxl.utils import get_column_letter
+
+    # 各入口的标识列不同。逐桌明细和已付仍试用固定到桌号，催款球房固定到场地号。
+    if titles[:3] in (["球房", "场地号", "桌号"], ["账单 ID", "合同号", "球房"], ["差异类型", "桌号", "设备 ID"]):
+        ws.freeze_panes = "D2"
+    elif titles[:2] == ["球房", "场地号"]:
+        ws.freeze_panes = "C2"
+    else:
+        ws.freeze_panes = "A2"
+    ws.sheet_view.showGridLines = False
+    ws.sheet_view.zoomScale = ws.sheet_view.zoomScaleNormal = 85
+
+    # 账期列和球房列沿用支付情况表的宽度。长编号按完整数据估算，备注超宽后换行。
+    fixed = {"球房": 28, "当前球房": 28, "历史球房": 28, "场地号": 10, "桌号": 11}
+    widths = []
+    for i, title in enumerate(titles):
+        if re.fullmatch(r"\d{4}-\d{2}", title):
+            width = 11
+        elif title in fixed:
+            width = fixed[title]
+        else:
+            longest = max((_export_width(str(row[i])) for row in rows if i < len(row) and row[i] is not None),
+                          default=0)
+            width = min(48, max(11, _export_width(title) + 4, longest + 2))
+        ws.column_dimensions[get_column_letter(i + 1)].width = width
+        widths.append(width)
+    return widths
+
+
+def export_xlsx(path, header, rows, *, sheet_title="设备收款"):
+    """按支付情况表的样式导出筛选结果，保留每行的球房、桌号和编号原文。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, NamedStyle, PatternFill, Side
 
     wb = Workbook()
     ws = wb.active
     ws.title = str(sheet_title or "设备收款")[:31]
-    font = Font(bold=True)
-    fill = PatternFill("solid", fgColor="D9F2F4")
-    for col, title in enumerate(header, 1):
-        cell = ws.cell(row=1, column=col, value=str(title))
-        cell.font = font
-        cell.fill = fill
-        cell.alignment = Alignment(horizontal="center", vertical="center")
+    titles = [str(title) for title in header]
+    widths = _export_layout(ws, titles, rows)
+
+    # 全表复用三种样式，避免每个月份单元格都创建字体和四条边框。
+    edge = Side(style="thin", color="FFB4C6E7")
+    border = Border(left=edge, right=edge, top=edge, bottom=edge)
+    alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for name, fill in (("收款表头", "FF2E5C8A"), ("收款明细", "FFFFFFFF"), ("收款分组", "FFF2F7FB")):
+        heading = name == "收款表头"
+        font = Font(name="微软雅黑", size=11 if heading else 10, bold=heading,
+                    color="FFFFFFFF" if heading else "FF1F2937")
+        wb.add_named_style(NamedStyle(name=name, font=font, fill=PatternFill("solid", fgColor=fill),
+                                      alignment=alignment, border=border, number_format="@"))
+    ws.row_dimensions[1].height = 30
+    for col, title in enumerate(titles, 1):
+        cell = ws.cell(1, col, title)
+        cell.data_type = "s"
+        cell.style = "收款表头"
+
+    # 同一场地连续多桌共用底色。每行都保留标识，筛选或排序后仍可单独核对。
+    group = [titles.index(k) for k in ("球房", "场地号", "当前球房", "当前场地号", "历史球房", "历史场地号")
+             if k in titles]
+    previous, shaded = None, False
     for r, values in enumerate(rows, 2):
+        key = tuple(values[i] for i in group if i < len(values))
+        if previous is not None and (not any(key) or key != previous):
+            shaded = not shaded
+        previous = key
+        style = "收款分组" if shaded else "收款明细"
+        lines = 1
         for c, value in enumerate(values, 1):
-            cell = ws.cell(row=r, column=c, value="" if value is None else str(value))
-            if cell.data_type == "f":
-                cell.data_type = "s"
-            cell.number_format = "@"
-    for col in range(1, len(header) + 1):
-        longest = max([len(str(header[col - 1]))] + [len(str(ws.cell(r, col).value or ""))
-                                                    for r in range(2, min(len(rows) + 2, 202))])
-        ws.column_dimensions[get_column_letter(col)].width = max(10, min(48, longest * 2 + 4))
-    ws.freeze_panes = "A2"
+            # 合同号、桌号和形似公式或错误码的原值都按文本写入。
+            raw = "" if value is None else str(value)
+            cell = ws.cell(r, c, raw)
+            cell.data_type = "s"
+            cell.style = style
+            width = widths[c - 1] - 2 if c <= len(widths) else 9
+            if len(raw) * 2 > width or "\n" in raw:
+                lines = max(lines, sum(max(1, (_export_width(part) + width - 1) // width)
+                                       for part in raw.split("\n")))
+        ws.row_dimensions[r].height = min(409, max(28.5, 15 * lines + 2))
+    if titles:
+        ws.auto_filter.ref = ws.dimensions
     wb.save(path)
     return len(rows)
 

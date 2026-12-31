@@ -43,7 +43,7 @@
 | `CollectionView.billing_start(row)` | 返回已核实的起收月，其他桌台返回空串。此前各月显示“/”，不计算未付、催款、首次付款和已付仍试用，也不能手动归属。原始账单和 Excel 原值保留，异常实付和退款仍可核对。起收月起按当月账单判断，完整的合同绑定和设备清单逐台一致且设备数等于收费数时允许按严格匹配核对催款。 |
 | `Ledger.with_roster(devices)` | 只替换球桌管理清单和退单信息，保留各月账单与历史表。清单存放在 `table_meta["roster"]`。已有清单时，更新清单或重新预填按设备 ID、球房、场地号、桌号迁移人工归属。任一桌无法唯一迁移时整笔保留待核。 |
 | `CollectionView(ledger)` | `rows_for(month)` 按月选择统计范围，`device(row)` 返回对应设备资料，`differences` 仅保留需核对的设备差异。测试单和缺合同号、缺球房名的孤立账单不参与核对。`groups(..., pay_state="", channel="", bill_state="")` 支持按账期支付状态、付款渠道中文名、台账状态筛选。匹配次序和异常处理见下文。 |
-| `export_xlsx(path, header, rows, sheet_title=...)` | 用 openpyxl 导出 xlsx（表头加粗填色、首行冻结、列宽自适应，单元格强制文本格式防公式与编号变形），返回写入行数。 |
+| `export_xlsx(path, header, rows, sheet_title=...)` | 用 openpyxl 导出 xlsx，返回写入行数。按“支付情况”设置深蓝表头、浅蓝边框、球房分组底色、85% 缩放和全表筛选。冻结首行和前三列，催款球房冻结首行和前两列。每行保留球房和场地号，单元格强制按文本写入，保留编号原文。 |
 
 **跨月补缴与预付**
 

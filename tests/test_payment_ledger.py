@@ -33,6 +33,80 @@ def entry(**kwargs):
     return replace(Bill("202", "B1", "甲球房", "", 1, "0", False, "350", "36"), **kwargs)
 
 
+def test_payment_export_groups_tables_and_preserves_text(tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+    from core.payment_ledger import export_xlsx
+    from database import backend
+
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    months = [f"2027-{m:02d}" for m in range(12, 0, -1)]
+    header = ["球房", "场地号", "桌号", "合同编号", *months, "未付月数", "待核原因"]
+    contract = "000000012345678901234567"
+    result = ["已付", "未付", "退单", "待核对"] + ["/"] * 8
+    rows = [
+        ["甲球房", "01", "004", contract, *result, 0, None],
+        ["甲球房", "01", "005", contract, *result, 1, "=1+2"],
+        ["甲球房", "02", "006", contract, *result, 1, "#N/A"],
+        ["乙球房", "02", "007", contract, *result, 1, "核对合同与绑定桌号" * 8],
+    ]
+    path = tmp_path / "逐桌明细.xlsx"
+    assert export_xlsx(path, header, rows, sheet_title="逐桌明细") == 4
+    book = load_workbook(path)
+    try:
+        # 按场地换底色，逐桌保留原值和顺序，不能用合并后留白的方式分组。
+        sheet = book.active
+        assert sheet.title == "逐桌明细" and not sheet.merged_cells.ranges
+        assert sheet.freeze_panes == "D2" and sheet.auto_filter.ref == "A1:R5"
+        assert not sheet.sheet_view.showGridLines and sheet.sheet_view.zoomScale == 85
+        assert [cell.value for cell in sheet[1]] == header
+        assert [sheet[f"A{i}"].fill.fgColor.rgb for i in range(2, 6)] == [
+            "FFFFFFFF", "FFFFFFFF", "FFF2F7FB", "FFFFFFFF"]
+        assert [list(row) for row in sheet.values][1:] == [
+            [None if v is None else str(v) for v in row] for row in rows]
+        for ref in ("C2", "D2", "Q2", "R3", "R4"):
+            assert sheet[ref].number_format == "@" and sheet[ref].data_type == "s"
+
+        # 所有账期列等宽，较长的合同号与待核原因分别靠列宽、换行展示。
+        title = sheet["A1"]
+        assert title.font.name == "微软雅黑" and title.font.sz == 11 and title.font.bold
+        assert title.font.color.rgb == "FFFFFFFF" and title.fill.fgColor.rgb == "FF2E5C8A"
+        for cell in sheet[4]:
+            assert cell.font.sz == 10 and cell.font.color.rgb == "FF1F2937"
+            assert cell.alignment.horizontal == cell.alignment.vertical == "center"
+            assert cell.alignment.wrap_text and cell.border.bottom.style == "thin"
+            assert cell.border.bottom.color.rgb == "FFB4C6E7" and cell.fill.fgColor.rgb == "FFF2F7FB"
+        assert sheet.column_dimensions["D"].width >= len(contract)
+        assert {sheet.column_dimensions[c.column_letter].width for c in sheet[1][4:16]} == {11}
+        assert sheet.row_dimensions[1].height == 30
+        assert sheet.row_dimensions[5].height > sheet.row_dimensions[2].height == 28.5
+    finally:
+        book.close()
+
+
+@pytest.mark.parametrize("columns, pane", [
+    (["球房", "场地号", "销售负责人", "欠费月份", "分月未付桌号"], "C2"),
+    (["球房", "场地号", "桌号", "销售负责人", "试用依据"], "D2"),
+    (["差异类型", "桌号", "设备 ID", "当前球房", "当前场地号"], "D2"),
+    (["账单 ID", "合同号", "球房", "桌号", "原因"], "D2"),
+    (["名称", "明细", "账期", "状态", "备注"], "A2"),
+])
+def test_payment_export_empty_sheet_keeps_header_filter_and_identifiers(tmp_path, monkeypatch, columns, pane):
+    from openpyxl import load_workbook
+    from core.payment_ledger import export_xlsx
+    from database import backend
+
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    path = tmp_path / "empty.xlsx"
+    assert export_xlsx(path, columns, []) == 0
+    book = load_workbook(path)
+    try:
+        sheet = book.active
+        assert sheet.freeze_panes == pane and sheet.auto_filter.ref == "A1:E1"
+        assert list(sheet.values) == [tuple(columns)]
+    finally:
+        book.close()
+
+
 def test_excel_never_prefills_december_or_later(tmp_path):
     path = tmp_path / "设备支付状态.xlsx"
     make_sheet(path)
