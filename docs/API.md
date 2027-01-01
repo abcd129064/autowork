@@ -42,7 +42,7 @@
 | `Ledger.with_billing_start(club, venue, contract, month, devices)` | 按合同号保存已核实的起收月，`devices` 为球桌管理设备 ID 到桌号的映射。重新预填、刷新清单和同步保留约定。仅球房、场地号、设备 ID 和桌号全部一致时生效，新增或换机不会继承。旧快照默认为空。 |
 | `CollectionView.billing_start(row)` | 返回已核实的起收月，其他桌台返回空串。此前各月显示“/”，不计算未付、催款、首次付款和已付仍试用，也不能手动归属。原始账单和 Excel 原值保留，异常实付和退款仍可核对。起收月起按当月账单判断，完整的合同绑定和设备清单逐台一致且设备数等于收费数时允许按严格匹配核对催款。 |
 | `Ledger.with_roster(devices)` | 只替换球桌管理清单和退单信息，保留各月账单与历史表。清单存放在 `table_meta["roster"]`。已有清单时，更新清单或重新预填按设备 ID、球房、场地号、桌号迁移人工归属。任一桌无法唯一迁移时整笔保留待核。 |
-| `CollectionView(ledger)` | `rows_for(month)` 按月选择统计范围，`device(row)` 返回对应设备资料，`differences` 仅保留需核对的设备差异。测试单和缺合同号、缺球房名的孤立账单不参与核对。`groups(..., pay_state="", channel="")` 支持按账期支付状态和付款渠道中文名筛选。匹配次序和异常处理见下文。 |
+| `CollectionView(ledger)` | `rows_for(month)` 按月选择统计范围，`device(row)` 返回对应设备资料，`differences` 仅保留需核对的设备差异。测试单和缺合同号、缺球房名的孤立账单不参与核对。`groups(..., pay_state="", channel="", bill_state="")` 支持按账期支付状态、付款渠道中文名、台账状态筛选。匹配次序和异常处理见下文。 |
 | `export_xlsx(path, header, rows, sheet_title=...)` | 用 openpyxl 导出 xlsx，返回写入行数。按“支付情况”设置深蓝表头、浅蓝边框、球房分组底色、85% 缩放和全表筛选。冻结首行和前三列，催款球房冻结首行和前两列。每行保留球房和场地号，单元格强制按文本写入，保留编号原文。 |
 
 **跨月补缴与预付**
@@ -90,7 +90,7 @@
 
 `PaymentYear(model, year)` 汇总所选自然年 1 至 12 月的 `CollectionView`。每月按 `rows_for(month)` 取桌台，全年按绑定行去重。同桌号不同设备保留各自的行，只在部分月份存在的绑定，其余月份显示“/”。未同步月份不推断欠款，跨月补缴按对应账期计算。
 
-`groups(keyword="", owner="", mode="", *, pay_state="", channel="")` 返回逐桌明细、未付桌台、可催款球房和已付仍试用四组记录。筛选条件须在同一月命中。逐桌明细显示入选桌台的全年状态，`paid_months(row)`、`unpaid_months(row)` 分别统计已付、未付月数，一桌可同时计入两组。催款按球房和场地汇总，`due_months(row)` 只取当前筛选命中且当月符合 `eligible` 的账期。试用核对仅取年内有付款凭据、当前仍标为试用的桌台。
+`groups(keyword="", owner="", mode="", *, pay_state="", channel="", bill_state="")` 返回逐桌明细、未付桌台、可催款球房和已付仍试用四组记录。筛选条件须在同一月命中。逐桌明细显示入选桌台的全年状态，`paid_months(row)`、`unpaid_months(row)` 分别统计已付、未付月数，一桌可同时计入两组。催款按球房和场地汇总，`due_months(row)` 只取当前筛选命中且当月符合 `eligible` 的账期。试用核对仅取年内有付款凭据、当前仍标为试用的桌台。
 
 ### core.payment_roster
 
@@ -1801,28 +1801,50 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 | `update_member(member_id, fields)` | `(int, dict) -> bool` | 只更新 `_MEMBER_FIELDS` 白名单内的字段 |
 | `set_member_active(member_id, active)` | `(int, bool) -> bool` | 停用而非删除：历史记录的 `member_id` 原样保留 |
 
-**分类（页签5，存 `config/worklog.json`）**
+**分类（页签5，存 `config/misc.json` 的 `worklog_categories` 键）**
 
 | 函数 | 签名 | 说明 |
 |------|------|------|
 | `list_categories(active_only=False)` | `(bool) -> list` | 内置 7 项在前，自定义追加在后 |
 | `category_names(active_only=True)` | `(bool) -> tuple` | 下拉候选用的纯名字 |
 | `add_category(name)` | `(str) -> bool` | 新增自定义分类；已存在（含内置）返回 False |
-| `set_category_active(name, active)` | `(str, bool) -> bool` | 停用而非删除（稿 632）；内置项不可停用 |
+| `set_category_active(name, active)` | `(str, bool) -> bool` | 停用而非删除；内置项可停用，但不可改名与删除 |
 | `rename_category(old, new)` | `(str, str) -> bool` | 仅自定义可改名，且连带把记录列一起换；内置项/重名/空名一律 False |
-| `category_usage(name)` | `(str) -> int` | 该分类被多少条未删记录使用，>0 时界面只给停用不给删 |
+| `delete_category(name)` | `(str) -> bool` | 仅未被未删记录引用的自定义分类可彻底删除；内置/被引用返回 False |
+| `category_usage(name)` | `(str) -> int` | 该分类被多少条未删记录使用，>0 时界面不提供删除 |
+| `category_usage_map()` | `() -> dict` | 一次查出各分类的未删记录引用数，供页签 5 一次刷新用 |
 | `project_candidates()` | `() -> list` | 历史项目名（去重保序）——「项目」列的可编辑下拉候选 |
+
+**常用模板与周目标（存 `config/misc.json`）**
+
+| 函数 | 签名 | 说明 |
+|------|------|------|
+| `list_templates()` | `() -> list` | 常用任务模板，字段含 id/name/title/project/category/note/member_id/hours/progress/status；坏配置项丢弃并补齐 id |
+| `save_template(template)` | `(dict) -> int` | 新增或按 id 更新模板，成功返回模板 id，名称或标题为空返回 0 |
+| `delete_template(template_id)` | `(int) -> bool` | 删除模板；不存在返回 False |
+| `get_week_goal()` | `() -> float` | 周工时目标（小时），0 表示未启用，范围 0~168 |
+| `set_week_goal(hours)` | `(any) -> float` | 钳位后落盘并返回保存值 |
 
 **记录**
 
 | 函数 | 签名 | 说明 |
 |------|------|------|
 | `normalize_record(record)` | `(dict) -> dict` | 入库清洗：钳位 + 去空白 + 进度 100% 自动落「已完成」；**只改副本不改入参** |
-| `insert_record(record)` | `(dict) -> int` | 返回新 id；0 表示标题/成员为空被拒 |
+| `insert_record(record)` | `(dict) -> int` | 返回新 id；0 表示标题为空被拒 |
 | `update_record(record_id, record)` | `(int, dict) -> bool` | 只更新 `RECORD_FIELDS` 白名单，其余键静默丢弃 |
 | `get_record(record_id)` | `(int) -> dict|None` | 单条（含成员名/别名）——编辑对话框的数据源 |
-| `delete_record(record_id)` | `(int) -> bool` | 软删置 `deleted=1` |
-| `set_progress(record_id, progress)` | `(int, int) -> bool` | 改进度并回写状态（表格拖拽/双击按 5% 步进） |
+| `delete_record(record_id)` | `(int) -> bool` | 软删置 `deleted=1`，记录可在回收站恢复 |
+| `set_progress(record_id, progress)` | `(int, int) -> dict|None` | 改进度并回读整行（含成员名/别名），100% 自动落「已完成」；改不到返回 None |
+
+**回收站（页签1 弹窗）**
+
+| 函数 | 签名 | 说明 |
+|------|------|------|
+| `list_deleted(keyword='')` | `(str) -> list` | 已软删记录，按 `updated_at` 倒序，关键词搜标题/项目/备注，返回行含 `deleted=1` |
+| `count_deleted()` | `() -> int` | 回收站记录条数 |
+| `restore_record(record_id)` | `(int) -> bool` | 恢复软删记录（`deleted=0` 并刷新 `updated_at`）；非删除状态返回 False |
+| `purge_record(record_id)` | `(int) -> bool` | 彻底删除单条，只允许删已软删的行 |
+| `purge_all_deleted()` | `() -> int` | 清空回收站，返回删除行数 |
 
 **查询与聚合**
 
@@ -1937,7 +1959,7 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 `set_period(value)` 支持月度 `YYYY-MM` 和年度 `YYYY`。同一窗口三个页签的“按月”和“按年”联动，弹出窗口独立切换。按年显示完整账期数和仅有跨月账单的月份数，逐桌明细从 12 月排到 1 月，催款球房列出欠费月份、去重桌数和分月未付桌号，复制文案保留年月。已付仍试用的首个和最近已付月均限定在所选年。年度导出保留完整年月，文件名带年份。“同步账单”按所选月份同步上月、当月和下月，年度视图先选中心月份，允许跨年。冲突核对仍只针对所选月份。
 
-三个 `PaymentPage(hub, view)` 共用所选账期。搜索、销售、收费模式、支付状态、付款渠道和分页在各子页独立保留。底部分页栏为「上一页 / 当前页 / 总页数 / 下一页 / 跳页 / 每页条数下拉」，每页可选 `30 条/页`、`60 条/页`、`100 条/页`、`200 条/页`（默认 200，`PAGE_SIZE_OPTIONS` / `DEFAULT_PAGE_SIZE`），切换条数回到第 1 页，「跳页」弹窗输入合法页码后跳转（支持回车提交，非法页码提示并留在弹窗）。各页工具栏「导出」将当前筛选后的全部结果（跨分页）写成 xlsx。
+三个 `PaymentPage(hub, view)` 共用所选账期。搜索、销售、收费模式、支付状态、付款渠道和分页在各子页独立保留。逐桌明细另可按 Excel 台账状态筛选。底部分页栏为「上一页 / 当前页 / 总页数 / 下一页 / 跳页 / 每页条数下拉」，每页可选 `30 条/页`、`60 条/页`、`100 条/页`、`200 条/页`（默认 200，`PAGE_SIZE_OPTIONS` / `DEFAULT_PAGE_SIZE`），切换条数回到第 1 页，「跳页」弹窗输入合法页码后跳转（支持回车提交，非法页码提示并留在弹窗）。各页工具栏「导出」将当前筛选后的全部结果（跨分页）写成 xlsx。
 
 三个子页使用 `windows/record_widgets.py` 的 `RecordTable`，与球桌管理共用排序表头和 38px 行高。月度视图把月份列放在桌号后，默认宽 88px，年度视图用 68px 和月份短标题。长文本列分配剩余空间。当前窗口内按字段保留手调列宽，筛选、排序、翻页、切换账期和调整窗口大小不会重置。月度与年度的月份列分开记宽度。单击表头循环切换升序、降序和默认顺序。排序在分页前作用于全部筛选结果，导出顺序与列表一致。默认按桌号自然升序，未付桌数和月数按数值排，月份支付状态升序依次为未付、待核对、退款待核、待同步、无合同、未填、试用、已付，同值保持桌号自然序。双击可选月份的表头切回对应月度账期。
 
@@ -2427,50 +2449,54 @@ LedgerPanelWindow(parent=None)
 
 ### windows.worklog（WorkLogHub 工作留痕面板）
 
-设计稿 `design/worklog_hub_v1.html` 的 1:1 实现，主窗口左侧导航「工作留痕」的 Hub 页（objectName=`worklogHub`）。文件分工：`hub.py` 容器 / `records·timeline·mindmap·stats·members` 五个页签包 / `common.py` 共享词汇与外壳控件 / `controller.py` 异步编排 / `delegate.py` 表格自绘委托 / `dialogs.py` 录入弹窗。
+设计稿 `design/worklog_hub_v1.html` 的 1:1 实现，主窗口左侧导航「工作留痕」的 Hub 页（objectName=`worklogHub`）。文件分工：`hub.py` 容器 / `records·timeline·mindmap·stats·members·pomodoro` 六个页签包 / `common.py` 共享词汇与外壳控件 / `controller.py` 异步编排 / `delegate.py` 表格自绘委托 / `dialogs.py` 录入与模板弹窗 / `recycle.py` 记录回收站弹窗。
 
 #### 类 `WorkLogHub`（`windows/worklog/hub.py`）
 
-`PivotPage` 子类。两点与其他 Hub 不同：页头（标题 24px/700 + 副标题 13px + 弹出按钮）画在 Hub 层由五页签共享；Pivot 项不带图标（稿 299-303 是纯文本），图标只给弹出窗口的左侧子导航（`main_window.open_hub_popout` 的 `nav_icons`）。
+`PivotPage` 子类。两点与其他 Hub 不同：页头（标题 24px/700 + 副标题 13px + 弹出按钮）画在 Hub 层由六个页签共享；Pivot 项不带图标（稿 299-303 是纯文本），图标只给弹出窗口的左侧子导航（`main_window.open_hub_popout` 的 `nav_icons`，六键须与页签文本逐字一致）。
 
 | 成员 | 说明 |
 |------|------|
-| `records_page` / `timeline_page` / `mindmap_page` / `stats_page` / `members_page` | 五个页签实例，注册顺序即页签顺序（稿 299-303，不可调） |
-| `_on_locate(rec)` | 时间轴点条目 → 先 `switchTo(records_page)` 再 `locate_record(rec)`，顺序不能反 |
-| `_on_options_changed()` | 成员/分类被页签5 改动后广播：逐个调用各页签的 `on_options_changed` 钩子重拉候选 |
+| `records_page` / `timeline_page` / `mindmap_page` / `stats_page` / `members_page` / `pomodoro_page` | 六个页签实例，注册顺序即页签顺序（记录量化、时间轴、思维导图、统计汇总、成员与分类、番茄钟） |
+| `_on_locate(rec)` | 时间轴点条目 → 先 `switchTo(records_page)` 再 `locate_record(rec)`，顺序不能反；目标被筛选挡住时记录页先清筛选再定位 |
+| `_on_options_changed()` | 成员/分类/周目标被页签5 改动后广播：逐个调用各页签的 `on_options_changed` 钩子重拉候选 |
+| `_on_data_changed(source)` | 某页签写入记录（记录页增删改、导图编辑、番茄钟写入）后刷新其余已加载页签，避免切过去看到旧数据 |
 
 #### 类 `WorklogController`（`windows/worklog/controller.py`）
 
-五个页签所有 QThread 的归属地：页面不 new QThread，也不直接持 worker。每族查询只保留一个 worker，新查询先 `requestInterruption` 旧的再起新的；结果一律带 `seq` 代数，由页面丢弃过期帧。
+六个页签所有 QThread 的归属地：页面不 new QThread，也不直接持 worker。每族查询只保留一个 worker，新查询先 `requestInterruption` 旧的再起新的；结果一律带 `seq` 代数，由页面丢弃过期帧。
 
 | 方法 | 说明 |
 |------|------|
 | `query_records(seq, **filters)` / `query_groups(seq, **filters)` / `query_totals(seq, **filters)` | 三族并发（记录表 / 分组带 / 汇总卡），凑齐同一 seq 才填表 |
 | `query_stacked(seq, date_from, date_to, member_id=0)` / `query_categories(...)` / `query_member_summary(seq, date_from, date_to)` | 统计页柱图 / 环图 / 汇总表 |
-| `fetch_options()` | 一趟取齐成员、分类、历史项目名（已有在跑则返回 False） |
-| `mutate(tag, func, *args)` | 单条写操作；`tag` 告诉页面是哪一种写，据此决定刷新哪几族查询 |
+| `query_goal_totals(seq, date_from, date_to)` | 统计页周目标进度，按当前自然周取全员总工时 |
+| `query_deleted(seq, keyword='')` | 回收站弹窗的已删记录查询 |
+| `fetch_options()` | 一趟取齐成员、分类、历史项目名、常用模板、周目标与分类引用数（已有在跑则返回 False） |
+| `mutate(tag, func, *args)` | 单条写操作；`tag` 告诉页面是哪一种写，据此决定提示与刷新 |
 | `export_xlsx(path, date_from, date_to, member_id)` / `build_report(date_from, date_to, member_id, title)` | 已有同类任务在跑返回 False（同一文件并发写会互相截断） |
 | `stop_all()` / `is_running(*attrs)` | 扫 `*_worker` 后缀请求中断（只 interrupt 不 wait） |
 
-信号：`rows_ready/groups_ready/totals_ready/stacked_ready/cats_ready/summary_ready`（均 `(payload, seq)`）、`load_failed(str, seq)`、`options_ready/options_failed`、`mutation_done(tag, payload)`/`mutation_failed(tag, msg)`、`export_done/export_failed`、`report_ready/report_failed`。
+信号：`rows_ready/groups_ready/totals_ready/stacked_ready/cats_ready/summary_ready/deleted_ready/goal_ready`（均 `(payload, seq)`）、`load_failed(str, seq)`、`options_ready/options_failed`、`mutation_done(tag, payload)`/`mutation_failed(tag, msg)`、`export_done/export_failed`、`report_ready/report_failed`。
 
 #### 页签要点
 
-- **记录量化** `records/page.py`：稿 308-410。汇总四卡 + 流式工具栏 + 按天分组表；分组带、头像、标签胶囊、迷你进度条、操作链接全部由 `delegate.py` 自绘（不用 cellWidget）。取数口径：前三张「今日*」卡取锚点日聚合，「本周人均工时」与整张表取锚点日所在自然周。
-- **时间轴** `timeline/page.py`：稿 412-455。`QScrollArea + QWidget` 条目卡，竖线与圆点在 `_TimelineBody` 一层自绘；按天/按成员两轴共用页签1 的 `query_records`，小节汇总数字在 Python 侧聚合明细，不再加一族 SQL。点条目经 Hub 转到页签1 定位。
-- **思维导图** `mindmap/page.py`：稿 459-518。`QGraphicsView + QGraphicsScene` 自绘三级节点（根 166×48 主色 / 分支 230×48 分组色 / 叶子 330×38 白底描边）与贝塞尔连线，画布 18px 点阵在 `drawBackground` 里画；分支折叠态只存内存；双击叶子开 `EditWorklogDialog`；单次渲染节点 >500 不画，改 InfoBar 提示缩小周期。分组维度四选一（成员/项目/分类/日期），周期六档（今天/本周/上周/本月/上月/近 30 天）。
-- **统计汇总** `stats/page.py`：稿 522-595。`SegmentedWidget` 按日/按周/按月（窗口分别取近 7 天逐日、近 4 周逐周、近 6 月逐月），四卡 + QPainter 自绘堆叠柱（切片色 = 成员语义色，与页签1 头像、页签3 分支同一套 `member_color`）与分类环图 + 成员汇总表（末列「复制日报/复制周报」走 `LINKS_ROLE`）。切换即重查，不靠 `showEvent`。
-- **成员与分类** `members/page.py`：稿 598-628。成员表（新增/改名/停用）+ 分类标签流（新增/改名/停用，内置项锁名不可停用）；改动经 `changed` 信号由 Hub 广播给其余四页。
+- **记录量化** `records/page.py`：稿 308-410。汇总四卡 + 周目标进度条 + 流式工具栏 + 按天分组表；分组带、头像、标签胶囊、迷你进度条、操作链接全部由 `delegate.py` 自绘（不用 cellWidget）。取数口径：前三张「今日*」卡取锚点日聚合，「本周人均工时」与整张表取锚点日所在自然周。操作列含编辑、复制为新记录、删除；工具栏含回收站入口；`data_changed` 信号通知 Hub 刷新其余页签；F5 刷新、Ctrl+C 复制表格选区。
+- **时间轴** `timeline/page.py`：稿 412-455。`QScrollArea + QWidget` 条目卡，竖线与圆点在 `_TimelineBody` 一层自绘；按天/按成员两轴共用页签1 的 `query_records`，小节汇总数字在 Python 侧聚合明细，不再加一族 SQL。点条目经 Hub 转到页签1 定位；重建小节时旧卡片先摘除父子关系再延迟销毁，避免旧卡片残留命中。
+- **思维导图** `mindmap/page.py`：稿 459-518。`QGraphicsView + QGraphicsScene` 自绘三级节点（根 166×48 主色 / 分支 230×48 分组色 / 叶子 330×38 白底描边）与贝塞尔连线，画布 18px 点阵在 `drawBackground` 里画；分支折叠态只存内存，切换分组轴时清空；双击叶子开 `EditWorklogDialog`（带模板与候选），保存后通知其余页签刷新；单次渲染节点 >500 不画，改 InfoBar 提示缩小周期。分组维度四选一（成员/项目/分类/日期），周期六档（今天/本周/上周/本月/上月/近 30 天）。
+- **统计汇总** `stats/page.py`：稿 522-595。`SegmentedWidget` 按日/按周/按月（窗口分别取近 7 天逐日、近 4 周逐周、近 6 月逐月），四卡 + 本周目标进度条 + QPainter 自绘堆叠柱（切片色 = 成员语义色，与页签1 头像、页签3 分支同一套 `member_color`）与分类环图 + 成员汇总表（末列「复制日报/复制周报」走 `LINKS_ROLE`）。切换即重查，不靠 `showEvent`；周目标进度由独立 `query_goal_totals` 查询驱动。
+- **成员与分类** `members/page.py`：稿 598-628。成员表（新增/改名/停用，界面拦截重名，新成员默认排到末尾）+ 分类标签流（新增/改名/停用/删除未引用自定义分类；胶囊带右键管理提示）+ 周目标设置卡（0~168 小时）；改动经 `changed` 信号由 Hub 广播给其余页签。
+- **番茄钟** `pomodoro/page.py`：新增页签。`PomodoroEngine` 纯状态机（`pomodoro/engine.py`，可注入时钟）驱动专注/短休息/长休息循环，盘面自绘圆环，支持开始暂停、重置、跳过、时长与轮数设置、自动开始下一阶段；专注完成累计当日统计（存 `config/misc.json` 的 `worklog_pomodoro_stats`），勾选「完成后自动写入留痕记录」且成员与任务内容齐全时经 `mutate` 异步插入一条记录（工时 = 专注分钟/60）。切页不停止计时，Hub 关闭时由 `detach_workers` 停止。
 
 #### 共享层
 
 | 名称 | 说明 |
 |------|------|
-| `common.py` | 分类/状态/成员配色、日期口径（`iso/parse_iso/weekday_zh/day_label/fmt_hours/week_scope_zh`）、页签外壳控件（`WorklogPage/CardBox/IconBlock/SummaryCard/TagPill/AvatarDot/ColorLabel/DateBox/RateRing/FlowToolbar/FlowSpacer/Hairline`）。顶层不 import qfluentwidgets，分类/日期词汇可在无 qfw 的解释器上单测 |
-| `delegate.py` | `install_worklog_delegate(table, handler, step_handler=None)` 与自绘角色 `ROLE_GROUP/ROLE_AVATAR/ROLE_TAG/ROLE_BAR`（在 `core/lean_table_delegate` + `core/ops_link_delegate` 之上加四类绘制） |
-| `dialogs.py` | `EditWorklogDialog(record=None, continuous=False, on_saved=None, members/categories/projects=None)`：新增/编辑一条记录；`continuous=True` 保存后留窗等下一条；高度取 `max(S 档, sizeHint)`（8 行字段压不进 380） |
+| `common.py` | 分类/状态/成员配色、日期口径（`iso/parse_iso/weekday_zh/day_label/fmt_hours/week_scope_zh`）、`apply_dialog_surface`（原生弹窗按主题铺底色）、页签外壳控件（`WorklogPage/CardBox/IconBlock/SummaryCard/WeekGoalBar/TagPill/AvatarDot/ColorLabel/DateBox/RateRing/FlowToolbar/FlowSpacer/Hairline`）。顶层不 import qfluentwidgets，分类/日期词汇可在无 qfw 的解释器上单测 |
+| `delegate.py` | `install_worklog_delegate(table, handler, step_handler=None)` 与自绘角色 `ROLE_GROUP/ROLE_AVATAR/ROLE_TAG/ROLE_BAR`（在 `core.lean_table_delegate` + `core.ops_link_delegate` 之上加四类绘制） |
+| `dialogs.py` | `EditWorklogDialog(record=None, continuous=False, on_saved=None, members/categories/projects/templates=None)`：新增/编辑一条记录；新建只列启用候选、编辑保留停用项；顶部常用模板可保存/应用/删除；`continuous=True` 保存后留窗等下一条；保存结果经窗口信号回主线程；保存中拒绝关闭；高度取 `max(S 档, sizeHint)` |
+| `recycle.py` | `RecycleBinDialog`：已删记录列表、搜索、恢复、彻底删除与清空回收站；恢复成功后发 `changed` 通知记录页刷新 |
 
----
 
 ### windows.mysql_sync_card（MysqlSyncCard MySQL 连接配置卡片）
 
