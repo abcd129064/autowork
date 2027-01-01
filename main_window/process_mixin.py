@@ -10,6 +10,7 @@ from PySide6.QtCore import QProcess, QTimer, Slot
 from qfluentwidgets import setCustomStyleSheet
 
 from core.app_paths import get_app_dir
+from core.conn_logger import conn_logger
 from workers.collect_worker import FileCopyWorker
 from .ui.workbench import style_play_button
 
@@ -202,8 +203,9 @@ class ProcessMixin:
         proc = self.sender()
         if proc is not None and proc is not getattr(self, "running_process", None):
             return
-        # 把中间变量计算和日志和用户提示放在一起做，处理完的结果直接给后面用
         exe_name = self.ui.choose_exe.currentText()
+        conn_logger.error("PROCESS", f"识别端启动失败，{exe_name}", error_type="FailedToStart",
+                          detail=proc.errorString() if proc is not None else None)
         self._append_log(f"[错误] 识别端程序启动失败: {exe_name}")
         self._abort_pending_start(f"识别端程序启动失败: {exe_name}")
 
@@ -221,6 +223,8 @@ class ProcessMixin:
             # stderr 同样按 GB2312 解，个别非 GBK 字节直接丢弃
             error = self.running_process.readAllStandardError().data().decode('gb2312', errors='ignore')
             if error.strip():
+                conn_logger.error("PROCESS", "识别端错误输出", error_type="Stderr",
+                                  detail=error.strip())
                 self._append_log(f"[程序错误] {error.strip()}")
 
     def _on_program_finished(self, exit_code, exit_status):
@@ -228,6 +232,9 @@ class ProcessMixin:
         proc = self.sender()
         if proc is not None and proc is not getattr(self, "running_process", None):
             return  # 已由「结束/启动失败」链路收尾的进程，迟到的 finished 不再重复复位
+        if exit_code or exit_status == QProcess.ExitStatus.CrashExit:
+            conn_logger.error("PROCESS", f"识别端异常退出，退出码 {exit_code}",
+                              error_type="ProcessExit")
         self._append_log(f"\n[程序结束] 退出码: {exit_code}")
         # 先清引用再刷界面：_apply_play_phase 只认实际进程，残留引用会让按钮卡住
         self.running_process = None
@@ -245,10 +252,10 @@ class ProcessMixin:
             return
         self._append_log("\n[结束] 正在终止程序...")
         # 用 kill 而非 terminate：识别端跑长任务时可能不响应温和退出，terminate 会留下一个窗口还在、取流已停的僵尸进程
-        self.running_process.kill()
+        proc, self.running_process = self.running_process, None
+        proc.kill()
         self._append_log("[结束] 程序已强制终止")
         self._show_info_bar("程序已终止", "info")
-        self.running_process = None
         self._process_suspended = False
         self._apply_play_phase()
         self._update_status_idle()
@@ -341,25 +348,40 @@ class ProcessMixin:
         process = QProcess(self)
         # 工作目录必须是 exe 所在目录：三端都按相对路径读同级的 cfg 与资源
         process.setWorkingDirectory(os.path.dirname(path))
-        process.finished.connect(
-            lambda exit_code, exit_status, n=name, a=attr_name:
-            self._on_three_process_finished(n, a, exit_code, exit_status))
-        process.start(path)
+        # 先登记进程，再接收可能同步到达的启动失败。旧进程迟到的信号不影响新进程。
+        def finished(code, status):
+            if getattr(self, attr_name, None) is process:
+                self._on_three_process_finished(name, attr_name, code, status)
+
+        def failed(error):
+            if error == QProcess.ProcessError.FailedToStart:
+                finished(None, None)
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(failed)
         setattr(self, attr_name, process)
-        self._append_log(f"[启动三端] 已启动 {name}: {path}")
+        process.start(path)
+        if getattr(self, attr_name, None) is process:
+            self._append_log(f"[启动三端] 已启动 {name}: {path}")
 
     def _on_three_process_finished(self, name, attr_name, exit_code, exit_status):
         """三端进程退出回调：区分「用户主动关闭」与「意外退出」。主动关闭时 _stop_three_programs 已清过引用并复位过界面，这里直接返回，否则会重复弹提示、重复恢复分辨率。"""
         # 区分主动关闭与意外退出：_stop_three_programs 会先把 _three_running 置 False 再 kill，所以这里仍为 True 说明进程是自己退出的，属于意外退出
         if not self._three_running:
             return  # 用户主动关闭，_stop_three_programs 已处理
-        # 仍在“运行中”状态 → 属于意外退出
-        status_text = "正常退出" if exit_status == QProcess.NormalExit else "异常崩溃"
-        self._append_log(f"[警告] {name} 已退出（{status_text}，退出码: {exit_code}）")
-        # 用 is 比对确认退出的就是当前持有的那个进程对象，防止用户已重新启动后误清引用
-        if getattr(self, attr_name, None) is self.sender():
-            setattr(self, attr_name, None)
-        self._show_info_bar(f"{name} 已退出（退出码: {exit_code}）", "warning", duration=4000)
+        proc = getattr(self, attr_name, None)
+        if proc is None or self.sender() not in (None, proc):
+            return
+        if exit_code is None:
+            message = f"{name}启动失败，{proc.errorString()}"
+            kind = "FailedToStart"
+        else:
+            message = f"{name}意外退出，退出码 {exit_code}"
+            kind = "CrashExit" if exit_status == QProcess.ExitStatus.CrashExit else "ProcessExit"
+        conn_logger.error("PROCESS", message, error_type=kind)
+        setattr(self, attr_name, None)
+        self._append_log(f"[警告] {message}")
+        self._show_info_bar(message, "warning", duration=4000)
         # 三端全部退出 → 复位按钮状态并恢复分辨率
         if all(getattr(self, a, None) is None
                for a in ("_tracking_process", "_backend_process", "_front_process")):

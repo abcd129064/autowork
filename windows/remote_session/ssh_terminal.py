@@ -737,7 +737,14 @@ class SSHTerminalPanel(QWidget):
         """后台会话结束回调：只响应匹配当前代次且非主动关闭的事件。"""
         if self._closing or gen != self._conn_seq or self._disconnected:
             return
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
+        # 远端正常结束 shell 也会发 EOF，单独留痕，避免算作传输错误。
+        target = dict(host=self._host, port=self._port, user=self._username)
+        if reason == 'eof':
+            conn_logger.info('SSH', '远端结束会话，收到 EOF', **target)
+        else:
+            detail = getattr(self._shell_session, 'last_error', '') or reason
+            conn_logger.error('SSH', '连接异常断开', error_type='ConnectionLost',
+                              detail=detail, **target)
         marker = "\r\n[连接已断开]\r\n" if reason == 'eof' else "\r\n[连接异常断开]\r\n"
         self._write_terminal_and_log(marker)
         self._on_link_lost()

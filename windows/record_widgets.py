@@ -50,7 +50,7 @@ class SortableTableWidget(TableWidget):
 class RecordTable(SortableTableWidget):
     """只读记录表。切换表头时按字段保留本窗口拖过的列宽。"""
 
-    def __init__(self, parent, row_height=RECORD_ROW_HEIGHT, *, extended=False):
+    def __init__(self, parent, row_height=RECORD_ROW_HEIGHT, *, extended=False, copy_slot=None):
         super().__init__(parent)
         self._columns = ()
         self._expand = ()
@@ -67,7 +67,8 @@ class RecordTable(SortableTableWidget):
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.horizontalHeader().setStretchLastSection(False)
         self.horizontalHeader().sectionResized.connect(self._remember_width)
-        bind_table_copy_shortcut(self)
+        # 诊断表还要复制单元格外的调用栈，复用同一个快捷键。
+        bind_table_copy_shortcut(self, slot=copy_slot)
 
     def _remember_width(self, index, old, width):
         # 隐藏列和窗口自适应都不覆盖手动设置。

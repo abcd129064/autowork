@@ -6,26 +6,26 @@ import threading
 import traceback
 from datetime import datetime
 
-from PySide6.QtCore import QtMsgType
-
 from . import app_paths
+from .log_setup import ARCHIVE_COUNT, redact_log_text
+
+LOG_NAME = 'autowork_conn.log'
 
 
 class ConnLogger:
     """SSH/SFTP 连接统一文件日志：每条日志立即 flush 落盘，即使进程崩溃也不丢失关键信息。安全：禁止记录密码等敏感信息。"""
     _MAX_BYTES = 2 * 1024 * 1024  # 单文件超过 2MB 时轮转
-    _MAX_ARCHIVES = 3               # 最多保留 3 个归档，连同当前文件约 8MB 封顶
+    _MAX_ARCHIVES = ARCHIVE_COUNT
 
     def __init__(self):
         # 首次真正写日志时再开文件：import core 阶段就建目录占句柄，会让测试 monkeypatch get_app_dir 失效并往真实目录写日志
         self._lock = threading.Lock()
         self._file = None
         self._path = ''
-        self._disabled_path = None
 
     def _ensure_open_locked(self):
         """惰性打开当前 app_dir 对应的日志文件；路径变更或打不开后换目录时自动重开。返回是否可用。"""
-        target = os.path.join(app_paths.get_app_dir(), 'logs', 'autowork_conn.log')
+        target = os.path.join(app_paths.get_app_dir(), 'logs', LOG_NAME)
         if self._file is not None and self._path == target:
             return True
         if self._path != target:
@@ -36,17 +36,14 @@ class ConnLogger:
                 pass
             self._file = None
             self._path = ''
-            self._disabled_path = None
-        if self._disabled_path == target:
-            return False
+        # 目录可能只在启动或轮转时临时被占用，下条记录仍需尝试打开。
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            self._file = open(target, 'a', encoding='utf-8')
+            self._file = open(target, 'a', encoding='utf-8', errors='backslashreplace')
             self._path = target
             return True
         except Exception:
             self._file = None
-            self._disabled_path = target
             return False
 
     def _rotate(self):
@@ -74,7 +71,7 @@ class ConnLogger:
         except Exception:
             pass
         try:
-            self._file = open(self._path, 'a', encoding='utf-8')
+            self._file = open(self._path, 'a', encoding='utf-8', errors='backslashreplace')
         except Exception:
             self._file = None
 
@@ -82,9 +79,9 @@ class ConnLogger:
                error_type=None, detail=None):
         """写一条日志，返回是否实际落盘，供调用方决定是否走备用日志路径。"""
         with self._lock:
-            if not self._ensure_open_locked():
-                return False
             try:
+                if not self._ensure_open_locked():
+                    return False
                 if self._file.tell() > self._MAX_BYTES:
                     self._rotate()
                     if self._file is None:
@@ -99,10 +96,17 @@ class ConnLogger:
                 line = f'{ts} | {level} | [{op}]{target}{etype} | {msg}'
                 if detail:
                     line += '\n' + '\n'.join(f'    {dl}' for dl in str(detail).rstrip().splitlines())
-                self._file.write(line + '\n')
+                self._file.write(redact_log_text(line) + '\n')
                 self._file.flush()
                 return True
             except Exception:
+                # 磁盘或句柄恢复后让下一次写入重新打开文件。
+                handle, self._file = self._file, None
+                if handle is not None:
+                    try:
+                        handle.close()
+                    except Exception:
+                        pass
                 return False
 
     def info(self, op, msg, **kw):
@@ -117,8 +121,10 @@ class ConnLogger:
         """记录异常详情，用于严重错误落盘。"""
         # exc 允许为空：调用方常常只有消息没有异常对象，此时仍要落一条 ERROR
         detail = None
-        if exc is not None:
+        if isinstance(exc, BaseException):
             detail = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        elif exc is not None:
+            detail = str(exc)
         self._write('ERROR', op, msg,
                     error_type=type(exc).__name__ if exc else 'Exception',
                     detail=detail, **kw)
@@ -130,8 +136,8 @@ conn_logger = ConnLogger()
 
 def qt_message_handler(msg_type, context, message):
     """Qt 消息处理器：将 Qt 内部 warning/critical/fatal 消息落盘。qFatal 在调用 abort()之前会先调用本处理器，因此崩溃的真正原因能被记录下来，用于事后定位。本处理器自身绝不能抛异常。"""
-    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
     try:
+        from PySide6.QtCore import QtMsgType
         # Qt 把枚举按 C++ 侧的值传进来，直接与成员比较最稳；顺便映射出可读级别名
         _levels = {
             QtMsgType.QtDebugMsg: 'DEBUG',

@@ -365,7 +365,11 @@ class UpdateMixin:
                 sys.exit(0)
         except Exception:
             # 兜底：绕过 Qt 析构直接退，文件锁必须立刻释放
-            os._exit(0)
+            try:
+                from core.runtime_diagnostics import finish_run
+                finish_run()
+            finally:
+                os._exit(0)
 
     # 启动回执消费
 

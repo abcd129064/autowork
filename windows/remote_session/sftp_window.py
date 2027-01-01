@@ -19,6 +19,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, BodyLabel, CaptionLab
     RoundMenu, Action, FluentIcon, MenuAnimationType,
     MessageBox, MessageBoxBase)
 
+from core.conn_logger import conn_logger
 from core.perf import is_animation_enabled
 from core.theme_qss import apply_window_qss
 from core import transfer_queue as _tq
@@ -220,6 +221,7 @@ class _HealthCheckWorker(QThread):
         # 把业务方法调用和实例字段赋值放在一起做，处理完的结果直接给后面用
         super().__init__()
         self.transport = transport
+        self.error_detail = ''
 
     def run(self):
         session = None
@@ -233,7 +235,8 @@ class _HealthCheckWorker(QThread):
             if session is None:
                 raise OSError("open_session returned None")
             self.result.emit(int((time.monotonic() - start) * 1000))
-        except Exception:
+        except Exception as exc:
+            self.error_detail = f'{type(exc).__name__}: {exc}'
             self.result.emit(-1)
         finally:
             if session is not None:
@@ -936,6 +939,7 @@ class SFTPPanel(QWidget):
             return
         # 这一段连着处理控件状态和实例字段赋值，前后顺序接起来看更清楚
         self._transport = transport
+        self._health_failed = False
         self._btn_reconnect.setEnabled(True)
         self._log(f'[SFTP] 已连接到 {self._host}:{self._port}')
         self._lbl_status.setText('已连接')
@@ -985,13 +989,16 @@ class SFTPPanel(QWidget):
         self._reconnect_btn.setText('重连中...')
         self._lbl_status.setText('正在重新连接...')
         self._log(f'[SFTP] 手动重新连接 {self._host}:{self._port} ...')
-        self._cleanup_dead_transport()
+        self._cleanup_dead_transport(manual=True)
         self._connect_and_list(single_attempt=True)
 
-    def _cleanup_dead_transport(self):
+    def _cleanup_dead_transport(self, *, manual=False):
         """关闭已失效的 transport。"""
         t, self._transport = self._transport, None
         if t is not None:
+            if not manual and not self._closing:
+                conn_logger.error('SFTP', '连接异常断开', error_type='ConnectionLost',
+                                  host=self._host, port=self._port, user=self._username)
             try:
                 safe_close_transport(t, join_timeout=0)
             except Exception:
@@ -1103,8 +1110,16 @@ class SFTPPanel(QWidget):
 
     def _on_health_check_result(self, latency_ms):
         """健康检测结果回调。"""
-        if self._closing:
+        worker = self.sender()
+        if self._closing or (isinstance(worker, _HealthCheckWorker)
+                             and worker.transport is not self._transport):
             return
+        # 只记录首次失败，恢复后允许记录下一次异常。
+        if latency_ms < 0 and not getattr(self, '_health_failed', False):
+            conn_logger.error('SFTP', '连接健康检查失败', error_type='HealthCheckFailed',
+                              detail=getattr(worker, 'error_detail', ''),
+                              host=self._host, port=self._port, user=self._username)
+        self._health_failed = latency_ms < 0
         if latency_ms < 0:
             # 这一段连着处理业务方法调用和显示文案，前后顺序接起来看更清楚
             self._set_health_indicator('red', '连接异常')

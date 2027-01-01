@@ -24,6 +24,7 @@ _QProcessFailedToStart = QProcess.ProcessError.FailedToStart
 PARAMIKO_AVAILABLE = importlib.util.find_spec("paramiko") is not None
 
 from core.app_paths import get_app_dir
+from core.conn_logger import conn_logger
 from core.secrets import decrypt_settings
 from core.utils import show_info_bar
 from p2p import generate_random_port
@@ -554,6 +555,10 @@ class RemoteSessionManager(QObject):
             self.visitors_changed.emit()
         return len(names)
 
+    def _report_apply_error(self, error):
+        conn_logger.exception("FRPC", "应用隧道变更失败", error)
+        self.log_message.emit(f"[远程会话] 应用变更失败: {error}")
+
     def disconnect_visitor(self, server_name: str) -> str:
         """隧道面板「断开连接」：仅在 frpc 运行中生效，绝不自动启动 frpc。"""
         # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
@@ -578,7 +583,7 @@ class RemoteSessionManager(QObject):
             info["disabled"] = False
             self._persist_registry()
             self.visitors_changed.emit()
-            self.log_message.emit(f"[远程会话] 应用变更失败: {e}")
+            self._report_apply_error(e)
             return "error"
         return "ok"
 
@@ -609,7 +614,7 @@ class RemoteSessionManager(QObject):
             info["disabled"] = False
             self._persist_registry()
             self.visitors_changed.emit()
-            self.log_message.emit(f"[远程会话] 应用变更失败: {e}")
+            self._report_apply_error(e)
             on_done("error")
 
         self.apply_async(on_done=_ok, on_error=_err)
@@ -630,7 +635,7 @@ class RemoteSessionManager(QObject):
             try:
                 self.apply()
             except (OSError, RuntimeError) as e:
-                self.log_message.emit(f"[远程会话] 应用变更失败: {e}")
+                self._report_apply_error(e)
                 return "error"
             return "ok"
         # frpc 未启动：仅移除并重写持久化文件，不启动 frpc
@@ -652,8 +657,7 @@ class RemoteSessionManager(QObject):
         self.visitor_removed.emit(name)
         if self.is_running():
             def _err(e):
-                # 连续完成结果通知以及业务方法调用，每一步都在为下一句做铺垫
-                self.log_message.emit(f"[远程会话] 应用变更失败: {e}")
+                self._report_apply_error(e)
                 on_done("error")
 
             self.apply_async(on_done=lambda _r: on_done("ok"), on_error=_err)
@@ -745,6 +749,7 @@ class RemoteSessionManager(QObject):
             result = self.apply()
         except (OSError, RuntimeError, ValueError) as e:
             # 现场无网/frps 不可达等瞬态失败静默：不打扰开机流程，有界重试后仍失败则放弃用户手动点 SSH 时仍会走原冷启动路径重试
+            conn_logger.exception("FRPC", "静默预连失败", e)
             self.log_message.emit(f"[远程会话] 静默预连失败（将自动重试）: {e}")
             self._schedule_autostart_retry()
             return "failed"
@@ -830,14 +835,15 @@ class RemoteSessionManager(QObject):
         if lost:
             if snk in self._tunnel_issues:
                 return
-            # 把业务方法调用和结果通知放在一起做，处理完的结果直接给后面用
+            # 状态翻转时各写一次，连续探测失败不会淹没此前的连接记录。
             self._tunnel_issues.add(snk)
+            conn_logger.error("FRPC", f"隧道失联，{snk}", error_type="TunnelLost")
             self.tunnel_issue_changed.emit(snk, "lost")
         else:
             if snk not in self._tunnel_issues:
                 return
-            # 连续完成业务方法调用以及结果通知，每一步都在为下一句做铺垫
             self._tunnel_issues.remove(snk)
+            conn_logger.info("FRPC", f"隧道已恢复，{snk}")
             self.tunnel_issue_changed.emit(snk, "ok")
 
     def notify_tunnel_issue(self, snk: str, state: str):
@@ -977,6 +983,7 @@ class RemoteSessionManager(QObject):
             elif on_error is not None:
                 on_error(val)
             else:
+                conn_logger.exception("FRPC", "后台任务失败", val)
                 self.log_message.emit(f"[远程会话] 后台任务失败: {val}")
         finally:
             # 当前回调里若又提交了新任务也已入队，统一在这里接着后台跑
@@ -1006,7 +1013,7 @@ class RemoteSessionManager(QObject):
                     if on_error is not None:
                         on_error(err)
                     else:
-                        self.log_message.emit(str(err))
+                        self._report_apply_error(err)
                 else:
                     # 连不上/5xx：admin 通道不可用，回退重启路径
                     self.log_message.emit("[远程会话] 热重载不可用"
@@ -1036,6 +1043,7 @@ class RemoteSessionManager(QObject):
         app_dir = get_app_dir()
         frpc_exe = os.path.join(app_dir, "frpc.exe")
         if not os.path.exists(frpc_exe):
+            conn_logger.error("FRPC", "启动失败，找不到 frpc.exe", error_type="FileNotFoundError")
             raise OSError(f"frpc.exe 不存在: {frpc_exe}")
         # _stop_frpc 只是发出停止指令并挂了 2.5s 兜底强杀定时器，旧进程此时往往还活着占着端口
         old_proc = self._frpc_process
@@ -1058,10 +1066,18 @@ class RemoteSessionManager(QObject):
         proc.finished.connect(self._on_frpc_finished)
         # FailedToStart 只发 errorOccurred 不发 finished，不接这个信号会出现永远清不掉的假运行状态
         proc.errorOccurred.connect(self._on_frpc_error_occurred)
-        proc.start(frpc_exe, ["-c", toml_path])
+        # Windows 上 FailedToStart 可能在 start 返回前同步发出。
         self._frpc_process = proc
         self._applied_signature = signature
         self._frpc_started_at = time.monotonic()  # 健康运行计时起点
+        try:
+            proc.start(frpc_exe, ["-c", toml_path])
+        except (OSError, RuntimeError):
+            self._frpc_process = None
+            self._applied_signature = None
+            raise
+        if self._frpc_process is not proc:
+            return
         self.frpc_state_changed.emit(True)
         self._schedule_recover_health_check()
 
@@ -1171,6 +1187,9 @@ class RemoteSessionManager(QObject):
         # 自愈判定
         if self.active_count() == 0:
             return  # 无启用隧道：本就是正常停机路径，无需恢复
+        if not self._shutting_down:
+            conn_logger.error("FRPC", f"frpc 意外退出，退出码 {exit_code}",
+                              error_type="ProcessExit")
         # 健康运行够久→ 计数清零，下次仍从第一档秒级恢复
         if (self._frpc_started_at > 0
                 and time.monotonic() - self._frpc_started_at
@@ -1193,6 +1212,7 @@ class RemoteSessionManager(QObject):
             detail = proc.errorString()
         except Exception:
             detail = str(error)
+        conn_logger.error("FRPC", f"frpc 启动失败，{detail}", error_type="FailedToStart")
         try:
             proc.finished.disconnect(self._on_frpc_finished)
         except (RuntimeError, TypeError):
@@ -1212,6 +1232,8 @@ class RemoteSessionManager(QObject):
     def _schedule_recover(self):
         """按退避档位调度一次自愈重启，定时器绑定当前生命周期代次。"""
         if self._recover_fails >= len(_RECOVER_DELAYS_MS):
+            conn_logger.error("FRPC", "frpc 连续异常退出，已停止自动恢复",
+                              error_type="RecoveryFailed")
             self.log_message.emit(
                 "[远程会话] frpc 连续异常退出且自愈退避已用尽，放弃自动恢复"
                 "（手动连接时会重新拉起）")
@@ -1239,6 +1261,7 @@ class RemoteSessionManager(QObject):
             result = self.apply()
         except (OSError, RuntimeError, ValueError) as e:
             # 网络未恢复等瞬态原因：继续用剩余退避档重试
+            conn_logger.exception("FRPC", "自动恢复失败", e)
             self.log_message.emit(f"[远程会话] 自动恢复失败: {e}")
             self._schedule_recover()
             return
@@ -1269,6 +1292,10 @@ class RemoteSessionManager(QObject):
         if proc is not None:
             output = proc.readAllStandardOutput().data().decode("utf-8", errors="ignore")
             if output.strip():
+                # frpc 的错误也会写到标准输出，普通运行信息只留在隧道页。
+                for line in output.splitlines():
+                    if re.search(r"\[(?:E|F|ERROR|FATAL)\]", line, re.I):
+                        conn_logger.error("FRPC", line, error_type="FrpcError")
                 self.log_message.emit(f"[frpc] {output.strip()}")
 
     def _on_frpc_error(self):
@@ -1276,6 +1303,7 @@ class RemoteSessionManager(QObject):
         if proc is not None:
             error = proc.readAllStandardError().data().decode("utf-8", errors="ignore")
             if error.strip():
+                conn_logger.error("FRPC", error.strip(), error_type="Stderr")
                 self.log_message.emit(f"[frpc] {error.strip()}")
 
     def _write_toml(self, path: str):

@@ -30,11 +30,11 @@ def copy_table_selection(table) -> None:
         QApplication.clipboard().setText(text)
 
 
-def bind_table_copy_shortcut(table, parent=None):
+def bind_table_copy_shortcut(table, parent=None, *, slot=None):
     """在 table 上绑定 WidgetWithChildrenShortcut 范围的 Ctrl+C 复制并返回 QShortcut。"""
     sc = QShortcut(QKeySequence.StandardKey.Copy, parent if parent is not None else table)
     sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-    sc.activated.connect(lambda: copy_table_selection(table))
+    sc.activated.connect(slot if slot is not None else lambda: copy_table_selection(table))
     return sc
 
 

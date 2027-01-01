@@ -37,6 +37,7 @@ class SSHShellSession:
         self._ready_pending = False
         self._closed = False
         self._closed_reported = False
+        self.last_error = ''
         self._started = False
         self._thread: threading.Thread | None = None
         self._encoding = self._normalize_encoding(encoding)
@@ -233,9 +234,11 @@ class SSHShellSession:
                             self._tx.appendleft(rest)
                     return True
                 continue
-            except Exception:
+            except Exception as exc:
+                self.last_error = f'{type(exc).__name__}: {exc}'
                 return False
             if not n:
+                self.last_error = 'SSH 通道无法继续发送数据'
                 return False
             sent_total += n
         return True
@@ -280,7 +283,8 @@ class SSHShellSession:
                             data = self._channel.recv(self._recv_chunk)
                         except socket.timeout:
                             break
-                        except Exception:
+                        except Exception as exc:
+                            self.last_error = f'{type(exc).__name__}: {exc}'
                             self._notify_closed('error')
                             return
                         if not data:

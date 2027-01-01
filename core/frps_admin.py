@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -364,7 +365,9 @@ class FrpsAdminClient(QObject):
         return self._state, cfg, None
 
     def _on_fail(self, why: str, state: str = "unreachable"):
-        """记一次失败并按阈值熔断。why 只用于语义表达，是否记日志由调用方决定；成功后 refresh 显式清零 _fails，所以这里只管累加与触发静默。"""
+        """只在故障状态变化时记录原因，避免轮询期间反复写同一条错误。"""
+        if self._state != state:
+            logging.getLogger(__name__).error("frps 查询失败，%s", why)
         self._fails += 1
         if self._fails >= _CIRCUIT_FAILS:
             # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员

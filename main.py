@@ -2,8 +2,6 @@
 
 import os
 import sys
-import threading
-import traceback
 
 # Qt 运行时引导
 # 场景：conda base 激活后，PATH 会注入 conda 自带的 Qt DLL，它们与 PySide6 自带的 Qt 二进制冲突，导致 Qt 平台插件加载失败。必须在 import PySide6 之前用 os.add_dll_directory 固定 PySide6 自身的 Qt 搜索路径，并让其使用自带的插件目录
@@ -31,22 +29,17 @@ try:
 except Exception:
     pass
 
-# 【关键】在 qfluentwidgets 导入前注入亚克力 PIL 补丁
-import core.acrylic_patch  # noqa: F401
-
-from PySide6.QtWidgets import QApplication, QSplashScreen
-from PySide6.QtCore import Qt, QRect, qInstallMessageHandler
-from PySide6.QtGui import QFont, QIcon, QColor, QPainter, QPixmap
-
-# 启动关键路径只留轻量导入：qfw / 性能 patch / MainWindow 全部挪进 run_app 的闪屏之后。conn_logger/app_paths/design_tokens 无重依赖，异常钩子与闪屏要用
 from core.app_paths import get_resource_dir
 from core.conn_logger import conn_logger, qt_message_handler
 from core.design_tokens import pt_to_px
 
 
 def _make_splash(app, is_dark):
-    """启动闪屏：遮住主窗口首帧布局/样式预热过程，避免用户看到半成品界面。"""
-    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+    """启动闪屏，遮住主窗口首帧预热过程。"""
+    from PySide6.QtCore import Qt, QRect
+    from PySide6.QtGui import QFont, QColor, QPainter, QPixmap
+    from PySide6.QtWidgets import QSplashScreen
+
     try:
         # 这段连续算出几个关键变量备用，后面几步直接引用结果
         pm = QPixmap(420, 150)
@@ -80,29 +73,15 @@ def _make_splash(app, is_dark):
 
 def run_app():
     """启动入口：装异常钩子/敏感配置迁移/主题字体，再创建主窗口进事件循环。"""
-    # 全局异常钩子：主线程/后台线程未捕获异常先落盘日志，确保崩溃可追踪
-    def _global_exception_hook(exc_type, exc_value, exc_tb):
-        try:
-            conn_logger._write('FATAL', 'MAIN', '未捕获异常（主线程）',
-                               error_type=exc_type.__name__,
-                               detail=''.join(traceback.format_exception(exc_type, exc_value, exc_tb)))
-        except Exception:
-            pass
-        sys.__excepthook__(exc_type, exc_value, exc_tb)
+    from core.runtime_diagnostics import install_runtime_diagnostics
+    install_runtime_diagnostics()
 
-    def _thread_exception_hook(args):
-        try:
-            conn_logger._write('FATAL', 'THREAD',
-                               f'未捕获异常（线程 {args.thread.name if args.thread else "?"}）',
-                               error_type=args.exc_type.__name__,
-                               detail=''.join(traceback.format_exception(
-                                   args.exc_type, args.exc_value, args.exc_traceback)))
-        except Exception:
-            pass
-
-    # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-    sys.excepthook = _global_exception_hook
-    threading.excepthook = _thread_exception_hook
+    # PIL 补丁要早于 qfluentwidgets，Qt 消息处理器要早于平台插件初始化。
+    import core.acrylic_patch
+    from PySide6.QtCore import Qt, qInstallMessageHandler
+    qInstallMessageHandler(qt_message_handler)
+    from PySide6.QtGui import QFont, QIcon, QColor
+    from PySide6.QtWidgets import QApplication
 
     # 先把标准 logging 落到 logs/autowork.log：运行期无根 Handler 时 logger.info 全丢、warning 只进不可见的 stderr
     try:
@@ -117,16 +96,14 @@ def run_app():
         # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
         app_settings.migrate_legacy()
         _settings = app_settings.get_merged()
-    except Exception:
+    except Exception as exc:
+        conn_logger.exception('CFG', '加载启动配置失败', exc)
         _settings = {}
     # 与 MainWindow.apply_dpi_scale 同源，直调纯函数，避免闪屏前牵入主窗口导入链
     from core.ui_scale import apply_dpi_scale
     apply_dpi_scale(_settings)
 
     app = QApplication(list(sys.argv))
-
-    # 安装 Qt 消息处理器：qFatal/critical/warning 落盘
-    qInstallMessageHandler(qt_message_handler)
 
     # 样式基座固定用 Fusion，所有 QSS 主题都叠在它之上
     _style_base = "Fusion"
@@ -214,8 +191,8 @@ def run_app():
         _lw = start_local_web_server(_settings)
         if _lw.get("started"):
             print(f"[AutoWork] 本地售后面板: {_lw['url']}")
-    except Exception:
-        pass
+    except Exception as exc:
+        conn_logger.exception('LOCALWEB', '启动本地售后面板失败', exc)
 
     # 主窗口导入 + 构建
     from main_window import MainWindow
@@ -254,8 +231,9 @@ def run_app():
     except Exception:
         pass
 
-    # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
     rc = app.exec()
+    if rc:
+        conn_logger.error('APP', f'主程序异常退出，退出码 {rc}', error_type='ExitCode')
     sys.exit(rc)
 
 

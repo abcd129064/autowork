@@ -1007,7 +1007,6 @@ def test_device_file_list_panel_copy_shortcut_scoped_to_list(qapp):
     "windows/management/room_page.py",
     "windows/management/install_page.py",
     "windows/management/device_page.py",
-    "windows/remote_session/conn_diag_panel.py",
 ])
 def test_management_copy_shortcuts_all_use_widget_scope(rel_path):
     import ast

@@ -113,7 +113,12 @@ def _summarize_errors(errors) -> str:
 def _emit_dir_result(worker, errors, total_files: int, ok_prefix: str, fail_prefix: str) -> None:
     """按部分失败/全部成功分发目录传输结果信号，文案格式保持兼容。"""
     if errors:
-        worker.error.emit(f"{fail_prefix}: {_summarize_errors(errors)}")
+        # 目录任务允许部分文件失败，走不到外层异常处理。
+        host, port, user, _ = worker.conn_params
+        summary = _summarize_errors(errors)
+        conn_logger.error('SFTP', fail_prefix, error_type='PartialTransfer',
+                          detail=summary, host=host, port=port, user=user)
+        worker.error.emit(f"{fail_prefix}: {summary}")
     else:
         worker.success.emit(f"{ok_prefix} ({total_files} 个文件)")
 
@@ -868,7 +873,7 @@ class SSHExecWorker(QThread):
                 self.error.emit(err)
         except Exception as e:
             # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
-            conn_logger.exception('SSH-EXEC', f'命令执行失败: {self._command[:100]}', exc=e)
+            conn_logger.exception('SSH-EXEC', '命令执行失败', exc=e)
             self.error.emit(f'[命令执行异常] {classify_conn_error(e)}')
         finally:
             self.done.emit()

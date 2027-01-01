@@ -331,6 +331,10 @@ def show_info_bar(message, message_type="info", title=None, duration=2500,
     if title is None:
         title = {'success': '成功', 'info': '提示',
                  'warning': '警告', 'error': '错误'}.get(message_type, '提示')
+    # 许多 worker 只把错误交给界面。提示消失后仍可从应用日志查到当时的内容。
+    if message_type == 'error':
+        source = type(parent).__name__ if parent is not None else 'App'
+        logging.getLogger(f'UI.{source}').error('%s：%s', title, message)
     icon = {'success': InfoBarIcon.SUCCESS, 'info': InfoBarIcon.INFORMATION,
             'warning': InfoBarIcon.WARNING,
             'error': InfoBarIcon.ERROR}.get(message_type,

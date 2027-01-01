@@ -144,6 +144,8 @@ class RDPPanel(QWidget):
     def _on_cred_registered(self, exit_code, _stdout, stderr):
         """cmdkey 注册完成回调：启动 mstsc 并开启看门狗。"""
         if exit_code != 0:
+            conn_logger.error('RDP', f'注册凭据失败，退出码 {exit_code}',
+                              host=self._host, port=self._port, error_type='CredentialError')
             self._log(f'[RDP] 注册凭据失败 (exit={exit_code}): {stderr.strip()}')
         # 凭据没写进去 mstsc 会弹密码框破坏免交互，但仍继续尝试直连，避免面板卡死 2. 凭据已注册，命令行直连 + /w /h 指定远程分辨率
         w, h = getattr(self, '_pending_size', (1280, 800))
@@ -218,6 +220,10 @@ class RDPPanel(QWidget):
                     self._dead_count += 1
                     # 连续 8 轮都找不到窗口才判死，防 mstsc 重建窗口的空窗期被误判
                     if self._dead_count >= self._DEAD_ROUNDS:
+                        code = self._mstsc_proc.returncode if self._mstsc_proc is not None else None
+                        if code and not self._closing:
+                            conn_logger.error('RDP', f'远程桌面异常退出，退出码 {code}',
+                                              host=self._host, port=self._port, error_type='ProcessExit')
                         self._end_session('远程桌面已断开')
                 else:
                     # 进程活着但找不到可嵌入窗口 → 输出诊断信息帮助定位 Win11 25H2 上的真实会话窗口类名
