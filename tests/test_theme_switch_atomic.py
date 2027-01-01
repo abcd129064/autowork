@@ -29,6 +29,7 @@ from qfluentwidgets import (FluentWindow, FluentIcon, Theme, qconfig, setTheme,
                             LineEdit)
 from qfluentwidgets.common.style_sheet import styleSheetManager, StyleSheetCompose, CustomStyleSheet
 
+from core.design_tokens import ui_color
 from main_window.ui import appearance, qss_runtime
 from main_window.ui.settings_dialogs import apply_theme_color_set
 from main_window.setting_cards import SettingRow, _IconLabel
@@ -220,6 +221,47 @@ def test_switch_dark_light_is_immediate_flat_and_idempotent(clean_qconfig, qapp)
     finally:
         host.close()
         host.deleteLater()
+        qapp.processEvents()
+
+
+def test_log_preview_and_output_follow_theme_without_losing_text(clean_qconfig, qapp):
+    from main_window.tool_hub import SingleVideoWork
+    from windows.tools.video_enhance_hub import _ImagePane
+
+    # 工具页常在主题已经生效后才创建，首次显示前就要用对颜色。
+    setTheme(Theme.LIGHT, save=False)
+    page = SingleVideoWork(SimpleNamespace(_load_settings=dict))
+    pane = _ImagePane("预览", page)
+    page.append_line("frame=120")
+    try:
+        for theme in (Theme.LIGHT, Theme.DARK, Theme.LIGHT):
+            if qconfig.theme != theme:
+                qconfig.set(qconfig.themeMode, theme, save=False)
+                qss_runtime.apply_stylesheet_once(theme)
+
+            # 直接检查 Qt 解析后的配色，避免样式表里有规则却被覆盖。
+            dark = theme == Theme.DARK
+            background = QColor(ui_color("control", dark))
+            for view in (page.log_preview, page.log_view):
+                view.ensurePolished()
+                assert view.isReadOnly()
+                assert view.palette().base().color() == background
+                assert view.palette().text().color() == QColor(ui_color("body", dark))
+                assert view.palette().placeholderText().color() == QColor(ui_color("secondary", dark))
+            pane.view.ensurePolished()
+            assert pane.view.palette().window().color() == background
+            assert page.log_view.toPlainText() == "frame=120"
+            assert page.log_preview.placeholderText()
+
+        # 将分隔条拖到底，输出框仍须完整落在卡片里。
+        splitter = page.splitter
+        splitter.resize(splitter.minimumSizeHint())
+        splitter.setSizes([splitter.height(), 0])
+        card = page.log_view.parentWidget()
+        card.layout().activate()
+        assert card.contentsRect().contains(page.log_view.geometry())
+    finally:
+        page.deleteLater()
         qapp.processEvents()
 
 

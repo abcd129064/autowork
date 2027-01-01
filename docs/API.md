@@ -2837,7 +2837,8 @@ remote_hub、video_enhance_hub 与 tool_hub 共用的控件助手，2026-11-30 �
 |------|------|
 | `_C_SUCCESS` / `_C_DANGER` / `_C_ACCENT` / `_C_MUTED` | 语义色，QColor，供逐单元格 setForeground |
 | `_term_font()` | 等宽字体，Consolas 加 Monospace 回退 |
-| `_make_terminal(parent, height=200)` | 黑底终端风格只读输出区；height 为 None 时垂直 Expanding |
+| `style_preview(view)` | 为只读日志和抽帧预览注册浅色、深色样式，随应用主题切换 |
+| `_make_terminal(parent, height=200)` | 工具页、弹窗与远程连接日志共用的只读等宽输出框，随应用主题切换。height 为 None 时垂直伸展 |
 | `_make_vsplitter(parent, top, bottom)` | 上下两块之间插入可拖动分隔条 |
 | `_fmt_size(n)` | 字节数转人类可读，与运维面板 common._fmt_size 同规则 |
 | `_make_scroll(body, parent, hscroll=False, fit_content=False)` | 透明背景的通用滚动容器；`fit_content=True` 时给内容布局加 `SetMinimumSize` 保住最小尺寸 |

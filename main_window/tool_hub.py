@@ -314,9 +314,8 @@ class SingleVideoWork(QWidget):
         # 左列表单 + 右列日志预览合成一行
         cl.addLayout(form_row)
 
-        # 参数卡和运行输出卡放进纵向 splitter，用户能上下拖着调高度；终端不再额外套滚动
+        # 分隔条按标题和日志框的最小高度限制拖动，单独给卡片设下限会裁掉日志底部。
         out_card = CardWidget(self)
-        out_card.setMinimumHeight(140)
         ol, self.log_view = _terminal_output_layout(out_card)
 
         # 构造时把运行字段存到 self 上，整个对象生命周期都能用

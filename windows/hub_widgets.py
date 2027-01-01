@@ -2,9 +2,10 @@
 """Hub 页面通用控件助手：语义色、终端输出区、滚动容器、分隔条。"""
 from PySide6.QtCore import Qt, QEvent, QObject, QRect, QTimer
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QFrame, QLayout, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QFrame, QLabel, QLayout, QScrollArea, QSizePolicy,
                               QSplitter, QVBoxLayout, QWidget)
-from qfluentwidgets import TextEdit, isDarkTheme
+from qfluentwidgets import TextEdit, isDarkTheme, setCustomStyleSheet
+from qfluentwidgets.common.style_sheet import CustomStyleSheet, setStyleSheet
 
 from core.theme_qss import set_transparent_bg, current_accent_hex
 from core.design_tokens import UI_V2, ui_color, ui_hover_colors
@@ -75,22 +76,49 @@ def _term_font():
     return mono
 
 
+def _preview_qss(dark, image):
+    """日志与抽帧预览共用底色和边框，图片保留完整绘制区域。"""
+    frame = (
+        f"background: {ui_color('control', dark)};"
+        f"border: {UI_V2['line']['width']}px solid {ui_color('line', dark)};"
+        f"border-radius: {UI_V2['radius']['control']}px;"
+    )
+    hint = ui_color("secondary", dark)
+    if image:
+        return f"QLabel {{ {frame} color: {hint}; }}"
+
+    # 悬停和聚焦时也用输出区底色，保留 Fluent 的文本选中色。
+    return (
+        f"QTextEdit, QTextEdit:hover, QTextEdit:focus {{ {frame}"
+        f"color: {ui_color('body', dark)}; placeholder-text-color: {hint};"
+        f"padding: {UI_V2['space']['2xs']}px {UI_V2['space']['xs']}px; }}"
+    )
+
+
+def style_preview(view):
+    """让只读文本框与图片预览跟随应用主题。"""
+    image = isinstance(view, QLabel)
+    light, dark = _preview_qss(False, image), _preview_qss(True, image)
+    # Fluent 输入框已有样式源，原生 QLabel 和 QTextBrowser 需要先注册。
+    if isinstance(view, TextEdit):
+        setCustomStyleSheet(view, light, dark)
+    else:
+        setStyleSheet(view, CustomStyleSheet(view).setCustomStyleSheet(light, dark))
+
+
 def _make_terminal(parent, height=200):
-    """黑底终端风格输出区。height=None → 不设固定高度、垂直 Expanding。"""
-    # 把界面控件和业务方法调用放在一起做，处理完的结果直接给后面用
+    """创建随主题切换的只读日志框，height 为 None 时填满剩余高度。"""
     tv = TextEdit(parent)
     tv.setReadOnly(True)
+    tv.setFont(_term_font())
+    style_preview(tv)
+
+    # 弹窗固定高度，分栏里的输出区随分隔条伸缩。
     if height is not None:
         tv.setFixedHeight(height)
     else:
-        # 这一段连着处理业务方法调用和布局和间距，前后顺序接起来看更清楚
         tv.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         tv.setMinimumHeight(180)
-    # 统一调整这组控件的样式外观，颜色、字体和边框在这里配好
-    tv.setFont(_term_font())
-    tv.setStyleSheet(
-        "TextEdit{background:#1b1e23;color:#d4d8de;border:1px solid #2b2f36;"
-        "border-radius:6px;padding:6px 8px;}")
     return tv
 
 

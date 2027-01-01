@@ -6,9 +6,10 @@ import re
 from datetime import datetime
 
 from PySide6.QtWidgets import (QHBoxLayout, QGridLayout, QFileDialog)
-from PySide6.QtGui import QFont
 from qfluentwidgets import (MessageBoxBase, BodyLabel, CaptionLabel,
-    LineEdit, PushButton, FluentIcon, CompactSpinBox, ComboBox, TextEdit)
+    LineEdit, PushButton, FluentIcon, CompactSpinBox, ComboBox)
+
+from windows.hub_widgets import _make_terminal
 
 # 与 single_json 原 CLI 一致的默认值：现场直接沿用这批值，改默认等于改操作习惯 session_code 前半段是日期、后半段是 21 位随机串，只有日期段参与自动识别
 _DEFAULT_SESSION_CODE = "20260322230533_HF75QY2CNPE10097102W1"
@@ -189,16 +190,9 @@ class SingleVideoDialog(MessageBoxBase):
         _pair(6, "待处理目录:", self.edit_pending, "视频输出目录:", self.edit_videos)
         self.viewLayout.addLayout(grid)
 
-        # 运行输出
+        # 生成期间固定输出区高度，避免日志挤占表单空间。
         self.viewLayout.addWidget(CaptionLabel("运行输出:", self))
-        self.log_view = TextEdit(self)
-        self.log_view.setReadOnly(True)
-        # 固定高度而不是随内容伸缩：日志变长时对话框不应跳高把主窗口顶开
-        self.log_view.setFixedHeight(220)
-        # 等宽字体便于对齐阅读进度日志
-        mono = QFont("Consolas")
-        mono.setStyleHint(QFont.Monospace)
-        self.log_view.setFont(mono)
+        self.log_view = _make_terminal(self, 220)
         self.viewLayout.addWidget(self.log_view)
 
         # 底部按钮区补充：打开输出目录

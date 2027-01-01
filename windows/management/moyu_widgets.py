@@ -30,6 +30,7 @@ from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
 from core.theme_qss import current_accent_hex
 from core.utils import show_info_bar
+from windows.hub_widgets import style_preview
 
 logger = logging.getLogger(__name__)
 
@@ -3118,9 +3119,7 @@ class MoyuReaderWidget(QWidget):
         self._boss_log = QTextBrowser(boss_view)
         self._boss_log.setReadOnly(True)
         self._boss_log.setFont(QFont("Consolas", 10))
-        self._boss_log.setStyleSheet(
-            "QTextBrowser { background: #0b1015; color: #9fb3c8; "
-            "border: none; }")
+        style_preview(self._boss_log)
         # 打开即滚到底部，视觉上与正在实时刷新的日志流一致
         self._boss_log.setPlainText(_fake_log_text())
         self._boss_log.verticalScrollBar().setValue(

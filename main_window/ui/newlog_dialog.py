@@ -3,10 +3,11 @@
 
 import os
 
-from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QHBoxLayout
 from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, LineEdit,
-    MessageBoxBase, ProgressBar, PushButton, TextEdit)
+    MessageBoxBase, ProgressBar, PushButton)
+
+from windows.hub_widgets import _make_terminal
 
 
 class NewLogDialog(MessageBoxBase):
@@ -36,16 +37,9 @@ class NewLogDialog(MessageBoxBase):
         row.addWidget(self.target_edit, 1)
         self.viewLayout.addLayout(row)
 
-        # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
+        # 固定输出区高度，追加日志时弹窗不跟着变高。
         self.viewLayout.addWidget(CaptionLabel("运行输出:", self))
-        self.log_view = TextEdit(self)
-        self.log_view.setReadOnly(True)
-        # 固定高度而非随内容增长：否则每来一行日志弹窗就长高一次，抖动明显
-        self.log_view.setFixedHeight(300)
-        # 等宽字体便于对齐阅读进度日志
-        mono = QFont("Consolas")
-        mono.setStyleHint(QFont.Monospace)
-        self.log_view.setFont(mono)
+        self.log_view = _make_terminal(self, 300)
         self.viewLayout.addWidget(self.log_view)
 
         # 上传字节进度条

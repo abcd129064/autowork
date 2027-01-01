@@ -21,7 +21,8 @@ from core.design_tokens import TYPE_SCALE_PX
 from windows.pivot_page import PivotPage
 from windows.hub_widgets import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
                                   _fmt_size, _make_scroll, _make_terminal,
-                                  _make_vsplitter, _term_font, _transparent)
+                                  _make_vsplitter, _term_font, _transparent,
+                                  style_preview)
 from core import video_enhance as ve
 from workers.video_enhance_worker import VideoEnhanceWorker
 
@@ -267,9 +268,7 @@ class _ImagePane(QWidget):
         self.view.setAlignment(Qt.AlignCenter)
         self.view.setMinimumHeight(220)
         self.view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.view.setStyleSheet(
-            "QLabel{background:#1b1e23;border:1px solid #2b2f36;"
-            "border-radius:6px;color:#6b7280;}")
+        style_preview(self.view)
         self.view.setText("尚未抽帧")
         v.addWidget(self.view, 1)
         self._pix = QPixmap()
@@ -443,9 +442,8 @@ class EnhanceTaskPage(VePage):
         bottom.addWidget(self.btn_copy_cmd)
         cv.addLayout(bottom)
 
-        # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
+        # 输出卡片的最小高度由标题、日志框和内边距共同决定。
         out_card = CardWidget(body)
-        out_card.setMinimumHeight(140)
         ol = QVBoxLayout(out_card)
         ol.setContentsMargins(16, 14, 16, 14)
         ol.setSpacing(8)
