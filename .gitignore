@@ -14,6 +14,8 @@ develop-eggs/
 /dist/
 # 更新发布打包产物（tools/deploy/publish_update.py 输出，含大 zip，不入库）
 /out/
+# 文档生成工具的本地成品与中间文件（可能含业务数据，不入库）
+/output/
 
 # 本地虚拟环境
 venv/
