@@ -6,6 +6,7 @@
 
 ## 目录
 
+- [接口约定与阅读指南](#接口约定与阅读指南)
 - [core/ 基础层](#core-基础层)
 - [workers/ 后台线程层](#workers-后台线程层)
 - [database/ 数据层](#database-数据层)
@@ -13,13 +14,90 @@
 - [main_window/ 主窗口层](#main_window-主窗口层)
 - [main_window/ Hub 页面（二级界面）](#main_window-hub-页面二级界面2026-09)
 - [win_api/ Windows API 层](#win_api-windows-api-层)
-- [tools/ 独立工具模块](#tools-独立工具模块)
+- [windows/tools/ 工具页功能后端](#windowstools-工具页功能后端)
 - [p2p.py P2P 工具模块](#p2ppy-p2p-工具模块)
 - [Web 端接口（售后面板 Web）](#web-端接口售后面板-web)
 - [配置门面 config/（原 settings.json）](#配置门面-config原-settingsjson2026-09-06-拆分)
+- [依赖方向](#依赖方向)
 
 ---
 
+## 接口约定与阅读指南
+
+> 本节统一全文档的命名、参数、返回、异常与边界表述口径。**约定用于阅读和新增代码对齐，不改变既有函数签名与运行行为**；若正文个别历史接口的字段名与本节通用风格不同（如 Web 的 `columns`/`roomName`/`rid`），以该接口条目和代码为准，不为对齐文档而改线上契约。
+
+### 命名与兼容约定
+
+| 项 | 约定 |
+| --- | --- |
+| Python 命名 | 模块/函数/方法/参数用 `snake_case`；类与 Qt 控件用 `PascalCase`；常量用 `UPPER_SNAKE_CASE`。私有内部函数/类以下划线 `_` 开头，不属于公开契约，重构可不保兼容 |
+| 信号命名 | 沿用各 Worker/页面既有信号名（`result_ready`/`done` 成功、`error`/`failed` 失败、`progress`/`line` 进度、`finished_ok` 完成）。**业务信号禁止命名为 `finished`**：会遮蔽 `QThread.finished` 原生信号导致崩溃（见 `workers/video_enhance_worker.py` 注释与单测约束） |
+| 兼容壳（shim） | 大模块下沉/拆子包后保留旧路径同名 re-export 文件（如 `workers/aftersale_worker.py`、`windows/aftersale_panel.py`、`main_window/pivot_page.py`）。旧导入路径为兼容保留，新代码一律从权威实现模块导入，不在 shim 上新增逻辑 |
+| Web 字段命名 | 请求/响应 JSON 键保持后端现有命名。已知历史不一致：路径参数写 `{rid}`（URL 形态 `/api/records/{id}` 等价）；`/api/tables/search` 查询参数是 `room` 而返回行键是 `roomName`；`POST /api/stats/query` 结果列表键是 `columns` 而不是 `rows`；`login` 返回的 `user` 是用户名字符串 |
+
+### 参数约定
+
+| 类别 | 约定与边界 |
+| --- | --- |
+| 桌面分页 | `page_no`/`page` 与 `page_size` 在查询入口经 `database.table_db.clamp_page` 夹逼：页码 ≥1、每页 1~500。注意 `clamp_page` 内部直接 `int()` 转换，非数字字符串会抛 `ValueError`，`None` 抛 `TypeError` |
+| `unpaged` 全量查询 | `database/table_db.py` 的部分查询（如 `table_db.query_page`）支持关键字参数 `unpaged=True`，绕过 LIMIT/OFFSET 返回全量 `rows`（返回元组首项为 `len(rows)`）。**仅导出/专用场景使用**，列表页禁止 `unpaged`；售后导出用 `database.aftersale_db.export_xlsx` / `aftersale_excel.export_xlsx` 专用接口 |
+| Web 分页 | `GET /api/records` 由 FastAPI `Query` 校验 `page≥1`、`1≤page_size≤200`（默认 `page=1, page_size=50`），越界或类型非整数返回 **422**（不夹逼）；`/api/audit`、`/api/records/recycle` 的 `page_size` 上限为 **100**（默认 20）；`/api/stats/rank` 的 `limit` 为 1~200（默认 10）；`/api/sync/{table}/query` 走 `sync_core.clamp_page_size` **夹逼 1~500（默认 200），非法值回默认 200 不报错** |
+| 是/否与布尔 | `resolved` / `is_initiative` / `is_our_problem` 在 MySQL 与接口里都是中文字符串 `"是"` / `"否"`（`""` 空串在写入接口会被当未传跳过；查询筛选传空串表示不筛），**不要传 `0/1` 或 JSON `true/false`**。`is_important` 是 int `0/1`。Python GUI 配置开关一般是 `bool` |
+| 日期与周期 | 时间戳字符串 `YYYY-MM-DD HH:MM:SS`；日期 `YYYY-MM-DD`；Web `cycle_start` 参数与周期下拉值为 `yyyy/MM/dd`（带斜杠）。非当前 `CYCLE_TYPE` 合法起点（如 `tue` 模式传周一日期）在查询里命中 **0 条**（`WHERE 1=0` 等价），不是报错 |
+| SQL 安全 | 值一律 `%s` 参数化；表名/列名/排序字段必须过白名单（如 `_SORTABLE`、`_DIM`、`TABLE_SPECS`）。模糊搜索关键词在桌面 SQL 侧用 `escape_like_keyword` 转义 `%`/`_`（配 `ESCAPE '!'`）。pymysql 带参执行会做 `query % args` 格式化，SQL 模板中的字面量 `%`（含 `LIKE` 通配符、`DATE_FORMAT` 格式符）须写成 `%%` |
+
+### 返回与信号约定
+
+- **无统一信封**：本项目 Python 接口和 Web JSON **都不包 `{code, msg, data}` 外层**。Web 成功直接返回业务 JSON 对象（dict）；HTTP 状态码非 2xx 即失败。
+- **桌面返回形态按入口区分**（不要把某一种当全项目统一返回）：
+  - `database/aftersale_queries.query_page`、`database/aftersale_db.query_page`、`table_db.query_page`：返回 **`(total, rows)` 二元组**，`rows` 为行字典列表；
+  - 游标分页（`query_page_cursor` / `page_dict_from_cursor`）：返回 **dict**（含 `rows`、游标与页大小等键，具体键名见对应小节）；
+  - 写入/更新：按模块返回受影响行数 `int`、自增 `id` 或状态 `bool`（表格「说明」列已逐条注明）。
+- **Worker 线程约定**：耗时 IO/DB/ffmpeg 放 `QThread` 或 `QThreadPool`，结果经 Qt 信号回 GUI 线程；`moveToThread`/`QThread` 子类不在工作线程直接操作 QWidget。调用方**必须同时连接成功信号（`done`/`result_ready`）与失败信号（`error`/`failed`）**，否则后台异常静默无提示。取消通常用 `cancel()` / `should_stop()` 协作式标志，取消不当业务错误弹窗（如 `EnhanceCancelled` / `RepairCancelled` 单独分类）。
+- **配置读取约定**：`app_settings.get(key, default)` 对 `dict`/`list` 返回 `copy.deepcopy` 副本——改返回值不会写回配置，必须显式调 `app_settings.set(key, value)`（返回 `bool` 表示是否写入成功）落盘。
+
+### 错误与异常约定
+
+**Web 端**错误体分两种：
+
+1. 业务主动抛出的 `HTTPException`：`{"detail": "错误说明字符串"}`（如 `{"detail": "write not enabled"}`）；
+2. FastAPI 请求参数校验失败（422）：`{"detail": [{"type": "...", "loc": ["query", "page_size"], "msg": "...", "input": ...}]}`，`detail` 是**数组**不是字符串。客户端解析错误信息时应先判断 `isinstance(detail, list)`。
+
+常见状态码及本项目触发条件：
+
+| 状态码 | 含义与触发场景（售后 Web / 同步 API） | 调用方处理建议 |
+| --- | --- | --- |
+| 400 | 业务参数不合法：`ids required` / `rows required` / `no writable fields` / `no fields` / `bad dimension` / `bad measure` / `bad chart` / `bad level` / `bad sort` / `bad date` / `prefs too large` 等 | 修正请求体后重发；不要盲目重试 |
+| 401 | `invalid credentials`（登录账号/密码错）、`missing token` / `invalid token`（JWT 缺失/过期/签名错）、同步 API 统一 `authentication failed`（设备号/口令/scope 不符） | 重新登录或检查设备凭据；JWT 12h 过期 |
+| 403 | 同步写未开放 `sync write disabled`（`SYNC_WRITE_ENABLED` 非 `true`）；上游租赁接口 403 按无权限处理（**不触发重登**） | 检查服务端开关或账号权限 |
+| 404 | 接口路径不存在，或 `/api/sync/{table}/...` 表不在 `SUPPORTED_TABLES` 白名单（`unsupported table`） | 核对 URL 与表名 |
+| 409 | 乐观锁/状态冲突 `conflict: record changed by another client`；同步表生产未建表 `table not provisioned on server`（未进 `SYNC_AVAILABLE_TABLES`） | 前者重新读取最新行再合并；后者等运维在 `.env` 开通并建表 |
+| 422 | FastAPI `Query`/`Body` 约束不满足（如 `page_size=0` 或 `page_size=999`、路径 `rid` 非整数） | 按接口表的范围改参数 |
+| 500 | 未捕获服务端异常（如缺 `AUTH_SECRET` 环境变量导致 JWT 签发/解码抛 `KeyError`、生产库字段权限不足、依赖 `pyjwt`/`bcrypt` 缺失抛 `pyjwt missing`/`bcrypt missing`） | 查后端日志；生产环境不要把 500 当业务冲突吞掉 |
+| 503 | 开关未开：`WRITE_ENABLED` 非 `true` 时的写接口报 `write not enabled`；`AUTH_ENABLED` 非 `true` 时调 `POST /api/auth/login` 报 `auth not enabled` | 注意这两个开关互相独立，见 Web 接口章节的开关矩阵 |
+
+**桌面端异常与降级**：
+
+- 参数/状态非法抛 `ValueError` / `RuntimeError`（如 `Ledger` 归属超出台数、同步窗口无配置抛 `RuntimeError("MySQL 配置缺失，请先在管理设置中配置")`）。外部资源不可用时，部分底层工具按契约吞异常返回 `False`/`None`（已在条目注明，如 `p2p.is_port_in_use` 返回 `False`、`video_enhance.resolve_output_path` 遇 `skip` 返回 `None`），不要默认所有失败都抛异常。
+- MySQL 不可用时：`database/backend.py` 对连接级异常（`OperationalError`/`InterfaceError`，码 `2006`/`2013`）调用 `mark_degraded()` 置全局状态 `DEGRADED`，后续查询路由到本地 SQLite 兜底库；**触发降级的那一次当前 SQL 操作仍会把异常抛给调用方**，由上层 worker 捕获后经 `error` 信号反馈或重试。恢复采用迟滞：连续 `_ONLINE_CONFIRM_N=2` 次探活成功才 `mark_online` 切回，防多线程并发翻转抖动，切回后由 `merge_back` 把本地兜底增量合并回 MySQL。
+
+### 软删除、同步身份、并发与重试边界
+
+- **软删除隔离**：`aftersale_records` 常规查询统一带 `WHERE deleted = 0`；`DELETE /api/records/{rid}` 与批量删除只是把 `deleted` 置 1（软删），返回里的 `"soft": true` 就是这个意思。恢复走 `/api/records/restore`，物理硬删只有 `/api/records/purge`。桌面 `schema.py` 标注软删的表同理用 `deleted=1` 过滤。
+- **`record_uuid` 同步身份**：Web `POST /api/records` 与 `batch-import` 由服务端用 `uuid4().hex` 生成 32 位身份，客户端即使在请求体传了 `record_uuid` 也不会进 `_WRITABLE`（被忽略）。回填存量身份用 `database.record_identity.backfill_record_uuids`（幂等，重复旧业务键在写任何行前 fail fast）。
+- **乐观锁与 `rowcount` 陷阱**：pymysql 默认连接标志**未开 `CLIENT_FOUND_ROWS`**，`cursor.rowcount` 是「实际改变行数」而非「匹配行数」。因此 `PUT /api/records/{rid}` 出现 `rowcount == 0` → 409 的情况有 3 种：① `id` 不存在；② 带了 `updated_at` 且与库内不一致（真并发冲突）；③ **没带 `updated_at` 且新值与原值完全相同（空更新）**。调用方遇 409 先重查比对，不要直接覆盖。
+- **批量写原子性**：`batch-resolve` / `batch-delete` / `restore` / `purge` 按每 500 个 ID 分块、整体包在一个显式事务里（虽 `autocommit=True`，批量函数显式 `begin/commit/rollback`），失败整批回滚。`batch-import` 整批一个事务（单次 ≤500 行），失败不会留下半截批次，**可按整批安全重试**；但 `batch-import` 每次成功都会生成新 `record_uuid`。
+- **非幂等写接口的重试风险**：`POST /api/records` 与 `POST /api/records/batch-import` 每次执行都新造 `record_uuid`，**没有业务防重键**。网络超时但服务端已提交时，直接重发 `POST /api/records` 会产生重复售后记录；调用方必须先按 `(room_name, table_no, occurred_at, problem)` 查询确认未落库后再决定是否重发。同样，`PUT /api/user/prefs` 是浅合并（`dict.update`）非整对象覆盖，删键需显式处理。
+
+### 覆盖范围与审计工具
+
+- **本文覆盖**：跨层公共契约模块（`core`/`database`/`workers`/`win_api` 与共享 UI 组件）、`main_window` 的 Hub/壳模块、Web 后端全部 REST 与 `/api/sync` 路由、配置键域路由。各业务面板子包内部仅服务于本包 `page.py`/`hub.py` 拆分的界面子模块（如 `*/view_parts.py`、`*/view.py`、`*/controller.py` 的内部辅助类等）不逐类展开，以所属 Hub 小节说明与源码为准。
+- **审计命令**（改公开符号或本节表格后执行）：
+  - `python tools/api_doc_audit.py --strict`：**提交前门禁**，`deleted`（文档声明了代码已不存在的函数/类）与 `no_source`（登记模块找不到源文件）必须为空、退出码 `rc=0`；
+  - 不带 `--strict` 时输出的 `undocumented`（代码有公开类/函数但本模块条目未提及）与 `missing_modules`（含上文说明不逐类展开的界面内部子模块）是**提示性清单**，不计入门禁退出码；
+  - `python tools/check_refs.py --all`：检查文档内 `tools/...` 等仓库相对路径引用，必须 `rc=0`。
+
+---
 ## core/ 基础层
 
 ### core.payment_ledger
@@ -181,6 +259,14 @@ SSH/SFTP 连接统一文件日志 + Qt 消息处理器。
 
 > 提示规范：全项目 InfoBar 显示统一走 `show_info_bar()`，禁止各模块直调 `InfoBar.success/error/...`（样式、位置、标题映射、时长集中维护）。主窗口 `MainWindow._show_info_bar` 为兼容入口，内部转调本函数。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `clip_base_name(fname: str)` | `(fname: str) -> str` | 截取文件名 'kd' 之前的部分作为基础名，找不到 kd 时去掉扩展名。 |
+| `parse_upload_conn_settings(settings: dict)` | `(settings: dict) -> tuple` | 从设置字典解析上传目标 (host, port, remote_dir, username, password)；端口非法回退 22。 |
+| `validate_form_required(form, parent=None, show_fn=None)` | `(form, parent=None, show_fn=None) -> bool` | 校验表单必填项；缺失时弹提示并聚焦首个缺失控件，返回是否通过。 |
+
 ---
 
 ### core.acrylic_patch
@@ -242,6 +328,38 @@ import core.acrylic_patch  # noqa: F401
 | `set_lean_delegate_enabled(enabled)` | 设置轻量委托开关并持久化；已打开的表格一并切换（即时生效） |
 | `patch_lean_table_delegate()` | 新建的 qfluentwidgets 表格自动挂轻量委托（幂等，启动时调用一次） |
 | `apply_lean_delegate_globally()` | 按当前开关刷新所有已存在表格的委托（设置页切换后立即生效） |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `apply_table_blit(table)` | `(table)` | 把位块搬移修复应用到单个表格：条带必须在每次重布局后重新预留。 |
+| `apply_table_blit_globally()` | `()` | 按当前开关刷新所有已存在表格。现场遍历而不是维护弱引用注册表：表格随页面反复创建销毁，注册表很容易拖住已关闭的表格，遍历一次的成本远低于一次泄漏与一批幽灵表格。 |
+| `degrade_diagnostics_text()` | `() -> str` | 降级判定诊断摘要。 |
+| `detect_system_scale_percent()` | `() -> 'int \| None'` | 读取系统缩放百分比。 |
+| `get_auto_degrade_pixels()` | `()` | 自适应阈值。方向刻意是「基准/本机」：本机越慢，rate 越大，倍率越小，阈值越低，于是更早进入降级。上下限夹取是防止一次异常标定把阈值推到 120 万以下或 2400 万以上，那等于永久降级或永久不降级。 |
+| `get_dialog_fade_mode()` | `() -> str` | - 'auto'：自动选择 —— 大屏性能模式 → 'direct'；超阈值→ 'snapshot'；其余 → 'card'。 |
+| `get_dpi_degrade_pixels()` | `() -> int` | 自动降级阈值。这里是「显式配置 → 静态默认」，不含自适应层。配置里没写 perf_dpi_degrade_pixels 时返回静态默认 600 万，并记下「未显式指定」，供自适应层判断能否接管。 |
+| `get_dpi_stack_warning()` | `() -> 'str \| None'` | 读取「应用内缩放 × 系统缩放」叠加告警。供设置页「界面缩放」行内提示消费。 |
+| `get_effective_degrade_pixels()` | `() -> int` | 当前实际生效的降级阈值：0 = 关闭降级。 |
+| `is_bigscreen_mode()` | `() -> bool` | 「大屏性能模式」：True = 无视像素阈值强制全量降级。与阈值的组合语义：开启 → 弹窗/切换/菜单动画一律降级；关闭 → 回到自动判定。切换即时生效，供设置页一键开关使用。 |
+| `is_degrade_adaptive_enabled()` | `() -> bool` | 自适应阈值开关。默认开是因为静态阈值只在标定机上验证过，其它机器需要靠倍率纠偏；真出现标定异常时可以关掉它退回固定 600 万，作为应急逃生门。关掉 → 完全退回静态 600 万。 |
+| `is_table_blit_enabled()` | `() -> bool` | 表格滚动「位块搬移」修复开关：四边外 6px 屏幕采色要求多点 RGB 完全一致，子页滑入动画、悬浮条/tooltip 压边或间距不足时极易判 ``no_bg`` 失效，且失败后不再随滚动重试。现在标定必须过两道防线：近纯黑拒采 +间隔二次复核，两次采样完全一致才启用。 |
+| `is_table_smooth_animating(table)` | `(table) -> bool` | 售后时间驱动平滑动画是否正在播放。 |
+| `make_smooth_wheel_controller(widget, vertical: bool=True)` | `(widget, vertical: bool=True)` | 为非表格滚动容器创建售后时间驱动滚轮控制器。 |
+| `measure_raster_rate_ms_per_mpx()` | `()` | 实测本机「整面半透明合成」吞吐：工作量与基准机标定时逐条相同：1414×1414 ARGB32 源图以 painter.setOpacity(0.5) 混合到同尺寸目标图，热身 2 轮后取 3 轮中位。 |
+| `patch_acrylic_downsample()` | `()` | 亚克力模糊降采样补丁。 |
+| `patch_switch_animation()` | `()` | 统一页面切换过渡补丁。 |
+| `patch_table_scroll_blit()` | `()` | 表格滚动位块搬移补丁。 |
+| `resolve_dialog_fade_mode(dlg=None)` | `(dlg=None) -> str` | 解析本次弹窗实际使用的实现：其余：显式四值照还，'auto' → 'card'。 |
+| `screen_physical_pixels(widget)` | `(widget) -> int` | widget 所在屏幕的物理像素数。 |
+| `set_bigscreen_mode(enabled: bool)` | `(enabled: bool)` | 设置大屏性能模式并立即持久化。不刷新已打开窗口：所有判定都在下次绘制/弹窗/切页时现场读取，这里重刷只会重复一遍下次必然要做的工作。 |
+| `set_dpi_stack_warning(app_scale: int, sys_scale: int)` | `(app_scale: int, sys_scale: int)` | 记录「应用内缩放 × 系统缩放」叠加告警。双 150% → 实际 dpr 2.25 → 物理像素 ×5，可把任何机器推入「未响应」量级。告警信息落连接日志 + 供设置页「界面缩放」行内提示。 |
+| `set_table_blit_enabled(enabled: bool)` | `(enabled: bool)` | 设置位块搬移修复并持久化；已打开的表格即时生效。 |
+| `stop_table_smooth_animation(table)` | `(table)` | 外部主动停止售后时间驱动平滑动画。 |
+| `table_blit_status()` | `() -> dict` | 汇总当前存活表格的位块搬移状态。判定以运行期事实为准，不看记账字段 —— 这样任何绕过 apply_table_blit 的路径都能被发现。遍历顶层窗口现场找表格，不缓存引用。 |
+| `table_blit_status_text()` | `() -> str` | 把 table_blit_status 汇总成一行中文。 |
+| `window_physical_pixels(widget)` | `(widget) -> int` | widget 所属顶层窗口的物理像素数。DPR 平方而不是一次方：宽高都按设备像素比放大，整窗像素数是两个方向之积，所以 150% 缩放是 2.25 倍而不是 1.5 倍，这也是双重缩放会迅速压垮渲染的原因。 |
 
 ---
 
@@ -373,6 +491,14 @@ Mica 云母环境兜底补丁（B1 patch 层第一片），从 `core/perf.py` �
 | `migrate_legacy()` | `() -> bool` | 旧 settings.json 按域分拣 + 敏感字段加密 + 改名 `.bak`（幂等，只补缺键不覆盖新值） |
 
 **迁移约定**：任何读写前惰性触发 `_ensure_migrated()`——应用首启自动完成拆分（旧文件保留为 settings.json.bak 可回滚），升级用户无感。**例外**：`database/backend.py` 与 `database/data_retention.py` 为避免导入 core 包触发 PySide6 依赖链，直接读 `config/database.json`（字段级只读，不经门面）。
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `backup_root()` | `() -> str` | 外置配置备份根目录。默认落 %LOCALAPPDATA%\AutoWork\config_backup；无 LOCALAPPDATA 时退回系统临时目录。环境变量 BACKUP_DIR_ENV 可显式指定。 |
+| `recover_missing_config_dir()` | `() -> str` | 启动自愈：若 exe 旁 config/ 缺失或无任何域 json，从更新前备份自动恢复。 |
+| `snapshot_for_update(app_dir: str)` | `(app_dir: str) -> str` | 更新安装前打一份带时间戳的配置外置快照。复制 config/ 与根目录 frp 持久配置到 %LOCALAPPDATA% 下独立目录；任何异常只记日志不抛出——快照是保险，不能反过来阻断正常升级。 |
 
 ---
 
@@ -507,6 +633,12 @@ visitor RTT 探测调度器（进程级单例）。targets provider 约定：可
 |------|------|------|
 | `setup_logging(app_dir=None, level=logging.INFO)` | `(str \| None, int) -> str` | 把根 logger 接到 `logs/autowork.log`（2MB 轮转 ×3，UTF-8），返回日志文件绝对路径；按路径幂等，路径变更自动替换旧 Handler，同时静默 `paramiko`/`urllib3` 噪音并开启 `logging.captureWarnings(True)` |
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `redact_log_text(text: str)` | `(text: str) -> str` | 写入日志和读取旧日志时隐藏常见凭据。 |
+
 ---
 
 ### core.lean_table_delegate
@@ -556,6 +688,13 @@ qfw `SpinBox` 宽度自适应补丁（2026-10-04）：qfluentwidgets 的 `SpinBo
 | `FittedSpinBox` | `(parent=None, sample="65535")` | 宽度随字体自适应的 `SpinBox`；`set_fit_sample(text)` / `refit(min_width=None)`（`min_width` 作设计稿定宽下限） |
 
 已接入：`windows/remote_session/remote_hub.py`（TCP 直连端口、XTCP 本地端口、隧道配置 serverPort）、`main_window/tool_hub.py`（端口占用）、`windows/tools/port_fake.py`、`windows/aftersale/settings.py`（周期天数）、`main_window/setting_cards.py::make_spinbox`（设置页数字，`width` 参数降为下限）。回归 `tests/test_spin_fit.py`；冒烟 `tools/smoke/smoke_port_spin_fit.py`。
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `FittedDoubleSpinBox(parent=None, sample: str='24.0')` | `(parent=None, sample: str='24.0')` | 小数版自适应微调框：工时这类 0.5 步进的量。qfw `SpinBox` 没有 setDecimals，0.5 步进只能落在 DoubleSpinBox 上；宽度算法与整数版完全一致，所以共用 mixin。 |
+| `FittedSpinBox(parent=None, sample: str='65535')` | `(parent=None, sample: str='65535')` | 宽度随字体自适应的整数 SpinBox。Args:sample: 该控件可能出现的最长文本。构造后若改了 range/suffix，可再调:meth:`refit` 重算。 |
 
 ---
 
@@ -671,6 +810,18 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 | `substitute_accent(qss_text)` | 把 QSS 中的固定青色锚点替换为当前主题强调色 |
 | `current_accent_hex()` | 当前主题强调色 hex（`qconfig.themeColor`，带容错回退） |
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `bind_table_theme(table)` | `(table)` | 随表格销毁自动断开信号。 |
+| `highlight_cell(item)` | `(item)` | 设置 `QTableWidgetItem` 的高亮标记数据（内部 `_HIGHLIGHT` 角色为 `True`）并立即按当前亮暗主题刷背景色。 |
+| `ink_pair(tone)` | `(tone)` | 语义角色使用统一色板，自定义业务色保留浅色原值。 |
+| `set_cell_tone(item, tone)` | `(item, tone)` | 清空状态时交还默认画刷，避免下次切换又恢复旧色。 |
+| `set_label_tone(label, tone, extra='')` | `(label, tone, extra='')` | 状态改变时一起替换两套颜色，切换主题无需重新查询状态。 |
+| `set_theme_style(widget, light, dark)` | `(widget, light, dark)` | 原生控件先注册样式源，Fluent 控件保留已有的基础样式。 |
+| `set_transparent_bg(widget)` | `(widget) -> None` | 把控件及其后代设成透明底，同时不污染 QToolTip 样式。 |
+
 ### core.theme_policy
 
 主题/外观配置的纯逻辑解析（无 Qt / 无 qfluentwidgets 依赖）：把配置解析、系统深浅色判定从 `main_window/ui_mixin.py` 抽成可单测函数，UI 层只负责应用结果。
@@ -711,6 +862,17 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 | `lighten(color, ratio)` / `darken(color, ratio)` | 颜色明暗工具（hover +10~15% / pressed -15~20%） |
 | `pt_to_px(pt_size, min_px=12)` | pt→px 换算单一来源（1pt≈4/3px，最小 12px），替代 main.py / ui_mixin.py 的重复逻辑 |
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `text_color(role: str, dark: bool)` | `(role: str, dark: bool) -> str` | 小字号状态文字在浅底压暗，在深底提亮。 |
+| `ui_color(role: str, dark: bool=False)` | `(role: str, dark: bool=False) -> str` | 按语义角色取中性灰；暗色主题用同一色板反相，不维护第二套色值。 |
+| `ui_hover_colors(dark: bool=False)` | `(dark: bool=False) -> dict` | 统一 hover 状态色：所有可 hover 控件共用，禁止逐个微调。 |
+| `ui_qss(kind: str)` | `(kind: str) -> str` | 生成字号与字重 QSS，颜色交给调用方按主题注入。 |
+| `ui_self_check()` | `() -> list` | V2 契约自检：返回违规项列表，空列表表示令牌自洽。 |
+| `with_alpha(hex_color: str, alpha: float)` | `(hex_color: str, alpha: float) -> str` | 令牌色 → ``rgba(r,g,b,a)`` 串，供 QSS 的半透明底使用。QSS 不认 8 位 #RRGGBBAA，只能写 rgba()；alpha 传 0~1 小数与设计稿口径一致。 |
+
 ### core.flow_widgets
 
 流式工具栏共享组件：与主界面工具栏同一范式（qfluentwidgets `FlowLayout` 换行 + 高度自适应滚动容器），供主界面与售后面板/跑视频面板等复用，防止控件重叠。
@@ -718,6 +880,12 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 | 类 | 说明 |
 |------|------|
 | `FlowToolbarScrollArea(QScrollArea)` | 工具栏专用滚动区域：按自身宽度计算内容高度并锁定（单行=单行高，折行=多行高，超上限滚动）；视口透明无边框 |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `make_flow_toolbar(parent, max_height=132, is_tight=True)` | `(parent, max_height=132, is_tight=True)` | 按全仓统一范式搭一条流式工具栏，返回 (滚动容器, 内容控件, FlowLayout)。 |
 
 ---
 
@@ -753,6 +921,12 @@ VTScreen(cols=80, rows=24, max_scrollback=2000, palette=None)
 
 支持：CUP/HVP/VPA/HPA/CHA/CUU/CUD/CUF/CUB/CNL/CPL/NEL/IND/RI、EL/ED、ICH/DCH/ECH、IL/DL、SU/SD、DECSTBM、SGR（16/256/真彩 + 粗体/下划线/反显）、`\E(0`/`\E(B`、SO/SI(G0/G1)、备用屏幕 1049/47/1047/1048、DECSC/DECRC、DECOM、IRM、DECAWM、DECTCEM、宽字符与组合符。未实现项见设计文档"序列→行为"对照表。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `VTScreen(...)` | `(cols=80, rows=24, max_scrollback=2000, palette=None)` | 一块 ``cols`` × ``rows`` 的终端屏幕 + 光标 + 属性 + 回滚。只做屏幕语义、不碰 Qt：上层喂字符串，再把行取去渲染。坐标统一 0 基，ANSI 的 1 基参数在解析层换算掉，避免两种基准在调用链里混用。；公开方法：`set_palette(colors=None)`、`reset()`、`clear()`、`cols()`、`rows()`、`cursor_row()`、`cursor_col()`、`cursor_visible()`、`alt_screen()`、`revision()` 等 30 个公开方法 |
+
 ### core.wecom_clip
 
 企微售后群聊天记录的**剪贴板文本解析 + 归档导入**（纯函数为主，写库部分延迟导入 `database.chat_archive_db`）。输入是用户在企微客户端「拖选 → PageUp → Ctrl+C」得到的纯文本，格式为「发送人显示名 + M/D H:MM:SS」头行 + 正文，空行分隔；零第三方依赖。采集侧驱动见 `win_api.wecom_clip_driver`。
@@ -776,6 +950,14 @@ VTScreen(cols=80, rows=24, max_scrollback=2000, palette=None)
 
 CLI：`python core/wecom_clip.py <文件或目录> [--room-id X] [--json]`（只解析打印，不写库）。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `ChatMessage()` | `()` | 与 docs/售后群消息归档可行性评估2026-10-05.md 的入站契约对齐。msg_id 是稳定指纹：同一 (群, 发送人, 时间, 正文) 在任何一次采集里都得到同一个 id，因此跨批次重叠、跨次运行重复采集都靠它去重。 |
+| `ParseWarning()` | `()` | 解析过程中发现的可疑点，不进 messages，但要给人工核对看。code 供脚本归类统计，detail 是给人读的一句话，line_no 指向原始文本行号。 |
+| `main(argv: Optional[List[str]]=None)` | `(argv: Optional[List[str]]=None) -> int` | CLI 入口（`argv=None` 时读 `sys.argv`）：解析剪贴板文本文件或采集批次目录并打印摘要/JSON，**只读不写库**（入库须显式调用 `import_*`）；输入路径不存在时向 stderr 输出错误并返回退出码 `2`（其余分支返回值见源码）。 |
+
 ### core.credentials
 
 远程会话凭据的**来源解析与落盘策略**（零 Qt、零 I/O，纯函数 + 一个进程级会话表）：回答"这次连接用的账号密码从哪来、会不会被写进配置文件"。三处 UI（远程页 XTCP 卡 / TCP 卡、主面板 P2P 表单）与三条消费路径（SFTP / SSH / 会话恢复）都走这里。设计说明见 [远程会话凭据与传输可靠性.md](远程会话凭据与传输可靠性.md)。
@@ -792,6 +974,15 @@ CLI：`python core/wecom_clip.py <文件或目录> [--room-id X] [--json]`（只
 | `source_hint(kind, creds)` | 状态条文案："凭据来源：… · ssh_pass 已落盘/未落盘/不会写入配置文件" |
 | `SessionCredentialStore` / `get_session_store()` / `reset_session_store()` | 进程级"仅本次运行"凭据表（加锁；不落盘；可在测试里重置） |
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `SessionCredentialStore()` | `()` | 进程内的「本次会话」凭据表。用途：用户在「记住密码」取消勾选后输入的密码，仍需在本次运行里对后续连接生效。按 kind 隔离，设备与直连互不影响。读取方与主线程并发访问，故加锁。；公开方法：`set(kind: str, username: str, password: str)`、`get(kind: str)`、`clear(kind: str)`、`clear_all()`、`kinds()`、`snapshot()` |
+| `describe_source(source: str)` | `(source: str) -> str` | 来源 → 界面文案；未知来源回退 SOURCE_NONE 文案。 |
+| `is_persisted_source(source: str)` | `(source: str) -> bool` | 该来源是否已落盘。 |
+| `kind_label(kind: str)` | `(kind: str) -> str` | kind 的中文名，未知 kind 原样返回。 |
+
 ### core.transfer_queue
 
 SFTP **未完成传输队列的持久化**（纯 stdlib）：关标签/重启后还能把"排队中/传输中/已暂停"的任务捞回来。只存"怎么重做"（操作 + 两端路径 + 名称 + 大小），**不存密码**。设计说明见 [远程会话凭据与传输可靠性.md](远程会话凭据与传输可靠性.md)。
@@ -806,6 +997,14 @@ SFTP **未完成传输队列的持久化**（纯 stdlib）：关标签/重启后
 | `load_target` / `save_target` / `clear_target` | 读/写/清某个目标的记录（空列表即删键、超 `MAX_RECORDS_PER_TARGET` 截断、保 FIFO 序） |
 | `total_pending(store)` / `describe_pending(records)` | 汇总数量 / 文案（"N 个未完成的传输任务（上传 2 · 下载 1）"） |
 | `prune_store(store, max_targets=50)` | 目标数上限（`-> (store, dropped)`） |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `clear_target(store, host, port)` | `(store, host, port)` | 删除某目标的记录，返回新的 store。 |
+| `load_target(store, host, port)` | `(store, host, port)` | 取某目标下待恢复的记录；损坏项被丢弃。 |
+| `save_target(store, host, port, records)` | `(store, host, port, records)` | 写入某目标的记录，返回新的 store；空列表则删除该目标键。本函数不碰 settings.json：落盘由调用方统一做，便于批量合并一次写入。 |
 
 ### core.transfer_verify
 
@@ -822,16 +1021,203 @@ SFTP 传输**两侧大小校验**（零 Qt/零 paramiko/零磁盘）：上传/�
 
 ---
 
+---
+
+### core.dahua_sdk（大华摄像头 SDK 封装）
+
+大华 SDK 封装：负责加载 NetSDK、管理全局初始化和设备登录会话。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `classify_error(raw: str)` | `(raw: str) -> tuple` | SDK 原始错误串 → (处置建议, 归类)；认不出的原样返回、归类 other。 |
+| `DahuaSdkError(message: str, kind: str='other')` | `(message: str, kind: str='other')` | 统一异常类型：把 SDK 错误码翻成中文原因再抛给调用方展示。 |
+| `bootstrap()` | `() -> None` | 定位 vendor/dahua/NetSDK 并完成 SDK 全局初始化。 |
+| `sdk()` | `()` | 每次返回新的 NetClient，SDK 按句柄管会话，多路预览不能共用实例。 |
+| `module()` | `()` | 取 NetSDK 模块入口，结构体统一从这里拿，保证是同一份定义。 |
+| `DahuaClient(host: str, port: int, user: str, password: str)` | `(host: str, port: int, user: str, password: str)` | 一台设备的登录会话，构造即登录，close 时登出。；公开方法：`close()`、`login_id()`、`realplay_start(hwnd: int, channel: int=0, sub_stream: bool=True, use_gdi: bool=True)`、`pop_preview_frame()`、`realplay_stop()`、`snap_to_file(path: str, channel: int=0)`、`ptz(command: str, speed: int=4, stop: bool=False)`、`ptz_preset(action: str, index: int)`、`ptz_presets()`、`preset_aliases()` 等 34 个公开方法 |
+| `connect(host_port: str, user: str, password: str)` | `(host_port: str, user: str, password: str) -> DahuaClient` | 把 IP 或 IP:端口解析成已登录会话，纯 IP 默认走 37777。 |
+
+---
+
+### core.diagnostic_logs（诊断日志合并解析与统计）
+
+合并连接日志和应用日志，保留异常堆栈与来源文件。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `parse_log_text(text: str, source: str)` | `(text: str, source: str)` | 兼容连接日志的方括号操作名和标准 logging 的模块名。 |
+| `log_files(log_dir)` | `(log_dir)` | 仅读取本程序的两组轮转日志，排除会话录屏和其他业务文件。 |
+| `log_signature(log_dir)` | `(log_dir)` | 文件变化和日志轮转都需要刷新。 |
+| `DiagnosticReader(log_dir)` | `(log_dir)` | 按文件复用未变化的解析结果，缓存只跟随当前面板。；公开方法：`read(signature)` |
+| `load_all_records(log_dir: str)` | `(log_dir: str)` | 按时间合并两组归档，同一毫秒内保留各文件的写入顺序。 |
+| `is_success_record(r)` | `(r) -> bool` | 返回 `not r['fail']` 且 `msg` 含「连接成功」或「连接验证成功」的布尔值。 |
+| `is_conn_fail_record(r)` | `(r) -> bool` | 仅统计一次连接的最终结果，重试中间错误仍在明细和错误分布里。 |
+| `aggregate_stats(records)` | `(records)` | 错误按事件计数，连接成功率只使用有结果的连接。 |
+
+---
+
+### core.fluent_icons（Fluent 图标 SVG 缓存）
+
+复用 Fluent 内置静态图标的 SVG 解析结果。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `install_icon_cache(app)` | `(app)` | 仅在 GUI 线程复用 Fluent 自带资源，其他图标保留原有绘制路径。 |
+
+---
+
+### core.media_process（可取消超时的媒体子进程执行）
+
+媒体进程即使没有输出也能响应取消和超时。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `media_process(cmd, should_stop=None, timeout=3600, **kwargs)` | `(cmd, should_stop=None, timeout=3600, **kwargs)` | `@contextmanager`：用法 `with media_process(cmd, should_stop=None, timeout=3600, **kwargs) as proc:`。yield 子进程 `Popen`（`stdin=DEVNULL`）；监视线程每 0.15s 检查 `should_stop()` 与超时（秒），触发即 `proc.kill()`，退出 `with` 块时抛 `InterruptedError`（取消）或 `subprocess.TimeoutExpired`（超时）；`with` 块正常结束但子进程仍存活时同样 kill 并 `wait()` 回收。 |
+
+---
+
+### core.nav_transition（页面栈切换过渡引擎）
+
+统一页面栈切换过渡引擎：快速连点时每一跳都重起 300ms 动画，中间页根本来不及看清就互相打断。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `default_over_degrade(widget: QWidget)` | `(widget: QWidget) -> bool` | 默认大屏/超高 DPI 降级判定。 |
+| `default_anim_enabled(panel: str \| None=None)` | `(panel: str \| None=None) -> bool` | 默认读取性能设置里的动画总开关。 |
+| `PageStackTransition(...)` | `(stack: QStackedWidget, over_degrade: Callable[[QWidget], bool] \| None=None, anim_enabled: Callable[[str \| None], bool] \| None=None, panel_getter: Callable[[], str…)` | 单个 QStackedWidget / PopUpAniStackedWidget 实例的切换过渡控制器。Thread Safety:只在 GUI 线程使用，调用方需为 Qt 主线程或对应 widget 的亲和线程。；公开方法：`is_running()`、`stop_and_reset()`、`switch(index: int, duration: int \| None=None, easing_curve: QEasingCurve \…)` |
+
+---
+
+### core.newlog（视频/日志按署名批量整理）
+
+斯诺克视频日志全自动整理工具：按当天 Excel 中的署名筛选记录，逐条把视频、同名 log、daily 日志、detect.bin、日期文件夹从 videos/{球房}归档到输出目录下的「球房 and 球房」总文件夹。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `parse_time_from_line(line)` | `(line)` | 解析日志行开头的 [时间戳] 前缀，取不到合法时间就返回 None。日志里混着启动横幅、分隔线这类无时间戳的行，调用方靠 None 判断该行是否参与时间窗口过滤；解析异常统一归成 None。 |
+| `get_log_start_end_time(log_path)` | `(log_path)` | 取日志首/末行时间戳作为时间范围，任一端取不到就返回 None。 |
+| `filter_daily_log(...)` | `(daily_path, expand_start, expand_end, save_path)` | 按时间窗口截取 daily 日志行另存为 UTF-8，返回是否写成功。 |
+| `read_excel_data(excel_path, target_name=DEFAULT_TARGET_NAME)` | `(excel_path, target_name=DEFAULT_TARGET_NAME)` | 按署名从三个 sheet 提取 (球房, 视频名)，返回 (记录列表, 球房集合)。 |
+| `get_video_date_from_name(video_name)` | `(video_name)` | 把视频名前 8 位数字日期转成 YYYY-MM-DD，格式不符返回 None。 |
+| `find_daily_log(table_path, date_str)` | `(table_path, date_str)` | 在球桌目录找以 daily 开头且文件名含指定日期的日志，找不到返回 None。 |
+| `find_log_file(table_path, video_name)` | `(table_path, video_name)` | 找与视频同名的 .log 文件，不存在返回 None。录像程序把 log 写在视频旁边并用视频名命名，所以只做同名探测；不做模糊匹配，避免把别的场次日志一起带进归档目录。 |
+| `get_today_excel_path()` | `()` | 当天 Excel 路径：{excel_dir}/{YYYY MM DD}.xlsx。文件名用空格分隔日期，与台账模板的命名约定一致，改成短横线就读不到当天的表。每次调用都重读配置，设置页改完目录立刻生效。 |
+| `main(...)` | `(target_name=None, interactive=False, return_stats=False)` | 整理主流程：读 Excel、逐条归档并写日志，默认返回输出总目录；return_stats=True 时返回 (输出目录或 None, 统计字典)。 |
+
+---
+
+### core.record_metrics（分页与占比文案纯计算）
+
+售后与收款列表共用的分页和占比格式。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `pages_of(total: int, page_size: int)` | `(total: int, page_size: int) -> int` | 空表保留一页，缺少每页条数时按每页一条计算。 |
+| `pager_text(page_no: int, total: int, page_size: int)` | `(page_no: int, total: int, page_size: int) -> str` | 分页栏的当前页和总页数。 |
+| `format_rate_pct(count: int, total: int)` | `(count: int, total: int) -> str` | 占比文案：小样本保留 1 位小数、大样本半进位取整，避免 round(12.5)=12。 |
+
+---
+
+### core.runtime_diagnostics（运行时异常钩子与上次未正常退出标记）
+
+记录 Python 异常，并在下次启动时找回未正常结束的运行记录。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `finish_run()` | `()` | 正常退出和更新程序接管时撤销本次运行标记。 |
+| `install_runtime_diagnostics()` | `()` | 在加载 Qt 前安装异常钩子，日志不可用时仍允许启动。 |
+
+---
+
+### core.table_shortcuts（表格 Ctrl+C / 页面 F5 作用域快捷键）
+
+表格通用键盘快捷键辅助：作用域限定在表格子树内，不与同窗口其他表格的 Ctrl+C 抢键或互判歧义。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `selected_table_text(table)` | `(table) -> str` | 按行拼选中单元格文本为 TSV（行间换行、同行制表符分隔），无选中返回空串。 |
+| `copy_table_selection(table)` | `(table) -> None` | 把 `selected_table_text(table)` 写入系统剪贴板；无选中内容时不写剪贴板，返回 `None`。 |
+| `bind_table_copy_shortcut(table, parent=None, *, slot=None)` | `(table, parent=None, *, slot=None)` | 在 table 上绑定 WidgetWithChildrenShortcut 范围的 Ctrl+C 复制并返回 QShortcut。 |
+| `bind_refresh_shortcut(widget, slot)` | `(widget, slot)` | 在页面 widget 上绑定子树内 F5 刷新快捷键，替代把工作台 F5 误当成全局刷新。 |
+
+---
+
+### core.video_enhance（画质提升 ffmpeg 滤镜链与评分引擎）
+
+ffmpeg 画质提升后端：设计稿：design/video_enhance_tool.html。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `EnhanceError()` | `()` | 可展示给用户的失败原因。 |
+| `EnhanceCancelled()` | `()` | 用户取消：调用方据此清理半成品输出，不当作错误上报。 |
+| `default_params()` | `()` | 一份完整的增强参数。UI 与单测都从这里取初值，避免两处各写一份默认值慢慢漂移。 |
+| `apply_preset(params, name)` | `(params, name)` | 把预设覆盖到参数副本上；未知预设名原样返回。 |
+| `locate_ffmpeg(settings=None)` | `(settings=None)` | 返回 (ffmpeg, ffprobe) 路径，找不到时为 None。 |
+| `detect_capabilities(ffmpeg)` | `(ffmpeg)` | 探测 ffmpeg 能力，返回 dict。编码器「编译进来」和「这台机器上能跑」是两件事：*_nvenc 还要 NVIDIA 驱动。所以这里只报编译结果，真实可用性由 test_encoder() 单帧试编一次才算数。 |
+| `test_encoder(ffmpeg, encoder)` | `(ffmpeg, encoder)` | 单帧真实编码测试，返回 (ok, reason)。 |
+| `test_fruc_vulkan(ffmpeg, gpu_index=0)` | `(ffmpeg, gpu_index=0)` | 真跑一段极小片段验证 GPU 光流插帧可用，返回 (ok, reason)。 |
+| `probe(path, ffprobe)` | `(path, ffprobe)` | 探测视频信息，返回 dict。一次 JSON 调用拿全 format + streams，不像根目录 video_ai_enhance.py 那样分五次 ffprobe——那个写法在大文件上要重复打开五遍容器。 |
+| `target_height(p, info)` | `(p, info)` | 算出放大后的目标高度，未开启放大时返回源高度。返回 0 表示源高度未知、无法计算。 |
+| `build_filter_chain(p, info=None)` | `(p, info=None)` | 拼出完整的 -vf 值：顺序固定为去噪 → 放大 → 锐化 → 色彩 → 补帧 → format，理由见模块 docstring。 |
+| `output_dir(p, src, videos_dir='')` | `(p, src, videos_dir='')` | 按 out_mode 决定输出目录；自定义目录没填时回落到源目录，不抛错。 |
+| `resolve_output_path(src, p, info=None, videos_dir='')` | `(src, p, info=None, videos_dir='')` | 算出输出文件全路径；on_exist="skip" 且目标已存在时返回 None 表示跳过。返回 None 是有意为之的第三态：调用方要能区分「跳过」和「失败」，前者在任务列表里显示灰色已完成，后者显示红色。 |
+| `target_bitrate_kbps(target_mb, duration)` | `(target_mb, duration)` | 目标体积 → 码率，沿用仓库根 video_ai_enhance.py:246 的算式。1 MB = 8192 kbit；乘 0.98 是给容器头与音轨留余量，否则成品会稳定超出目标几个百分点。 |
+| `build_command(...)` | `(src, dst, p, info=None, ffmpeg='ffmpeg', passlogfile=None, pass_no=0)` | 构建单遍的 ffmpeg argv。-progress pipe:1 -nostats 是关键：ffmpeg 会输出机器可读的键值行，比用正则刮 stderr 里的 time= 稳得多。 |
+| `build_two_pass_commands(...)` | `(src, dst, p, info=None, ffmpeg='ffmpeg', passlogfile=None)` | 目标体积模式的两遍命令；编码器不支持两遍时退化成单遍。 |
+| `parse_progress(line, duration)` | `(line, duration)` | 从 -progress 输出行解析百分比，非进度行返回 None。out_time_ms 这个名字是历史遗留——它和 out_time_us 一样是微秒，不是毫秒。按毫秒算会让进度条快 1000 倍直接冲到满格，这里统一按微秒处理。 |
+| `parse_speed(line)` | `(line)` | 解析 speed=1.36x，用于估算剩余时间；非速度行返回 None。 |
+| `is_progress_line(line)` | `(line)` | 判断一行是不是 -progress 的键值噪声，含值为 N/A 的行。 |
+| `run_enhance(...)` | `(src, dst, p, ffmpeg, ffprobe, on_line=None, should_stop=None, on_progress=None, info=None, passlogfile=None)` | 增强单个文件，返回报告 dict。info 可由调用方预先探测好传进来。 |
+| `cleanup_passlog(passlogfile)` | `(passlogfile)` | 删掉两遍编码留下的 passlog。 |
+| `build_metric_command(...)` | `(src, dst, kind, ffmpeg='ffmpeg', log_path=None)` | 构建客观指标评测命令：libvmaf/psnr/ssim 都要求两侧分辨率一致，所以输出被放大过时必须先把源 lanczos 放大到同尺寸，否则滤镜直接报 dimension mismatch。 |
+| `build_scaled_metric_command(...)` | `(src, dst, kind, ffmpeg='ffmpeg', log_path=None, width=0, height=0)` | 输出与源分辨率不同时的评测命令：先把参考源放大到输出尺寸再比。分数口径要在 UI 上标注清楚——这时衡量的已经不是「同分辨率下的编码损失」，而是「放大 + 编码整体相对源的偏离」。 |
+| `parse_metric_output(kind, text, log_path=None)` | `(kind, text, log_path=None)` | 从评测输出里取分数，取不到返回 None。psnr/ssim 的结果打在 stderr 末尾；vmaf 指定了 log_path 时优先读 JSON 的 pooled_metrics，比刮文本可靠。 |
+| `run_metric(...)` | `(src, dst, kind, ffmpeg, ffprobe, on_line=None, should_stop=None, log_path=None)` | 跑一次指标评测，返回分数或 None。 |
+| `build_frame_command(video, t_sec, out_png, ffmpeg='ffmpeg')` | `(video, t_sec, out_png, ffmpeg='ffmpeg')` | 抽单帧命令；-ss 放在 -i 之前是关键帧快定位，放到后面会逐帧解码到该点。 |
+| `extract_frame(...)` | `(video, t_sec, out_png, ffmpeg, should_stop=None)` | 抽一帧存成 PNG，返回 (ok, reason)。 |
+| `build_preview_command(...)` | `(src, t_sec, out_png, p, info=None, ffmpeg='ffmpeg')` | 单帧滤镜预览命令：把当前 -vf 链跑在一帧上，秒级出图。补帧刻意排除：单帧看不出插帧效果，而它要先缓冲若干帧才吐出第一帧，留着会把「秒级预览」拖成十几秒，用户还以为界面卡死了。 |
+| `extract_preview_frame(...)` | `(src, t_sec, out_png, p, ffmpeg, info=None)` | 抽一帧并过一遍滤镜链，返回 (ok, reason)；与 extract_frame 的原帧配对使用。 |
+| `append_history(history, entry)` | `(history, entry)` | 把一条记录追加进历史并做环形裁剪，返回新列表。不原地 append 是刻意的：调用方传进来的往往是 settings 缓存里的同一个 list 对象，原地改会让「保存」和「当前值」指向同一份数据，回滚时无从比对。 |
+| `summarize_params(p)` | `(p)` | 参数摘要，用于历史表格与终端一行回显。 |
+
+---
+
+### core.video_repair（掉电截断 mp4 无损修复后端）
+
+掉电截断 mp4 的无损修复后端，服务工具页「视频修复」工作区。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `RepairError()` | `()` | 可展示给用户的修复失败原因，终端与 InfoBar 直接用这条文案。 |
+| `RepairCancelled()` | `()` | 用户取消：调用方据此清理半成品，不当作错误上报。 |
+| `find_ffmpeg()` | `()` | 返回 (ffmpeg, ffprobe) 可执行路径，缺失时为 (None, None)。 |
+| `scan_boxes(path)` | `(path)` | 顺序走顶层盒，返回结构体检结果；走 mmap，不把整个文件读进内存。录像动辄几百 MB，read() 全量载入会直接吃掉同量级内存并把 UI 进程顶到换页。 |
+| `scan_frames(path, off, size, head_scan=1 << 20)` | `(path, off, size, head_scan=1 << 20)` | 在 mdat 负载上扫起始码，返回相对负载起点的帧/GOP 偏移与末帧残量。 |
+| `parse_esds(buf)` | `(buf)` | 从 esds 盒负载里剥出 DecoderSpecificInfo，即 VOL 配置头。 |
+| `read_vol(path)` | `(path)` | 从正常 mp4 的 esds 里读出 VOL 头原始字节，读不到返回 None。 |
+| `probe_reference(path, ffprobe=None)` | `(path, ffprobe=None)` | ffprobe 读参考文件的编码参数，供界面核对与体检判定。 |
+| `discover_reference(...)` | `(broken_path, ffprobe=None, limit=_DISCOVER_LIMIT)` | 在损坏文件同目录里自动找一个可当参考的正常 mp4，找不到返回 None。 |
+| `probe_broken(path, ffprobe=None)` | `(path, ffprobe=None)` | 对损坏文件做完整体检，返回 {ok, reason, ...统计}。ok 为真才允许修复；为假时 reason 就是给用户看的那句话，必须说清是哪一条前提不满足，不能只回一个「失败」。 |
+| `pick_cut(vops, gops, mode='auto')` | `(vops, gops, mode='auto')` | 决定裸流裁到哪里：auto 是默认档，取「小于最后一个 VOP 偏移的最大 GOP 偏移」，把残帧连同它所属的 GOP 头一起丢掉。 |
+| `sha_range(path, off, size)` | `(path, off, size)` | 分块计算文件 [off, off+size) 区间的 SHA-256。 |
+| `probe_output(path, ffprobe)` | `(path, ffprobe)` | ffprobe 数输出文件的真实帧数：-count_frames 逐帧解，nb_read_frames 才可信。 |
+| `count_decode_errors(path, ffmpeg, should_stop=None)` | `(path, ffmpeg, should_stop=None)` | 完整解码时只保留前五条错误样本。 |
+| `repair(...)` | `(broken, reference, out, fps=25, cut_mode='auto', verify_decode=True, on_line=None, should_stop=None, ffmpeg=None, ffprobe=None)` | 修复一个掉电截断的 mp4，返回校验报告 dict。失败抛 RepairError，文案可直接展示；用户取消抛 RepairCancelled。原文件全程只读，输出路径与输入相同时直接拒绝。 |
+
+---
+
+
 ## workers/ 后台线程层
 
 后台任务通过 Qt 信号与 GUI 线程通信。设备收款使用线程池，其余各节注明线程类型。
 
-## workers/payment_worker.py 租赁账单
+### workers.payment_worker（租赁账单）
 
 | 入口 | 约定 |
 | --- | --- |
 | `service_url()` | 复用 `workers/table_worker.py` 的 HTTPS 域名 API1_BASE，租赁服务路径为 `/xqzs/prod-api`。不共享运维登录态，不向球桌清单的 HTTP 地址发送凭据。 |
-| `captcha()` / `login(session, credentials)` / `authenticate(credentials)` | 登录前查询验证码开关。启用时使用本次返回的图片、uuid 和用户填写的验证码。停用时自动提交。`authenticate` 独立创建登录会话，验证顶层 token 后返回。 |
+| `captcha()` / `login(session, credentials, *, with_expiry=False)` / `authenticate(credentials, *, with_expiry=False)` | 登录前查询验证码开关，启用时使用本次返回的图片、uuid 和用户填写的验证码。`authenticate` 独立创建登录会话。默认返回令牌，收款页传 `with_expiry=True` 取得 `LeaseGrant(token, expires_at)`。 |
+| `LeaseGrant(token, expires_at)` | 到期时间为 Unix 秒。登录响应的 `expires_in` 或 `expiresIn` 按秒计，`expireTime`、`expiresAt`、`expires_at`、`exp` 按 Unix 秒或毫秒计。与登录返回的 JWT 里可读取的 `exp` 取最早期限。未提供可用期限时，客户端默认 10 分钟。 |
 | `LeaseExpiredError(message)` | 账单接口 HTTP 状态或业务码为 401 时抛出，表示可重新登录。403 按无权限处理，不发起重登。 |
 | `fetch_bills(auth, month, cancelled, progress, *, with_meta=False)` | 2026-12 之前拒绝请求。以 `GET /system/contractInfo/list?year=…&month=…` 为主表，按总数核对分页，保留尚未生成订单的账单。由 `contract/list` 和 `contract/{contractId}` 补齐合同、球房。单查成功但详情为空、缺失或返回其他合同 ID 时，跳过这份详情，继续用账单和订单核对归属。有详情但未回传 ID 时按请求 ID 归档。租赁接口拒绝访问或合同补查请求失败时中止同步，保留旧快照。返回账单列表，`with_meta=True` 时返回 `(bills, table_meta)`。 |
 | `fetch_roster(cancelled)` | 只读查询 `listext`，不使用租赁登录凭据。按分页总数和球桌管理的设备 ID 规则校验全量后，排除 `TEST_ROOM_NAMES` 中的公司测试球房。失败或空清单不覆盖上次结果。 |
@@ -1007,7 +1393,7 @@ SSHExecWorker(client: paramiko.SSHClient, command: str)
 
 ---
 
-## workers/table_worker.py 球桌/设备数据 Worker
+### workers.table_worker（球桌/设备数据 Worker）
 
 球桌与设备数据 API 异步请求 Worker（均继承 `QThread`），账号密码统一从配置门面 `core.app_settings` 的 `api_credentials` 键读取（credentials 域，DPAPI 加密落盘）。
 
@@ -1118,7 +1504,7 @@ TodeskToggleWorker(device_code, table_id, turn_on, parent=None)
 
 #### 迁移说明：SingleVideoWorker → workers/single_video_worker.py
 
-> 2026-09 起迁移至独立模块 [workers/single_video_worker.py](#workerssingle_video_workerpy-单杆视频生成-worker)（信号签名不变）。
+> 2026-09 起迁移至独立模块 [workers/single_video_worker.py](#workerssingle_video_worker单杆视频生成-worker)（信号签名不变）。
 
 单杆视频生成工作线程（工具菜单「单杆视频」）。日志解析（帧级计分提取）、视频水印合成均在子线程执行，逐行进度通过信号回传。
 
@@ -1130,7 +1516,7 @@ SingleVideoWorker(params: dict)
 
 ---
 
-## workers/collect_worker.py 收集与上传 Worker
+### workers.collect_worker（收集与上传 Worker）
 
 设备文件收集（视频/日志/CPP 日志/detect.bin）与打包上传后台线程。
 
@@ -1178,7 +1564,7 @@ ZipUploadWorker(upload_root, host, port, username, password,
 
 ---
 
-## workers/newlog_worker.py 批量整理 Worker
+### workers.newlog_worker（批量整理 Worker）
 
 #### 类 `NewLogWorker`
 
@@ -1192,7 +1578,7 @@ NewLogWorker(target_name)
 
 ---
 
-## workers/db_worker.py 通用后台 DB Worker
+### workers.db_worker（通用后台 DB Worker）
 
 #### 类 `DBWorker`
 
@@ -1215,13 +1601,13 @@ DBWorker(func, *args, _cooperative=False, **kwargs)
 
 ---
 
-## workers/aftersale_worker.py 旧路径兼容 shim
+### workers.aftersale_worker（旧路径兼容 shim）
 
 仅作旧模块路径兼容层：从 `workers.db_worker` re-export 同一个 `DBWorker` 类对象（旧类名 `AftersaleDBWorker` 指向该类）和同一个模块级保活集合 `_running`，不复制实现。历史 import、`inspect.getsource` 源码契约与测试 monkeypatch 继续有效；新代码请从 `workers.db_worker` 导入 `DBWorker`。
 
 ---
 
-## workers/worklog_worker.py 工作留痕 Worker
+### workers.worklog_worker（工作留痕 Worker）
 
 不另写一份 QThread 封装：复用 `workers/db_worker.py` 的通用 `DBWorker`（本模块以别名 `WorklogDBWorker` 导出）。本模块的增量只有 `spawn()`——把 `result_ready` 与 `error` 做成两个**必填位置参数**，让「漏接 error」在调用点就写不出来；只接 result 的 worker 一旦抛异常就静默失败，界面停在旧数据上不报错。
 
@@ -1237,7 +1623,7 @@ spawn(func, on_result, on_error, *args, **kwargs) -> WorklogDBWorker
 
 ---
 
-## workers/mysql_sync_worker.py MySQL 连接测试 Worker
+### workers.mysql_sync_worker（MySQL 连接测试 Worker）
 
 镜像推送 Worker（MysqlSyncWorker）已随机制 B 下线（2026-08-23），本模块只保留连接测试。
 
@@ -1251,7 +1637,7 @@ MysqlTestWorker(cfg, parent=None)
 
 **信号**：`finished` Signal(bool, str)——(是否成功, 描述)。
 
-## workers/backup_worker.py 周备份 Worker
+### workers.backup_worker（周备份 Worker）
 
 异步执行 `fallback_backup.maybe_backup`（MySQL → SQLite 兜底基线刷新），避免阻塞 UI。
 
@@ -1259,7 +1645,7 @@ MysqlTestWorker(cfg, parent=None)
 
 **信号**：`progress` Signal(str)——阶段进度；`result` Signal(bool, str, int)——完成 (ok, message, count)。
 
-## workers/cleanup_worker.py 数据保留清理 Worker
+### workers.cleanup_worker（数据保留清理 Worker）
 
 异步执行 `data_retention.run_cleanup`（过期分区删除 + 按大小清理），避免阻塞 UI。由主窗口 `_init_data_retention` 挂载：启动延迟 8s 首次检查 + 每 24h 周期执行，仅在确有删除时提示。
 
@@ -1267,7 +1653,7 @@ MysqlTestWorker(cfg, parent=None)
 
 **信号**：`progress` Signal(str)——阶段进度（各表删除行数）；`result` Signal(bool, str, int)——完成 (ok, message, deleted_count)。
 
-## workers/merge_back_worker.py 合并回写 Worker
+### workers.merge_back_worker（合并回写 Worker）
 
 异步执行 `merge_back.merge_back`（MySQL 恢复后 LWW 合并兜底增量），避免阻塞 `_get_conn` 调用方。
 
@@ -1277,11 +1663,7 @@ MysqlTestWorker(cfg, parent=None)
 
 worker 可能从非主线程的 `_trigger_merge_back` 创建：result 通过 `QApplication` 顶层窗口找 MainWindow 弹 InfoBar，找不到则降级 conn_logger 落盘。
 
-## workers/network_workers.py 网络连接 Worker 集
-
-SSH/SFTP/TCP 底层异步连接 Worker（无 UI，供 ssh_terminal / SFTPWindow / 远程面板等调用）。类清单与信号签名见上文 [workers.network_workers](#workersnetwork_workers) 一节，此处不再重复。
-
-## workers/single_video_worker.py 单杆视频生成 Worker
+### workers.single_video_worker（单杆视频生成 Worker）
 
 #### 类 `SingleVideoWorker`
 
@@ -1293,7 +1675,7 @@ SingleVideoWorker(params: dict, parent=None)
 
 **信号**：`line` Signal(str)——处理进度日志（追加到对话框输出区）；`finished_ok` Signal(str)——生成成功，返回视频路径；`error` Signal(str)——生成失败，返回错误首行。
 
-## workers/update_worker.py 自动更新 Worker
+### workers.update_worker（自动更新 Worker）
 
 自动更新的两段后台线程（检查 / 下载解压）；纯逻辑在 `core/updater.py`（无 Qt 依赖），本模块只做线程与信号适配，均不阻塞 UI。
 
@@ -1318,6 +1700,43 @@ UpdateDownloadWorker(base_url, entry, app_dir, main_exe, local_version)
 **信号**：`stage` str——阶段切换（下载/解压）；`progress` (int, int)——(已完成字节, 总字节)；`ready` dict——staging 就绪（`prepare_update` 返回值：mode/staging_dir/zip_path/files_count）；`error` str——校验失败/网络错误；`cancelled`——用户取消完成。
 
 ---
+
+### workers.frame_extract_worker（多视频批量切帧 Worker）
+
+多视频批量切帧 Worker：一键流水线：每个视频 -> 均匀粗抽 2K 帧 -> 遮挡过滤->内容去重保留 K 张 -> <输出根>/<视频名>/train_0001.jpg...。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `probe_duration(ffprobe, video, should_stop=None)` | `(ffprobe, video, should_stop=None)` | 读取视频时长，拒绝无效时间戳。 |
+| `uniform_extract(...)` | `(ffmpeg, ffprobe, video, outdir, n, prefix='img_', should_stop=None)` | 全程均匀抽取候选帧。 |
+| `decode_rgb(ffmpeg, path)` | `(ffmpeg, path)` | 解码原始分辨率 RGB24 rawvideo，返回 (H, W, 3) uint8 数组。 |
+| `analyze_frame(arr)` | `(arr)` | 全分辨率遮挡分析。 |
+| `fps_select(vecs, k)` | `(vecs, k)` | 最远点采样：返回 k 个下标，帧间内容差异最大化。种子取与其他帧平均距离最大者，避免从时间起点偏向片头。 |
+| `safe_stem(video_path)` | `(video_path)` | 视频文件名净化为安全目录名：中文保留，非法字符换 _。 |
+| `FrameExtractWorker(videos, out_root, keep=50, parent=None)` | `(videos, out_root, keep=50, parent=None)` | 逐个视频跑「粗抽 2K -> 遮挡过滤 -> 去重 K」流水线，按视频名分文件夹。；信号：`line(str)`、`video_done(strstrint)`、`finished_ok(str)`、`error(str)`；公开方法：`cancel()`、`run()` |
+
+---
+
+### workers.video_enhance_worker（画质提升后台 Worker）
+
+视频画质提升 Worker：五类活儿都必须离开 UI 线程：ffprobe 探一个几百 MB 的录像要几十毫秒、批量增强是分钟级、minterpolate 补帧在 1080p 上能跑到 0.1x 实时速度。 - 注意不要把业务信号命名成 finished——那是 QThread 原生信号，遮蔽过会崩
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `VideoEnhanceWorker(stage, params, parent=None)` | `(stage, params, parent=None)` | 按 stage 后台执行探测 / 增强 / 环境检测 / 评测 / 抽帧。；信号：`line(str)`、`probed(intobject)`、`progress(intintfloat)`、`item_done(intstrstr)`、`item_failed(intstr)`、`env_ready(object)`、`metric_ready(object)`、`frames_ready(object)`；公开方法：`run()` |
+
+---
+
+### workers.video_repair_worker（视频修复后台 Worker）
+
+视频修复 Worker，服务工具页「视频修复」工作区。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `VideoRepairWorker(stage, params, parent=None)` | `(stage, params, parent=None)` | 后台执行体检或修复的 Worker。注意不要把业务信号命名成 finished——那是 QThread 原生信号，遮蔽过会崩，本仓 NewLog 与售后 worker 都踩过。；信号：`line(str)`、`probed(object)`、`finished_ok(object)`、`cancelled()`、`error(str)`；公开方法：`run()` |
+
+---
+
 
 ## database/ 数据层
 
@@ -1489,6 +1908,24 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 
 **MySQL 迁移二坑（2026-08 二次修复）**：(1) MySQL 的 TEXT/BLOB 列不允许字面量 `DEFAULT` 子句（`ALTER ... ADD COLUMN normal_files LONGTEXT DEFAULT '[]'` 报 1101），迁移循环在第一个文件列中断且异常被吞 → 标量列补上、8 个文件列永久缺失（点文件列报 1054 Unknown column）。迁移改为**逐列检测**（缺哪列补哪列），文件列 `LONGTEXT` 不带 DEFAULT，读取端 `json.loads(None)` 兼容 NULL。(2) `save_xqzg` 是 DELETE 全表 + INSERT，若 INSERT 因缺列失败会把整表数据清空（MySQL autocommit 不可回滚）→ 列表 total=0、翻页按钮禁用。写入前新增列探测 `_probe_status_ext_cols`：缺扩展列时先报错不删数据；落库 Worker 补连 error 信号，失败弹「保存失败」而非静默。**注意**：修复前同步的旧行扩展列（device_code/status/文件清单）为 NULL/空，需在 xqzg 源下重新点一次「搜索」拉取全字段数据后，状态列/文件面板才完整。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `backfill_todesk_current(conn=None, rebuild: bool=True)` | `(conn=None, rebuild: bool=True) -> int` | 从 xqzg_status 历史快照全量重算物化表并事务内替换。升序遍历分区并对非空字段覆盖，等价于旧缓存「file_path DESC 各字段首个非空」，补拉旧日期分区不会覆盖新分区的非空值。仅用于首次构建/离线核对重建。 |
+| `clamp_page(page_no, page_size)` | `(page_no, page_size) -> tuple` | 分页参数夹逼：页码≥1，页大小 1..500。必须在查询入口夹住，不能只依赖 UI 自觉。 |
+| `ensure_todesk_current_table(conn)` | `(conn) -> None` | 确保 ToDesk 物化表存在：单元测试常绕过 _ensure_initialized 直接调用 save_xqzg，此处在事务外幂等建表，避免依赖全局 _initialized 标志，也避免 MySQL 事务内 DDL 隐式提交。 |
+| `escape_like_keyword(kw)` | `(kw) -> str` | 用户关键词转 LIKE 字面量：%/_ 不再当通配符。转义符用 ! 避开反斜杠：MySQL 字符串字面量会吃掉反斜杠而 SQLite 不会，ESCAPE '\' 两端语义不同；! 无方言歧义。SQL 侧需配 ESCAPE '!'。 |
+| `invalidate_todesk_cache()` | `()` | xqzg_status 写入后调用，下一次查询重建映射。 |
+| `natural_sort_key(text)` | `(text)` | 桌号自然排序键：数字段转 int 比较，非数字段按小写字符串比较。 |
+| `normalize_search_text(value)` | `(value) -> str` | 关键词归一：去全部空白，全角数字/冒号/连字符转半角。 |
+| `page_dict_from_cursor(cur, ps: int)` | `(cur, ps: int) -> dict` | 把已按 ps+1 取出的游标结果组装成 {rows, next_cursor, has_more, page_size}。 |
+| `query_status_cursor(...)` | `(table_name: str='kd_status', last_id=None, page_size: int=50, file_path: str='', device_code: str='') -> dict` | 状态表 keyset 游标分页：WHERE id < last_id ORDER BY id DESC。 |
+| `require_online_for_unsynced_writes()` | `()` | 对尚无回写策略的表拒绝降级写入，避免产生无法合并的本地分叉。 |
+| `unsynced_write_conn()` | `()` | 取连接时也可能触发降级，无回写策略的写操作只能使用预期后端。 |
+| `update_snk_by_id(table_id: int, snk_code: str)` | `(table_id: int, snk_code: str) -> int` | 按球桌主表行 id 精确更新 snk_code。table_id <= 0 返回 0；snk_code 传空串表示清空。返回受影响行数。 |
+| `validate_table_snapshot(rows, expected=None)` | `(rows, expected=None)` | 拒绝缺页、空快照和重复球桌，避免全量替换丢数据。 |
+
 ---
 
 ### database.backend
@@ -1533,6 +1970,12 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 
 方言转换还涵盖：SQLite `date` 函数 → `DATE_SUB/DATE_FORMAT`、去除 `COLLATE NOCASE`、`sync_meta.key/value` 保留字加反引号。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `note_probe_success()` | `() -> bool` | DEGRADED 期间试连成功上报：连续 _ONLINE_CONFIRM_N 次成功才真正翻回 ONLINE。 |
+
 ---
 
 ### database.aftersale_cycle
@@ -1541,17 +1984,17 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 
 | 函数 | 签名 | 说明 |
 |------|------|------|
-| `parse_occurred(value)` | `(str) -> datetime|None` | 解析记录日期 `YYYY-MM-DD`（允许带时间，取前 10 位），非法返回 None |
-| `parse_cycle_start(value)` | `(str) -> datetime|None` | 解析周期起点，兼容 `yyyy-MM-dd` 与 `yyyy/MM/dd` |
+| `parse_occurred(value)` | `(str) -> datetime\|None` | 解析记录日期 `YYYY-MM-DD`（允许带时间，取前 10 位），非法返回 None |
+| `parse_cycle_start(value)` | `(str) -> datetime\|None` | 解析周期起点，兼容 `yyyy-MM-dd` 与 `yyyy/MM/dd` |
 | `span_days(mode, today=None)` | `(dict, datetime=None) -> int` | 周期天数：tue/mon 固定 7，custom 取配置（≥1），month 取当月天数 |
 | `start_of(dt, mode)` | `(datetime, dict) -> str` | 计算所属周期起始日 `yyyy/MM/dd` |
 | `current_start(mode, now=None)` | `(dict, datetime=None) -> str` | 当前周期起始日 |
 | `label(cycle_start, mode)` | `(str, dict) -> str` | 周模式区间标签；month 模式 `YYYY-MM` |
 | `date_range(cycle_start, mode)` | `(str, dict) -> (date, date)` | month 为整月，其余为起始日 + span-1 天 |
-| `record_cycle(occurred_at, created_at, mode)` | `(str, str, dict) -> str|None` | 记录归属周期：优先 occurred_at，回退 created_at |
+| `record_cycle(occurred_at, created_at, mode)` | `(str, str, dict) -> str\|None` | 记录归属周期：优先 occurred_at，回退 created_at |
 | `match_cycle(record, cycle_start, mode)` | `(dict, str, dict) -> bool` | 记录是否属于所选周期，空周期不过滤 |
-| `is_valid_start(cycle_start, mode)` | `(str, dict) -> bool|None` | 周期起点合法性：True/False/None（不可解析） |
-| `previous_start(cycle_start, mode)` | `(str, dict) -> str|None` | 上一周期起点 `yyyy/MM/dd`：month 回退上个自然月 1 号（跨年正确），tue/mon 减 7 天，custom 减配置 span 天；空串/不可解析/非当前模式真实起点返回 None（不臆造上一周期） |
+| `is_valid_start(cycle_start, mode)` | `(str, dict) -> bool\|None` | 周期起点合法性：True/False/None（不可解析） |
+| `previous_start(cycle_start, mode)` | `(str, dict) -> str\|None` | 上一周期起点 `yyyy/MM/dd`：month 回退上个自然月 1 号（跨年正确），tue/mon 减 7 天，custom 减配置 span 天；空串/不可解析/非当前模式真实起点返回 None（不臆造上一周期） |
 
 ---
 
@@ -1570,6 +2013,19 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | `set_remember_occurred(enabled)` | `(bool) -> None` | 写开关；关闭时清除已记住日期 |
 | `auto_refresh_enabled()` / `set_auto_refresh(enabled)` | `() -> bool` / `(bool) -> None` | 「自动刷新记录」开关，缺省关闭 |
 | `auto_refresh_interval()` / `set_auto_refresh_interval(seconds)` | `() -> int` / `(int) -> None` | 自动刷新间隔（缺省 30，读写均按 ≥5 钳制；非法入参不写） |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `clear_entry_draft()` | `() -> None` | 清除录入草稿。 |
+| `default_hidden_table_columns()` | `() -> list` | 返回出厂默认紧凑隐藏列。 |
+| `load_entry_draft()` | `() -> dict` | 读取录入草稿。 |
+| `load_hidden_table_columns()` | `() -> list` | 返回记录表隐藏列的数据键列表；从未设置时返回默认紧凑集。 |
+| `load_page_size()` | `() -> int` | 每页条数：默认 60，仅接受白名单档位。 |
+| `save_entry_draft(draft: dict)` | `(draft: dict) -> None` | 保存录入草稿；空草稿等价于清除。 |
+| `save_hidden_table_columns(keys)` | `(keys) -> None` | 持久化隐藏列 key 列表。 |
+| `save_page_size(size: int)` | `(size: int) -> None` | 保存每页条数。 |
 
 ---
 
@@ -1607,6 +2063,12 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | `query_stats_detail(keyword="", cycle_start="", issue_type="", trend_start="", trend_end="")` | `-> dict` | 统计弹窗 summary/daily/regions/types 聚合 |
 | `query_rank(level="room", limit=10, sort="total", start="", end="", cycle_start="", resolved="", is_initiative="", is_our_problem="", region="", room_name="", keyword="")` | `-> dict` | 球房/球桌售后排行，与 Web 端同口径 |
 | `get_cycle_options()` | `-> list` | 库中实际存在数据的周期下拉选项 |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `query_page_cursor(...)` | `(page_size: int=50, cursor: str='', keyword: str='', cycle_start: str='', issue_type: str='', resolved: str='', is_initiative: str='', is_our_problem: str='', extra…) -> dict` | keyset 游标顺序翻页。 |
 
 ---
 
@@ -1668,7 +2130,7 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | `current_cycle_start()` | `() -> str` | 当前周期起始日 |
 | `cycle_label(cycle_start)` | `(str) -> str` | 周期展示标签：周模式 `08/18 - 08/24`；month 模式 `2026-08` |
 | `cycle_date_range(cycle_start)` | `(str) -> (date, date)` | 周期起止日期：month 模式为整月，其余为起始日 + span-1 天 |
-| `previous_cycle_start(cycle_start)` | `(str) -> str|None` | 上一周期起始日；包装 `database.aftersale_cycle.previous_start(cycle_start, load_cycle_mode())`，供导出「上一周期对比」查询上周期记录 |
+| `previous_cycle_start(cycle_start)` | `(str) -> str\|None` | 上一周期起始日；包装 `database.aftersale_cycle.previous_start(cycle_start, load_cycle_mode())`，供导出「上一周期对比」查询上周期记录 |
 
 **周期归属 = 物化列等值过滤（2026-09-06 S3 优化，替代旧 Python 侧动态计算）**：`aftersale_records.cycle_start` 物化列在写入时按当时周期口径落库（`insert_record`/`update_record`/导入均维护），查询侧 `cycle_start = ?` 等值过滤直接走 `idx_aftersale_cycle` 覆盖索引（24.2ms → 0.9ms）。周期口径变更（`save_cycle_mode`）后触发全表重算 `recalc_cycle_starts`（分批幂等）；重算失败自愈：`aftersale_cycle_recalc_pending` 标志残留，下次面板首载 `recalc_cycle_starts_on_load` 全量追平。存量空值行由 `_ensure_cycle_materialized` 在首次周期筛选时自动兜底回填。
 
@@ -1721,6 +2183,21 @@ kd_status 历史分区保留 60 天（`_KD_KEEP_DAYS`），每次保存后自动
 | `parse_excel_rows(xlsx_path, *, progress=None, is_cancelled=None, with_report=False)` | `-> (headers, rows)` 或 `ImportParseResult \| None` | 解析售后汇总 Excel（不写库），供导入预览与正式导入共用。表头按中文名定位，类型列分组首行向下填充，空行计入跳过，有内容但缺必需字段计入错误且不写入，是否解决只认是或否并默认「否」，缺必需列抛 ValueError。`with_report=True` 返回含写入、跳过、错误计数及错误行明细的 `ImportParseResult`；取消返回 None |
 | `import_excel_rows(xlsx_path, *, progress=None, is_cancelled=None)` | `-> int \| None` | 一次性导入历史 Excel，返回导入条数、取消返回 None（内部用 `with_report=True` 调 `parse_excel_rows` 后批量写库，cycle_start 按导入时周期口径物化，每条生成独立 record_uuid，成功后失效候选缓存）。进度覆盖扫描、准备、落库、提交；取消仅在提交前生效，提交后按成功返回 |
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `clear_entry_draft()` | `() -> None` | 清除填写录入页草稿。 |
+| `default_hidden_table_columns()` | `() -> list` | 出厂默认紧凑隐藏列 key 列表。 |
+| `load_entry_draft()` | `() -> dict` | 填写录入页未提交草稿。 |
+| `load_hidden_table_columns()` | `() -> list` | 记录表隐藏列 key 列表。 |
+| `load_page_size()` | `() -> int` | 记录表每页条数。 |
+| `query_page_cursor(...)` | `(page_size: int=50, cursor: str='', **filters) -> dict` | keyset 游标顺序翻页入口。 |
+| `restore_resolved(previous: dict)` | `(previous: dict) -> int` | 撤销「标记已解决」：按 {记录 id: 原 resolved 值} 恢复该字段。 |
+| `save_entry_draft(draft: dict)` | `(draft: dict) -> None` | 保存填写录入页草稿。 |
+| `save_hidden_table_columns(keys)` | `(keys) -> None` | 持久化记录表隐藏列 key 列表。 |
+| `save_page_size(size: int)` | `(size: int) -> None` | 持久化记录表每页条数。 |
+
 ---
 
 ### database.mysql_sync
@@ -1748,6 +2225,14 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 
 迁移约定：SQLite 模式首次连接自动补列；MySQL 模式上线时人工执行注册表生成的 ALTER（`_ensure_mysql_tables` 仅作幂等兜底）。新增列只改本模块一处。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `mysql_column_ddl(col: ColumnDef)` | `(col: ColumnDef) -> str` | 公开完整 MySQL 列定义。 |
+| `mysql_create_index_sql(table: str, idx: IndexDef)` | `(table: str, idx: IndexDef) -> str` | 生成已有 MySQL 表的显式索引迁移 SQL。 |
+| `sqlite_create_index_sql(table: str, idx: IndexDef)` | `(table: str, idx: IndexDef) -> str` | 生成幂等 SQLite 索引 SQL；老库须先补列/回填再调用。 |
+
 ### database.ledger_db
 
 跑视频记录数据层（与 `aftersale_db` 同套路，连接复用 `table_db` 双后端路由）。字段与在线模板.xlsx 对齐，系统附加 `occurred_at`（视频日期，缺省当天）/ `created_at` / `updated_at`。
@@ -1774,6 +2259,13 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 | `auto_refresh_enabled()` / `set_auto_refresh(enabled)` | 「自动刷新记录」开关（misc 域，缺省关闭；统一设置联动入口） |
 | `auto_refresh_interval()` / `set_auto_refresh_interval(seconds)` | 自动刷新间隔秒数（缺省 30；仅接受 ≥5 的整数，防误配高频轮询） |
 | `change_fingerprint()` | 全表轻量指纹 (条数, 最大 updated_at, 最大 id)——记录页自动刷新判据，指纹不变跳过重查 |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `delete_records(refs)` | `(refs) -> int` | 整批核对身份后再删除，写入失败时一并回滚墓碑和离线队列。 |
+| `query_cursor(...)` | `(page_size: int=50, last_id=None, keyword: str='', category: str='', kind: str='', signer: str='', date_from: str='', date_to: str='', repro: str='') -> dict` | 跑视频 keyset 游标分页。 |
 
 ### database.worklog_db
 
@@ -1804,7 +2296,7 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 |------|------|------|
 | `list_members(active_only=False)` | `(bool) -> list` | 成员清单（含停用行，按 `sort` 再按 id） |
 | `member_map()` | `() -> dict` | `{member_id: 成员名}`，供记录行 join 出的头像/别名 |
-| `get_member_by_name(name)` | `(str) -> dict|None` | 精确取名下成员，无则 None（可编辑下拉的历史回填） |
+| `get_member_by_name(name)` | `(str) -> dict\|None` | 精确取名下成员，无则 None（可编辑下拉的历史回填） |
 | `ensure_member(name, alias='')` | `(str, str) -> int` | 按名取名下成员 id，没有就建；返回 0 表示名字为空被拒 |
 | `insert_member(name, alias='', sort=0, active=1)` | `(...) -> int` | 新增返回 id；重名不拦（由界面层提示） |
 | `update_member(member_id, fields)` | `(int, dict) -> bool` | 只更新 `_MEMBER_FIELDS` 白名单内的字段 |
@@ -1841,11 +2333,11 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 | `normalize_record(record)` | `(dict) -> dict` | 入库清洗：钳位 + 去空白 + 进度 100% 自动落「已完成」；**只改副本不改入参** |
 | `insert_record(record)` | `(dict) -> int` | 返回新 id；0 表示标题为空被拒 |
 | `update_record(record_id, record)` | `(int, dict) -> bool` | 只更新 `RECORD_FIELDS` 白名单，其余键静默丢弃 |
-| `get_record(record_id)` | `(int) -> dict|None` | 单条（含成员名/别名）——编辑对话框的数据源 |
+| `get_record(record_id)` | `(int) -> dict\|None` | 单条（含成员名/别名）——编辑对话框的数据源 |
 | `delete_record(record_id)` | `(int) -> bool` | 软删置 `deleted=1`，记录可在回收站恢复 |
 | `delete_records(record_ids)` | `(iterable) -> int` | 批量软删未删记录并返回实际行数；画布多选删除与撤销共用，单事务 |
 | `restore_records(record_ids)` | `(iterable) -> int` | 批量恢复软删记录并返回实际行数；已被彻底删除的 id 自动跳过 |
-| `set_progress(record_id, progress)` | `(int, int) -> dict|None` | 改进度并回读整行（含成员名/别名），100% 自动落「已完成」；改不到返回 None |
+| `set_progress(record_id, progress)` | `(int, int) -> dict\|None` | 改进度并回读整行（含成员名/别名），100% 自动落「已完成」；改不到返回 None |
 
 **回收站（页签1 弹窗）**
 
@@ -1937,6 +2429,13 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 | 函数 | 说明 |
 |------|------|
 | `should_attempt_sync(cfg)` | 是否可执行同步操作（返回 (ok, hint)） |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `should_attempt_test(cfg: dict)` | `(cfg: dict) -> tuple` | 是否允许执行「测试连接」。Returns:(can: bool, hint: str) can=False 时 hint 为向用户展示的提示。 |
+
 ### database.chat_archive_db
 
 企微聊天归档数据层（`chat_archive_messages` / `chat_archive_tags` / `chat_archive_cursor` 三张表，DDL 见 `database.schema`，连接复用 `table_db` 双后端路由）。两条硬约定：**不用 `INSERT OR IGNORE`**（`backend.convert_insert_or_replace` 只转 `INSERT OR REPLACE`）→ 一律先查后插；不用 SQLite 专有函数。透视**按 room_id 分组**、room_name 仅作展示（群改名不撕裂、重名不合并）；`chat_archive_cursor` 不在 `data_retention` 的清理白名单内，天然豁免。
@@ -1957,6 +2456,97 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 | `add_tag(msg_id, category, matched_rule="", confidence=0.0, tagged_by="rule")` / `tags_for(msg_id)` | `-> int` / `-> list` | 打标与查询 |
 
 ---
+
+### database.constraints（第二批数据约束幂等迁移）
+
+第二批数据约束的幂等迁移。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `ensure_mysql_constraints(conn)` | `(conn) -> None` | 幂等施加 MySQL NOT NULL、CHECK、FK；前置违规非 0 时一条 DDL 都不执行。 |
+| `ensure_sqlite_constraints(conn)` | `(conn) -> list` | 在单个 SQLite 事务内重建缺失 CHECK/NOT NULL/FK 的表，返回实际重建表名。 |
+| `ensure_mysql_type_narrowing(conn)` | `(conn) -> list` | 收敛 aftersale 是/否标志列 VARCHAR(255) → VARCHAR(8)。 |
+| `drop_obsolete_mysql_indexes(conn)` | `(conn) -> list` | 确认替代新索引已存在后再删除旧索引。 |
+| `drop_obsolete_sqlite_indexes(conn)` | `(conn) -> list` | SQLite 侧在替代索引已存在后幂等删除旧索引。 |
+
+---
+
+### database.device_keys（设备业务码规范化与占位识别）
+
+设备业务码规范化与占位码识别。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `normalize_device_code(value)` | `(value) -> str` | 去首尾空白；上游普通设备码中间不含空格，内部内容不擅自改写。 |
+| `is_unique_device_code(value)` | `(value) -> bool` | 归一化后非空且不在占位码集合 `NON_UNIQUE_DEVICE_CODES`（大小写不敏感比较）内返回 `True`，否则 `False`。 |
+| `device_uid_for(value)` | `(value)` | 真实设备返回归一码；占位/空码返回 None，让唯一索引允许多行 NULL。 |
+
+---
+
+### database.query_cache（分页 COUNT 短 TTL 缓存）
+
+分页总数的短 TTL 筛选哈希缓存：不使用 COUNT(*) OVER()。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `make_filter_hash(where: str, params)` | `(where: str, params) -> str` | 对 `(str(where or ''), tuple(params or ()))` 的 `repr` 做 UTF-8 SHA-1，返回 40 位十六进制摘要；同 SQL 与参数必得同哈希，供 `FilterCountCache` 做键。 |
+| `current_backend_key()` | `() -> tuple` | 当前数据源路由身份：隔离 MySQL↔SQLite 降级切换与切库。若不含此维度，同样的 WHERE 在 MySQL 与本地兜底库之间切换时会误命中对端缓存的总数。 |
+| `FilterCountCache(...)` | `(ttl_seconds: float=DEFAULT_TTL_SECONDS, max_entries: int=512)` | 线程安全的有界 TTL 缓存，按 scope 分组失效，键含数据源身份。；公开方法：`get_or_compute(scope: str, filter_hash: str, compute, backend_key=None)`、`invalidate(scope: str \| None=None)`、`clear()` |
+
+---
+
+### database.record_identity（record_uuid 生成与存量回填）
+
+售后/跑视频的稳定同步身份与存量回填。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `new_record_uuid()` | `() -> str` | 新记录使用随机 32 位 UUID，允许相同业务内容合法共存。 |
+| `legacy_record_uuid(table: str, values)` | `(table: str, values) -> str` | 按旧业务键生成跨端一致的 64 位身份，供既有行一次性回填。values 可为旧键序列或包含旧键的 dict；JSON 数组避免分隔符注入，None 与空串统一为历史 SQL 匹配时的空值口径。 |
+| `ensure_new_uuid(table: str, record: dict)` | `(table: str, record: dict) -> str` | 写入新记录时保留调用方合法 UUID，缺省生成随机值。 |
+| `backfill_record_uuids(...)` | `(conn, table: str, column: str='record_uuid') -> int` | 为空身份列的存量行做幂等回填；重复旧键在写任何行前 fail fast。同一旧键在 SQLite/MySQL 会得到同一哈希。`column` 仅允许本模块登记过身份表的固定列名，防止拼接受外部输入影响。 |
+| `write_ref(row)` | `(row)` | 列表操作携带稳定身份，旧调用方仍可传本库数字 ID。 |
+| `resolve_ids(conn, table, refs)` | `(conn, table, refs)` | 在写事务内按 UUID 锁定目标，允许不同库自增号不同。 |
+
+---
+
+### database.sync_outbox（离线写队列与幂等重放）
+
+本地 SQLite 离线写队列与远端 MySQL 幂等重放。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `is_offline_connection(conn)` | `(conn) -> bool` | 当前拿到的是规范兜底文件 DB_PATH 上的 SQLite 连接。 |
+| `ensure_outbox_schema(conn: sqlite3.Connection)` | `(conn: sqlite3.Connection) -> None` | 幂等建本地队列；用单条 execute 而非 executescript，避免隐式提交调用方事务。 |
+| `record_change(...)` | `(conn, table: str, payload: dict, op_type: str='upsert') -> str \| None` | 在调用方当前本地事务内登记一次变更；非离线连接不登记。op_type 取 insert / update / upsert 或 delete。delete 对业务表只记录墓碑字段，避免把离线旧的其他字段覆盖到线上。 |
+| `record_row_by_key(...)` | `(conn, table: str, key_value, op_type: str='update') -> str \| None` | 从刚写过的本地行生成队列快照；行不存在时不登记。 |
+| `record_row_by_id(...)` | `(conn, table: str, row_id, op_type: str='update') -> str \| None` | 从刚写过的本地自增 id 行读回数据，队列键自动取其业务身份列。 |
+| `replay_pending(...)` | `(local_conn: sqlite3.Connection, mysql_conn, batch_size: int=100, max_batches: int=100) -> dict` | 按 seq 顺序重放 pending；遇运行错误停在当前操作，下次从未完成处续传。 |
+
+---
+
+### database.sync_service（/api/sync 增量同步落地本地）
+
+步骤 3 客户端接入：/api/sync 增量读路径落地本地 SQLite。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `SyncService(...)` | `(transport, conn: sqlite3.Connection, table: str=TABLE, max_batches: int=MAX_BATCHES)` | 把服务端增量行按 TABLE_SPECS.strategy 合并进本地表，并记录水位。；公开方法：`from_settings(cls, conn, table: str=TABLE)`、`run_if_enabled(cls, conn, table: str=TABLE, **kwargs)`、`pull_incremental(page_size: int=200, active_only: bool=False)` |
+
+---
+
+### database.sync_transport（/api/sync HTTP 客户端传输层）
+
+桌面端 /api/sync HTTP 传输层。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `SyncTransportError(message, status=None)` | `(message, status=None)` | `Exception` 子类，保存 `self.status`（HTTP 状态码，非 HTTP 网络错误时为 `None`）与可读 `message`。 |
+| `default_opener()` | `()` | 构造绕过 HTTP_PROXY 的 opener。 |
+| `SyncTransport(...)` | `(base_url: str, device_id: str, token: str, timeout: float=10.0, opener=None)` | 服务端 /api/sync 的最小调用封装；网络动作集中在 _request 便于 mock。；公开方法：`from_settings(cls)`、`health()`、`get_contract()`、`check_contract()`、`query(table: str, cursor: str=None, page_size: int=200, active_only: bool=Fa…)`、`upsert(table: str, rows: list, dry_run: bool=False)` |
+
+---
+
 
 ## windows/ 独立窗口层
 
@@ -2028,7 +2618,9 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 ### windows.payment.login
 
-“同步账单”按需打开 `LeaseLogin(parent, *, manage=False, challenge=None, error="")`。首次账号登录默认勾选“记住账号和密码”，验证成功后才保存。取消、验证失败或改用手填令牌均不写凭据。已保存账号只显示账号名，需要验证码时只补本次验证码。工具栏的“收款账号”可单独登录、更换或忘记账号，忘记时清除本机保存项和共享会话令牌。手填令牌只用于本次同步。
+首次进入设备收款时，三个子页都用 `PaymentPlaceholder(parent)` 显示空表骨架。可见页打开 `LeaseLogin(parent, *, manage=False, challenge=None, error="")`，模块入口使用 `manage=True`，只接受后台验证成功的账号登录。主窗口和弹出面板共用一个登录框。取消或登录失败后保留骨架，可再次登录。独立窗口关闭后重新打开也需要登录。
+
+首次账号登录默认勾选“记住账号和密码”，验证成功后才保存。已保存账号只显示账号名，仍需用户确认登录，后台要求验证码时需填写本次验证码。工具栏的“收款账号”可更换或忘记账号，忘记时清除本机保存项并锁定会话。
 
 ### windows.payment.account
 
@@ -2036,13 +2628,15 @@ MysqlSyncCard 入口判定纯函数（无 PySide6 依赖，可单测）：根据
 
 ### windows.payment.session
 
-`PaymentSession(parent, cache, source)` 管理两窗共用的后台任务。未指定缓存且项目启用 MySQL 时，启动只读共享台账，前台激活和每 20 秒检查版本，后台任务和遮罩弹窗期间暂停轮询。版本冲突时拒绝覆盖并重读。连接失败保留现有显示，禁止改写本机旧快照。`apply_local(ledger, message)` 在共享模式下将设备差异处理结果交给后台保存，提交成功后两窗一起刷新。进入提交阶段后不再接受取消。
+`PaymentSession(parent, cache, source)` 初始锁定。后台验证通过后调用 `sign_in(token, expires_at)`，再由 `start()` 读取台账。按登录时的截止时间计时，切换页面和同步账单不会续期。定时器、回到前台和重新显示页面都会检查期限。到期时 `lock()` 通知所有页面切回骨架，关闭收款详情与核对窗口，停止轮询并清空内存快照。当前不在收款页时，等下次进入再弹登录框。
+
+未指定缓存且项目启用 MySQL 时，登录后只读共享台账，前台激活和每 20 秒检查版本，后台任务和遮罩弹窗期间暂停轮询。版本冲突时拒绝覆盖并重读。连接失败保留现有显示，禁止改写本机旧快照。`apply_local(ledger, message)` 在共享模式下将设备差异处理结果交给后台保存，提交成功后两窗一起刷新。进入提交阶段后不再接受取消。锁定时已提交的事务等待服务器确认，重登后重新读取台账。
 
 显式指定缓存或未启用 MySQL 时使用本地文件。写入前用同目录文件锁校验版本，再用临时文件替换。文件损坏或已被其他进程更新时拒绝覆盖。
 
-旧快照缺少清单时，首次查看接口月自动尝试一次 `refresh_roster()`。手动更新清单无需登录收款后台，失败或取消后保留原快照。同步账单时也会刷新清单。
+旧快照缺少清单时，首次查看接口月自动尝试一次 `refresh_roster()`。登录后手动更新清单无需重复登录，失败或取消后保留原快照。同步账单时也会刷新清单。
 
-调用 `sync_month(page, month, *, token="", fresh=False)` 时，环境变量 `AUTOWORK_LEASE_TOKEN` 或手填令牌优先且不回退到其他账号。没有指定令牌时，主窗口与弹出面板共享内存中的登录令牌。旧会话收到 401 时最多用已保存的账号登录一次。后台要求验证码时仅在发起页打开登录窗，沿用原账期。新令牌再次失效时停止重试。临时换账号或保存失败时不能自动切回原账号。403 不重登，取消、失败均保留旧快照。
+登录后 `sync_month(page, month, *, token="")` 默认使用两窗共享的内存令牌。当前令牌收到 HTTP 或业务码 401 时立即锁定，不自动续登。环境变量 `AUTOWORK_LEASE_TOKEN` 只能在登录后用于单次同步，独立令牌失败不替换或续期当前登录。403 按无权限处理。取消和失败均保留已存快照。
 
 `fetch_bill_window(token, month, cancelled, progress)` 对每个接口月分别请求月度账单，同批共用订单列表、订单明细、流水、正式与试用合同及球桌清单。返回分月账单和一份设备档案，保留其他月份的补缴及预付记录。请求缓存只在本批有效，本地文件或共享库一次保存全部结果。
 
@@ -2176,6 +2770,12 @@ SSH 会话录像与命令行重组（**纯 Python、零 Qt**）。由 `ssh_termi
 
 光标与增量渲染契约（2026-12-27 起）：光标改为 `paintEvent` 在 `viewport()` 上叠加绘制（聚焦实心反色字形+530ms 闪烁、暗相位与失焦空心框），原生 caret 宽度置 0，文档文本不再混入光标伪字符或光标行补白。每个终端行对应一个独立 QTextBlock（`<pre>` 内 `\n` 分隔），关闭撤销栈；硬结构变化全量 `setHtml`（**无条件执行**，不拿过期 `_cached_html` 短路）；普通帧按 `sb_trimmed`/`sb_appended` 删顶部块、末尾补块后重写 `[max(0, sb-appended), total)` 区间（覆盖一帧滚过多屏的新回滚段）与脏行（`QTextCursor.insertText` + 缓存 `QTextCharFormat`）。`_in_render` 期间 `resizeEvent` 只记 `_grid_sync_pending` 延迟到帧尾同步，且只记录帧首 `structure_revision`，防止 `endEditBlock` 布局结算重入撕裂块号；块数守恒校验失败自动全量自愈。重渲染保持用户选区与滚动位置，网格按实测 `<pre>` 行高计算不裁行。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `ANSITerminalWidget(parent=None)` | `(parent=None)` | 支持 ANSI 序列解析 + 键盘直接输入 + Xshell 式交互手感的终端控件。；信号：`key_input(str)`、`grid_resized(intint)`、`cwd_changed(str)`、`fullscreen_requested()`、`font_prefs_changed(strint)`、`palette_changed(str)`、`term_prefs_changed(dict)`、`context_menu_populate(object)`；公开方法：`set_font_config(family: str='', pt=None, *, emit: bool=False)`、`font_config()`、`zoom_in()`、`zoom_out()`、`zoom_reset()`、`set_blink_enabled(enabled: bool)`、`set_fullscreen_state(active: bool)`、`palette_name()`、`set_palette(name: str, *, emit: bool=False)`、`cwd()` 等 49 个公开方法 |
+
 ---
 
 ### windows.remote_session.rdp_window（RDPWindow 远程桌面嵌入）
@@ -2232,6 +2832,12 @@ SingleVideoDialog(parent, settings=None)
 
 表单控件使用 `CompactSpinBox`（紧凑版微调框，继承 QSpinBox，API 兼容）。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `collect_single_video_params(widget)` | `(widget)` | 收集并校验单杆视频表单参数（日志可读、两个目录已存在），失败输出提示并返回 None。 |
+
 ---
 
 ### windows.remote_session.session_ui
@@ -2262,6 +2868,13 @@ SingleVideoDialog(parent, settings=None)
 | `show(panel, snk)` | `-> None` | 在面板顶部懒创建/更新失联提示条 |
 | `clear(panel, snk)` | `-> None` | 撤除提示条（恢复/关闭时） |
 | `install(manager)` | `-> None` | 幂等连接 `manager.tunnel_notice_requested`，按 snk 查 bindPort 和会话面板 |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `style_health_indicator(label, color)` | `(label, color)` | 把 `green/orange/red` 映射为语义色角色 `success/warning/danger`（其余值回退 `secondary`），经 `set_label_tone` 更新标签颜色并同步主题。 |
+| `style_warning_bar(bar)` | `(bar)` | 重连和隧道失联提示共用警告色，背景仅作用于提示条。 |
 
 ---
 
@@ -2332,6 +2945,14 @@ SingleVideoDialog(parent, settings=None)
 | `TetrisEngine` | 纯 Python 规则引擎：10×20 棋盘，上游 7 种四格矩阵与色值索引、统一碰撞 `_collides`、旋转踢墙偏移序列、落地 `10×level` 与消行 `50/150/350/1000×level` 计分、`level×5` 升级目标与 15 级上限、300ms 起步每级乘 0.8 间隔；7-bag 随机袋（项目增强，支持传入 seed 复现）。落地锁定为毫秒级 `LOCK_DELAY_MS`（500ms），贴地后横移或旋转成功会重置锁定等待（每块上限 `MAX_MOVE_RESETS`=15 次防无限拖延），20ms 心跳按 `tick(dt_ms)` 推进 |
 | `TetrisBoard` | QPainter 棋盘与固定 20ms 心跳定时器（运行中不因按键重启定时器，避免连按时重力被推迟）：圆角高光方块、Ghost 虚线投影、四消金色描边提示（450ms 单次定时器撤除）、键盘左右移动/上下或 Z 旋转/软降/空格硬降/C 或 Shift 暂存/P 或 Esc 暂停/R 重开，`auto_pause` 由外层 `auto_pause`/`auto_resume` 协议驱动 |
 | `TetrisWidget` | 页签容器：流式工具栏（得分/最高分/等级/消行/起档 1、5、10 级下拉/开始暂停/重开）+ 棋盘 + 右侧 Next 与 Hold 预览画布及升级目标提示；最高分 `best_tetris` 与起档 `tetris_start_level` 存 `moyu_state.json` |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `TetrisBoard(parent=None, start_level=1)` | `(parent=None, start_level=1)` | 俄罗斯方块画布：持有纯逻辑引擎、走块定时器与键盘事件，QPainter 负责绘制。；信号：`state_changed(str)`、`stats_changed()`；公开方法：`engine()`、`state()`、`start()`、`restart()`、`pause()`、`resume()`、`set_start_level(level)`、`keyPressEvent(e)`、`keyReleaseEvent(e)`、`hideEvent(e)` 等 12 个公开方法 |
+| `TetrisEngine(start_level=1, seed=None)` | `(start_level=1, seed=None)` | 俄罗斯方块纯逻辑引擎：不依赖 Qt，便于单测与无界面复用。；公开方法：`reset()`、`set_start_level(level)`、`state_name()`、`start()`、`restart()`、`pause()`、`resume()`、`move_left()`、`move_right()`、`set_soft_drop(on: bool)` 等 16 个公开方法 |
+| `TetrisWidget(parent=None)` | `(parent=None)` | 俄罗斯方块页签：流式工具栏 + 棋盘 + 右侧 Next/Hold 预览与升级目标。；公开方法：`setFocus(reason=Qt.FocusReason.OtherFocusReason)`、`auto_pause()`、`auto_resume()` |
 
 ### windows.management.window（ManagementPanelWindow 运维管理面板）
 
@@ -2682,7 +3303,44 @@ PortFakeWidget(parent=None)
 
 ---
 
+### windows.record_widgets（记录表与概览卡共享组件）
+
+球桌管理、跑视频和设备收款共用的记录表与概览卡布局。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `metric_labels(card, title, *, detail=False)` | `(card, title, *, detail=False)` | 标题和数值左对齐，第三行可放统计范围或分项。 |
+| `SortableTableWidget()` | `()` | 分页排序由页面处理，表头只同步箭头，避免 Qt 单独重排当前页。；公开方法：`sortByColumn(column, order)`、`setSortIndicator(column, order)` |
+| `RecordTable(...)` | `(parent, row_height=RECORD_ROW_HEIGHT, *, extended=False, copy_slot=None)` | 只读记录表。切换表头时按字段保留本窗口拖过的列宽。；公开方法：`set_columns(columns, *, expand=())`、`resizeEvent(event)` |
+
+---
+
+### windows.table_skeleton（表格骨架屏覆盖层）
+
+查询在途骨架屏：数据层灰行占位：纯 QPainter 自绘、零 cellWidget——上百行的表格不能为占位增加控件开销。
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `TableSkeleton(table, delay_ms: int=150)` | `(table, delay_ms: int=150)` | 挂在表格 viewport 上的骨架覆盖层，随查询 begin/end 显隐。用法：建表后实例化一次；查询发起处 begin()，结果/错误回调处 end()。；公开方法：`begin()`、`end()`、`eventFilter(obj, event)`、`paintEvent(event)` |
+
+---
+
+
 ## main_window/ 主窗口层
+
+### main_window.pivot_page（PivotPage 兼容壳）
+
+兼容壳（shim）：re-export 符号：`CardPage`、`PivotPage`，权威实现位于 `windows.pivot_page`。新代码请直接从权威模块导入，不要在 shim 上继续扩展；类与方法签名见对应实现模块小节。
+
+### main_window.setting_cards（设置卡片组件兼容壳）
+
+兼容壳（shim）：re-export 符号：`QSignalBlocker`、`QVBoxLayout`、`QWidget`、`FluentIcon`、`UI_V2`、`SubRow`、`SettingRow`、`SettingGroup`、`make_switch`、`make_combo`、`make_spinbox`、`make_button`、`make_line_edit`、`_make_path_row`、`_IconLabel`，权威实现位于 `PySide6.QtCore`、`PySide6.QtWidgets`、`qfluentwidgets`、`core.design_tokens`、`windows.setting_cards`。新代码请直接从权威模块导入，不要在 shim 上继续扩展；类与方法签名见对应实现模块小节。
+
+本模块本地定义的包装函数（其余公开名由 import 转发）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `make_path_row(key, title, value, mode, win, desc='')` | `(key, title, value, mode, win, desc='')` | 视频目录与日志日期开关相邻，其他路径沿用通用设置行。 |
 
 ### main_window.main_window
 
@@ -2764,9 +3422,9 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
 | 查看CPP日志 | Ctrl+L | `shortcut_open_daily` |
 | 打开配置 | Ctrl+, | `shortcut_open_config` |
 | P2P面板 | F9 | `shortcut_p2p_panel` |
-| 跑视频页 | Ctrl+1 | `shortcut_ledger_panel` | 跳转「跑视频」页并预填当前球桌会话 |
-| 售后页 | Ctrl+2 | `shortcut_aftersale_panel` | 跳转「售后」页 |
-| 运维管理页 | Ctrl+3 | `shortcut_table_panel` | 跳转「运维管理」页 |
+| 跑视频页 | Ctrl+1 | `shortcut_ledger_panel` |
+| 售后页 | Ctrl+2 | `shortcut_aftersale_panel` |
+| 运维管理页 | Ctrl+3 | `shortcut_table_panel` |
 
 ---
 
@@ -2888,6 +3546,16 @@ UI 辅助（状态栏、菜单栏 Action、右键菜单、主题切换、布局�
 
 **NewLog 路径默认值**：`newlog_excel_dir` 默认 `~/Desktop/excel`、`newlog_out_dir` 默认 `~/Desktop`。
 
+业务域容器页（Hub）——把原独立 FluentWindow 面板降层嵌入主窗口：
+
+| 类 | 导航 | 说明 |
+|------|------|------|
+| `ManagementHub(PivotPage)` | 「运维管理」 | 六个子页：球桌管理 / 球房管理 / 安装清单 / 设备状态 / 设备健康度 / 小游戏（原「组件测试」已移至一级页「组件画廊」；设置统一在底部设置页） |
+| `AftersaleHub(PivotPage)` | 「售后」 | 售后面板降层，三个子页：填写录入 / 记录与统计 / 售后排行（`RankPage`，支持带筛选跳回记录页）；设置统一迁底部设置页；支持自动刷新 |
+| `LedgerHub(PivotPage)` | 「跑视频」 | 跑视频面板降层（填写录入/记录与统计） |
+| `SettingsHubPage(QWidget)` | 底部「设置」 | 七分段统一设置页（见上文 SettingsHubPage 节） |
+| `AboutPage(AboutView)` | 底部「关于」 | 与设置页同款头部与分组卡片样式（继承 AboutView）：「关于」标题+副标题、版本/更新卡、许可证与 Powered by 带、链接与开放源代码库网格；`on_check_update` / `set_checking` / `show_check_result` / `version_text` 契约不变 |
+
 ---
 
 ## main_window/ Hub 页面（二级界面，2026-09）
@@ -2908,6 +3576,15 @@ remote_hub、video_enhance_hub 与 tool_hub 共用的控件助手，2026-11-30 �
 | `wrap_dialog_form_in_scroll(dlg, form, min_view_w)` | 把 `MessageBoxBase` 大表单装进纵横滚动区，遮罩跟随宿主尺寸，卡片在内容全高与可用高度之间伸缩居中，底部按钮固定可见（返回 `QScrollArea`） |
 | `wrap_panel_in_scroll(panel, parent_layout, host_width)` | 给固定宽侧边面板套纵向滚动包装，显隐需同步切换返回的滚动容器 |
 | `_transparent(widget)` | 工作区页面本体透明 |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `FormFieldLabel(text, required=False, parent=None)` | `(text, required=False, parent=None)` | 必填标记在富文本中单独着色，信号随标签销毁自动断开。 |
+| `FormSectionCard(title, parent=None)` | `(title, parent=None)` | 售后和跑视频表单共用的分组标题与内容区。 |
+| `style_batch_bar(bar)` | `(bar)` | 批量栏悬浮在表格上，使用实底遮住下面的行文字。 |
+| `style_candidate_list(widget)` | `(widget)` | 候选列表的背景、选中态和滚动条由 Fluent 统一换色。 |
 
 ### windows.pivot_page（Hub 基建：PivotPage / CardPage）
 
@@ -2964,18 +3641,6 @@ Pivot 二级导航容器页基类（顶部横排 SegmentedWidget + 下方 QStack
 | `make_line_edit(value, on_change, placeholder, width, password)` | 内联文本/密码输入（弹窗配置域迁入统一设置页） |
 | `make_path_row(key, title, value, mode, win, desc)` | 路径配置卡片行：LineEdit + 浏览按钮，编辑即存（config/paths.json） |
 
-### main_window.hub_pages（业务 Hub）
-
-业务域容器页（Hub）——把原独立 FluentWindow 面板降层嵌入主窗口：
-
-| 类 | 导航 | 说明 |
-|------|------|------|
-| `ManagementHub(PivotPage)` | 「运维管理」 | 五个子页：球桌管理 / 安装清单 / 设备状态 / 设备健康度 / 小游戏（原「组件测试」已移至一级页「组件画廊」；设置统一在底部设置页） |
-| `AftersaleHub(PivotPage)` | 「售后」 | 售后面板降层（填写录入/记录与统计）；设置统一迁底部设置页；支持自动刷新（2026-09-16） |
-| `LedgerHub(PivotPage)` | 「跑视频」 | 跑视频面板降层（填写录入/记录与统计） |
-| `SettingsHubPage(QWidget)` | 底部「设置」 | 七分段统一设置页（见上文 SettingsHubPage 节） |
-| `AboutPage(AboutView)` | 底部「关于」 | 与设置页同款头部与分组卡片样式（继承 AboutView）：「关于」标题+副标题、版本/更新卡、许可证与 Powered by 带、链接与开放源代码库网格；`on_check_update` / `set_checking` / `show_check_result` / `version_text` 契约不变 |
-
 ### windows.component_gallery（一级页「组件画廊」包）
 
 组件展示中心，由原「运维管理」下的「组件测试」独立升级而来。与 `运维管理`、`售后` 等同级挂在主窗口左侧一级导航 `managementHub` 之后，routeKey / objectName 为 `componentGalleryHub`，图标 `FluentIcon.PALETTE`，走 `_LazyHubContainer` 懒构建。原 `windows/management/widget_page.py` 中的 `TestPage` 保留兼容导出与 `tools/perf/perf_management_panel.py` 基准复用，不再挂在任何导航入口下；新画廊仅按需延迟复用其中的媒体播放器弹窗 `_MediaPlayerDialog`。整个包位于 `windows/` 层，只依赖 `core` 与 `windows`，由 `main_window` 层引用（不反向 import `main_window`）。
@@ -3008,6 +3673,13 @@ Pivot 二级导航容器页基类（顶部横排 SegmentedWidget + 下方 QStack
 工作区类：`SingleVideoWork(QWidget)`、`PortFakeWork(QWidget)`、`UploadListWork(QWidget)`、`NewLogWork(QWidget)`（上表左列即其实例挂载的 Pivot 项）。
 
 busy 守卫共享 `_single_video_worker/_newlog_worker/_newlog_upload_worker`（任一在跑拒绝再启动）。配置键 `single_random_session_code`（默 True）/ `single_auto_open_dir`（默 False）位于 misc 域。辅助工厂 `_transparent()`（消工作区直角底色块）、`_make_terminal(parent, None)`（Expanding 终端，不设固定高）已下沉 `windows.hub_widgets`，本模块按原名 re-import，与 remote_hub、video_enhance_hub 共用。
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `FrameExtractWork(win, parent=None)` | `(win, parent=None)` | 切帧训练集工作区：多选视频 → 一键批量切帧去重 → 按视频名分文件夹。零参数设计：固定粗抽 2×50 帧再去重到 50 张，用户只选视频和输出目录，其余全部走 workers.frame_extract_worker 默认值。；公开方法：`detach_workers()`、`append_line(text)` |
+| `VideoRepairWork(win, parent=None)` | `(win, parent=None)` | 视频修复工作区：缺 moov 的掉电截断 mp4 借参考文件配置头无损重封装。；公开方法：`showEvent(ev)`、`detach_workers()`、`append_line(text)` |
 
 ### windows.remote_session.remote_hub（RemoteHub 远程页）
 
@@ -3078,6 +3750,13 @@ Windows DLL 函数 ctypes 声明（仅 Windows 平台有效）。
 | `find_rdp_session_window(log)` | 全局查找 RDP 会话窗口 |
 | `find_mstsc_pids()` | 获取所有 mstsc.exe 进程 PID |
 | `get_window_class_name(hwnd)` | 获取窗口类名 |
+
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `DEVMODE()` | `()` | Windows DEVMODEW 结构体。 |
+
 ### win_api.wecom_clip_driver
 
 企微客户端剪贴板采集的 Windows 输入层（纯 `ctypes`，无第三方依赖）：向 `wxwork.exe` 窗口发鼠标/键盘事件并读系统剪贴板，把消息文本切分成批次交给 `core.wecom_clip` 解析。**不注入进程、不 hook、不读进程内存、不解密本地数据库、不调非公开协议**。真机调用必须脱离文件沙箱：受限令牌下 `SendInput` 返回成功但光标不动。
@@ -3102,6 +3781,22 @@ Windows DLL 函数 ctypes 声明（仅 Windows 平台有效）。
 
 CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `--probe` / `--dry-run` / 真采）。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `CollectRun(...)` | `(hwnd: int, rect, dpi: str, screen, start, drag_px: int, mode: str)` | 一次采集的原始产物。batches 的每一项是 (轮次, 剪贴板原文)：第 0 轮是初始建立的选区，之后每轮是翻页/滚动后的选区。相邻批次应当有重叠，完全没有重叠就说明翻页跨过了整屏、中间有消息被跳过。；公开方法：`chars()`、`texts()` |
+| `GUITHREADINFO()` | `()` | ctypes `Structure` 映射 Win32 `GUITHREADINFO`（含 `cbSize`、各焦点窗口句柄与 `rcCaret`）。 |
+| `HARDWAREINPUT()` | `()` | ctypes `Structure` 映射 Win32 `HARDWAREINPUT`（`uMsg/wParamL/wParamH`）。 |
+| `INPUT()` | `()` | ctypes `Structure` 映射 Win32 `INPUT`（`type` + 联合体 `u`）。 |
+| `KEYBDINPUT()` | `()` | ctypes `Structure` 映射 Win32 `KEYBDINPUT`（`wVk/wScan/dwFlags/time/dwExtraInfo`）。 |
+| `MOUSEINPUT()` | `()` | ctypes `Structure` 映射 Win32 `MOUSEINPUT`（`dx/dy/mouseData/dwFlags/time/dwExtraInfo`），供 `SendInput` 组包。 |
+| `WINDOWPLACEMENT()` | `()` | 用于采集结束后把企微窗口恢复成原来的位置/最大化状态。 |
+| `mouse_down()` | `() -> None` | 通过 `SendInput` 发送鼠标左键按下（`MOUSEEVENTF_LEFTDOWN`）。 |
+| `mouse_move(x: int, y: int)` | `(x: int, y: int) -> None` | 用 `MOUSEEVENTF_MOVE \| MOUSEEVENTF_ABSOLUTE` 绝对坐标移动到屏幕 `(x, y)`（先经 `to_absolute` 换算），避免相对移动的鼠标加速误差。 |
+| `mouse_up()` | `() -> None` | 通过 `SendInput` 发送鼠标左键抬起（`MOUSEEVENTF_LEFTUP`）。 |
+| `wheel(notches: int=1, up: bool=True, per: float=0.03)` | `(notches: int=1, up: bool=True, per: float=0.03) -> None` | 滚轮。一格 = WHEEL_DELTA(120)，正数 = 向远离用户的方向。一格一发而不是一次发多格：企微的滚动带惯性/动画，整批灌进去会被合并成一次，实际滚动距离远小于预期，翻页就会漏消息。 |
+
 ---
 
 ## windows/tools/ 工具页功能后端
@@ -3125,6 +3820,12 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 
 > ⚠️ **禁止 cv2 HighGUI 调用**（`destroyAllWindows`/`imshow` 等）：运行环境 opencv 无 GUI 后端，调用抛异常导致「视频已写盘却报失败」。`tests/test_single_shot_bar.py` 用 AST 断言兜底。
 
+补充登记的公开入口（签名与返回约定以当前代码为准）：
+
+| 入口 | 签名 | 返回 / 边界与说明 |
+| --- | --- | --- |
+| `SingleShotVideoServer(...)` | `(source_dir, single_video_path, processed_dir, abnormal_dir)` | 单杆视频渲染器：按 json 任务把比分条/头像/logo 逐帧叠加到原始视频上。；公开方法：`move_to_processed(file_path, type)`、`process_folder(folder_path)`、`monitor_directory(target_folder=None)`、`load_image_from_url(image_url, user)`、`single_shot_video(task)` |
+
 ### core.single_video_tool
 
 单杆 json 生成工具。
@@ -3138,64 +3839,216 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 
 ## p2p.py P2P 工具模块
 
-| 函数 | 签名 | 说明 |
-|------|------|------|
-| `generate_random_port(exclude_ports=None)` | `(set?) -> int` | 生成随机端口（排除常用+已用端口） |
-| `is_port_in_use(port, host='127.0.0.1')` | `(int, str) -> bool` | 检测端口是否被占用 |
-| `open_xshell_and_xftp(host, port, ...)` | 使用 Xshell/Xftp 双开连接 | 外部工具调用 |
+| 函数 | 签名 | 说明（返回、异常与边界） |
+| --- | --- | --- |
+| `generate_random_port(exclude_ports=None)` | `(exclude_ports: set\|None=None) -> int` | 在 `10000~65535` 随机取端口，避开内置常用端口集合（含 `22/80/443/3306/3389` 等）与 frpc 管理口 `7400`，以及传入的 `exclude_ports`。注意只排除列表、**不实际 bind 试占用**，调用方拿到后仍须处理瞬时端口竞争 |
+| `is_port_in_use(port, host='127.0.0.1')` | `(port: int, host: str='127.0.0.1') -> bool` | TCP `connect_ex` 探测，超时固定 `0.2s`；能建立 TCP 连接返回 `True`，未监听或捕获 `socket.error`/`OSError` 返回 `False`（异常不外抛）。仅测 TCP 不测 UDP，默认只用于回环地址 |
+| `open_xshell_and_xftp(host, port, username, password, log=None)` | `(str, int, str, str, callable\|None=None) -> bool` | 经 `subprocess.Popen(..., shell=True)` 执行 `xshell -url "ssh://user:pass@host:port"` 与 `xftp -url "sftp://..."` 双开（`CREATE_NEW_CONSOLE` 免交互），可选 `log(msg)` 回调输出进度。仅捕获 `Popen` 抛出的 `FileNotFoundError`/`OSError` 返回 `False`；因 `shell=True` 由命令解释器转发，PATH 里找不到 `xshell`/`xftp` 时 `Popen` 常成功返回 `True` 而窗口随后退出。密码未做 URL 编码直接拼进命令行，含 `@:/` 等特殊字符或走 shell 时有转义风险 |
 
 ---
 
 ## Web 端接口（售后面板 Web）
 
-售后面板 Web 端与桌面端售后页**同库同口径**（MySQL `autowork.aftersale_records`）。三套组成：后端 `web/aftersale_api/app.py`（FastAPI）、v1 前端 `web/aftersale_front`（Vue3+Vite）、v2 前端 `web/vue-pure-admin`（vue-pure-admin 7.0，售后页在 `src/views/aftersale/`，接口封装 `src/api/aftersale.ts`）。入口选择页 `web/aftersale_chooser/index.html`。
+售后面板 Web 端与桌面端售后页共用 MySQL 数据源（默认库 `autowork`，表 `aftersale_records`）。组成：后端 `web/aftersale_api/app.py`（FastAPI）、同步路由 `web/aftersale_api/sync_api.py` + 纯规则 `web/aftersale_api/sync_core.py`、v1 前端 `web/aftersale_front`（Vue3+Vite）、v2 前端 `web/vue-pure-admin`（vue-pure-admin 7.0，售后接口封装 `web/vue-pure-admin/src/api/aftersale.ts`）。入口选择页 `web/aftersale_chooser/index.html`。
 
 ### 后端部署与开关（生产机 49.235.34.253）
 
 | 项 | 值/说明 |
 |------|------|
-| 服务 | systemd `aftersale-web.service`（uvicorn 单 worker），凭据 `/opt/aftersale-web/.env`（chmod 600） |
-| 环境变量 | `MYSQL_HOST/PORT/USER/PASS/DB`；`CYCLE_TYPE`（tue/mon/custom/month，默认 tue）+ `CYCLE_SPAN`；`WRITE_ENABLED`（默认 false）、`AUTH_ENABLED`（默认 false）、`AUTH_SECRET`（JWT 签名密钥） |
-| 静态站根 | `/opt/aftersale-web/dist`：`index.html` 入口页｜`v1/index.html` 老系统（v1 资产留根 `assets/`）｜`v2/**` 新系统（base=`/v2/`） |
-| 访问入口 | `http://49.235.34.253/`、`/v1/`、`/v2/`（80 端口与 newball.cloud 共端口 default_server 分流；8080 外部不可达）。**零 nginx 改动**：既有 `location / { try_files $uri $uri/ /index.html; }` 直接服务子目录 SPA |
-| 认证前提 | `users.json`（bcrypt `pw_hash`）目前不存在——开 `AUTH_ENABLED` 前必须先补用户文件 |
-| 部署脚本 | `tools/deploy/deploy_parallel_v1v2.py`（v1/v2 并行整包，幂等防覆盖 v1）、`tools/deploy/upload_aftersale_dist.py`（v1 产物）、`tools/deploy/deploy_aftersale_api.py`（后端+重启）；SSH 统一走 `tools/deploy/prod_ssh.py`，密码只从环境变量 `AFT_SSH_PASS` 读取 |
-| v2 子路径三件套 | `VITE_PUBLIC_PATH=/v2/`、`useNav.getLogo()` 用 `import.meta.env.BASE_URL`、`public/platform-config.json` 的 Title |
-| 验证脚本 | `web/aftersale_front/tools/verify_prod_layout.mjs`（产物预检）、`serve_dist_v2.mjs`（本地仿真）、`verify_prod_deployed.mjs` / `verify_prod_write.mjs`（线上巡检） |
+| 服务与监听 | systemd `aftersale-web.service`（uvicorn 单 worker），监听 `127.0.0.1:8000`；凭据文件 `/opt/aftersale-web/.env`（chmod 600，由 systemd 注入进程环境） |
+| 数据库环境变量 | `MYSQL_HOST`（默认 `127.0.0.1`）、`MYSQL_PORT`（默认 `3306`）、`MYSQL_USER`（默认 `aftersale_ro`）、`MYSQL_PASS`（默认空）、`MYSQL_DB`（默认 `autowork`）；连接固定 `charset=utf8mb4`、`autocommit=True`（写路径显式圈事务，见下） |
+| 周期环境变量 | `CYCLE_TYPE` ∈ `tue`/`mon`/`custom`/`month`（默认 `tue`），`CYCLE_SPAN`（`custom` 模式周期天数，默认 7，最小 1） |
+| 业务开关 | `WRITE_ENABLED`（默认 `"false"`）、`AUTH_ENABLED`（默认 `"false"`）、`AUTH_SECRET`（JWT HS256 密钥，`AUTH_ENABLED=true` 时**必须配置**，代码直接 `os.environ["AUTH_SECRET"]` 读取，缺失抛 500） |
+| 同步 API 开关 | `SYNC_AUTH_ENABLED`（默认 `"true"`，设备头认证；设 `"false"` 仅限本地联调）、`SYNC_WRITE_ENABLED`（默认 `"false"`，非 `"true"` 时 `/api/sync/{table}/upsert` 一律 403）、`SYNC_AVAILABLE_TABLES`（逗号分隔已开通表名，**未设置或空串时默认开放全部 8 张声明表**，设置后未知表名忽略） |
+| 静态站根 | `/opt/aftersale-web/dist`：`index.html` 入口页｜`v1/index.html` 老系统｜`v2/**` 新系统（base=`/v2/`） |
+| 访问入口 | `http://49.235.34.253/`、`/v1/`、`/v2/`：nginx 80 端口已配 `location /api/` 反代到本机 `8000` 端口 uvicorn；公网 `8080` 端口外部不可达；HTTPS `newball.cloud`（443）历史记录**不反代 `/api/`**（返回 404），调接口统一走 `http://49.235.34.253/api/...` |
+| 认证用户文件 | 路径**硬编码** `/opt/aftersale-web/users.json`（`_load_users()` 内写死），格式 `{用户名: {"pw_hash": "<bcrypt 哈希>"}}`。文件不存在/损坏时视为空用户表 → 登录一律 401。本地 Windows 开发即使设 `AUTH_ENABLED=true` 也读不到该路径，本地联调请保持 `AUTH_ENABLED=false` |
+| 部署脚本 | `tools/deploy/deploy_parallel_v1v2.py`（v1/v2 并行整包）、`tools/deploy/upload_aftersale_dist.py`（v1 产物）、`tools/deploy/deploy_aftersale_api.py`（后端+重启）；SSH 统一走 `tools/deploy/prod_ssh.py`，密码只从环境变量 `AFT_SSH_PASS` 读取 |
+| OpenAPI / Swagger | **已关闭**（`FastAPI(docs_url=None, redoc_url=None, openapi_url=None)`）：访问 `/docs`、`/openapi.json` 均为 404，接口契约以本节为准 |
+| CORS 限制 | `allow_origins=["*"], allow_methods=["GET"]`（预检只允许 GET 方法）：浏览器跨域直连后端发 POST/PUT/DELETE 会被 CORS 拦截。生产同源 nginx 反代、前端 dev server 代理（同源转发）或桌面端原生 HTTP（不受浏览器 CORS 约束）均正常 |
 
 > ⚠️ v2 的 `vite-plugin-fake-server` 生产 mock 走 xhook 注入，静态分析看不出、必须实测（正常产物应无 Service Worker、index.html 无额外 script 注入）。
 
+### 开关 × 接口权限矩阵（最容易混淆的地方）
+
+`WRITE_ENABLED` 和 `AUTH_ENABLED` 是**两道独立的门**，`AUTH_ENABLED=true` 时带 `Depends(require_auth)` 的接口额外要求请求头 `Authorization: Bearer <token>`：
+
+| 接口分组 | `WRITE_ENABLED=true` | `AUTH_ENABLED=true`（还需 token） | 默认（两者 false） |
+| --- | --- | --- | --- |
+| 只读公开接口（含 `POST /api/stats/query`） | 不要求 | 不要求 | 直接可访问 |
+| `POST /api/auth/login` | 不要求 | **要求 `AUTH_ENABLED=true`**，否则 503 `auth not enabled` | **503 `auth not enabled`** |
+| `GET /api/auth/me` 与需登录读取（`/api/tables/search`、`/api/audit`、`/api/records/recycle`、`GET /api/user/prefs`） | 不要求 | 要求 `Authorization: Bearer`，否则 401 | 直接放行，`require_auth` 返回 `None`（`user` 为 `null`） |
+| 记录与批量写接口（增删改、批量解决/删除/恢复/硬删/导入） | **必须 `true`**，否则 503 `write not enabled` | 另需有效 token，否则 401 | 503 `write not enabled` |
+| `PUT /api/user/prefs`（写用户偏好） | **不要求**（代码未检查 `_write_enabled()`） | 要求 token，否则 401；`AUTH_ENABLED=false` 时按空用户名 `None` 存取 | 直接可写（`username` 存 NULL/空键，本地联调用） |
+| `/api/sync/*` | 看 `SYNC_WRITE_ENABLED`（与 `WRITE_ENABLED` 无关） | 看 `SYNC_AUTH_ENABLED` 与设备 scope（与 `AUTH_ENABLED` 无关） | `/query` 可读，`/upsert` 403 |
+
 ### REST API（`web/aftersale_api/app.py`）
 
-所有查询接口与桌面端 `database/aftersale_db` 口径一致：记录归属日期 = `substr(COALESCE(NULLIF(occurred_at,''),created_at),1,10)`；`resolved`/`is_initiative`/`is_our_problem` 为**中文字符串** `"是"`/`"否"`（非 0/1）；周期起点格式 `yyyy/MM/dd`，非当前模式合法起点 → 该筛选命中 0 条。
+#### 通用查询口径
 
-**只读接口（默认开放）**：
+- **软删除隔离**：常规查询强制 `deleted = 0`，回收站（`deleted = 1`）不出现在列表、统计、图表和排行里。
+- **记录归属日期表达式 `DATE_EXPR`**（与表达式索引逐字一致）：
 
-| 方法 路径 | 参数 | 说明 |
+  ```text
+  substr(CASE WHEN occurred_at LIKE '____-__-__%' THEN occurred_at ELSE created_at END, 1, 10)
+  ```
+
+  即只有 `occurred_at` 前 10 位**外形符合 `YYYY-MM-DD`** 才采用它（含 `2026-09-01 10:00:00`），空串、`2026/09/01`、非法日期文本一律回退 `created_at` 前 10 位——比单纯 `NULLIF` 更严格。
+- **`cycle_start` 周期筛选**：先经 `_cycle_range` 校验 `yyyy/MM/dd` 格式与星期合法性（`tue` 必须周二、`mon` 必须周一；`month`/`custom` 不校验星期，跨度分别为当月天数/`CYCLE_SPAN`），合法则按物化列 **`cycle_start = %s` 等值**查询（走 `idx_aftersale_cycle`）；非法起点追加 `1 = 0` 返回 0 条。
+- **状态字段**：`resolved` / `is_initiative` / `is_our_problem` 均为中文字符串 `"是"`/`"否"`。
+- **错误与分页**：所有响应无外层 `code/data` 包装；`page`/`page_size`/`limit` 越界返回 422。`rows` 来自 `SELECT *`（含 `id`、`record_uuid`、`creator`、`created_at`、`updated_at`、`deleted` 等全部列，`datetime` 被 FastAPI 序列化为 ISO 格式字符串，分页列表展示 `created_at` 时前端自行截断）。
+
+#### 只读公开接口（无需登录、不受 `WRITE_ENABLED` 限制）
+
+| 方法 路径 | 参数 | 返回结构与边界说明 |
 |------|------|------|
-| `GET /api/health` | — | 健康检查，返回 `{ok, db}` |
-| `GET /api/cycle-options` | — | 最近 12 个周期起点下拉（含 `current`），仅当前模式合法起点 |
-| `GET /api/records` | `page, page_size(≤200), keyword, cycle_start, issue_type, resolved, is_initiative, is_our_problem` | 分页列表 + 同口径统计一次返回 `{total, rows, stats:{total,unresolved,initiative,our_problem}, page, page_size}` |
-| `GET /api/table-columns` | — | 表格列定义（与桌面端 TABLE_COLUMNS 同构，前端据此渲染） |
-| `GET /api/stats/charts` | 同 records 筛选（无 keyword） | 默认图表四件套：`region_dist`/`daily`（键名 `count`）/`our_problem`/`issue_type_dist`/`total`；无周期时取最近 90 天 |
+| `GET /api/health` | 无 | `{ok: true, db: "<MYSQL_DB>"}`；只证明进程在跑并返回配置的库名，**不实际 ping MySQL**（数据库挂了本接口仍可能 200） |
+| `GET /api/cycle-options` | 无 | `tue`/`mon`/`month` 返回 `{options: [最近 12 个起点 yyyy/MM/dd 倒序], type, current: options[0]}`；**边界：`CYCLE_TYPE=custom` 时返回 `{options: [今天 yyyy/MM/dd], type: "custom"}`，没有 `current` 键**，前端取值须 `data.current ?? data.options[0]` |
+| `GET /api/records` | `page=1`（≥1）、`page_size=50`（1~200）、`keyword`、`cycle_start`、`issue_type`、`resolved`、`is_initiative`、`is_our_problem`、`occurred_at`（`YYYY-MM-DD` 精确）、`region`、`room_name`（TRIM 精确）、`table_no`（TRIM 精确，建议配合 `room_name`）、`sort_by`、`sort_order` | 返回 `{total, rows, stats:{total, unresolved, initiative, our_problem}, page, page_size}`。默认排序 `created_at DESC, id DESC`；`sort_by` 白名单 `_SORTABLE`（`id/created_at/occurred_at/issue_type/region/room_name/table_no/resolved/response_time/resolver/creator/cycle_start`）外回退默认；`sort_order=asc` 升序否则降序，追加 `id DESC` 稳定分页。**KPI `stats` 口径与 `total` 不同**：`total` 带全部筛选；`stats` 刻意**剔除 `resolved`/`is_initiative`/`is_our_problem` 三个筛选**（保留关键词/类型/周期/日期/地区/球房/桌号），避免点「已解决」时未解决 KPI 恒为 0。`keyword` 模糊匹配 8 列（`table_no/room_name/problem/region/cause/solution/resolver/creator`） |
+| `GET /api/table-columns` | 无 | 返回 `{"columns": [{"key","label","width"}, ...共 11 项]}`（不含操作列 `ops`，比桌面 `windows/aftersale/common.py` 的 `TABLE_COLUMNS` 少 `ops` 且部分 label/宽度略有差异）。注意 `location` 是桌面前端展示拼串虚拟键，**不是数据库列名**：行数据里取不到 `row["location"]`，直接按 `row[key]` 渲染的前端需把它映射为 `room_name`/`region`/`table_no` 拼串。当前 v1/v2 列表页均使用各自本地列定义，未消费本接口 |
+| `GET /api/stats/charts` | `cycle_start, issue_type, resolved, is_initiative, is_our_problem`（无 `keyword`） | 一次返回 8 个键：`region_dist`（`[{name,value}]`，上限 200）、`daily`（`[{date:"YYYY-MM-DD", count}]`，按 `count` 降序上限 200，**非按日期升序**）、`our_problem`（`{yes, no}` 计数对象非数组）、`issue_type_dist`（`[{name,value}]`）、`total`（总数 int）、`aging`（未解决时长 5 桶固定顺序 `当日/1-3天/4-7天/8-15天/15天以上`）、`table_top`（球房·桌号 TOP10，`[{name, value, room_name, table_no}]`）、`room_top`（球房 TOP10）。无合法 `cycle_start` 时兜底 `DATE_EXPR >= CURDATE()-90天`（90 天窗，排行 `table_top/room_top` 用同一 `where`）。**边界：传 `resolved="是"` 时 `aging` 会在已含 `resolved='是'` 的 `where` 上再拼 `AND resolved='否'`，5 桶全为 0** |
+| `POST /api/stats/query` | JSON body：`dimension`（必填白名单 `region/issue_type/resolved/is_initiative/is_our_problem/table_no/creator/resolver/day/week`）、`measure`（`count`/`percent`，默认 `count`）、`chart`（`bar/line/pie/ring/hbar`，默认 `bar`，仅回显不参与 SQL）、`sort`（`value_desc` 默认/`value_asc`/其他=`name ASC`）、`limit`（夹逼 1~50，默认 20，非法值回 20）、`filter`（仅支持 `keyword/issue_type/resolved/is_initiative/is_our_problem/cycle_start`） | 虽为 POST 但**纯只读聚合**：不校验 `WRITE_ENABLED`，也不挂 `Depends(require_auth)`。返回 `{columns: [{name, value, (percent)}], dimension, measure, chart, total, limit}`（列表键是 `columns`；空名称归一为 `"未填"`；`measure=percent` 时每项多 `percent` 一位小数，此时 `total` 返回同筛选记录数（代码用 `n or 1` 兜底，筛选结果为 0 行时 `total` 会返回 **1**，`columns` 为 `[]`）；`measure=count` 时 `total` 恒为 **`null`**）。维度非法 400 `bad dimension: ...`；`week` 维度格式为 `'%x-W%u'` 的 ISO 周串 |
+| `GET /api/stats/rank` | `level`（`room` 默认/`table`）、`limit`（1~200 默认 10）、`cycle_start`、`start`/`end`（`yyyy-MM-dd` 含首尾，与 `cycle_start` 同传时 `cycle_start` 优先）、`resolved`、`is_initiative`、`is_our_problem`、`region`、`room_name`、`keyword`、`sort`（`total` 默认/`total_asc`/`unresolved`/`our_problem`/`last_occurred`） | 返回 `{level, sort, limit, rows: [{rank, room_name, table_no, name, total, share, unresolved, our_problem, initiative, last_occurred}], summary: {rooms, tables, total, unresolved}}`。`level=table` 按 `TRIM(room_name)+TRIM(table_no)` 联合分组（跨球房同名桌不合并；传 `room_name` 时为球房内桌号下钻，`name` 仅桌号，否则 `"球房·桌号"`）。无时间条件时兜底近 90 个自然日（`INTERVAL 89 DAY` 含今天共 90 天，区别于 `stats/charts` 的 90 天写法）。`summary` 统计同一筛选全集（不受 `limit` 截断，但分母含空球房行而 `rows` 排除空球房/空桌号，`share` 以 `summary.total` 为分母）。错误：`level`/`sort` 白名单外 400，日期格式非法 400 `bad date: ...` |
 
-**写入与高级接口（受开关控制，`WRITE_ENABLED=false` 一律 503）**：
+#### 认证接口
 
-| 方法 路径 | 说明 |
-|------|------|
-| `POST /api/auth/login` | 登录（需 `AUTH_ENABLED`）：bcrypt 校验 → 返回 12h JWT `{token, user}` |
-| `GET /api/auth/me` | 校验 token（`AUTH_ENABLED` 关闭时直接放行） |
-| `POST /api/records` | 新增（`_WRITABLE` 字段白名单；creator 缺省强制记为登录用户）→ `{id}` |
-| `PUT /api/records/{id}` | 更新（可选乐观锁：带 `updated_at` 时条件更新，0 行 → 409 conflict） |
-| `DELETE /api/records/{id}` | 删除 |
-| `POST /api/records/batch-resolve` / `batch-delete` | 批量 `{ids:[...]}` → `{updated/deleted: n}` |
-| `POST /api/stats/query` | 通用聚合（自定义图表）：`{dimension, measure(count/percent), chart(bar/line/pie/ring/hbar), sort, limit≤50, filter}`；维度白名单 `_DIM`（region/issue_type/resolved/is_initiative/is_our_problem/table_no/creator/resolver/day/week）防注入 |
+| 方法 路径 | 参数与返回 | 错误与边界 |
+|------|------|------|
+| `POST /api/auth/login` | Body `{username, password}`。成功返回 `{token: "<JWT>", user: "<用户名>"}`（`user` 是字符串不是对象）。JWT HS256，payload 为 `{u: username, exp: now+12*3600}`，有效期 12 小时 | **不看 `WRITE_ENABLED`，看 `AUTH_ENABLED`**：`AUTH_ENABLED=false` → 503 `auth not enabled`；缺 `pyjwt`/`bcrypt` → 500；用户不存在或密码错 → 401 `invalid credentials`；`users.json` 路径写死 Linux 绝对路径 |
+| `GET /api/auth/me` | 请求头 `Authorization: Bearer <token>`。成功返回 `{user: "<用户名>"}` | `AUTH_ENABLED=false` 时 `require_auth` 直接返回 `None`，响应为 **`{"user": null}`（HTTP 200）**；`true` 时无 token 401 `missing token`、过期/签名错 401 `invalid token` |
 
-认证接线：写接口经 `Depends(require_auth)`——`AUTH_ENABLED=false` 时不校验（桌面/内部场景放行），`true` 时要求 `Authorization: Bearer <token>`。
+#### 需登录读取接口（`Depends(require_auth)`；不受 `WRITE_ENABLED` 限制）
+
+`AUTH_ENABLED=false` 时这些接口不要求 token（`user=None`），但以下接口返回的数据不依赖用户身份（除 `/api/user/prefs` 按用户名隔离外）：
+
+| 方法 路径 | 参数 | 返回与边界 |
+|------|------|------|
+| `GET /api/tables/search` | `room`（球房关键字）、`limit`（默认 30，夹逼 1~50，非法值回 30） | 返回 `{rows: [{name, roomName, snk_code, city}]}`（球房名键是驼峰 `roomName`）。`room` 去空格后为空直接返回 `{rows: []}` 不查库。固定排除 4 个测试球房（`公司测试/公司球房测试/办公室测试/外借测试`）与手动版设备（`tableType='2'`；若生产表无 `tableType` 列触发 MySQL 1054，降级为不过滤手动设备重查一次）。返回键 `name` 为桌号/设备名，供前端球房联想 |
+| `GET /api/audit` | `page`（≥1）、`page_size`（1~100 默认 20）、`action`（可选精确过滤） | 返回 `{total, rows, page, page_size}`，按 `id DESC` 排，读 `aftersale_audit_log` 表（字段 `id/ts/user/action/record_id/detail`） |
+| `GET /api/records/recycle` | `page`、`page_size`（1~100 默认 20）、`keyword`（仅模糊匹配 `table_no/room_name/problem/creator` 4 列） | 返回 `{total, rows, page, page_size}`，仅 `deleted=1`，按 `deleted_at DESC, id DESC` 排序 |
+| `GET /api/user/prefs` | 无 | 按当前登录用户名读 `aftersale_user_prefs`：`{prefs: {...}, updated_at: "..."}`；无记录或 JSON 损坏返回 `{prefs: {}, updated_at: null}`。`AUTH_ENABLED=false` 时 `user=None`（SQL 用 `username=%s` 传 `None`，通常查不到行 → 返回空 prefs） |
+
+#### 记录与批量写入接口（须 `WRITE_ENABLED=true`；`AUTH_ENABLED=true` 时还需 token）
+
+写入字段白名单 `_WRITABLE`：`creator, issue_type, table_no, room_name, region, problem, cause, resolved, solution, resolver, response_time, snk_code, device_code, is_initiative, is_our_problem, occurred_at, is_important`（共 18 个；`id/created_at/updated_at/record_uuid/cycle_start/deleted` **不可由客户端直接写**，`None` 值会被跳过不写）。所有写接口成功后调用 `_audit(user, action, ...)` 尽力写审计表——审计写失败只打印日志，**不影响主操作返回成功**。
+
+| 方法 路径 | Body / 行为 | 成功返回与错误、边界 |
+|------|------|------|
+| `POST /api/records` | 单条新增；`record_uuid` 服务端生成；默认 `resolved="否"`、`is_initiative="否"`、**`is_our_problem="是"`**（注意默认值是「是」）；`occurred_at` 缺省取当天 `YYYY-MM-DD`；服务端按发生时间算 `cycle_start`（`custom` 模式 Web 端**回退按 `tue` 周二起点计算**，见 `_cycle_start_of`）；`snk_code`/`device_code` 未填时按 `(table_no, room_name)` 精确查 `billiard_tables` **仅当候选唯一**才自动补；`creator` 未传时取登录用户 | 返回 `{id: <自增id>, creator: <用户名或null>}`（在 AUTH 关闭且未传 creator 时 `creator` 可能为 `null`）。错误：503 `write not enabled`；无有效白名单字段 400 `no writable fields`；401 |
+| `PUT /api/records/{rid}` | 部分更新（只写请求里非 `None` 的白名单字段）；改 `occurred_at` 强制同步重算 `cycle_start`（忽略请求体 `cycle_start`）；`updated_at` 由 SQL 置 `NOW()`；可选乐观锁 `updated_at` | 返回 `{id: rid, updated: true}`。错误：503；无可更新字段（含只传 `updated_at` 不传业务字段）400 `no fields`；`rowcount==0` → **409 `conflict: record changed by another client`**（含 id 不存在、乐观锁不一致、无 `updated_at` 且值完全未变三种情况）；401 |
+| `DELETE /api/records/{rid}` | **软删除**（`SET deleted=1, deleted_at=NOW()`），不检查行是否存在 | 返回 `{deleted: rid, soft: true}`（即使 `rid` 原本不存在也返回 200 且 `deleted` 回显传入 `rid`）。错误：503；401 |
+| `POST /api/records/batch-resolve` | `{ids: [...]}`，分批 500 个一个事务 `SET resolved='是', updated_at=NOW()` | 返回 `{updated: <实际变更行数>}`（已解决行未变化时 MySQL `rowcount` 不计入）。`ids` 空 400 `ids required`；503；401 |
+| `POST /api/records/batch-delete` | `{ids: [...]}`，**软删除**（`deleted=1, deleted_at=NOW()`），单事务分批 | 返回 `{deleted: <行数>, soft: true}`。`ids` 空 400 `ids required`；503；401 |
+| `POST /api/records/restore` | `{ids: [...]}`，回收站恢复（`deleted=0, deleted_at=NULL`），单事务分批 | 返回 `{restored: n}`。`ids` 空 400 `ids required`；503；401 |
+| `POST /api/records/purge` | `{ids: [...]}`，**物理硬删除 `DELETE FROM`**，不可恢复 | 返回 `{purged: n}`。`ids` 空 400 `ids required`；503；401 |
+| `POST /api/records/batch-import` | `{rows: [dict, ...]}`，单次 **1~500 行**；行字段字符串 `strip()` 后非空才写入；每行至少含 `room_name`/`table_no`/`problem` 之一否则跳过该行；系统字段/默认值/`record_uuid`/`cycle_start` 同新增逻辑；**整批显式事务** | 返回 `{imported: n, skipped: m}`。空 `rows` 400 `rows required`；>500 行 400 `too many rows (max 500 per request)`；事务内任一行 SQL 失败整批回滚并抛 500（不会留下部分行）；503；401 |
+
+#### 用户偏好写入接口（不受 `WRITE_ENABLED` 限制）
+
+| 方法 路径 | 参数与行为 | 返回与边界 |
+|------|------|------|
+| `PUT /api/user/prefs` | Body `{prefs: {...}}`；与当前用户已有 JSON **浅合并**（`cur_prefs.update(patch)`，同键覆盖，不同键保留）；`SELECT ... FOR UPDATE` 行锁 + 显式事务防两客户端同时读后互相覆盖 | 成功返回 `{ok: true}`。`prefs` 非 dict（如传数组/字符串且非空）400 `prefs must be object`；序列化后 UTF-8 字节数 **>128KB** → 400 `prefs too large` 且事务回滚；`AUTH_ENABLED=true` 无 token 401。**注意**：不检查 `WRITE_ENABLED`，且并发删除某个键靠浅合并做不到（`update` 不会移除未传键），需传空值由前端忽略 |
+
+#### 错误响应速查表
+
+| HTTP | `detail` 原文（字符串时）或结构 | 常见场景 |
+| --- | --- | --- |
+| 400 | `ids required` / `rows required` / `no writable fields` / `no fields` | 批量 `ids` 为空 / 导入 `rows` 为空 / 新增或更新无有效白名单字段 |
+| 400 | `too many rows (max 500 per request)` / `prefs too large` / `prefs must be object` | 导入超 500 行 / 偏好超 128KB / `prefs` 非对象 |
+| 400 | `bad dimension: <v>` / `bad measure` / `bad chart` | `POST /api/stats/query` 白名单外参数 |
+| 400 | `bad level: <v>` / `bad sort: <v>` / `bad date: <v>` | `GET /api/stats/rank` 参数越界或日期非法 |
+| 401 | `missing token` / `invalid token` / `invalid credentials` | 缺 Bearer / JWT 无效 / 登录失败 |
+| 403 | `sync write disabled` | 同步 `upsert` 在 `SYNC_WRITE_ENABLED` 未开时 |
+| 404 | `unsupported table` | `/api/sync/{table}/...` 表名不在 8 表白名单 |
+| 409 | `conflict: record changed by another client` | `PUT` 乐观锁失败、id 不存在或无变化的空更新 |
+| 409 | `table not provisioned on server` | `/api/sync` 表未列入 `SYNC_AVAILABLE_TABLES` |
+| 422 | `[{type, loc, msg, input, ...}]`（数组） | `Query`/`Body` 参数范围或类型校验失败 |
+| 503 | `write not enabled` / `auth not enabled` | `WRITE_ENABLED=false` 调写接口 / `AUTH_ENABLED=false` 调登录 |
+
+### 同步 API（`/api/sync`，`web/aftersale_api/sync_api.py`）
+
+桌面端 MySQL 同步 API 化专用通道，由 `app.py` 挂载 `include_router(sync_api.router)`（`app.py` 导入时调用 `set_db_factory(_db)` 注入连接工厂）。认证与权限完全独立于上面的 JWT 登录和 `WRITE_ENABLED`：
+
+- **认证头**：`X-Sync-Device`（设备 ID）+ `X-Sync-Token`（设备令牌，服务端存 `sha256` 哈希比对，见 `sync_core.hash_token`）。`SYNC_AUTH_ENABLED` 默认 `true`；认证失败对外统一 `401 {"detail":"authentication failed"}`（不区分未知设备/错 token/无 scope，具体原因只打印服务端 stdout 日志防泄露设备清单）。设备清单文件每次请求重读，置 `enabled=false` 立即吊销。
+- **Scope 按表隔离**：`health`/`contract` 要求 `aftersale_records:read`；`query` 要求 `<table>:read`（`core.read_scope(table)`）；`upsert` 要求 `<table>:write`（`core.write_scope(table)`）。无对应 scope 的设备同样 401。
+- **表开通两道门**：先过 `TABLE_SPECS` 8 表代码白名单（不在则 404 `unsupported table`），再过 `SYNC_AVAILABLE_TABLES` 环境开通清单（不在则 409 `table not provisioned on server`）。生产 `.env` 若收窄了清单，客户端应先读 `/contract` 按返回的 `tables` 同步。
+
+| 方法 路径 | 参数 | 返回结构与边界 |
+|------|------|------|
+| `GET /api/sync/health` | 头 `X-Sync-Device`/`X-Sync-Token` | `{ok, contract_version, server_time, tables, declared_tables, provisioning:{declared, available, pending}}` |
+| `GET /api/sync/contract` | 同上（首表读 scope） | `sync_core.contract()` 字典（含 `contract_version`、按已开通表过滤后的 `tables` 与 `table_specs`、及 `provisioning` 统计）。当前 `CONTRACT_VERSION = "1.0.0-alpha.3"`，客户端版本不一致时不应继续同步 |
+| `POST /api/sync/{table}/query` | Body `{page_size?, cursor?, active_only?}`（可空 `{}`）；`page_size` 夹逼 1~500（默认 200），`cursor` 为上次返回的不透明游标字符串（原样回传，不要自行拼接），`active_only` 默认 `false`（**默认包含软删除墓碑行**，客户端必须按 `deleted` 处理本地删除） | 返回 `{rows, count, next_cursor, has_more, contract_version}`（`rows` 经 `jsonable_encoder` 转 JSON 安全值；`has_more` 由多拉 1 条判定；空结果 `next_cursor=null`）。排序/游标列由表策略定：有 `updated_at` 的表走时间游标抓更新，快照表走 `id` 游标；SQL 全由 `sync_core` 白名单拼装 |
+| `POST /api/sync/{table}/upsert` | Body `{rows: [...], dry_run?: bool}`；须表写 scope 且 `SYNC_WRITE_ENABLED=true` | 返回 `{applied, inserted, updated, skipped, rejected, dry_run, strategy, watermark, contract_version}`。`dry_run=true` 只读裁决计数**不写库、不加行锁、不更新水位**（返回 `watermark=null`）。部分行校验失败时合法行继续写、失败行进 `rejected` 列表；**全部行都不合法**（`errors` 非空且 `rows` 为空）返回 400（`detail` 为前 5 条错误分号拼接）。成功实写后按服务端当前时间写 `sync_meta` 水位（`_upsert_sync_meta` 语义，禁 `INSERT OR REPLACE`）。整批显式事务失败回滚 |
+
+8 张声明表与冲突策略（`sync_core.TABLE_SPECS`；主键中 `record_uuid` 为稳定身份列）：
+
+| 表 | `strategy` | 主键列 | 语义 |
+| --- | --- | --- | --- |
+| `aftersale_records` | `lww` | `record_uuid` | 远端 `updated_at` 严格更旧才覆盖（Last-Write-Wins），实写用单条原子 `ON DUPLICATE KEY UPDATE` 消除先查后写竞态 |
+| `ledger_records` | `lww` | `record_uuid` | 同上（跑视频记录） |
+| `device_mapping` | `lww` | `device_code` | 按设备码 LWW |
+| `health_alerts` | `overwrite` | `name` | 快照表按主键覆盖（最新快照优先） |
+| `billiard_tables` | `overwrite` | `id` | 按主键覆盖 |
+| `xqzg_status` | `overwrite` | `id` | 按主键覆盖 |
+| `submission_log` | `append` | `log_uuid` | 日志追加，`INSERT IGNORE` 只插新行永不覆盖旧行 |
+| `kd_status` | `upsert_kd` | `(file_path, device_uid)` | 按 `(file_path, device_uid)` 增量 upsert，拒绝占位码，绝不按天 `DELETE` |
+
+破坏性整表替换入口刻意不提供 HTTP 端点（留在客户端评审）。`health_alerts`/`kd_status` 等无 `updated_at` 游标的快照/日志策略差异以 `sync_core.TABLE_SPECS` 与 `build_query_sql` 为准。
 
 ### 本地反代（`core.local_web_server`）
 
-桌面程序启动时可选拉起本地 Web（默认 `http://localhost:8787`）：托管 v1 构建产物 + `/api/*` 反代云端 `http://49.235.34.253`（同一数据源）。配置键 `local_web = {enabled, port, api_base}`（misc 域）。纯标准库实现、daemon 线程、防路径穿越；独立测试 `python -m core.local_web_server --port 8787`。
+桌面程序运行时按配置拉起本地 Web（默认 `http://localhost:8787`）：托管 v1 构建产物 + 把 `/api/*` 反代到云端上游（默认取 `core.endpoints.DEFAULT_SERVER_BASE_URL` = `http://49.235.34.253`）。配置键 `local_web` 落在 `config/misc.json`，形如 `{"enabled": true, "port": 8787, "api_base": "http://..."}`（`enabled` 缺省视为启用，`api_base` 缺省用默认上游）。纯标准库 `ThreadingHTTPServer`、daemon 线程、防目录穿越，上游超时 `_API_TIMEOUT=10s`。独立预览测试：`python -m core.local_web_server --port 8787`（独立模式不启 Qt GUI、不读配置文件，端口/目录由命令行指定）。
+
+### 调用示例（Web HTTP）
+
+查询售后记录分页（只读接口，默认无需 token）：
+
+```python
+import requests
+
+# 本机 localhost 联调时用 session.trust_env = False，避免系统代理把 localhost 请求劫走
+session = requests.Session()
+resp = session.get(
+    "http://49.235.34.253/api/records",
+    params={"page": 1, "page_size": 20, "cycle_start": "2026/12/29", "sort_by": "occurred_at", "sort_order": "desc"},
+    timeout=10,
+)
+if resp.status_code == 422:
+    raise RuntimeError(f"参数校验失败（非字符串 detail）: {resp.json()['detail']}")
+resp.raise_for_status()
+data = resp.json()
+print(data["total"], data["stats"]["unresolved"], len(data["rows"]))
+```
+
+带乐观锁更新与错误处理（要求服务端 `WRITE_ENABLED=true`；`AUTH_ENABLED=true` 时还需先登录拿 token）：
+
+```python
+import requests
+
+base = "http://49.235.34.253"
+s = requests.Session()
+# AUTH_ENABLED=true 时取消下面两行注释；AUTH_ENABLED=false 时不要调 login（会 503 auth not enabled）
+# token = s.post(f"{base}/api/auth/login", json={"username": "...", "password": "..."}, timeout=10).json()["token"]
+# s.headers["Authorization"] = f"Bearer {token}"
+
+rid = 123
+# 1. 先读最新行拿到当前 updated_at
+rows = s.get(f"{base}/api/records", params={"page": 1, "page_size": 1, "keyword": "示例"}, timeout=10).json()["rows"]
+if rows:
+    item = rows[0]
+    rid, stamp = item["id"], item["updated_at"]
+    # 2. 部分更新只发白名单字段 + updated_at
+    r = s.put(f"{base}/api/records/{rid}",
+              json={"solution": "已远程处理并复核", "resolved": "是", "updated_at": stamp},
+              timeout=10)
+    if r.status_code == 409:
+        # 记录已被他人改动（或无变化空更新），重新读取再决定是否覆盖
+        print("版本冲突或无变化：", r.json()["detail"])
+    elif not r.ok:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.json().get('detail')}")
+    else:
+        print("更新成功：", r.json())
+```
 
 ---
 
@@ -3210,6 +4063,7 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 | paths.json | `exe_dir` | str | SnookerTracking 程序目录 |
 | paths.json | `videos_dir` | str | 视频/日志文件目录 |
 | paths.json | `cipher_tool` | str | AES 解码工具路径 |
+| paths.json | `ffmpeg_path` / `ffprobe_path` | str | 自定义 ffmpeg / ffprobe 可执行文件路径（画质提升/视频修复优先使用，未配置时自动探测） |
 | paths.json | `front_exe` / `backend_exe` | str | 前端/后端程序路径 |
 | paths.json | `newlog_excel_dir` / `newlog_out_dir` | str | NewLog 批量整理 Excel 目录 / 输出目录 |
 | paths.json | `last_exe` | str | 上次选择的程序名 |
@@ -3224,11 +4078,15 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 | ui.json | `theme_color` | str = "#00BCD4" | 主题强调色（即时生效） |
 | ui.json | `highlight_color` | [r,g,b] | 日志高亮颜色（旧字段，仅作 theme_color 兼容回退） |
 | ui.json | `log_highlight_rules` | [object] | 日志高亮规则 `[{name, pattern, color, notify}]` |
+| ui.json | `home_log_exclude_frp` | bool = false | 工作台日志列表排除 frp 相关日志 |
+| ui.json | `panel_entry_popout` | bool | **兼容死键**：`main_window/ui/navigation.py::panel_entry_popout_enabled` 已硬编码返回 `False`，不再读取此键 |
 | credentials.json 🔒 | `ssh_user` / `ssh_pass` | str | **设备**（XTCP 隧道目标）SSH 账号密码，与主面板 P2P 表单、统一设置页同键同源（密码 DPAPI 加密） |
 | credentials.json 🔒 | `tcp_ssh_user` / `tcp_ssh_pass` | str | **直连主机**（远程页 TCP 卡 / frps 代理直连）SSH 账号密码——2026-10-04 与设备凭据拆开，避免改直连把隧道凭据一起覆盖（密码 DPAPI 加密） |
 | credentials.json 🔒 | `tcp_servers` | [str] | 保存的 TCP 服务器列表（ip:port） |
 | credentials.json 🔒 | `sftp_default_remote_path` | str | SFTP 默认远程路径 |
-| credentials.json 🔒 | `frpc_server` | object | frp 服务器配置（serverAddr/serverPort/auth_method/auth_token） |
+| credentials.json 🔒 | `frpc_server` | object | frp 服务器配置（`serverAddr`/`serverPort`/`auth_method`（`token` 或 `none`）/`auth_token`） |
+| credentials.json 🔒 | `frps_admin` | object | frps 网页管理 API 连接配置（`base_url`/`user`/`password` 等，Basic 认证）；空 `base_url` 视为未配置 |
+| credentials.json 🔒 | `xtcp_secret_key` | str | XTCP 隧道密钥（`frpc_token`）；按 `KEY_DOMAIN` 归 **credentials** 域（非 remote.json），随整域落盘 DPAPI 加密 |
 | credentials.json 🔒 | `upload_host` / `upload_port` / `upload_remote_dir` | str/int | 上传 SFTP 服务器与远端目录 |
 | credentials.json 🔒 | `upload_user` / `upload_pass` | str | 上传专用账号密码（不复用 SSH 凭据） |
 | credentials.json 🔒 | `api_credentials` | object | 运维面板 API 配置（见下） |
@@ -3244,18 +4102,42 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 | aftersale.json | `aftersale_quick_phrases` | [str] | 售后录入页常用句（去重置顶） |
 | aftersale.json | `aftersale_last_creator` / `aftersale_last_resolver` | str | 上次填写的填写人/解决人（预填记忆） |
 | aftersale.json | `aftersale_cycle_recalc_pending` | bool | 重算待办标志（自愈机制内部键，勿手改） |
+| aftersale.json | `aftersale_page_size` | int | 售后记录页每页条数 |
+| aftersale.json | `aftersale_hidden_columns` | [str] | 售后记录表用户隐藏的列键列表（默认隐藏 `problem`/`response_time`） |
+| aftersale.json | `aftersale_entry_draft` | object | 售后录入页表单草稿（恢复未提交输入） |
+| aftersale.json | `aftersale_remember_occurred` | bool = true | 「记住上次发生日期」开关；关闭时会同步删除 `aftersale_last_occurred` |
+| aftersale.json | `aftersale_last_occurred` | str | 上次新增记录的发生日期（开关关闭或无记录返回空串） |
+| aftersale.json | `aftersale_auto_refresh` | bool = false | 记录页自动刷新开关 |
+| aftersale.json | `aftersale_auto_refresh_interval` | int = 30 | 自动刷新间隔秒数；读取时 <5 或非法值回退 30 |
 | perf.json | `perf_acrylic` / `perf_animation` | bool = true | 亚克力/动画性能开关 |
 | perf.json | `perf_table_smooth` | bool = false | 全局表格平滑滚动（默认关） |
-| perf.json | `perf_table_smooth_aftersale` / `_video` / `_management` / `_payment` / `_remote` | bool | 面板级平滑滚动覆盖（未设置回退全局） |
-| perf.json | `perf_animation_aftersale` / `_video` | bool | 面板级动画覆盖 |
+| perf.json | `perf_table_smooth_aftersale` / `perf_table_smooth_video` / `perf_table_smooth_management` / `perf_table_smooth_payment` / `perf_table_smooth_remote` | bool | 面板级平滑滚动覆盖（未设置回退全局 `perf_table_smooth`） |
+| perf.json | `perf_animation_aftersale` / `perf_animation_video` | bool | 面板级动画覆盖（未设置回退全局） |
+| perf.json | `perf_lean_delegate` | bool = true | 全局 Lean 轻量表格委托（只替换精确基础类，不动自定义委托子类） |
+| perf.json | `perf_bigscreen_mode` | bool | 大屏模式手动开关（强制大屏布局/动画降级口径） |
+| perf.json | `perf_dpi_degrade_pixels` | int（静态默认 6000000） | DPI 物理像素降级阈值；0 表示显式关闭像素降级 |
+| perf.json | `perf_dpi_degrade_adaptive` | bool | 根据实测光栅耗时自适应调整像素降级阈值开关 |
+| perf.json | `perf_table_scroll_blit` / `perf_table_scroll_blit_v2` | bool（默认 false） | 表格滚动位块搬移补丁开关（`v2` 默认关闭，仅显式开启才挂 `updateGeometries` 包装） |
 | perf.json | `performance_mode` | bool | 旧字段（首次读取后自动移除，迁移为前两项关闭） |
 | remote.json | `remote_sessions` | [object] | 保存的远程会话列表 |
-| remote.json | `restore_remote_sessions` | bool = false | 启动时自动恢复远程会话 |
-| remote.json | `xtcp_secret_key` | str | XTCP 隧道密钥（frpc_token，DPAPI 加密） |
-| misc.json | `web_port` | int = 8069 | 售后面板 Web 服务端口 |
-| misc.json | `shortcut_*` | str | 快捷键配置（共 12 项，动态键兜底走 misc） |
-| misc.json | `local_web` | object | 本地 Web 服务 `{enabled: true, port: 8787}`（缺省即启用） |
+| remote.json | `restore_remote_sessions` | bool = false | 启动时自动恢复远程会话（部分调用处默认值以源码 `get` 实参为准） |
+| remote.json | `sftp_pending_queue` | list | SFTP 待恢复/断点续传队列持久化 |
+| misc.json | `web_port` | int | **历史遗留死键**：当前运行代码不读取（仅迁移与旧测试引用），本地 Web 端口实际由 `local_web.port` 控制 |
+| misc.json | `shortcut_*`（12 个固定键名，见 `main_window/shortcut_policy.py` `SHORTCUT_SPECS`） | str | 快捷键配置（如 `shortcut_flush`/`shortcut_start`/`shortcut_table_panel` 等 12 个键；不在 `KEY_DOMAIN` 中显式登记的键兜底落 `misc.json`） |
+| misc.json | `local_web` | object | 本地 Web 服务配置 `{"enabled": true, "port": 8787, "api_base": "http://49.235.34.253"}`（`enabled` 缺省为启用，`api_base` 缺省取默认上游） |
 | misc.json | `ssh_commands` | [str] | SSH 终端常用命令条 |
+| misc.json | `ledger_remember_occurred` / `ledger_last_occurred` | bool=true / str | 跑视频「记住上次视频日期」开关与记忆值（关闭即清除日期） |
+| misc.json | `ledger_auto_refresh` / `ledger_auto_refresh_interval` | bool=false / int=30 | 跑视频记录自动刷新（间隔 <5 秒或非法回 30） |
+| misc.json | `frp_autostart` | bool = true | 远程 frpc 随程序启动开关 |
+| misc.json | `frp_quality` | object | XTCP 打洞探测参数：`enabled`（默认 true）、`interval_sec`、`timeout_ms`（夹逼 100~5000）、`fail_bad`（夹逼 2~10），默认值常量见 `core/visitor_probe.py` |
+| misc.json | `sftp_max_concurrent_transfers` | int = 3 | SFTP 并发传输上限 |
+| misc.json | `single_auto_open_dir` / `single_random_session_code` | bool=false / bool=true | 单杆视频：完成后自动打开目录 / 自动生成随机会话编码 |
+| misc.json | `enhance_history` / `enhance_last_dir` / `enhance_params` | list / str / object | 画质提升历史记录（环形裁剪）、上次目录、上次参数 |
+| misc.json | `update_auto_check` | bool = true | 启动自动检查更新开关 |
+| misc.json | `update_base_url` | str | 更新源地址，缺省用 `core.endpoints.DEFAULT_UPDATE_BASE_URL`（`http://49.235.34.253/update`） |
+| misc.json | `worklog_categories` / `worklog_templates` / `worklog_mindmap_links` | list / list / object | 工作留痕：自定义分类、记录模板、思维导图关联配置 |
+| misc.json | `worklog_pomodoro_settings` / `worklog_pomodoro_stats` | object | 番茄钟时长/轮次设置与累计统计 |
+| misc.json | `worklog_week_goal` | float = 0.0 | 周工时目标（小时），落盘前夹逼 `0~168` 并保留 1 位小数，0 表示未设置 |
 
 🔒 = 加密域（落盘自动 DPAPI 加密、读取透明解密，密钥绑定当前 Windows 用户）。
 
@@ -3302,12 +4184,16 @@ CLI 冒烟入口：`tools/smoke/smoke_wecom_clip_collect.py`（`--selftest` / `-
 
 ## 依赖方向
 
-```
-core ← win_api ← workers ← windows ← main_window ← main.py
-                    ↑          ↑
-                    database ──┘
-```
+包级允许/禁止方向以 `tests/test_layering.py` 的 `FORBIDDEN` AST 守卫为唯一强制口径：
 
-严格单向依赖，禁止循环导入。`database/` 仅被 `windows/management_panel.py` 等上层模块引用。
+| 包 | 允许的下层依赖（概括） | 明确禁止 import 的上层包 |
+| --- | --- | --- |
+| `core` | Python/Qt 基础库、自身 | `workers`、`windows`、`main_window`（注：守卫未禁 `database`，但 `core` 除 `core.wecom_clip.py` 内一处函数内延迟 `import database` 外均不碰数据层，新代码保持 `core` 不依赖业务数据层） |
+| `win_api` | `ctypes` / `core` | `workers`、`windows`、`main_window` |
+| `database` | `core`（如 `core.secrets`、`core.utils`、`core.conn_logger`、`core.payment_ledger`）、`win_api` | `workers`、`windows`、`main_window`（唯一已登记待清理例外：`database/table_db.py` 内 `_trigger_merge_back` 引用 `workers` 起合并 worker，登记在 `tests/test_layering.py` 的 `KNOWN_EDGES`） |
+| `workers` | `core`、`database`、`win_api` | `windows`、`main_window` |
+| `windows` | `core`、`database`、`win_api`、`workers` | `main_window`（跨层通过回调/信号/`switch_to_page` 或主窗口注入的 `_remote_bridge` 通信） |
+| `main_window` | 以上全部 | —（顶层 `main.py`、`autowork_with_table.py` 引用它） |
 
-**配置读取约定（2026-09-06 拆分后）**：各层统一经 `core.app_settings` 门面读写 `config/*.json`；**例外**：`database/backend.py` 与 `database/data_retention.py` 为避免导入 core 包触发 PySide6 依赖链，直接只读 `config/database.json`（不经门面）。
+- **禁止运行时 import `tools`**：6 个运行包（`core/database/win_api/workers/windows/main_window`）及根入口文件（`main.py`、`autowork_with_table.py`、`p2p.py`、`video_ai_enhance.py`）都不得 import `tools` 包（`test_runtime_never_imports_tools` 等守卫强制）。
+- **配置读取的真实例外**：各层默认经 `core.app_settings` 门面按键读写 `config/*.json`；唯一直读文件的主要例外是 `database/backend.py::_read_mysql_settings`（内联计算 `app_dir` 直读 `config/database.json` 并缓存，密码用函数内延迟导入的 `core.secrets.decrypt_settings` 解密）与 `database/data_retention.py`（直读 `config/database.json` 的 `data_retention` 节点）。修改 `database.json` 键名/结构或迁移逻辑时必须同步核对这两处。

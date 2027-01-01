@@ -45,10 +45,12 @@ tools/stress_test/README.md   压测套件说明
 
 ### 运维管理页（左侧导航「运维管理」，Pivot 多工作区；原运维面板降层嵌入）
 - **球桌管理**：对接 billiard listext 接口（`xqzg.newbv.cn:15082`，2026-12-21 由 wechat2-billiard 迁入），表格/搜索/分页/列筛选/右键复制/手动添加记录；接口 `code` 字段（设备编码）同步入库，界面默认隐藏，可在「筛选」菜单勾选显示
+- **球房管理**：复用球桌 listext 清单按球房聚合档案，内存筛选/分页
+- **安装清单**：listext 全量清单与 xqzg 实时行对照，追加/回填销售转移信息
 - **设备状态**：对接 kd / xqzg 双接口，数据源可切换，按日期分区查看设备状态；总数/正常/操作列点击可查看文件清单，双击/右键预览图片（左右键翻页，支持分类迁移）
 - **设备健康度管理**：基于接口 `health` 字段的健康度异常告警（每 30 分钟自动拉取，阈值 4000/5000/40 万），支持标记已处理、一键归零（逐台把服务端健康度重置为 4000），异常恢复后自动重新告警
 - **图片迁移**：点击总数/正常/操作单元格右侧滑出文件列表，点击文件选择目标分类（问题/精度/使用/废弃）即可在服务器上移动图片
-- **管理设置**：配置双接口 API 账号密码、选择启用数据源、测试连接
+- **管理设置**（已收敛到底部「设置」页，不是运维管理 Pivot 子页）：配置双接口 API 账号密码、选择启用数据源、测试连接
 - **小游戏**：摸鱼中心（小说阅读 / 2048 / 贪吃蛇 / 扫雷 / 俄罗斯方块）。全部接入流式工具栏与顶栏快捷键速览，窄窗口不再裁切右侧按钮；2048 支持 Z 撤销、3×3/4×4/5×5 模式与鼠标滑动，贪吃蛇支持穿墙模式、限时金果、空格暂停与连续蛇身绘制，扫雷支持问号标记与「智能一步」推理（A），小说阅读支持护眼纸色模式与实时进度百分比；新增**俄罗斯方块**（7-bag 随机、踢墙旋转、Ghost 落点投影、Hold 暂存与 Next 预览、四消金色描边，规则核心复用 MIT 项目 [injekim/PYTRIS](https://github.com/injekim/PYTRIS) 并在 `licenses/INDEX.md` §三之二登记许可证原文）；成绩与偏好本地留存于 `moyu_state.json`
 
 ### 组件画廊页（左侧导航「组件画廊」，与「运维管理」同级展示）
@@ -89,24 +91,29 @@ tools/stress_test/README.md   压测套件说明
 ### 售后页（左侧导航「售后」；与 Web 端售后面板同库同口径）
 - **填写录入**：售后问题登记表单（字段对齐售后汇总 Excel），球房输入搜索球桌库自动带出桌号/SNK/地区，发生时间步进补录历史日期；「是否我们发起售后」「是否我方问题」两个判定开关参与筛选与统计
 - **记录与统计**：按周期/类型/状态/是否我们发起/是否我方问题/关键词筛选 + 分页 + 已解决/未解决统计，支持编辑/删除/批量标记已解决/批量删除/导出 xlsx/导入 Excel（导入前预览确认）；支持自动刷新（开关/间隔在设置-面板设置）
+- **售后排行**（Pivot 第三子页）：`RankPage` 展示球房/球桌售后排行，点击条目可携带筛选条件跳回「记录与统计」页定位
 - **周期管理**：统计周期可配置（周二起默认/自然周/自定义起始日+天数/自然月），记录归属周期物化落库（查询走覆盖索引，10 万条记录周期筛选毫秒级），列表/统计/周期下拉/导出四处口径一致
 - **统计图表**：记录页一键打开 pygwalker 自助分析窗口（默认预置图表可拖拽探索，数据源与面板筛选同口径）
 - **多后端存储**：本地 SQLite / 远程 MySQL 双后端，跟随数据库设置开关切换；MySQL 模式下多人各自提交即落库，刷新可见
 - **数据库设置**：MySQL 连接配置、测试连接；启用后直接读写远程库，不可用时自动降级本地 SQLite
 
-### 远程页（左侧导航「远程」，Pivot 六视图）
-- **会话总览**：frps 概览卡 + 统计卡 + 隧道表（行内一键 SSH / SFTP / 断开 / 删除；SFTP 传输中删除有二次确认；断开保留注册）
-- **连接**（原「P2P 访客」）：XTCP visitor 注册管理（基于 frp 的 P2P 内网穿透；注册只持久化不自动拉起 frpc；visitor 热重载；球桌号搜索带出 serverName；卡内可直接维护**设备 SSH 账号/密码** `ssh_user/ssh_pass`）；TCP Segmented 模式直连服务器（**主机凭据独立存 `tcp_ssh_user/tcp_ssh_pass`**，不会覆盖设备凭据）
-- **连接质量**：frps 在线感知 + visitor 打洞质量探测（每 30s 一轮）
-- **frps 代理**：frps 网页面板 Proxies 页同源清单（TCP/UDP/HTTP/… 八页签 + 端口/连接/流量/客户端版本/状态，只读）
-- **隧道配置**：frpc 服务器配置与进程控制 + frp 总开关 + 实时日志终端
-- **RDP**：远程桌面隧道预留页（说明操作列为何移除 RDP、当前可用路径、3389 隧道落地后的接入清单 + 打开会话中心）
-- **TCP 模式**：直连服务器，保存服务器列表
-- **SFTP 文件管理**：双面板文件浏览器，上传/下载/删除/重命名/创建，整目录递归传输，传输队列（暂停/恢复/取消）
-- **SSH 终端**：交互式 PTY + ANSI 彩色渲染，Tab 补全，命令历史，Windows Terminal 风格
-- **RDP 远程桌面**：嵌入系统 mstsc.exe 窗口，持续看门狗自动重连
-- **SSH 故障取证**：连接失败时一键生成诊断取证包（球桌信息/设备状态/会话日志/连接日志 + 诊断命令输出），可选 AI 分析定位问题
-- **连接诊断**：位于设置 → 工具页「连接诊断」行，独立弹窗（不占远程页视图）
+### 远程页（左侧导航「远程」，Pivot 四个页签：会话总览 / 连接 / frps 代理 / 隧道配置）
+
+- **会话总览**（`SessionWork`）：frps 概览卡 + 统计卡 + 隧道表（行内一键 SSH / SFTP / 断开 / 删除；SFTP 传输中删除有二次确认；断开保留注册）
+- **连接**（`VisitorWork`，原「P2P 访客」，顶部 Segmented 切 `XTCP 访客` / `TCP 直连`）：
+  - XTCP visitor 注册管理（基于 frp 的 P2P 内网穿透；注册只持久化不自动拉起 frpc；visitor 热重载；球桌号搜索带出 serverName；卡内维护**设备 SSH 账号/密码** `ssh_user/ssh_pass`）+ 打洞质量探测
+  - TCP 直连服务器列表（`tcp_servers`），**直连主机凭据独立存 `tcp_ssh_user/tcp_ssh_pass`**，不会覆盖隧道设备凭据
+- **frps 代理**（`FrpsProxiesWork`）：frps 网页面板 Proxies 页同源清单（TCP/UDP/HTTP/… 多类型页签 + 端口/连接/流量/客户端版本/状态，只读）
+- **隧道配置**（`TunnelConfWork`）：frpc 服务器配置与进程控制 + frp 总开关 + 实时日志终端
+
+**远程会话子窗口与工具弹窗（不在 Pivot 页签里）**：
+
+- **SSH / SFTP / RDP 会话**：从会话总览或连接页的操作入口调 `RemoteSessionManager.open_session(kind, snk, table_id, ...)`（`kind ∈ {'ssh', 'sftp', 'rdp'}`）打开独立窗口：
+  - SSH 终端：交互式 PTY + ANSI 彩色渲染、Tab 补全、命令历史（需 `paramiko`，未安装时提示并拦截）
+  - SFTP 文件管理：双面板文件浏览器，上传/下载/删除/重命名/创建，整目录递归传输与传输队列（暂停/恢复/取消，并发上限 `sftp_max_concurrent_transfers` 默认 3）
+  - RDP 远程桌面：嵌入系统 `mstsc.exe` 窗口（仅 Windows），持续看门狗自动重连
+- **SSH 故障取证**：连接失败时可一键生成诊断取证包（球房设备/状态/会话与连接日志 + 诊断命令输出），可选 AI 分析定位问题
+- **连接诊断**：入口位于「设置 → 工具页 → 连接诊断」行，独立弹窗（不占远程页视图）
 
 ### 售后面板 Web 端（v1/v2 并行，与桌面端同库）
 浏览器访问的售后登记与统计系统，数据与桌面端售后页共库（MySQL `aftersale_records` 表，周期口径/筛选口径完全一致）。
@@ -128,7 +135,7 @@ tools/stress_test/README.md   压测套件说明
 - **默认启动页面**：设置 → 应用配置「启动」组可指定打开程序时展示的界面（含设备收款，下次启动生效）
 - **设备搜索**：Ctrl+F 实时过滤设备列表
 - **双布局模式**：默认/经典布局一键切换
-- **自动版本号**：基于 git 提交数自动计算（`core/version.py`），标题栏展示 `主.次.提交数`
+- **自动版本号**：基于 git 提交数自动计算（`core/version.py`），标题栏展示 `主.次.提交数`（非主分支附 `-分支名` 后缀；打包版读 `version.json`）
 
 ## 技术选型
 
@@ -215,7 +222,7 @@ autowork/
 │   ├── single_video_tool.py   #   单杆 json 生成（日志解析/开球局提取；2026-11-30 由 windows/tools 下沉）
 │   ├── video_enhance.py       #   画质提升引擎（ffmpeg 滤镜链拼装/执行/客观评分；2026-11-30 由 windows/tools 下沉）
 │   ├── video_repair.py        #   视频修复（无 moov 的 mp4 借参考文件 VOL 头无损重封装；2026-11-30 由 windows/tools 下沉）
-\1│   └── visitor_probe.py       #   XTCP visitor 打洞质量探测
+│   └── visitor_probe.py       #   XTCP visitor 打洞质量探测
 │
 ├── win_api/                   # Windows API 层（ctypes 声明）
 │   └── windows_api.py         #   显示设置/窗口嵌入/进程挂起恢复
@@ -269,9 +276,9 @@ autowork/
 │   ├── aftersale/             #   售后面板拆分包（表单/录入/记录/设置/弹窗/统计）
 │   ├── ledger_panel.py        #   跑视频面板（re-export shim）
 │   ├── run_video/             #   跑视频面板拆分包（表单/录入/记录/设置/窗口）
-│   ├── worklog/               #   工作留痕 Hub（五页签：记录量化/时间轴/思维导图/统计/成员与分类）
+│   ├── worklog/               #   工作留痕 Hub（六页签：记录量化/时间轴/思维导图/统计汇总/成员与分类/番茄钟）
 │   ├── remote_session/        #   远程会话窗口（SFTP/SSH/RDP/取证/隧道/诊断）
-│   │   ├── remote_hub.py      #       远程页（六视图：会话总览/连接/连接质量/frps 代理/隧道配置/RDP）
+│   │   ├── remote_hub.py      #       远程页（四个 Pivot 页签：会话总览/连接/frps 代理/隧道配置）
 │   │   └── remote_mixin.py    #       远程连接（frpc/SSH/SFTP/RDP）
 │   ├── mysql_sync_card.py     #   MySQL 连接配置卡片（运维/售后/跑视频面板共用）
 │   ├── single_video_dialog.py #   单杆视频参数对话框/默认值常量
@@ -333,7 +340,7 @@ autowork/
 │   ├── TODO.md                #   ★ 待办与未来计划（P0/P1/P2）
 │   └── ...                    #   设计方案、性能调查、外部接口清单、mermaid 图表
 │
-├── tests/                     # pytest 离线单测（59 个 test_*.py，基线见 AGENTS.md §5.2）
+├── tests/                     # pytest 离线单测（当前 192 个 test_*.py；定向/全量策略见 AGENTS.md §4 第 2 条）
 ├── resource/                  # 随包资源（比分条模板/字体/头像）
 ├── design/                    # 只读设计资产（索引见 design/README.md）
 │   ├── *.html                 #   界面设计稿（售后/远程页/工具页，多版本并存）
@@ -354,10 +361,10 @@ autowork/
 ### 依赖方向（单向，禁止循环导入）
 
 ```
-core ← win_api ← workers ← windows ← main_window ← main.py
-                    ↑          ↑
-                    database ──┘
+core / win_api / database（基础与数据层，database 可依赖 core） ← workers ← windows ← main_window ← main.py
 ```
+
+精确到包的禁止依赖矩阵以 [AGENTS.md](AGENTS.md) 与 `tests/test_layering.py`（`FORBIDDEN` 与 `KNOWN_EDGES`）为准，详见 [docs/API.md](docs/API.md#依赖方向)。
 
 ## 快速开始
 
@@ -397,51 +404,76 @@ python build_exe.py
 
 ### 售后面板 Web 端（本地开发）
 
+后端依赖 `fastapi` / `uvicorn` / `pymysql` / `PyJWT` / `bcrypt` **不在根目录 `requirements.txt` 内**（根依赖只含桌面端与 pymysql），`web/aftersale_api/` 目录也没有独立 `requirements.txt`，需单独安装：
+
 ```bash
-# 后端（需 Python 3.10+ 与 MySQL 访问权限；凭据写 .env 或环境变量）
+# 1) 后端（需 Python 3.10+ 与可访问的 MySQL）
+python -m pip install fastapi uvicorn pymysql PyJWT bcrypt
+
+# 准备 .env：app.py 本身不加载 dotenv，必须显式传 --env-file 或先导出环境变量
+# 最小 .env 示例：MYSQL_HOST=... MYSQL_USER=... MYSQL_PASS=... MYSQL_DB=autowork
 cd web/aftersale_api
-pip install fastapi uvicorn pymysql python-jose bcrypt
-uvicorn app:app --port 8800
-
-# v1 前端（Vue3 + Vite）
-cd web/aftersale_front && npm install && npm run dev
-
-# v2 前端（vue-pure-admin，pnpm）
-cd web/vue-pure-admin && pnpm install && pnpm dev
+uvicorn app:app --host 127.0.0.1 --port 8800 --env-file .env
 ```
 
-生产部署（v1/v2 并行到 49.235.34.253，详见接口文档「售后面板 Web API」章节）：
+后端本地运行边界：
+
+- **接口文档地址 `/docs` 返回 404**：服务关闭了 OpenAPI/Swagger，接口参数、返回与错误码看 [docs/API.md](docs/API.md) 的「Web 端接口」章节。健康检查：`curl http://127.0.0.1:8800/api/health`。
+- **写接口默认关闭**：本地要测新增/编辑/删除需在 `.env` 里设 `WRITE_ENABLED=true`（并确保连接账号对 `aftersale_records` 有 INSERT/UPDATE 权限；后端 import 时还会尝试建 `aftersale_audit_log`、`aftersale_user_prefs` 两张 Web 自有表并补 `deleted`/`deleted_at` 列，权限不足只打印告警不阻断启动，但相关功能会报错）。
+- **本地认证建议关闭**：设 `AUTH_ENABLED=false` 时写接口和查询免 token。不要在 Windows 本地盲目开 `AUTH_ENABLED=true`——`users.json` 路径硬编码 `/opt/aftersale-web/users.json`，本地读不到会登录恒 401；且必须配置 `AUTH_SECRET`。
+- **周期模式边界**：`.env` 设 `CYCLE_TYPE=custom` 时，`GET /api/cycle-options` 只回当天一个选项且无 `current` 键，写入接口计算 `cycle_start` 也回退周二起点；本地建议用 `tue`/`mon`/`month`。
 
 ```bash
-# 前端产物（v1 整包 / v1+v2 并行布局）
+# 2) v1 前端（Vue3 + Vite，默认端口 5173）
+cd web/aftersale_front
+npm install
+npm run dev
+
+# 3) v2 前端（vue-pure-admin 7.0，默认端口 8848）
+cd web/vue-pure-admin
+pnpm install
+pnpm dev
+```
+
+前端 dev server 代理注意（避免「页面打开但接口 404/连不上」）：
+
+- **v1 代理目标端口写死了 `:8080`**：`web/aftersale_front/vite.config.ts` 里 `/api` 的 `proxy.target` 是 `http://49.235.34.253:8080`，而生产公网 `8080` 外部不可达（线上靠 nginx 80 反代）。本地 `npm run dev` 前需把该 `target` 临时改为你本机后端 `http://127.0.0.1:8800`，或线上 `http://49.235.34.253`（提交代码前记得还原或单独配置）。
+- **v2 只代理了部分 `/api` 前缀**：`web/vue-pure-admin/.env.development` 配了 `VITE_PORT = 8848` 和 `VITE_API_TARGET = "http://49.235.34.253"`；`vite.config.ts` 的 proxy 白名单只有 `/api/health`、`/api/cycle-options`、`/api/records`、`/api/table-columns`、`/api/stats`、`/api/auth` 六项。虽然 `/api/records` 前缀能覆盖 `/api/records/recycle`，但 **`/api/tables/search`（球房联想）、`/api/audit`（审计）、`/api/user/prefs`（用户偏好）不在白名单内**，dev 模式（8848）下会落到框架 mock 或 404。联调这几个接口时需临时在 `web/vue-pure-admin/vite.config.ts` 的 `proxy` 补上对应前缀；不建议改成浏览器直接跨域请求后端，因为后端 CORS 只允许 `GET`（`allow_methods=["GET"]`），跨域 POST/PUT 会被浏览器拦截。
+
+生产部署（v1/v2 并行到 49.235.34.253，详见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) 与 [docs/API.md](docs/API.md)「Web 端接口」章节）：
+
+```bash
+# 前端产物（v1 产物 / v1+v2 并行布局）
 AFT_SSH_PASS='...' python tools/deploy/upload_aftersale_dist.py
 AFT_SSH_PASS='...' python tools/deploy/deploy_parallel_v1v2.py
-# 后端 app.py + 重启服务
+# 后端 app.py 与同步模块 + 重启服务
 AFT_SSH_PASS='...' python tools/deploy/deploy_aftersale_api.py
 ```
 
-桌面程序运行时也会自动启动本地 Web 服务（`core.local_web_server`，默认 `http://localhost:8787`），托管 v1 构建产物并反代云端 API。
+桌面程序运行时也会按需启动本地 Web 服务（`core.local_web_server`，默认 `http://localhost:8787`），托管 v1 构建产物并把 `/api/*` 反代到云端上游（默认 `http://49.235.34.253`）。
 
 
 ## 快捷键
 
-| 功能 | 默认键 | 说明 |
-|------|--------|------|
-| 刷新数据 | `F5` | 重新扫描程序和设备列表 |
-| 播放/结束 | `Space` | 切换启动/终止程序 |
-| 打开目录 | `Ctrl+O` | 打开当前设备目录 |
-| 暂停/恢复 | `P` | 挂起/恢复运行中进程 |
-| 聚焦帧数框 | `Ctrl+G` | 聚焦并全选帧数输入框 |
-| 启动三端 | `Ctrl+T` | 启动/关闭三端程序 |
-| 查看CPP日志 | `Ctrl+L` | 打开 daily 日志文件 |
-| 打开配置 | `Ctrl+,` | 打开 config/ 配置目录 |
-| P2P面板 | `F9` | 切换远程面板显隐 |
-| 设备搜索 | `Ctrl+F` | 切换设备搜索框 |
-| 跑视频页 | `Ctrl+1` | 跳转导航「跑视频」（预填当前球桌会话） |
-| 售后页 | `Ctrl+2` | 跳转导航「售后」（售后记录登记与统计） |
-| 运维管理页 | `Ctrl+3` | 跳转导航「运维管理」（球桌/安装清单/设备状态/健康度/小游戏） |
+全项目约定：业务快捷键不用 `WindowShortcut` 裸挂主窗口，统一用 `WidgetWithChildrenShortcut` 限定作用域（避免多面板同键互判歧义，`Qt` 判歧义时不触发任何一方）。
 
-所有快捷键均可在设置对话框中自定义修改。
+| 功能 | 默认键 | 作用域 | 说明 | 可自定义 |
+|------|--------|--------|------|------|
+| 刷新数据 | `F5` | 工作台子树 | 重新扫描程序和设备列表 | 是（`shortcut_flush`） |
+| 播放/结束 | `Space` | 工作台子树 | 切换启动/终止程序 | 是（`shortcut_start`） |
+| 打开目录 | `Ctrl+O` | 工作台子树 | 打开当前设备目录 | 是（`shortcut_open_dir`） |
+| 暂停/恢复 | `P` | 工作台子树 | 挂起/恢复运行中进程 | 是（`shortcut_pause`） |
+| 聚焦帧数框 | `Ctrl+G` | 工作台子树 | 聚焦并全选帧数输入框 | 是（`shortcut_focus_frame`） |
+| 启动三端 | `Ctrl+T` | 工作台子树 | 启动/关闭三端程序 | 是（`shortcut_start_three`） |
+| 查看 CPP 日志 | `Ctrl+L` | 工作台子树 | 打开 daily 日志文件 | 是（`shortcut_open_daily`） |
+| P2P 面板 | `F9` | 工作台子树 | 切换远程面板显隐 | 是（`shortcut_p2p_panel`） |
+| 跑视频页 | `Ctrl+1` | 主窗口子树 | 跳转导航「跑视频」（预填当前球桌会话） | 是（`shortcut_ledger_panel`） |
+| 售后页 | `Ctrl+2` | 主窗口子树 | 跳转导航「售后」（售后记录登记与统计） | 是（`shortcut_aftersale_panel`） |
+| 运维管理页 | `Ctrl+3` | 主窗口子树 | 跳转导航「运维管理」 | 是（`shortcut_table_panel`） |
+| 打开配置目录 | `Ctrl+,` | 主窗口子树 | 打开 `config/` 配置目录 | 是（`shortcut_open_config`） |
+| 查找/聚焦搜索框 | `Ctrl+F` | 全主窗口唯一快捷键，按焦点位置分发 | 焦点在 P2P 面板切 P2P 搜索；在工作台切对应搜索框；在其他 Hub 聚焦当前可见子页搜索框 | **否**（保留键） |
+
+共 **12 项可自定义快捷键**（规格表见 `main_window/shortcut_policy.py` 的 `SHORTCUT_SPECS`）。`Ctrl+F` 与 `Esc` 全主窗口各只保留一个 `QShortcut`，`Ctrl+F` 在 `RESERVED_SHORTCUTS` 中：自定义绑定 `Ctrl+F` 会被校验拦下。绑空字符串可停用某项；裸 `Esc`/`Tab`/`Enter`/`Backspace`/`Delete` 和主窗口作用域的无修饰普通字母键也会被拦截。各面板表格的 `Ctrl+C` 复制与页面 `F5` 刷新复用 `core/table_shortcuts.py`（子树内作用域，不占用上面的配置项）。
 
 ## 配置说明
 
@@ -450,10 +482,12 @@ AFT_SSH_PASS='...' python tools/deploy/deploy_aftersale_api.py
 运维管理面板相关的 API 配置存于 `config/credentials.json` 的 `api_credentials` 键（DPAPI 加密）：
 
 ```json
-"api_credentials": {
-  "active_source": "kd",
-  "api1": { "username": "...", "password": "..." },
-  "api2": { "username": "...", "password": "..." }
+{
+  "api_credentials": {
+    "active_source": "kd",
+    "api1": { "username": "...", "password": "..." },
+    "api2": { "username": "...", "password": "..." }
+  }
 }
 ```
 
@@ -466,25 +500,30 @@ AFT_SSH_PASS='...' python tools/deploy/deploy_aftersale_api.py
 低性能模式（设置 → 性能，键位于 `config/perf.json`）：
 
 ```json
-"perf_acrylic": false,
-"perf_animation": false
+{
+  "perf_acrylic": true,
+  "perf_animation": true,
+  "perf_table_smooth": false
+}
 ```
 
-- `perf_acrylic`：亚克力磨砂效果开关
-- `perf_animation`：界面动画开关
+- `perf_acrylic`（默认 `true`）/ `perf_animation`（默认 `true`）：亚克力与动画总开关，低配机器改为 `false` 即进入低性能模式
+- `perf_table_smooth`（默认 `false`）：全局表格平滑滚动；另有各面板级覆盖键（见 [docs/API.md](docs/API.md) 配置键路由表）
 
-均为运行时即时生效，无需重启，低配机器可全部关闭提升流畅度。
+均为运行时即时生效，无需重启。
 
-上传与 NewLog 批量整理配置（设置 → 面板设置「运维」组，键位于 `config/credentials.json`，密码 DPAPI 加密）：
+上传与 NewLog 批量整理配置（设置 → 面板设置「运维」组；`upload_*` 在 `config/credentials.json` 加密域，`newlog_*` 按 `KEY_DOMAIN` 在 `config/paths.json`）：
 
 ```json
-"upload_host": "你的上传服务器地址",
-"upload_port": 22,
-"upload_remote_dir": "/your/remote/dir",
-"upload_user": "SFTP 账号",
-"upload_pass": "...",
-"newlog_excel_dir": "C:/Users/xxx/Desktop/excel",
-"newlog_out_dir": "C:/Users/xxx/Desktop"
+{
+  "upload_host": "你的上传服务器地址",
+  "upload_port": 22,
+  "upload_remote_dir": "/your/remote/dir",
+  "upload_user": "SFTP 账号",
+  "upload_pass": "...",
+  "newlog_excel_dir": "C:/Users/xxx/Desktop/excel",
+  "newlog_out_dir": "C:/Users/xxx/Desktop"
+}
 ```
 
 - `upload_*`：视频/日志批量整理后的打包上传目标（独立 SFTP 账号，不复用 SSH 凭据，密码 DPAPI 加密）
@@ -493,54 +532,62 @@ AFT_SSH_PASS='...' python tools/deploy/deploy_aftersale_api.py
 AI 分析配置（设置 → 工具「AI 分析」组）：
 
 ```json
-"ai_vendor": "deepseek",
-"ai_model": "",
-"forensic_ai_analysis": true,
-"ai_api_keys": { "deepseek": "...", "qwen": "..." }
+{
+  "ai_vendor": "deepseek",
+  "ai_model": "",
+  "forensic_ai_analysis": true,
+  "ai_api_keys": { "deepseek": "...", "qwen": "..." }
+}
 ```
 
 - `ai_vendor`：厂商标识，支持 deepseek / qwen / kimi / zhipu / openai / gemini 六家（均走 OpenAI 兼容接口）
 - `ai_model`：模型名，留空使用所选厂商默认模型
 - `forensic_ai_analysis`：SSH 故障取证报告的 AI 分析开关
-- `ai_api_keys`：各厂商 API Key 字典（DPAPI 加密），未配置时回退官方环境变量
+- `ai_api_keys`：各厂商 API Key 字典（`credentials.json` 整域落盘 DPAPI 加密），未配置时回退厂商官方环境变量
 
 数据库设置（售后面板/跑视频面板/运维面板 → 数据库设置，MySQL 主库 + SQLite 兜底）：
 
 ```json
-"mysql_sync": {
-  "enabled": true,
-  "host": "你的 MySQL 服务器地址",
-  "port": 3306,
-  "user": "数据库账号",
-  "password": "...",
-  "database": "数据库名"
+{
+  "mysql_sync": {
+    "enabled": true,
+    "host": "你的 MySQL 服务器地址",
+    "port": 3306,
+    "user": "数据库账号",
+    "password": "...",
+    "database": "autowork"
+  }
 }
 ```
 
-- `enabled`：开启后 MySQL 完全替代本地 SQLite，应用直接读写远程数据库；关闭回到本地 SQLite
-- `password`：DPAPI 加密落盘
-- MySQL 不可用时自动降级本地 SQLite（`mark_degraded`），恢复后自动切回并合并兜底增量（`merge_back`）
-- 旧字段 `auto_sync` 为镜像推送机制残留，已不再读取
+- `enabled`：开启后售后/跑视频等业务表路由到 MySQL 主库；关闭走本地 SQLite
+- `password`：随 `database.json` 域整体 DPAPI 加密落盘（落盘文件里看不到明文密码）
+- 降级与恢复：MySQL 连接级异常（如 `2006`/`2013`）触发 `mark_degraded` 标记降级到本地 SQLite 兜底；恢复需**连续 2 次探活成功**才切回 ONLINE（防多线程抖动），切回后 `merge_back` 合并兜底增量。触发降级的当次操作异常仍会返回调用方，由后台 Worker 捕获并反馈
+- 旧字段 `auto_sync` 为镜像推送机制残留，代码已不再读取
 
 售后统计周期（售后面板 → 设置 → 统计周期设置）：
 
 ```json
-"aftersale_cycle": { "type": "tue", "start": "2026-08-18", "span": 7 }
+{
+  "aftersale_cycle": { "type": "tue", "start": "2026-08-18", "span": 7 }
+}
 ```
 
-- `type`：`tue`（周二起，默认）/ `mon`（自然周）/ `custom`（自定义起始日+天数）
-- 记录按发生时间动态归属周期，切换模式后列表/统计/周期下拉/导出立即按新规则重新归属
+- `type`：`tue`（周二起，默认）/ `mon`（自然周，周一起）/ `custom`（自定义起始日+天数 `span`）/ `month`（自然月，`span` 忽略按当月天数）
+- 记录归属周期**物化存储在 `cycle_start` 列**（查询走索引，不是每次动态现算）；切换模式后重算物化列并维护 `aftersale_cycle_recalc_pending` 自愈待办标志，列表/统计/周期下拉/导出共用同一物化口径
 
 数据保留自动清理（后台自动执行，参数可在 `data_retention` 节点调整）：
 
 ```json
-"data_retention": {
-  "enabled": true,
-  "age_days": 60,
-  "check_interval_days": 60,
-  "max_size_gb": 3,
-  "min_size_gb": 2,
-  "min_keep_days": 30
+{
+  "data_retention": {
+    "enabled": true,
+    "age_days": 60,
+    "check_interval_days": 60,
+    "max_size_gb": 3,
+    "min_size_gb": 2,
+    "min_keep_days": 30
+  }
 }
 ```
 
@@ -554,27 +601,118 @@ AI 分析配置（设置 → 工具「AI 分析」组）：
 frp 服务器配置（设置 → 远程连接）：
 
 ```json
-"frpc_server": {
-  "serverAddr": "...",
-  "serverPort": .....,
-  "auth_method": ".....",
-  "auth_token": "..."
+{
+  "frpc_server": {
+    "serverAddr": "49.235.34.253",
+    "serverPort": 7000,
+    "auth_method": "token",
+    "auth_token": "你的 frps 认证 token"
+  }
 }
 ```
+
+- `frpc_server` 位于 `config/credentials.json`（🔒 加密域）；`auth_method` 取值 `token` 或 `none`（`none` 时忽略 token 校验配置）。frps 管理页读接口另用 `frps_admin`（`base_url`/`user`/`password`）配置
 
 日志高亮规则（设置 → 应用配置「日志高亮」组，默认「错误」红色通知 / 「警告」橙色静默，含旧版「返回」「加分」「add」关键词橙色规则）：
 
 ```json
-"log_highlight_rules": [
-  { "name": "错误", "pattern": "错误|ERROR", "color": [255, 82, 82], "notify": true }
-]
+{
+  "log_highlight_rules": [
+    { "name": "错误", "pattern": "错误|ERROR", "color": [255, 82, 82], "notify": true }
+  ]
+}
 ```
 
-- 每条规则包含名称、正则 pattern、颜色、通知开关；命中 `notify: true` 规则时弹窗提醒
+- 每条规则包含名称、正则 pattern、颜色（RGB 数组）、通知开关；命中 `notify: true` 规则时弹窗提醒
+
+本地售后面板 Web 预览（位于 `config/misc.json` 的 `local_web` 键，未设该键默认启用）：
+
+```json
+{
+  "local_web": { "enabled": true, "port": 8787, "api_base": "http://49.235.34.253" }
+}
+```
+
+- `port` 默认 8787（注意 `misc.json` 里另有遗留键 `web_port` 当前代码不读）；`api_base` 为 `/api/*` 反代上游，缺省取 `http://49.235.34.253`
 
 ## 接口文档
 
-完整的模块接口说明（桌面端各层公开接口 + 售后面板 Web API + 配置键路由）请参阅 [docs/API.md](docs/API.md)。
+完整的模块接口说明（桌面端各层公开类/函数/信号 + Web 全部 REST 与 `/api/sync` 路由 + 配置键域路由）见 [docs/API.md](docs/API.md)，通用的命名/参数/返回/异常约定见其开头的「接口约定与阅读指南」。
+
+### 接口风格速查
+
+| 层 | 入口位置 | 返回值风格 | 错误/异步反馈 |
+|------|----------|------------|---------------|
+| 配置门面 | `core.app_settings`（`get`/`set`/`remove`/`get_domain`） | `get` 对 dict/list 返回深拷贝；`set`/`remove` 返回 `bool` | 按 `KEY_DOMAIN` 自动路由到 `config/<域>.json`；写失败返回 `False` |
+| 数据查询 | `database/aftersale_queries.py`、`database/aftersale_db.py`、`database/table_db.py` | 分页 `query_page` 返回 `(total, rows)` 元组；游标查询返回 dict；`table_db` 部分查询支持 `unpaged=True` | 参数/SQL 异常抛 `ValueError`/`RuntimeError`/pymysql 异常；MySQL 连接级故障触发全局 `mark_degraded` 后续走 SQLite |
+| 后台 Worker | `workers/`（`QThread` 或 `QRunnable` 任务） | 不在工作线程直接回传结果 | 信号回调：`result_ready`/`done` 成功，`error`/`failed` 失败文案；**成功与失败信号都必须连接** |
+| 页面切换 | `core/nav_transition.PageStackTransition`、`windows/pivot_page.PivotPage` | `switch(index)` 切页、`switchTo(widget)` 切 Pivot 子页 | 快速连点合并动画，大屏/降级模式直切 |
+| Web REST | `web/aftersale_api/app.py` | 直接返回 JSON 对象，**无 `code/data` 信封** | 非 2xx 看状态码；错误体 `{"detail": "..."}` 或 422 的 `{"detail": [...]}`；写接口受 `WRITE_ENABLED`、认证受 `AUTH_ENABLED` 独立控制 |
+
+### 常用入口速查
+
+| 需求 | 调用入口 | 备注 |
+|------|----------|------|
+| 读/写分域配置 | `app_settings.get("mysql_sync", {})` / `app_settings.set("theme_color", "#00BCD4")` | 键路由表见 [docs/API.md](docs/API.md) 配置门面章节 |
+| 售后分页与统计查询 | `database.aftersale_queries.query_page(page_no, page_size, ...)` / `aftersale_db.query_with_stats(...)` | `query_page` 返回 `(total, rows)`；`query_with_stats` 返回 `(total, rows, stats)`（分页与统计一次带回） |
+| 售后导出 Excel | `database.aftersale_db.export_xlsx(path, keyword="", cycle_start="", ...)` | 导出全量筛选结果，不吃当前页页码 |
+| 球桌/设备分页与全量 | `database.table_db.query_page(..., unpaged=False)`、`clamp_page(page_no, page_size)` | `unpaged=True` 仅导出/离线汇总用 |
+| 表格复制与刷新快捷键 | `core.table_shortcuts.bind_table_copy_shortcut(table)` / `bind_refresh_shortcut(widget, slot)` | 自动用 `WidgetWithChildrenShortcut` 子树作用域 |
+| 页面栈过渡 | `core.nav_transition.PageStackTransition(stack, ...)` | 统一一级 Hub 与二级 Pivot 切换过渡 |
+
+### 调用示例
+
+配置读取与保存（`get` 返回的是深拷贝，改返回值必须再 `set` 才落盘）：
+
+```python
+from core import app_settings
+
+# 按 KEY_DOMAIN 自动路由到 config/perf.json；整域读用 get_domain，单键读用 get
+perf_domain = app_settings.get_domain("perf")
+enabled = bool(app_settings.get("perf_animation", True))
+
+ok = app_settings.set("perf_animation", False)
+assert isinstance(ok, bool)
+
+# 修改局部字典配置时先复制再 set（就地改 get 出来的 dict 不会写盘）
+retention = app_settings.get("data_retention", {}) or {}
+retention["min_keep_days"] = 30
+app_settings.set("data_retention", retention)
+```
+
+桌面售后分页查询与 Worker 信号接法（信号名以目标 Worker 源码为准，业务自定义信号不要起名 `finished`）：
+
+```python
+from database import aftersale_queries
+
+# query_page 返回 (total, rows) 元组；page_no/page_size 会夹逼到 >=1 与 1..500
+total, rows = aftersale_queries.query_page(
+    1, 50, resolved="否", sort_key="occurred_at", sort_order="desc",
+)
+print(f"共 {total} 条未解决，当前页 {len(rows)} 条")
+
+# 数据层导出全量走专用 export_xlsx，不要用当前页 rows 冒充全量
+from database import aftersale_db
+aftersale_db.export_xlsx("tools/_scratch/example_aftersale.xlsx", resolved="否")
+```
+
+Web 只读接口调用（Python `requests`，本机服务关闭系统代理干扰）：
+
+```python
+import requests
+
+s = requests.Session()
+s.trust_env = False  # 只请求本机/内网地址时避免环境变量 HTTP_PROXY 把请求转发走；访问公网默认保留 True 即可
+
+r = s.get("http://127.0.0.1:8800/api/records", params={"page": 1, "page_size": 20}, timeout=10)
+if r.status_code == 422:
+    raise RuntimeError(f"查询参数不合法: {r.json()['detail']}")
+r.raise_for_status()
+data = r.json()
+assert {"total", "rows", "stats", "page", "page_size"} <= set(data)
+```
+
+更多示例（JWT 登录与 12h 过期、乐观锁 409 处理、批量导入整批重试边界、`/api/sync` 游标拉取）见 [docs/API.md](docs/API.md) 的「Web 端接口」与「同步 API」小节。
 
 ## 开发约定
 
@@ -584,13 +722,8 @@ frp 服务器配置（设置 → 远程连接）：
 - **目录边界**：`tests/` 只放能被 pytest 离线收集的 `test_*.py`；真机/GUI 冒烟放
   `tools/smoke/`，性能与视觉对比放 `tools/perf/`，接口探测放 `tools/probe/`，
   生产部署放 `tools/deploy/`；一切临时产物落 `tools/_scratch/`（已 gitignore）
-- **测试**：`pytest tests/ -q`（基线 **744 passed / 36 failed / 13 errors**，49 个
-  非通过项均为环境缺依赖的既有状态，见 AGENTS.md §5.2）；GUI 冒烟用
-  `python tools/run_with_qt.py run tools/smoke/smoke_<name>.py`（offscreen，
-  需依赖齐全的解释器，Qt 内联引导见 docs/Qt内联引导说明.md）；
-  真机截图 `python tools/perf/shot_fluent_mainwindow.py`
-- **解释器**：PATH 上的 `python` 是 3.8-32bit 不可用，必须显式写全路径
-  （GUI/采集用 `E:\ANACONDA\python.exe`，业务依赖最全的是 miniconda，见 AGENTS.md §5.1）
+- **测试**：默认跑定向单测 `pytest tests/test_<相关模块>.py -q`（判定标准为**同一解释器下无新增失败**）；全量 `pytest tests/ -q` 约 2658 条、8–10 分钟，只在公共底座改动、跨模块重构/删测试文件/移公共符号、发版前或用户要求时执行（完整触发条件与已知全量抖动项见 [AGENTS.md](AGENTS.md) §4 第 2 条和 §5.2，§5.2 表中的 `E:\ANACONDA` 744/49 数字为历史缺依赖快照，勿跨解释器套用）。offscreen 跑 Qt 测试建议前置 `QT_QPA_PLATFORM=offscreen` 与 `CODEBUDDY_SAFE_DELETE_ENABLED=0`；GUI 冒烟用 `python tools/run_with_qt.py run tools/smoke/smoke_<name>.py`（Qt 内联引导见 [docs/Qt内联引导说明.md](docs/Qt内联引导说明.md)）；真机截图 `python tools/perf/shot_fluent_mainwindow.py`
+- **解释器**：用已装齐项目依赖的 Python 3.10+ 全依赖解释器并显式写路径（如 WorkBuddy venv `~/.workbuddy/binaries/python/envs/default/Scripts/python.exe` 或本机 miniconda 环境），不要默认 PATH 上的裸 `python` 依赖齐全；本机解释器矩阵与缺依赖差异见 [AGENTS.md](AGENTS.md) §5.1
 - **提交前**：`python tools/check_refs.py --all` 必须 rc=0；新增文档要挂进
   `docs/README.md`；改了目录结构要同步本节「项目结构」；完整清单见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) §4
 - **Web 端验证**：`web/aftersale_front/tools/verify_*.mjs` 系列 Playwright 脚本
@@ -609,7 +742,7 @@ frp 服务器配置（设置 → 远程连接）：
 - 主题样式文件位于 `styles/`，打包时通过 `AutoWork.spec` 的 `datas` 包含；FluentWindow 禁止窗口级 `setStyleSheet`（破坏 Mica）
 - 新增模块请遵循单向依赖链，避免循环导入
 - 连接日志自动落盘到 `logs/autowork_conn.log`（2MB 轮转）
-- 版本号由 `core/version.py` 自动计算（`BASE_VERSION.git提交数`，当前 BASE=3.13），无 git 环境时回退 `3.13.0`
+- 版本号由 `core/version.py` 计算：`get_app_version()` 优先级为 ① 冻结环境（PyInstaller）读取 exe 旁 `version.json` 的 `version` 字段（`build_exe.py` 构建时写入，构建时同时复制到 `dist/AutoWork/version.json` 与 `dist/`）→ ② git 仓库实时算 `{BASE_VERSION}.{git提交数}`，非 `main`/`master` 分支再追加 `-{分支名}`（例如 `3.17.517-refactor/UI-rebuild`）→ ③ 无 git 环境提交数为 0 时得 `{BASE_VERSION}.0`。当前 `BASE_VERSION = "3.17"`（无 git 回退 `3.17.0`）。模块级 `APP_VERSION` 经 `__getattr__` 惰性计算并缓存（首次访问或 `from core.version import APP_VERSION` 时才触发一次 git 子进程）
 - 敏感配置（`ssh_pass` / `upload_pass` / `ai_api_keys` 等）经 DPAPI 加密后落盘，换机器或系统用户后需重新填写
 - SQLite 与 MySQL 共用表的定义在 `database/schema.py`，两侧均自动迁移补列。设备收款的 MySQL 专用表由 `database/payment_schema.sql` 单独管理，不随客户端启动建表。
 
