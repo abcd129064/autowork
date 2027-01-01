@@ -559,7 +559,6 @@ def test_groups_extra_filters():
     view = CollectionView(ledger)
     assert view.groups(CUTOVER, pay_state="未付")[0] == [r2]
     assert view.groups(CUTOVER, channel="微信")[0] == [r1]
-    assert view.groups(CUTOVER, bill_state="未绑合同")[0] == [r2]
     assert view.groups(CUTOVER, pay_state="未付", channel="手动")[0] == [r2]
 
 
@@ -589,7 +588,7 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
         assert dialog.candidates.count() >= 1
         assert "当月接口" in dialog.candidates.item(0).text()
         assert "台账参考" in dialog.candidates.item(0).text()
-        assert tables.bill_state.itemText(0) == "全部台账状态"
+        assert not hasattr(tables, "bill_state")
         assert not any(dialog.candidates.item(i).flags() & Qt.ItemFlag.ItemIsUserCheckable
                        for i in range(dialog.candidates.count()))
         assert not session.cache.exists()
@@ -598,6 +597,7 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
         previous = session.ledger.with_manual_link(bill.id, [unbound.row])
         assert session.apply_local(previous)
         assert tables.model.payment(unbound, CUTOVER) == "已付"
+        assert tables.model.groups(CUTOVER, pay_state="已付")[0] == [unbound]
         assert dialog.bill_table.rowCount() == 0
         assert not tables.pending.isHidden() and tables.pending.text() == "人工归属"
         assert not dialog.export_btn.isEnabled()

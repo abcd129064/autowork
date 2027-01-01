@@ -1830,7 +1830,7 @@ class CollectionView:
             return False
         return bill.trial is False and bill.positive
 
-    def groups(self, month, keyword="", owner="", mode="", *, pay_state="", channel="", bill_state=""):
+    def groups(self, month, keyword="", owner="", mode="", *, pay_state="", channel=""):
         term = keyword.strip().casefold()
 
         # 分店的台账编号可能为空。按合同查找时也要带上该月的收费桌和免赠桌。
@@ -1843,7 +1843,7 @@ class CollectionView:
             return any(term in value.casefold() for value in fields)
 
         rows = [r for r in self.rows_for(month) if (not owner or r.owner == owner)
-                and (not mode or self.charge_mode(r, month) == mode) and (not bill_state or r.state == bill_state)
+                and (not mode or self.charge_mode(r, month) == mode)
                 and (not pay_state or self.payment(r, month) == pay_state)
                 and (not channel or (self.matches.get((r.row, month)) is not None
                                      and self.matches[r.row, month].channel_text == channel))

@@ -62,7 +62,7 @@ def test_year_groups_count_desks_once_and_exclude_settled_months():
     assert view.due_months(b) == ["2026-11"]
     assert view.groups(keyword="01-2", pay_state="未付", channel="微信") == ([], [], [], [])
     assert not view.due_months(a)
-    assert view.groups(owner="小王", mode="月收", bill_state="生效中", channel="微信") == ([a], [a], [], [])
+    assert view.groups(owner="小王", mode="月收", channel="微信") == ([a], [a], [], [])
     assert view.due_months(a) == [] and view.channel(a) == "微信"
     assert view.groups()[2] == [[a, b], [branch]] and view.due_months(a)[-1] == CUTOVER
 

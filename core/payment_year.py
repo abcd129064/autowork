@@ -82,9 +82,9 @@ class PaymentYear:
             fields += (row.code, self.model.table_fields(row)["contract_no"])
         return any(term in value.casefold() for value in fields)
 
-    def groups(self, keyword="", owner="", mode="", *, pay_state="", channel="", bill_state=""):
+    def groups(self, keyword="", owner="", mode="", *, pay_state="", channel=""):
         """逐桌明细保留命中任一月份的桌，催款仅列同月命中全部条件的欠费。"""
-        filters = keyword, owner, mode, pay_state, channel, bill_state
+        filters = keyword, owner, mode, pay_state, channel
         if filters == self._filters:
             return self._result
 
@@ -95,7 +95,7 @@ class PaymentYear:
             self._due = defaultdict(list)
             for month in self.months:
                 found, _, _, _ = self.model.groups(
-                    month, owner=owner, mode=mode, pay_state=pay_state, channel=channel, bill_state=bill_state)
+                    month, owner=owner, mode=mode, pay_state=pay_state, channel=channel)
                 for row in found:
                     if term and not self._matches_term(term, row, month):
                         continue

@@ -166,19 +166,10 @@ class PaymentPage(QWidget):
         for box in (self.pay_state, self.channel):
             box.setFixedWidth(SIZE["field_narrow"] if box is self.pay_state else short_width)
             box.currentIndexChanged.connect(self._reset)
-        self.bill_state = None
-        if self.view == TABLES:
-            self.bill_state = ComboBox(self)
-            self.bill_state.setToolTip("台账状态取自预填表格")
-            self.bill_state.setAccessibleName("台账状态")
-            self.bill_state.setFixedWidth(SIZE["field_narrow"])
-            self.bill_state.currentIndexChanged.connect(self._reset)
         reset = PushButton("重置", self)
         reset.clicked.connect(lambda: self.copy_filters())
         for widget in (self.search, self.owner, self.mode, self.pay_state, self.channel):
             toolbar.addWidget(widget)
-        if self.bill_state is not None:
-            toolbar.addWidget(self.bill_state)
         toolbar.addWidget(reset)
         if self.view == TRIALS:
             self.only = CheckBox("仅选月已付", self)
@@ -438,10 +429,7 @@ class PaymentPage(QWidget):
             self.owner.setCurrentIndex(source.owner.currentIndex() if source else 0)
             self.mode.setCurrentIndex(source.mode.currentIndex() if source else 0)
         for box, other in ((self.pay_state, source.pay_state if source else None),
-                           (self.channel, source.channel if source else None),
-                           (self.bill_state, source.bill_state if source else None)):
-            if box is None:
-                continue
+                           (self.channel, source.channel if source else None)):
             text_value = other.currentText() if other else ""
             with QSignalBlocker(box):
                 index = box.findText(text_value)
@@ -672,9 +660,6 @@ class PaymentPage(QWidget):
         self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(states))
         channels = sorted({b.channel_text for m in periods for b in self.ledger.bills_for(m) if b.channel} - {"—"})
         self._fill_combo(self.channel, ["全部渠道"] + channels)
-        if self.bill_state is not None:
-            self._fill_combo(self.bill_state, ["全部台账状态"] + sorted(
-                {r.state for r in source_rows if r.state}))
         self.origin.setText(origin)
         selector = self.year if annual else self.month
         index = selector.currentIndex()
@@ -701,9 +686,7 @@ class PaymentPage(QWidget):
             owner=self.owner.currentText() if self.owner.currentIndex() > 0 else "",
             mode=self.mode.currentText() if self.mode.currentIndex() > 0 else "",
             pay_state=self.pay_state.currentText() if self.pay_state.currentIndex() > 0 else "",
-            channel=self.channel.currentText() if self.channel.currentIndex() > 0 else "",
-            bill_state=(self.bill_state.currentText()
-                        if self.bill_state is not None and self.bill_state.currentIndex() > 0 else ""))
+            channel=self.channel.currentText() if self.channel.currentIndex() > 0 else "")
         all_rows, unpaid, rooms, trials = annual.groups(**filters) if annual else self.model.groups(month, **filters)
         if self.view == TABLES:
             rows = self._table_rows(all_rows, unpaid, rooms, month, ready)
