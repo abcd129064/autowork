@@ -58,46 +58,62 @@ def _make_records_page(monkeypatch):
 def test_overview_actions_keep_filter_and_selection_in_sync(qapp, monkeypatch):
     from PySide6.QtTest import QTest
 
-    # 用记录页自己的按钮和筛选控件，跳过弹窗与数据库查询。
+    # 用记录页自己的概览卡和筛选控件，跳过弹窗与数据库查询。
     monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     opened = []
     monkeypatch.setattr(RecordsPage, "_on_total_card_clicked", lambda self: opened.append(self))
     page = _make_records_page(monkeypatch)
     try:
         page._update_overview({"total": 120, "resolved": 103, "unresolved": 17})
-        page._card_total[0].click()
+        QTest.mouseClick(page._card_total[0], Qt.LeftButton)
         assert opened == [page]
 
-        # 快捷筛选和高级筛选共用同一状态，清空后不能留下选中底色。
-        button, _, value, detail = page._card_unresolved
-        QTest.keyClick(button, Qt.Key_Space)
-        assert button.isChecked() and page._resolved_seg.value() == "否"
+        # 快捷筛选和高级筛选共用同一状态，清空后卡片也要取消提示。
+        card, _, value, detail = page._card_unresolved
+        assert card.focusPolicy() == Qt.StrongFocus
+        QTest.keyClick(card, Qt.Key_Space)
+        assert page._resolved_seg.value() == "否"
         assert value.text() == "17" and detail.text() == "筛选中"
         page._clear_filters()
-        assert not button.isChecked() and not detail.text()
-        button.click()
-        button.click()
-        assert not button.isChecked() and page._resolved_seg.value() == ""
+        assert not detail.text() and page._resolved_seg.value() == ""
+        QTest.mouseClick(card, Qt.RightButton)
+        assert page._resolved_seg.value() == ""
+        QTest.mouseClick(card, Qt.LeftButton)
+        assert page._resolved_seg.value() == "否" and detail.text() == "筛选中"
+        QTest.mouseClick(card, Qt.LeftButton)
+        assert not detail.text() and page._resolved_seg.value() == ""
     finally:
         page.deleteLater()
 
 
-def test_overview_preserves_counts_when_window_narrows(qapp, monkeypatch):
-    # 窄窗口里分母移到数字下方，拉宽后再并排。
+def test_overview_keeps_four_cards_and_stacked_counts(qapp, monkeypatch):
+    from qfluentwidgets import CardWidget
+
+    # 改变窗口宽度时，四卡始终等宽，分项和分母留在数字下方。
     monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     page = _make_records_page(monkeypatch)
     try:
         page._update_overview({"total": 186, "resolved": 169, "unresolved": 17,
                                "initiative": 62, "our_problem": 39})
+        cards = (page._card_total, page._card_unresolved, page._card_initiative,
+                 page._card_our_problem)
+        assert all(isinstance(card, CardWidget) for card, *_ in cards)
+        assert page._card_total[3].text() == "已解决 169　未解决 17"
+        assert page._card_initiative[3].text() == "62 / 186 条"
         page.show()
         for width in (1500, 956, 1500):
             page.resize(width, 700)
             qapp.processEvents()
-            _, _, value, detail = page._card_initiative
-            assert detail.text() == "62 / 186 条"
-            assert detail.width() >= detail.sizeHint().width()
-            assert value.width() >= value.sizeHint().width()
-            assert (detail.y() >= value.geometry().bottom()) == (width == 956)
+            widths = [card.width() for card, *_ in cards]
+            assert max(widths) - min(widths) <= 1
+            assert page._lbl_overview.geometry().bottom() < page._card_total[0].y()
+            assert page._cycle_combo.geometry().right() < page._search_edit.x()
+            for card, _, value, detail in cards:
+                assert detail.width() >= detail.sizeHint().width()
+                assert value.width() >= value.sizeHint().width()
+                assert detail.y() > value.geometry().bottom()
+        page._update_overview({"total": 186, "resolved": 186, "unresolved": 0})
+        assert page._card_unresolved[2].styleSheet() == page._card_total[2].styleSheet()
     finally:
         page.close()
         page.deleteLater()
