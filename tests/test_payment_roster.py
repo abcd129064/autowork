@@ -148,6 +148,66 @@ def test_trial_cannot_be_assigned_by_club_or_pass_to_a_replacement_device():
     assert updated.trial_contract(updated.current[1], "2027-01")
 
 
+def test_unbound_formal_bill_only_suggests_trial_desks_for_its_period():
+    meta = trial_meta()
+    meta["contracts"] = {"9": dict(contractNo="F", clubName="甲球房", equipmentNum="2",
+                                  contractState="EFFECTIVE", startTime="2026-12-01")}
+    due = replace(bill(1, "F"), count=2, pay_count=2)
+    ledger = Ledger().synced(CUTOVER, [due], meta)
+    view = CollectionView(ledger)
+    assert "正式合同未绑定球桌" in view.reasons[due.id] and "疑似试用转正" in view.reasons[due.id]
+    assert view.trial_reviews == {(r.row, CUTOVER): [due] for r in view.current}
+    assert view.unmatched[CUTOVER] == [due] and not view.conflicts and not view.matches
+    assert view.groups(CUTOVER, pay_state="试用")[0] == view.current
+    assert not view.groups(CUTOVER, pay_state="待核对")[0] and view.groups(CUTOVER)[1:3] == ([], [])
+
+    # 只解绑不会删除试用历史，但不能依据历史记录继续提示当月仍有绑定。
+    empty = dict(meta, equipments=[dict(tableNo="99-01", clubName="乙球房", contractNo="OTHER")])
+    unlinked = CollectionView(ledger.synced("2027-01", [replace(due, id="2")], empty))
+    assert unlinked.trial_reviews == view.trial_reviews
+    assert all(unlinked.payment(r, "2027-01") == "试用" for r in unlinked.current)
+
+    # 转正月和原月更正重同步后都应按实际绑定匹配。
+    converted = dict(meta, contracts={"9": dict(meta["contracts"]["9"], startTime="2027-01-01")},
+                     equipments=[dict(eq, contractNo="F", contractId="9") for eq in meta["equipments"]])
+    later = CollectionView(ledger.synced("2027-01", [replace(due, id="2")], converted))
+    assert all(later.payment(r, "2027-01") == "未付" for r in later.current)
+    assert not any(m == "2027-01" for _, m in later.trial_reviews)
+    corrected = CollectionView(ledger.synced(CUTOVER, [due], dict(converted, contracts=meta["contracts"])))
+    assert not corrected.trial_reviews and not corrected.unmatched[CUTOVER]
+
+
+@pytest.mark.parametrize("problem", ["gift", "other_club", "trial_bill", "future", "expired",
+                                     "duplicate", "reserved", "no_binding_snapshot"])
+def test_trial_review_needs_a_current_binding_and_an_unclaimed_desk(problem):
+    meta = trial_meta()
+    active = dict(contractNo="F", clubName="甲球房", contractState="EFFECTIVE", startTime="2026-12-01")
+    meta["contracts"] = {"9": active}
+    due = replace(bill(1, "F"), pay_count=1)
+    initial = Ledger().synced(CUTOVER, [], meta)
+    bills = [due]
+    if problem == "gift":
+        for device in meta["roster"]:
+            device["feeStatus"] = 50
+    elif problem == "other_club":
+        active["clubName"] = "乙球房"
+    elif problem == "trial_bill":
+        bills = [replace(due, trial=True)]
+    elif problem == "future":
+        active["startTime"] = "2027-01-01"
+    elif problem == "expired":
+        active["contractState"] = "EXPIRED"
+    elif problem == "duplicate":
+        meta["contracts"]["10"] = dict(active)
+    elif problem == "reserved":
+        bills.append(replace(bill(2, "20261117002", "1"), count=2, pay_count=2))
+    elif problem == "no_binding_snapshot":
+        meta["equipments"] = []
+    view = CollectionView(initial.synced(CUTOVER, bills, meta))
+    assert bills[0] in view.unmatched[CUTOVER]
+    assert not view.trial_reviews and "疑似试用转正" not in view.reasons[due.id]
+
+
 def test_trial_unpaid_flag_and_advance_bill_do_not_start_collection():
     meta = trial_meta()
     code = meta["trial_contracts"]["1"]["contractNo"]
@@ -699,7 +759,7 @@ def test_expired_or_missing_roster_never_shrinks_latest_complete_list():
         CollectionView(ledger.with_roster([devices[0], devices[0]]))
 
 
-def test_refresh_without_lease_login_and_cancel_keep_snapshot(tmp_path, monkeypatch):
+def test_refresh_without_relogin_and_cancel_keep_snapshot(tmp_path, monkeypatch):
     from database import backend
     from windows.payment import session as api
 
@@ -707,8 +767,9 @@ def test_refresh_without_lease_login_and_cancel_keep_snapshot(tmp_path, monkeypa
     pool = SimpleNamespace(start=lambda task: None)
     monkeypatch.setattr(api, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
     monkeypatch.setattr(api, "fetch_roster", lambda cancelled: [desk(10, "A"), desk(11, "B")])
-    monkeypatch.setattr(api, "authenticate", lambda *_: pytest.fail("不应登录"))
+    monkeypatch.setattr("windows.payment.login.authenticate", lambda *_: pytest.fail("不应重复登录"))
     session = api.PaymentSession(None, tmp_path / "cache.json", tmp_path / "absent.xlsx")
+    session.sign_in("offline")
     old = Ledger([history(2, "A")]).synced(CUTOVER, [bill(1, "one")])
     assert session.apply_local(old)
     before = session.cache.read_bytes()
@@ -737,6 +798,7 @@ def test_old_snapshot_refreshes_once_and_windows_export_their_own_month(tmp_path
     monkeypatch.setattr(utils, "show_info_bar", lambda *a, **kw: None)
     app = QApplication.instance() or QApplication([])
     session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
+    session.sign_in("offline")
     original = Ledger([history(2, "A", code="one")]).synced(CUTOVER, [bill(1, "one")])
     assert session.apply_local(original)
     session.auto_roster = True

@@ -24,7 +24,9 @@ def session(tmp_path, monkeypatch):
     pool = SimpleNamespace(start=lambda task: None)
     monkeypatch.setattr(payment, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
     monkeypatch.setattr(payment, "read_history", lambda path: [_row("已付")])
-    return payment.PaymentSession(None, tmp_path / "收款.json", tmp_path / "支付.xlsx")
+    client = payment.PaymentSession(None, tmp_path / "收款.json", tmp_path / "支付.xlsx")
+    client.sign_in("offline")
+    return client
 
 
 def _existing(session):
@@ -96,6 +98,7 @@ def test_cache_replaced_while_reading_is_not_adopted(session, monkeypatch):
 def test_older_session_cannot_overwrite_another_program(session, operation):
     old = _existing(session)
     other = type(session)(None, session.cache, session.source)
+    other.sign_in("other")
     for reader in (session, other):
         reader.start()
         reader.task.run()
@@ -154,5 +157,6 @@ def test_local_edit_before_start_does_not_replace_an_unread_cache(session):
 
     # 内存创建的会话没有历史快照时，允许直接保存第一份数据。
     fresh = type(session)(None, session.cache.with_name("新增.json"), session.source)
+    fresh.sign_in("offline")
     assert fresh.apply_local(old)
     assert Ledger.load(fresh.cache) == old

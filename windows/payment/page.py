@@ -4,19 +4,21 @@ from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QFileDialog, QGridLayout, QHBoxLayout, QLabel, QTableWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QLabel, QStackedLayout,
+                               QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon, RoundMenu,
                             PrimaryPushButton, PushButton, SearchLineEdit, ToolButton,
                             isDarkTheme, qconfig, setCustomStyleSheet, themeColor)
 
-from core.design_tokens import UI_V2, ui_color, ui_qss
+from core.design_tokens import UI_V2, text_color, ui_color, ui_qss, with_alpha
 from core.flow_widgets import make_flow_toolbar
 from core.payment_ledger import CUTOVER, CollectionView, Ledger, export_xlsx, sync_months
 from core.payment_year import PaymentYear
 from core.perf import apply_table_smooth_mode
 from core.record_metrics import format_rate_pct, pager_text, pages_of
-from core.table_shortcuts import bind_refresh_shortcut
+from core.table_shortcuts import bind_refresh_shortcut, copy_table_selection
 from database.table_db import natural_sort_key
+from windows.batch_select import copy_table_rows_tsv
 from windows.payment.assignment import ConflictDialog
 from windows.payment.annual import (annual_cells, annual_headers, annual_export, annual_reminder,
                                     annual_sort_value, coverage)
@@ -25,8 +27,8 @@ from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, 
                                     COLUMN_WIDTHS, EXTRA_COL_TIPS, STATUS_SORT_ORDER, available_months, current_month,
                                     _match_kind, _state_color_item)
 from windows.payment.details import MonthDetailDialog
-from windows.payment.dialogs import JumpDialog, ReminderDialog
-from windows.payment.login import LeaseLogin
+from windows.payment.dialogs import JumpDialog, PaymentDialog, ReminderDialog
+from windows.payment.login import LeaseLogin, PaymentPlaceholder
 from windows.payment.room_table import RoomTable
 from windows.payment.summary import Summary
 from windows.record_widgets import RecordTable
@@ -44,6 +46,7 @@ class PaymentPage(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.view = view
         self.session = hub.session
+        self._login_form = None
         self.ledger = Ledger()
         self.annual = None
         self.page = 0
@@ -55,13 +58,21 @@ class PaymentPage(QWidget):
         self.headers = []
         self._sort_key = ""
         self._sort_desc = False
+        # 面板弹出后子页会移到另一扇窗口，每页自己切换骨架和业务内容。
+        self.layers = QStackedLayout(self)
+        self.placeholder = PaymentPlaceholder(self)
+        self.placeholder.retry.clicked.connect(self._login)
+        self.layers.addWidget(self.placeholder)
+        self.content = QWidget(self)
         self._setup()
+        self.layers.addWidget(self.content)
         self._style()
         qconfig.themeChangedFinished.connect(self._style)
         qconfig.themeColorChanged.connect(self._style)
         self.session.changed.connect(self._set_data)
         self.session.status.connect(self._status)
-        self.session.login_required.connect(self._resume_sync)
+        self.session.access_changed.connect(self._access_changed)
+        self._access_changed(self.session.check_access())
         self._set_data(self.session.ledger, self.session.model)
         if self.session.message:
             self._status(self.session.message)
@@ -74,7 +85,7 @@ class PaymentPage(QWidget):
         apply_table_smooth_mode(self.table, panel="payment")
 
     def _setup(self):
-        root = QVBoxLayout(self)
+        root = QVBoxLayout()
         root.setSpacing(SPACE["xs"])
         root.setContentsMargins(SPACE["md"], SPACE["xs"], SPACE["md"], SPACE["sm"])
         # 三个子页的账期固定在左上角，切换视图时保持操作位置一致。
@@ -119,7 +130,7 @@ class PaymentPage(QWidget):
         self.account = ToolButton(FluentIcon.PEOPLE, self)
         self.account.setToolTip("收款账号")
         self.account.setAccessibleName("收款账号")
-        self.account.clicked.connect(lambda: self._login())
+        self.account.clicked.connect(self._login)
         self.sync = PrimaryPushButton(FluentIcon.SYNC, "同步账单", self)
         self.sync.clicked.connect(self._sync)
         self.stop = PushButton("取消", self)
@@ -160,12 +171,15 @@ class PaymentPage(QWidget):
         self.pay_state = ComboBox(self)
         self.pay_state.setToolTip("按选月支付状态筛选")
         self.pay_state.setAccessibleName("支付状态")
+        self.pay_state.setFixedWidth(SIZE["field_narrow"])
+        self.pay_state.currentIndexChanged.connect(self._payment_filter_changed)
+        if self.view == TABLES:
+            self.cards[3].detail.linkActivated.connect(lambda _: self.pay_state.setCurrentText("待核对"))
         self.channel = ComboBox(self)
         self.channel.setToolTip("取自所选账期的支付渠道")
         self.channel.setAccessibleName("付款渠道")
-        for box in (self.pay_state, self.channel):
-            box.setFixedWidth(SIZE["field_narrow"] if box is self.pay_state else short_width)
-            box.currentIndexChanged.connect(self._reset)
+        self.channel.setFixedWidth(short_width)
+        self.channel.currentIndexChanged.connect(self._reset)
         reset = PushButton("重置", self)
         reset.clicked.connect(lambda: self.copy_filters())
         for widget in (self.search, self.owner, self.mode, self.pay_state, self.channel):
@@ -208,7 +222,12 @@ class PaymentPage(QWidget):
             self.table = RoomTable(self)
             self.table.deskRequested.connect(self._open_month)
         else:
-            self.table = RecordTable(self)
+            self.table = RecordTable(self, extended=self.view == TABLES)
+        if self.view == TABLES:
+            # 逐桌明细按格复制，选中球房时不带上整排账期。双击仍打开当月详情。
+            self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
+            self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.table.customContextMenuRequested.connect(self._copy_menu)
         self._compact = None
         self.apply_smooth_mode()
         header = self.table.horizontalHeader()
@@ -218,7 +237,7 @@ class PaymentPage(QWidget):
         header.sectionDoubleClicked.connect(self._period_header)
         self.table.cellDoubleClicked.connect(self._open)
         self.table.itemSelectionChanged.connect(self._selection)
-        bind_refresh_shortcut(self, self._sync)
+        bind_refresh_shortcut(self.content, self._sync)
         root.addWidget(self.table, 1)
 
         foot = QHBoxLayout()
@@ -248,10 +267,11 @@ class PaymentPage(QWidget):
         for widget in (self.details, self.prev, self.pager, self.next, self.jump_btn, self.size_combo):
             foot.addWidget(widget)
         root.addLayout(foot)
+        self.content.setLayout(root)
 
     def _fit_filters(self):
         # 按实际控件宽度决定是否把操作移到说明行，避免窄窗口只剩一个按钮换行。
-        content = self.contentsRect().marginsRemoved(self.layout().contentsMargins())
+        content = self.contentsRect().marginsRemoved(self.content.layout().contentsMargins())
         available = content.width() - self.action_bar.sizeHint().width() - SPACE["xs"]
         below = self.filter_bar.heightForWidth(available) > self.search.height() + SPACE["xs"]
         if below != self._actions_below:
@@ -267,6 +287,38 @@ class PaymentPage(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._fit_filters()
+        if not self.session.check_access():
+            QTimer.singleShot(0, self, self._prompt_if_locked)
+
+    def hideEvent(self, event):
+        if not event.spontaneous() and self._login_form is not None:
+            self._login_form.reject()
+        super().hideEvent(event)
+
+    def _access_changed(self, unlocked):
+        self.layers.setCurrentWidget(self.content if unlocked else self.placeholder)
+        if unlocked:
+            self._fit_filters()
+            return
+        self.search.clear()
+        self.delay.stop()
+        for menu in self.findChildren(RoundMenu):
+            if menu.isVisible():
+                menu.close()
+        for window in self.findChildren(ConflictDialog):
+            if window.isVisible():
+                window.close()
+        # 详情和催款弹窗挂在宿主窗口上，切换子页的布局不会自动收起它们。
+        for dialog in self.window().findChildren(PaymentDialog, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if dialog.isVisible() and not isinstance(dialog, LeaseLogin):
+                dialog.reject()
+        if self.isVisible():
+            QToolTip.hideText()
+            QTimer.singleShot(0, self, self._prompt_if_locked)
+
+    def _prompt_if_locked(self):
+        if self.isVisible() and not self.session.check_access() and self.session.login_dialog is None:
+            self._login()
 
     def _style(self):
         dark = isDarkTheme()
@@ -275,16 +327,29 @@ class PaymentPage(QWidget):
         self.description.setStyleSheet(ui_qss("caption") + f"color:{ui_color('secondary', dark)};")
         for card in self.cards:
             card.restyle()
+        if self.view == TABLES:
+            self._style_table()
         if self.month.count():
             self._render()
+
+    def _style_table(self):
+        # Fluent 默认只高亮整行，单元格选区再用主题色标出实际复制范围。
+        shade = with_alpha(themeColor().name(), .24)
+        style = f"TableWidget {{selection-background-color: {shade};}}"
+        if self._compact:
+            pad = SPACE["2xs"]
+            style += f"TableWidget::item {{padding-left: {pad}px; padding-right: {pad}px;}}"
+        setCustomStyleSheet(self.table, style, style)
 
     def _choose(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择设备支付状态表", str(self.session.source.parent),
                                               "Excel 工作簿 (*.xlsx)")
-        if path:
+        if path and self.session.check_access():
             self.session.import_history(Path(path))
 
     def _sync(self):
+        if not self.session.check_access():
+            return
         if self.session.needs_reload:
             self.session.poll_now()
             return
@@ -300,35 +365,38 @@ class PaymentPage(QWidget):
         token = os.environ.get("AUTOWORK_LEASE_TOKEN", "").strip()
         self.session.sync_month(self, month, token=token)
 
-    def _resume_sync(self, request):
-        if request.page is self:
-            self._login(request)
-
-    def _login(self, request=None):
-        if self.task:
+    def _login(self):
+        current = self.session.login_dialog
+        if current is not None:
+            if current.window().isMinimized():
+                current.window().showNormal()
+            current.window().raise_()
+            current.window().activateWindow()
             return
-        dialog = LeaseLogin(self, manage=request is None,
-                            challenge=request.challenge if request else None,
-                            error=request.message if request else "")
-        dialog.finished.connect(lambda result: self._login_finished(dialog, request, result))
+        locked = not self.session.check_access()
+        if self.task and not locked:
+            return
+        dialog = LeaseLogin(self, manage=True, error=self.session.message if locked else "")
+        self._login_form = self.session.login_dialog = dialog
+        dialog.finished.connect(self._login_finished)
+        self.placeholder.retry.hide()
         dialog.present()
+        if locked and dialog.isVisible():
+            dialog._request_code()
 
-    def _login_finished(self, dialog, request, accepted):
-        # 登录和同步分两次返回，令牌只交给最初发起请求的页面。
-        token = dialog.secret.text().strip() if accepted and not dialog.token else ""
+    def _login_finished(self, accepted):
+        dialog = self._login_form
+        self._login_form = self.session.login_dialog = None
+        self.placeholder.retry.show()
         dialog.secret.clear()
         if not accepted:
-            if request:
-                self.session._notify("已取消登录，保留原数据。")
             return
 
         from core.utils import show_info_bar
         if dialog.save_failed:
             show_info_bar("账号未能加密保存，当前登录仍可使用。", "warning", title="保存失败", parent=self)
-        elif request is None:
+        else:
             show_info_bar("收款后台已登录。", "success", title="登录成功", parent=self)
-        if request:
-            self.session.sync_month(self, request.month, token=token, fresh=True)
 
     def _status(self, message):
         running = self.task is not None
@@ -412,12 +480,9 @@ class PaymentPage(QWidget):
         elif self.view == TRIALS:
             self.only.setVisible(not yearly)
         # 年度月份列用较小的内边距，让四字状态也能完整显示。
-        compact = yearly and self.view == TABLES
-        if compact != self._compact:
-            self._compact = compact
-            pad = SPACE["2xs"]
-            style = f"TableWidget::item {{padding-left: {pad}px; padding-right: {pad}px;}}" if compact else ""
-            setCustomStyleSheet(self.table, style, style)
+        if self.view == TABLES and yearly != self._compact:
+            self._compact = yearly
+            self._style_table()
         if self._sort_key and self._sort_key[:4].isdigit() and self._sort_key[:4] != value[:4]:
             self._sort_key = ""
         self._reset()
@@ -463,6 +528,11 @@ class PaymentPage(QWidget):
         self.status_index = index
         with QSignalBlocker(self.pay_state):
             self.pay_state.setCurrentIndex(0)
+        self._reset()
+
+    def _payment_filter_changed(self):
+        # 下拉框和概览卡筛选同一字段，沿用上一张卡会把新选的状态排除。
+        self.status_index = 0
         self._reset()
 
     def _move(self, delta):
@@ -581,6 +651,24 @@ class PaymentPage(QWidget):
     def _selection(self):
         self.details.setEnabled(bool(self.table.selectedItems()))
 
+    def _copy_menu(self, pos):
+        table = self.table
+        item = table.itemAt(pos)
+        if item is None or not self.session.check_access():
+            return
+        if not item.isSelected():
+            table.setCurrentItem(item)
+
+        # 右键落在选区内时保留原选区，整行复制只取这些格子对应的行。
+        menu = RoundMenu(parent=table)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        cells = Action(FluentIcon.COPY, "复制选中内容", menu)
+        rows = Action(FluentIcon.COPY, "复制整行", menu)
+        cells.triggered.connect(lambda: copy_table_selection(table))
+        rows.triggered.connect(lambda: copy_table_rows_tsv(table, sorted({i.row() for i in table.selectedItems()})))
+        menu.addActions([cells, rows])
+        menu.exec(table.viewport().mapToGlobal(pos))
+
     def _table_rows(self, all_rows, unpaid, rooms, month, ready):
         # 年内同桌不同月可以既有已付、也有未付。其他状态只收两类都没有的桌。
         buckets = [all_rows, [], unpaid, []]
@@ -600,6 +688,7 @@ class PaymentPage(QWidget):
                     buckets[3].append(row)
         # 分母和可催款球房沿用当前查询结果，切换卡片只影响下方的列表。
         details = [f"{len({r.venue for r in all_rows if r.venue}):,} 家球房", "", "", ""]
+        pending = 0
         if ready:
             if all_rows:
                 paid = len(buckets[1])
@@ -615,10 +704,17 @@ class PaymentPage(QWidget):
             else:
                 pending = sum(self.model.payment(r, month) == "待核对" for r in buckets[3])
             details[3] = f"其中待核对 {pending:,} 桌"
+            # 试用桌没有归属到待核账单，不能把它计入“待核对”筛选。
+            if not self.annual and not pending and self.model.trial_reviews:
+                suspected = sum((r.row, month) in self.model.trial_reviews for r in buckets[3])
+                if suspected:
+                    details[3] = f"疑似试用转正 {suspected:,} 桌"
         for i, card in enumerate(self.cards):
             card.title.setText(labels[i])
             card.setChecked(i == self.status_index)
-            card.count(len(buckets[i]) if not i or ready else None, details[i])
+            # 年度其他状态不含年内已付或未付的桌，只有按月统计时与待核对筛选范围相同。
+            card.count(len(buckets[i]) if not i or ready else None, details[i],
+                       review_link=i == 3 and not self.annual and pending > 0)
         return buckets[self.status_index]
 
     def _fill_combo(self, box, values):
@@ -664,7 +760,9 @@ class PaymentPage(QWidget):
         modes = annual.modes if annual else {self.model.charge_mode(r, month) for r in source_rows}
         self._fill_combo(self.mode, ["收费模式"] + sorted(modes - {""}))
         states = annual.states if annual else {self.model.payment(r, month) for r in source_rows}
-        self._fill_combo(self.pay_state, ["全部支付状态"] + sorted(states))
+        # 逐桌明细保留待核对入口，最后一桌核实后仍显示空结果，避免突然切回全部桌台。
+        priority = ["待核对"] if self.view == TABLES else []
+        self._fill_combo(self.pay_state, ["全部支付状态", *priority, *sorted(states.difference(priority))])
         channels = sorted({b.channel_text for m in periods for b in self.ledger.bills_for(m) if b.channel} - {"—"})
         self._fill_combo(self.channel, ["全部渠道"] + channels)
         self.origin.setText(origin)
@@ -851,8 +949,14 @@ class PaymentPage(QWidget):
                     if headers[col] in ("未付桌数", "已付月数", "未付月数"):
                         item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     if col in self.month_columns:
-                        item.setToolTip(f"{self.month_columns[col]}　{label}")
-                        if label in ("待同步", "无合同", "/"):
+                        period = self.month_columns[col]
+                        item.setToolTip(f"{period}　{label}")
+                        if label == "试用" and (row.row, period) in self.model.trial_reviews:
+                            color = QColor(text_color("info", isDarkTheme()))
+                            item.setIcon(FluentIcon.INFO.icon(color=color))
+                            item.setForeground(color)
+                            item.setToolTip(f"{period} 试用，疑似转正，账单待核")
+                        elif label in ("待同步", "无合同", "/"):
                             item.setForeground(QColor(ui_color("secondary", isDarkTheme())))
                         if not self.annual and self.month_columns[col] == self.month.currentText():
                             shade = themeColor()
@@ -904,6 +1008,8 @@ class PaymentPage(QWidget):
         self._open_conflict(self.month.currentText())
 
     def _open_conflict(self, month, bill_id=None, *, differences=False):
+        if not self.session.check_access():
+            return
         # 同一账期只开一扇核对窗口，保留分栏宽度和当前账单。
         dialog = next((w for w in self.findChildren(ConflictDialog)
                        if w.month == month and w.isVisible()), None)
@@ -924,13 +1030,15 @@ class PaymentPage(QWidget):
 
     def _export(self):
         from core.utils import show_info_bar
+        if not self.session.check_access():
+            return
         month = self.annual.year if self.annual else self.month.currentText()
         view_name = {TABLES: "逐桌明细", ROOMS: "催款球房", TRIALS: "已付仍试用"}[self.view]
         default = str(Path.home() / "Desktop" / f"设备收款_{view_name}_{month}.xlsx")
         if not Path(default).parent.is_dir():
             default = f"设备收款_{view_name}_{month}.xlsx"
         path, _ = QFileDialog.getSaveFileName(self, "导出设备收款", default, "Excel 工作簿 (*.xlsx)")
-        if not path:
+        if not path or not self.session.check_access():
             return
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
@@ -1001,6 +1109,8 @@ class PaymentPage(QWidget):
                       title="导出成功", parent=self, duration=5000)
 
     def _open(self, index, column=-1):
+        if not self.session.check_access():
+            return
         if self.view == ROOMS:
             index = self.table.reminder_index(index, column)
         if not 0 <= index < len(self.group_rows):
@@ -1025,4 +1135,5 @@ class PaymentPage(QWidget):
             self._open_month(row, month)
 
     def _open_month(self, row, month):
-        MonthDetailDialog(self, self.model, row, month, on_conflict=self._open_conflict).present()
+        if self.session.check_access():
+            MonthDetailDialog(self, self.model, row, month, on_conflict=self._open_conflict).present()

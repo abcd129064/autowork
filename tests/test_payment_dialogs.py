@@ -1,5 +1,6 @@
 """离屏核对设备收款弹窗的宿主、可用空间和按钮行为。"""
 from dataclasses import replace
+from time import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -35,6 +36,7 @@ def page(tmp_path, monkeypatch):
     host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     host.resize(1000, 600)
     host.session = PaymentSession(host, tmp_path / "cache.json", tmp_path / "absent.xlsx")
+    host.session.sign_in("offline")
     row = Binding(2, "甲球房", "01", "001", "", "小王", "月收", "生效中", "普通",
                   {month: "未付" for month in HISTORY})
     bill = Bill("101", "B1", row.club, "", 1, "1", False, "350", "36")
@@ -124,13 +126,14 @@ def test_login_requires_secret_and_accepts_token_without_request(page, monkeypat
 @pytest.fixture
 def login_form(page, monkeypatch):
     from windows.payment import login
+    from workers.payment_worker import LeaseGrant
 
     queued = []
     pool = SimpleNamespace(start=queued.append)
     monkeypatch.setattr(login, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
     monkeypatch.setattr(login, "saved_account", lambda: None)
     monkeypatch.setattr(login, "captcha", lambda: ("", b""))
-    monkeypatch.setattr(login, "authenticate", Mock(return_value="session-token"))
+    monkeypatch.setattr(login, "authenticate", Mock(return_value=LeaseGrant("session-token", time() + 600)))
     monkeypatch.setattr(login, "remember_account", Mock(return_value=True))
     return login, queued
 
@@ -149,9 +152,8 @@ def test_login_without_captcha_commits_only_after_success(page, login_form, reme
     login.remember_account.assert_not_called()
     _finish(dialog, tasks.pop().run, QDialog.DialogCode.Accepted)
     login.authenticate.assert_called_once_with(
-        {"username": "user", "password": "demo-pass", "code": "", "uuid": ""})
+        {"username": "user", "password": "demo-pass", "code": "", "uuid": ""}, with_expiry=True)
     assert login.remember_account.call_count == int(remember)
-    assert page.session.can_renew_lease is remember
     assert page.session.lease_token == "session-token"
 
 
@@ -173,7 +175,7 @@ def test_login_failure_and_cancellation_never_replace_saved_account(page, login_
     _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
     tasks.pop().run()
     login.remember_account.assert_not_called()
-    assert not page.session.lease_token
+    assert page.session.lease_token == "offline"
 
 
 def test_saved_account_challenge_and_forget(page, login_form, monkeypatch):
@@ -197,7 +199,7 @@ def test_saved_account_challenge_and_forget(page, login_form, monkeypatch):
     dialog.code.setText("1234")
     dialog.yesButton.click()
     _finish(dialog, tasks.pop().run, QDialog.DialogCode.Accepted)
-    login.authenticate.assert_called_once_with({**account, "uuid": "challenge", "code": "1234"})
+    login.authenticate.assert_called_once_with({**account, "uuid": "challenge", "code": "1234"}, with_expiry=True)
     login.remember_account.assert_not_called()
 
     manage = login.LeaseLogin(page, manage=True)
@@ -564,6 +566,71 @@ def test_standalone_detail_releases_temporary_host(page):
     assert released.count() == 1
 
 
+def test_detail_select_and_copy_table_number_or_club_without_month(page):
+    from PySide6.QtCore import QPoint
+    from qfluentwidgets import StrongBodyLabel
+    from windows.payment.details import MonthDetailDialog
+
+    row = replace(page.ledger.bindings[0], no="293-12", club="甲球房东店")
+    dialog = MonthDetailDialog(page, page.model, row, CUTOVER)
+    _show(dialog, page.window(), CUTOVER)
+    clipboard = QApplication.clipboard()
+
+    # 标题与球房名保留原有排版，拖选部分文字不触发复制。
+    def drag_copy(label, text):
+        clipboard.setText("原内容")
+        y = label.height() // 2
+        end = QPoint(label.fontMetrics().horizontalAdvance(text), y)
+        QTest.mouseMove(label, QPoint(1, y))
+        assert label.cursor().shape() == Qt.CursorShape.IBeamCursor
+        QTest.mousePress(label, Qt.LeftButton, Qt.NoModifier, QPoint(1, y))
+        QTest.mouseMove(label, end)
+        assert label.cursor().shape() == Qt.CursorShape.IBeamCursor
+        QTest.mouseRelease(label, Qt.LeftButton, Qt.NoModifier, end)
+        assert label.selectedText() == text and clipboard.text() == "原内容"
+        QTest.keyClick(label, Qt.Key_C, Qt.ControlModifier)
+        assert clipboard.text() == text
+
+    drag_copy(dialog.titleLabel, row.no)
+    club = next(w for w in dialog.summary.findChildren(StrongBodyLabel) if w.accessibleName() == "球房")
+    drag_copy(club, "甲球房")
+    dialog._select_month(HISTORY[-1])
+    QApplication.processEvents()
+    club = next(w for w in dialog.summary.findChildren(StrongBodyLabel) if w.accessibleName() == "球房")
+    drag_copy(club, row.club)
+    dialog.reject()
+
+
+def test_table_selects_cells_for_copy_and_keeps_row_copy_on_menu(page, monkeypatch):
+    from qfluentwidgets import RoundMenu
+
+    page.setGeometry(page.window().rect())
+    QApplication.processEvents()
+    table = page.table
+    clipboard = QApplication.clipboard()
+    clipboard.setText("原内容")
+    club, number = (table.visualItemRect(table.item(0, col)).center() for col in (0, 1))
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.NoModifier, club)
+    assert page.details.isEnabled() and clipboard.text() == "原内容"
+    QTest.keyClick(table, Qt.Key_C, Qt.ControlModifier)
+    assert clipboard.text() == "甲球房"
+
+    # 在选区内右键保留选中的多格，在选区外右键改为复制目标格。
+    QTest.mouseClick(table.viewport(), Qt.LeftButton, Qt.ShiftModifier, number)
+    menus = []
+    monkeypatch.setattr(RoundMenu, "exec", lambda menu, pos: menus.append(menu.menuActions()))
+    table.customContextMenuRequested.emit(club)
+    cells, rows = menus[-1]
+    cells.trigger()
+    assert clipboard.text() == "甲球房\t001"
+    rows.trigger()
+    assert clipboard.text() == "\t".join(table.item(0, col).text() for col in range(table.columnCount()))
+    table.clearSelection()
+    table.customContextMenuRequested.emit(number)
+    menus[-1][0].trigger()
+    assert clipboard.text() == "001"
+
+
 def test_month_detail_one_payment_state_and_copyable_fields(page):
     from windows.payment.details import MonthDetailDialog
     from windows.payment.detail_widgets import DetailPanel, DetailValue, PaymentBadge
@@ -590,6 +657,7 @@ def test_month_detail_one_payment_state_and_copyable_fields(page):
 
     # 展示长编号允许换行，双击和键盘复制都要得到可直接查询的原文。
     order = fields["订单编号"]
+    assert order.cursor().shape() == Qt.CursorShape.IBeamCursor
     QTest.mouseDClick(order, Qt.MouseButton.LeftButton)
     assert QApplication.clipboard().text() == bill.order_no
     QApplication.clipboard().clear()

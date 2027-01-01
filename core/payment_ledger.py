@@ -166,6 +166,12 @@ class Bill:
             return False
 
 
+def _device_count_text(count):
+    if count is None:
+        return "未提供"
+    return "无效" if count < 0 else f" {count} 台"
+
+
 def _decimal(value):
     try:
         d = value if isinstance(value, Decimal) else Decimal(text(value))
@@ -572,6 +578,13 @@ class _BillingStart:
             raise ValueError("起收月、球房、场地或设备清单无效。")
 
 
+@dataclass(frozen=True)
+class _ContractReview:
+    found: bool = False
+    equipment_count: int | None = None
+    numbers: tuple[str, ...] | None = None
+
+
 @dataclass
 class Ledger:
     bindings: list[Binding] = field(default_factory=list)
@@ -588,6 +601,27 @@ class Ledger:
         bills = {bill.id: bill for bill in self.snapshots.get(month, ())}
         bills.update((bill.id, bill) for bill in self.related_bills.get(month, ()))
         return list(bills.values())
+
+    def contract_review(self, month, bill):
+        """按最新合同档案核对设备数，绑定桌号只取所选账期。"""
+        code = bill.contract
+        if not code:
+            return _ContractReview()
+
+        # 合同号重名时用球房区分档案。设备数缺失不影响判断是否查到合同。
+        contracts = self.table_meta.get("contracts") or {}
+        records = [c for c in contracts.values() if isinstance(c, dict) and text(c.get("contractNo")) == code]
+        matches = [c for c in records if not bill.club or text(c.get("clubName")) in ("", bill.club)]
+        found = len(matches) == 1
+        raw = text(matches[0].get("equipmentNum")) if found else ""
+        count = int(raw) if raw.isdecimal() else None
+
+        # 绑定快照只按合同号索引。历史补缴、旧缓存缺清单或重号时，不能把缺失显示成零台。
+        tables = self.bridge_by_month.get(month)
+        numbers = None
+        if month >= CUTOVER and tables and len(records) <= 1:
+            numbers = tuple(dict.fromkeys(text(no).upper() for no in tables.get(code, ()) if text(no)))
+        return _ContractReview(found, count, numbers)
 
     def _merge_related(self, period, incoming):
         # 完整同步过的当月以主表为准。其他月份只更新订单里明确出现的账单。
@@ -1203,6 +1237,8 @@ class CollectionView:
         self.unmatched = defaultdict(list)
         self.reasons = {}
         self.conflicts = defaultdict(list)
+        # 疑似转正只供核对，不进入 conflicts，避免把试用桌改成待核对或转入催款。
+        self.trial_reviews = defaultdict(list)
         self.manual_matched = set()
         self.manual_records = {}
         self.club_matched = set()
@@ -1294,10 +1330,8 @@ class CollectionView:
                     elif (len({r.venue for r in rows + bound_rows}) > 1
                           or any(r.club != bill.club for r in rows + bound_rows)):
                         reason = "合同绑定涉及不同球房或场地，需核对收费桌台"
-                    elif bill.pay_count is None or bill.pay_count < 0:
-                        reason = "含免赠桌，账单收费台数缺失或无效"
                     else:
-                        reason = f"匹配 {len(rows)} 台，免赠 {len(gifts)} 台，账单收费 {bill.pay_count} 台，需核对归属"
+                        reason = self._quantity_reason(month, bill, kind, rows, gifts=len(gifts))
                 else:
                     reason = self._conflict_reason(bill, kind, rows, claims, numbers, month, complete=complete)
                 if reason:
@@ -1495,6 +1529,68 @@ class CollectionView:
                 result[bill.id] = rows
         return result
 
+    def _quantity_reason(self, month, bill, kind, rows, *, gifts=0):
+        """解释台数差异，不按买断和免赠台数反推本期收费桌号。"""
+        if not gifts:
+            error = bill.allocation_error(len(rows))
+        elif bill.pay_count is None or bill.pay_count < 0:
+            error = "含免赠桌，账单收费台数缺失或无效"
+        else:
+            error = f"候选 {len(rows)} 台，免赠 {gifts} 台，账单收费 {bill.pay_count} 台，需核对归属"
+        if not error or month < CUTOVER or kind not in ("club", "club_changed", "contract"):
+            return error
+        review = self.ledger.contract_review(month, bill)
+        if not review.found or review.numbers:
+            return error
+
+        # 同球房或历史台账只能提供候选范围，合同设备数和账单收费数各取自己的来源。
+        binding = "本期未绑定球桌" if review.numbers == () else "本期绑定情况不明"
+        source = "台账候选" if kind == "contract" else "同球房候选"
+        lines = [f"已查到合同，{binding}，需核对收费归属。",
+                 f"{source} {len(rows)} 台，合同设备数{_device_count_text(review.equipment_count)}，"
+                 f"账单收费设备数{_device_count_text(bill.pay_count)}。"]
+        buyouts = sum(status(r.history.get(HISTORY[-1])) == "买断" for r in rows)
+        notes = [f"历史买断 {buyouts} 台"] if buyouts else []
+        if gifts:
+            notes.append(f"本期免赠 {gifts} 台")
+        if notes:
+            lines.append("候选球桌中，" + "，".join(notes) + "。")
+        return "\n".join(lines)
+
+    def _unbound_reason(self, month, bill, claims):
+        """没有可分配的桌台时，单独列出同球房仍绑试用合同的设备。"""
+        review = self.ledger.contract_review(month, bill)
+        if not review.found:
+            return "未找到可唯一对应的合同档案和同球房空闲桌台，需核对归属。"
+        if review.numbers is None:
+            return "已查到合同，本期绑定情况不明，需核对收费归属。"
+        counts = (f"合同设备数{_device_count_text(review.equipment_count)}，"
+                  f"账单收费设备数{_device_count_text(bill.pay_count)}，实际绑定 0 台。")
+        reason = f"已查到合同，本期未绑定球桌，同球房没有可匹配的空闲桌台。\n{counts}"
+        start, club = self._formal_starts.get(bill.contract, ("", ""))
+        if (not start or start[:7] > month or not club or club != bill.club or bill.trial is True
+                or (club, bill.contract) in self._trial_codes or bill.refund or not bill.allocation_limit):
+            return reason
+
+        # 过期或解绑后还会保留试用历史。只提示本期确有试用绑定且未被其他账单占用的桌台。
+        tables = self.ledger.bridge_by_month[month]
+        candidates = []
+        for row in self.current:
+            if row.club != club or claims[row.row] or self.is_gift(row, month):
+                continue
+            trial = self.trial_contract(row, month)
+            if not trial or row.no.upper() not in tables.get(trial["code"], ()):
+                continue
+            self.trial_reviews[row.row, month].append(bill)
+            candidates.append((row.no, trial["code"]))
+        if not candidates:
+            return reason
+        note = f"同球房有 {len(candidates)} 台仍绑定试用合同"
+        if len(candidates) == 1:
+            no, code = candidates[0]
+            note = f"同球房有 1 台仍为试用，桌号 {no}，试用合同 {code}"
+        return f"正式合同未绑定球桌，疑似试用转正后未更新绑定，需核对。\n{counts}\n{note}。"
+
     def _conflict_reason(self, bill, kind, rows, claims, numbers, month, *, complete=False):
         # 旧缓存可能有重叠归属，或一笔账单指向的桌台只有部分还在表中。
         from core.payment_roster import row_label
@@ -1520,7 +1616,7 @@ class CollectionView:
             return "补缴账单的合同号和桌号与历史台账不符"
         # 完整绑定已逐桌核过收费数、免赠和退单。其余匹配仍须与原账单台数一致。
         if rows and not complete:
-            error = bill.allocation_error(len(rows))
+            error = self._quantity_reason(month, bill, kind, rows)
             if error:
                 return error
         historical = month < CUTOVER
@@ -1576,7 +1672,7 @@ class CollectionView:
                 return f"账单指定的桌号 {bill.no} 无法唯一对应空闲桌台"
             if not bill.contract:
                 return "接口账单未提供合同号"
-            return "Excel 未录入此合同号，且同球房空闲桌数与设备数对不上"
+            return self._unbound_reason(month, bill, claims)
         repeats = self.history_repeats if historical else self.repeats
         if any(repeats[r.no.upper()] > 1 for r in rows):
             return "桌号重复"

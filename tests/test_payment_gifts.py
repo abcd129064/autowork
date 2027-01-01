@@ -73,6 +73,64 @@ def test_missing_gifts_cannot_be_inferred_from_historical_mode(fees, charged):
     assert all(model.payment(row, CUTOVER) == "待核对" for row in model.current)
 
 
+def _unbound_source():
+    data = _source(0, 0, 40, 40, 40, 50, 40)
+    data["contracts"] = {"1": dict(contractNo="C1", clubName="甲球房", equipmentNum="5", payNum="3")}
+    # 这期能查到其他合同的绑定，甲球房只有同场地的候选桌。
+    data["equipments"] = [dict(contractNo="C2", tableNo="02-1", clubName="乙球房")]
+    return data
+
+
+def test_unbound_contract_explains_candidates_without_assigning_the_remainder():
+    rows = [replace(row, code="", mode="试用") for row in _history(7)]
+    for row in rows[:2]:
+        row.mode = "买断"
+        row.history[HISTORY[-1]] = "买断"
+    # 账单设备数、合同设备数、合同收费数和本期收费数各不相同。
+    bill = _bill(6, 4, "0")
+    ledger = Ledger(rows).synced(CUTOVER, [bill], _unbound_source())
+    for source in (ledger, decode(pack_meta(ledger), encode(ledger))):
+        view = CollectionView(source)
+        assert view.reasons[bill.id].splitlines() == [
+            "已查到合同，本期未绑定球桌，需核对收费归属。",
+            "同球房候选 7 台，合同设备数 5 台，账单收费设备数 4 台。",
+            "候选球桌中，历史买断 2 台，本期免赠 1 台。"]
+        assert all(view.payment(row, CUTOVER) == "待核对" for row in rows)
+        assert not view.matches and not view.gifts and not view.groups(CUTOVER)[1]
+
+
+@pytest.mark.parametrize("charged, label", [(None, "未提供"), (-1, "无效"), (0, " 0 台")])
+def test_unbound_counts_distinguish_missing_invalid_and_zero(charged, label):
+    data = _unbound_source()
+    data["contracts"]["1"].pop("equipmentNum")
+    bill = replace(_bill(6, 4), pay_count=charged)
+    view = CollectionView(Ledger().synced(CUTOVER, [bill], data))
+    assert f"合同设备数未提供，账单收费设备数{label}。" in view.reasons[bill.id]
+
+
+def test_missing_ambiguous_or_partial_bindings_do_not_claim_unbound():
+    bill = _bill(6, 4)
+    data = _unbound_source()
+    ledger = Ledger().synced(CUTOVER, [bill], data)
+    ledger.bridge_by_month[CUTOVER] = {}
+    assert "本期绑定情况不明" in CollectionView(ledger).reasons[bill.id]
+    data["contracts"]["2"] = dict(data["contracts"]["1"], equipmentNum="8")
+    assert "已查到合同" not in CollectionView(Ledger().synced(CUTOVER, [bill], data)).reasons[bill.id]
+    del data["contracts"]["2"]
+    data["equipments"].append(dict(contractNo="C1", tableNo="01-6", clubName="甲球房"))
+    assert "未绑定" not in CollectionView(Ledger().synced(CUTOVER, [bill], data)).reasons[bill.id]
+
+
+def test_unbound_quantity_mismatch_without_gifts_uses_the_same_counts():
+    data = _unbound_source()
+    data["roster"][5]["feeStatus"] = 40
+    bill = _bill(6, 4)
+    view = CollectionView(Ledger().synced(CUTOVER, [bill], data))
+    assert view.reasons[bill.id].splitlines() == [
+        "已查到合同，本期未绑定球桌，需核对收费归属。",
+        "同球房候选 7 台，合同设备数 5 台，账单收费设备数 4 台。"]
+
+
 @pytest.mark.parametrize("problem", ["club", "rental_club", "venue", "duplicate", "rental_duplicate", "incomplete"])
 def test_gift_needs_a_unique_complete_binding_in_one_venue(problem):
     data = _source(0, 50)

@@ -1,10 +1,14 @@
 """只读租赁账单，按用户选中的账期返回完整快照。"""
-from base64 import b64decode
+from base64 import b64decode, urlsafe_b64decode
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import json
+from math import isfinite
 import re
 from threading import Event, local
+from time import time
 from urllib.parse import urlsplit
 
 import requests
@@ -14,6 +18,7 @@ from core.payment_ledger import Bill, CUTOVER, is_test_bill, month_key, period_o
 from workers.table_worker import API1_BASE, BASE_URL as LISTEXT_URL, DEFAULT_HEADERS
 
 VALID_METHODS = ("WX_PAY", "MANUAL", "ALI_PAY")
+DEFAULT_LEASE_SECONDS = 10 * 60
 
 
 def merge_channel(*values):
@@ -152,7 +157,46 @@ def captcha():
     return body["uuid"], b64decode(body["img"], validate=True)
 
 
-def login(session, credentials):
+@dataclass(frozen=True, repr=False)
+class LeaseGrant:
+    """收款后台签发的令牌和到期时间，只在内存中传递。"""
+
+    token: str
+    expires_at: float
+
+
+def _lease_expiry(body, token, now):
+    # 后台可能只返回不透明令牌。没有期限时按十分钟锁定，有多个期限时取最早的一项。
+    deadlines = []
+    for key in ("expires_in", "expiresIn", "expireTime", "expiresAt", "expires_at", "exp"):
+        value = body.get(key)
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            continue
+        try:
+            seconds = float(value)
+        except (ValueError, OverflowError):
+            continue
+        if not isfinite(seconds):
+            continue
+        if key in ("expires_in", "expiresIn"):
+            deadlines.append(now + seconds)
+        else:
+            deadlines.append(seconds / 1000 if seconds >= 10**12 else seconds)
+
+    # 只用登录响应中 JWT 的 exp 限制显示时间，不能凭本地解码通过登录。
+    parts = token.split(".")
+    if len(parts) == 3:
+        try:
+            claims = json.loads(urlsafe_b64decode(parts[1] + "==="))
+            exp = float(claims["exp"])
+            if isfinite(exp):
+                deadlines.append(exp)
+        except (ValueError, KeyError, TypeError, OverflowError):
+            pass
+    return min(deadlines, default=now + DEFAULT_LEASE_SECONDS)
+
+
+def login(session, credentials, *, with_expiry=False):
     try:
         body = _body(session.post(service_url() + "/login", json=credentials,
                                   timeout=(5, 15), allow_redirects=False))
@@ -161,7 +205,14 @@ def login(session, credentials):
     token = body.get("token")
     if not isinstance(token, str) or not token.strip():
         raise ValueError("后台没有返回登录令牌。")
-    return _lease_token(token)
+    token = _lease_token(token)
+    if not with_expiry:
+        return token
+    now = time()
+    expires_at = _lease_expiry(body, token, now)
+    if expires_at <= now:
+        raise ValueError("登录已失效，请重新登录。")
+    return LeaseGrant(token, expires_at)
 
 
 def _lease_token(token):
@@ -171,10 +222,10 @@ def _lease_token(token):
     return token
 
 
-def authenticate(credentials):
+def authenticate(credentials, *, with_expiry=False):
     """只向收款后台提交登录字段，登录会话不复用于其他接口。"""
     with requests.Session() as session:
-        return login(session, credentials)
+        return login(session, credentials, with_expiry=with_expiry)
 
 
 class LeaseClient:

@@ -425,7 +425,7 @@ class DifferencePage(QWidget):
                 for row in self.filtered_rows]
         path, _ = QFileDialog.getSaveFileName(self, "导出设备差异", f"{prefix}_{self.month}.xlsx",
                                               "Excel 工作簿 (*.xlsx)")
-        if not path:
+        if not path or not self.session.check_access():
             return
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"

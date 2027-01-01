@@ -1,4 +1,5 @@
 """离屏核对按年切换、催款文案和三个页签导出的账期。"""
+from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
@@ -34,6 +35,7 @@ def hub(monkeypatch, tmp_path, formal_meta):
     rows[1].history["2026-09"] = "未付"
     paid = Bill("B2", "C2", "甲球房", "", 1, "1", True, "350", "", pay_count=1)
     session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "input.xlsx")
+    session.sign_in("offline")
     session.ledger = Ledger(rows, {CUTOVER: [paid]}, table_meta=formal_meta(*rows))
     session.model = CollectionView(session.ledger)
     monkeypatch.setattr(PaymentPage, "apply_smooth_mode", lambda self: None)
@@ -102,6 +104,7 @@ def test_year_and_month_switch_across_tabs_and_independent_popout(hub):
 
 
 def test_shared_summary_card_details_and_keyboard_filter(hub):
+    from qfluentwidgets import CardWidget
     from windows.record_widgets import RecordTable
 
     page = hub.tables_page
@@ -109,10 +112,65 @@ def test_shared_summary_card_details_and_keyboard_filter(hub):
     assert [c.detail.text() for c in page.cards] == [
         "1 家球房", "占全部桌台 50.0%", "可催款 1 家球房", "其中待核对 0 桌"]
     for card in page.cards:
+        assert isinstance(card.surface, CardWidget) and 0 < card.surface.backgroundColor.alpha() < 255
+        assert card.surface.testAttribute(Qt.WA_TransparentForMouseEvents)
         assert all(not label.pixmap() or label.pixmap().isNull() for label in card.findChildren(QLabel))
     QTest.keyClick(page.cards[1], Qt.Key_Space)
     assert page.status_index == 1 and len(page.filtered_rows) == 1
     assert page.cards[0].number.text() == "2"
+
+
+def test_pending_desks_from_card_and_dropdown_replace_prior_status(hub):
+    # 一笔账单对应两张待核对的桌，筛选结果按桌数计算。
+    base = hub.session.ledger
+    first, paid = base.bindings
+    other = replace(first, row=4, no="01-04")
+    bill, = base.snapshots[CUTOVER]
+    pending = replace(bill, id="B3", contract=first.code, count=2, pay_count=1)
+    ledger = Ledger([first, paid, other]).synced(CUTOVER, [bill, pending])
+    hub.session.changed.emit(ledger, CollectionView(ledger))
+    hub.show()
+    page = hub.tables_page
+    page.set_period(CUTOVER)
+    page.cards[1].click()
+    QApplication.processEvents()
+    assert page.filtered_rows == [paid]
+    assert page.pay_state.itemText(1) == "待核对"
+    assert sum(page.pay_state.itemText(i) == "待核对" for i in range(page.pay_state.count())) == 1
+    assert "其中待核对 2 桌" in page.cards[3].detail.text()
+    QTest.mouseClick(page.cards[3].detail, Qt.LeftButton)
+    assert page.pay_state.currentText() == "待核对" and page.status_index == 0
+    assert page.filtered_rows == [first, other] and page.table.rowCount() == 2
+
+    # 更换支付状态只解除卡片限制，保留销售、搜索和其他独立条件。
+    page.cards[2].click()
+    assert page.pay_state.currentIndex() == 0
+    page.search.setText(other.no)
+    page.owner.setCurrentText(other.owner)
+    page.pay_state.setCurrentText("待核对")
+    assert page.status_index == 0 and page.filtered_rows == [other]
+    assert page.owner.currentText() == other.owner and page.search.text() == other.no
+    page.copy_filters()
+    assert page.pay_state.currentIndex() == 0 and len(page.filtered_rows) == 3
+
+
+def test_pending_filter_matches_any_month_and_stays_selected_when_empty(hub):
+    page = hub.tables_page
+    ledger = hub.session.ledger
+    row = ledger.bindings[1]
+    row.history["2026-10"] = "待核对"
+    hub.session.changed.emit(ledger, CollectionView(ledger))
+    # 这张桌十二月已付、十一月未付，十月的待核对也要能独立筛到。
+    page.cards[3].click()
+    page.pay_state.setCurrentText("待核对")
+    assert page.filtered_rows == [row] and page.status_index == 0
+    page.set_period("2026-10")
+    assert page.filtered_rows == [row]
+    row.history["2026-10"] = "已付"
+    hub.session.changed.emit(ledger, CollectionView(ledger))
+    assert page.pay_state.currentText() == "待核对" and not page.filtered_rows
+    assert page.table.rowCount() == 0 and "共 0 条" in page.info.text()
+    assert page.cards[3].detail.text() == "其中待核对 0 桌"
 
 
 def test_dragged_width_follows_field_across_month_and_year(hub):

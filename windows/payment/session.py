@@ -1,6 +1,7 @@
 """主窗口与弹出面板共用的收款快照和后台任务。"""
-from dataclasses import dataclass
+from math import ceil, isfinite
 from pathlib import Path
+from time import monotonic, time
 from typing import NamedTuple
 
 from PySide6.QtCore import QLockFile, QObject, QStandardPaths, Qt, QThreadPool, QTimer, Signal
@@ -8,23 +9,9 @@ from PySide6.QtWidgets import QApplication
 
 from core.payment_ledger import CUTOVER, CollectionView, Ledger, read_history, sync_months
 from database import backend, payment_db
-from windows.payment.account import saved_account
 from windows.payment.dialogs import PaymentDialog
-from workers.payment_worker import LeaseExpiredError, PaymentTask, authenticate, captcha, fetch_bill_window, fetch_roster
-
-
-@dataclass(repr=False)
-class _Synced:
-    ledger: Ledger
-    token: str
-
-
-@dataclass
-class _LoginRequest:
-    page: object
-    month: str
-    challenge: tuple | None = None
-    message: str = ""
+from workers.payment_worker import (DEFAULT_LEASE_SECONDS, LeaseExpiredError, PaymentTask,
+                                    fetch_bill_window, fetch_roster)
 
 
 class _Snapshot(NamedTuple):
@@ -63,7 +50,7 @@ class PaymentSession(QObject):
 
     changed = Signal(object, object)
     status = Signal(str)
-    login_required = Signal(object)
+    access_changed = Signal(bool)
     assignment_finished = Signal(str)
 
     def __init__(self, parent, cache, source):
@@ -71,7 +58,13 @@ class PaymentSession(QObject):
         self.task = None
         self.message = ""
         self.lease_token = ""
-        self.can_renew_lease = True
+        self.login_dialog = None
+        self._expires_at = self._deadline = 0
+        self._expiry_timer = QTimer(self)
+        self._expiry_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._expiry_timer.setSingleShot(True)
+        self._expiry_timer.timeout.connect(self._check_deadline)
+        self._restart = False
         self.ledger = Ledger()
         self.model = CollectionView(self.ledger)
         self._version = None
@@ -89,15 +82,65 @@ class PaymentSession(QObject):
         self._poll_timer.setInterval(20_000)
         self._poll_timer.timeout.connect(self.poll_now)
         app = QApplication.instance()
-        if self.shared and isinstance(app, QApplication):
+        if isinstance(app, QApplication):
             app.applicationStateChanged.connect(self._state_changed)
         self.cache = Path(cache) if cache else Path(QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation)) / "AutoWork" / "device_payments.json"
         self.source = Path(source) if source else Path(QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.DesktopLocation)) / "设备支付状态.xlsx"
 
+    def sign_in(self, token, expires_at=None):
+        """只接受后台登录成功后交回的令牌，切换页面不延长有效期。"""
+        now = time()
+        expires_at = now + DEFAULT_LEASE_SECONDS if expires_at is None else expires_at
+        if self._closed or not token.strip() or not isfinite(expires_at) or expires_at <= now:
+            return False
+        self.lease_token = token
+        self._expires_at = expires_at
+        self._deadline = monotonic() + (expires_at - now)
+        self._check_deadline()
+        if not self.lease_token:
+            return False
+        self.access_changed.emit(True)
+        return True
+
+    def _check_deadline(self):
+        # 休眠恢复后系统时间可能已经越过截止点，手动调慢时钟也不能延长登录。
+        if self.check_access() and QApplication.instance():
+            remaining = min(self._deadline - monotonic(), self._expires_at - time())
+            self._expiry_timer.start(max(1, ceil(min(remaining, 60) * 1000)))
+
+    def check_access(self):
+        if self.lease_token and (monotonic() >= self._deadline or time() >= self._expires_at):
+            self.lock()
+        return bool(self.lease_token) and not self._closed
+
+    def lock(self, message="登录已失效，请重新登录。"):
+        """先让所有窗口切回骨架，再清空台账。已提交到共享库的事务仍等服务器确认。"""
+        if not self.lease_token:
+            return
+        self.lease_token = ""
+        self._expiry_timer.stop()
+        self._poll_timer.stop()
+        self._restart = False
+        self._conflict = self._probe_error = ""
+        if self._probe:
+            self._probe.cancel.set()
+        if self.task and not self.saving:
+            self.task.cancel.set()
+        self.message = message
+        self.access_changed.emit(False)
+        self._version = None
+        self.ledger = Ledger()
+        self.model = CollectionView(self.ledger)
+        self.changed.emit(self.ledger, self.model)
+
     def start(self):
-        if self._closed:
+        if not self.check_access():
+            return
+        # 重登可能比上轮任务收尾更快。等取消回包或事务结果到达后再读新快照。
+        if self.task:
+            self._restart = True
             return
         if self.shared:
             if QApplication.instance():
@@ -138,7 +181,7 @@ class PaymentSession(QObject):
 
     def poll_now(self):
         """检查服务器版本，版本未变时保留当前页码和筛选。"""
-        if not self.shared or self._closed or self.task or self._dialog_open():
+        if not self.check_access() or not self.shared or self.task or self._dialog_open():
             return
         if self.needs_reload:
             self._load_shared()
@@ -155,7 +198,7 @@ class PaymentSession(QObject):
         # 检查期间可能刚写完一版，旧请求的结果不能干扰前台操作。
         self._probe = None
         before, latest = versions
-        if self._closed or self.task or self._version != before or self._dialog_open():
+        if not self.check_access() or self.task or self._version != before or self._dialog_open():
             return
         if before != latest or self.needs_reload:
             self._load_shared()
@@ -165,7 +208,7 @@ class PaymentSession(QObject):
 
     def _check_failed(self, message):
         self._probe = None
-        if not self._closed and not self.task and message != self.message:
+        if self.check_access() and not self.task and message != self.message:
             self._probe_error = message
             self._notify(message)
 
@@ -179,10 +222,7 @@ class PaymentSession(QObject):
 
     def shutdown(self):
         self._closed = True
-        self._poll_timer.stop()
-        if self._probe:
-            self._probe.cancel.set()
-        self.cancel()
+        self.lock("")
 
     def import_history(self, path):
         current = _Snapshot(self.ledger, self._version)
@@ -196,54 +236,29 @@ class PaymentSession(QObject):
 
     def refresh_roster(self):
         """更新球桌管理清单，不发起收款登录或重新拉取账单。"""
-        if self.task:
+        if not self.check_access() or self.task:
             return
         self.auto_roster = False
         ledger = self.ledger
         self.run(lambda cancel, _: ledger.with_roster(fetch_roster(cancel)), "正在更新球桌清单")
 
-    def sync_month(self, page, month, *, token="", fresh=False):
-        """同步所选月和相邻账期，旧会话过期后整批最多重新登录一次。"""
-        if self.task or not self.model.current or month < CUTOVER:
+    def sync_month(self, page, month, *, token=""):
+        """一次同步只使用一个令牌，后台拒绝当前会话后回到登录页。"""
+        if not self.check_access() or self.task or not self.model.current or month < CUTOVER:
             return
         ledger = self.ledger
         cached = self.lease_token
-        can_renew = self.can_renew_lease
+        access = token or cached
 
         def sync(cancel, report):
-            def fetch(access):
+            try:
                 batches, meta = fetch_bill_window(access, month, cancel, report)
-                return ledger.synced_window(batches, meta)
-
-            # 环境令牌和手填令牌只用于本次请求，失败时不能自动换成另一个账号。
-            if token:
-                return fetch(token)
-            if cached:
-                try:
-                    return fetch(cached)
-                except LeaseExpiredError as exc:
-                    if fresh or not can_renew:
-                        return _LoginRequest(page, month, message=str(exc))
-
-            # 只有重新登录才取验证码。需要人工输入时把这一次的图片和 uuid 交回原窗口。
-            if cancel():
-                raise InterruptedError
-            account = saved_account() if can_renew else None
-            if not account:
-                return _LoginRequest(page, month)
-            challenge = captcha()
-            if cancel():
-                raise InterruptedError
-            if challenge[0]:
-                return _LoginRequest(page, month, challenge)
-            try:
-                access = authenticate({**account, "uuid": "", "code": ""})
-            except ValueError as exc:
-                return _LoginRequest(page, month, message=str(exc))
-            try:
-                return _Synced(fetch(access), access)
             except LeaseExpiredError as exc:
-                return _LoginRequest(page, month, message=str(exc))
+                # 环境令牌只用于单次同步，不能用它的失败判定另一个账号的登录状态。
+                if access != cached:
+                    raise
+                return LeaseExpiredError(str(exc))
+            return ledger.synced_window(batches, meta)
 
         months = sync_months(month)
         self.run(sync, f"正在同步 {months[0]} 至 {months[-1]}")
@@ -268,7 +283,7 @@ class PaymentSession(QObject):
             lock.unlock()
 
     def run(self, action, message, *, persist=True):
-        if self.task:
+        if not self.check_access() or self.task:
             return
         if persist and self.needs_reload:
             self._load_shared()
@@ -287,6 +302,8 @@ class PaymentSession(QObject):
 
     def apply_local(self, ledger, message="已更新"):
         """本地修改立即落盘，共享模式在服务器确认后通知核对窗口。"""
+        if not self.check_access():
+            return False
         if self.task:
             self._notify("正在同步收款数据，暂时无法保存。")
             return False
@@ -335,6 +352,9 @@ class PaymentSession(QObject):
         return True
 
     def _stored(self, result):
+        if not self.check_access() or self._restart:
+            self._failed("")
+            return
         if isinstance(result, str):
             self._version = None
             self._conflict = result
@@ -352,30 +372,31 @@ class PaymentSession(QObject):
             self._notify("正在取消，保留上次结果。")
 
     def _progress(self, index, total):
-        if self.task and not self.task.cancel.is_set():
+        if self.check_access() and self.task and not self.task.cancel.is_set():
             self._notify(f"正在核对月度账单　{index * 100 // max(1, total)}%")
 
     def _failed(self, message):
         self.task = None
         self.saving = False
+        if not self.check_access() or self._restart:
+            self._assignment_message = ""
+            if self._restart:
+                self._restart = False
+                self.start()
+            return
         self._notify(message)
         if self._assignment_message:
             self._assignment_message = ""
             self.assignment_finished.emit(message)
 
     def _done(self, result):
-        if self.task and self.task.cancel.is_set():
+        if not self.check_access() or self.task and self.task.cancel.is_set():
             self._failed("已取消，保留原数据。")
             return
-        # 验证码交给发起同步的页面处理，其他页只恢复操作，不改动现有快照。
-        if isinstance(result, _LoginRequest):
-            self.lease_token = ""
+        if isinstance(result, LeaseExpiredError):
             self.task = None
-            self._notify(result.message or "等待收款后台登录。")
-            self.login_required.emit(result)
+            self.lock(str(result))
             return
-        if isinstance(result, _Synced):
-            result, self.lease_token = result.ledger, result.token
         # 弹窗可能在版本检查之后才打开，等关闭后再刷新它所引用的行号。
         if self.shared and not self._persist and self._version is not None and self._dialog_open():
             self._failed("收款数据已更新，稍后重新读取。")

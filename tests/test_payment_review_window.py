@@ -54,6 +54,7 @@ def page(app, tmp_path, monkeypatch):
     host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     host.resize(1180, 700)
     host.session = PaymentSession(host, tmp_path / "cache.json", tmp_path / "absent.xlsx")
+    host.session.sign_in("offline")
     assert host.session.apply_local(_ledger())
     tables = PaymentPage(host, TABLES)
     tables.set_period(CUTOVER)
@@ -193,6 +194,76 @@ def test_contract_bill_and_binding_counts_follow_bill_not_filter(page, monkeypat
     assert not dialog.count_bar.isVisible()
 
 
+def test_unbound_reason_and_amount_fit_in_smallest_review_window(page):
+    from windows.payment.details import MonthDetailDialog
+
+    original = page.ledger
+    bill = replace(original.snapshots[CUTOVER][0], pay_count=1)
+    meta = dict(original.table_meta, contracts={"1": dict(contractNo="B1", clubName=bill.club, equipmentNum=2)},
+                equipments=[dict(contractNo="B2", tableNo="003")])
+    meta["roster"] = [dict(row, feeStatus=fee) for row, fee in zip(meta["roster"], (0, 50))]
+    assert page.session.apply_local(original.synced(CUTOVER, [bill], meta))
+    page._open_month(page.model.current[0], CUTOVER)
+    detail = page.window().findChild(MonthDetailDialog)
+    reason = detail.value_of("待核原因")
+    assert len(reason.splitlines()) == 3 and "本期未绑定球桌" in reason
+    detail.reject()
+
+    dialog = page._open_conflict(CUTOVER, bill.id)
+    dialog.resize(dialog.minimumSize())
+    QApplication.processEvents()
+    assert dialog.reason.text() == reason and dialog.counts == (2, 1, 0)
+    assert dialog.reason.height() >= dialog.reason.heightForWidth(dialog.reason.width())
+    amount = dialog.facts["应付参考"]
+    assert amount.parentWidget().rect().contains(amount.geometry())
+
+
+def test_trial_review_opens_correct_bill_and_prioritizes_trial_without_assigning(page):
+    from windows.payment.assignment import ConflictDialog
+    from windows.payment.details import MonthDetailDialog
+
+    # 同店首桌已付，第二桌仍绑试用合同。本期另有一笔未绑定的正式账单。
+    first, second = page.ledger.bindings[:2]
+    paid, due = page.ledger.snapshots[CUTOVER]
+    trial = "TRY-02"
+    due = replace(due, state="0", pay_count=1)
+    meta = dict(roster=page.ledger.table_meta["roster"],
+                contracts={"2": dict(contractNo=due.contract, clubName=due.club, startTime="2026-12-01",
+                                     contractState="EFFECTIVE", equipmentNum=1)},
+                trial_contracts={"3": dict(contractNo=trial, clubName=due.club, startTime="2026-11-01")},
+                equipments=[dict(tableNo=first.no, clubName=paid.club, contractNo=paid.contract),
+                            dict(tableNo=second.no, clubName=due.club, contractNo=trial)])
+    ledger = Ledger([first, second]).synced(CUTOVER, [paid, due], meta)
+    assert page.session.apply_local(ledger)
+    page.page_size = 20
+    page.set_period(CUTOVER)
+    page.pay_state.setCurrentText("试用")
+    assert page.filtered_rows == [second] and page.cards[3].detail.text() == "疑似试用转正 1 桌"
+    col = next(c for c, m in page.month_columns.items() if m == CUTOVER)
+    item = page.table.item(0, col)
+    assert item.text() == "试用" and "账单待核" in item.toolTip() and not item.icon().isNull()
+    page.table.cellDoubleClicked.emit(0, col)
+    detail = page.window().findChild(MonthDetailDialog)
+    assert detail.state == "试用" and detail.contract == trial and not detail.pending
+    assert detail.yesButton.text() == "复制合同编号"
+    link, = [w for w in detail.summary.findChildren(QAbstractButton) if due.contract in w.text()]
+    assert link.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    link.click()
+    dialog = page.findChild(ConflictDialog)
+    assert dialog.isVisible() and dialog.current_bill() == due
+    assert dialog.counts == (1, 1, 0) and not dialog.related_rows
+    reason = dialog.reason.text()
+    assert dialog.reason.cursor().shape() == Qt.CursorShape.IBeamCursor
+    assert "账单收费设备数 1 台，实际绑定 0 台" in reason and f"桌号 {second.no}，试用合同 {trial}" in reason
+    assert dialog.candidates.count() == 2 and dialog.desk_scope.currentIndex() == 1
+    target = dialog.candidates.item(0)
+    assert target.data(Qt.UserRole) == second.row and "疑似试用转正" in target.text()
+    dialog.desk_scope.setCurrentIndex(0)
+    assert dialog.candidates.count() == 1 and trial in dialog.candidates.item(0).text()
+    assert not page.model.conflicts and (second.row, CUTOVER) not in page.model.matches
+    assert not ledger.manual_links and not page.model.groups(CUTOVER)[2]
+
+
 def test_unknown_counts_and_month_specific_bindings():
     from windows.payment.assignment import _review_counts
 
@@ -230,6 +301,7 @@ def test_shared_resolution_reaches_other_session_without_changing_bills(app, ser
     try:
         for client in (office, home):
             assert client.shared
+            client.sign_in("offline")
             client.start()
             client.task.run()
             assert client.ledger == original

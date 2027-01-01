@@ -37,6 +37,7 @@ def dialog(tmp_path, monkeypatch):
     host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     host.resize(1000, 600)
     session = PaymentSession(host, tmp_path / "cache.json", tmp_path / "absent.xlsx")
+    session.sign_in("offline")
     assert session.apply_local(Ledger(history, table_meta={"roster": devices}))
     page = DifferencePage(host, session, CUTOVER)
     QVBoxLayout(host).addWidget(page)

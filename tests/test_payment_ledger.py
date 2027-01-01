@@ -532,6 +532,7 @@ def test_unified_payment_detail_end_to_end(tmp_path, monkeypatch):
 
     # 双击月份格按列打开，双击桌号和底部按钮都按页面选月打开。
     session = PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx")
+    session.sign_in("offline")
     assert session.apply_local(ledger)
     hub = PaymentHub(session=session)
     try:
@@ -576,6 +577,7 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
     neighbor = replace(binding(), row=3, no="002", code="B2", state="生效中")
     bill = entry(state="1", channel="WX_PAY")
     session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
+    session.sign_in("offline")
     session.ledger = Ledger([unbound, neighbor]).synced(CUTOVER, [bill])
     session.model = CollectionView(session.ledger)
     hub = PaymentHub(session=session)
@@ -653,6 +655,7 @@ def test_previous_manual_record_and_new_binding_are_both_visible(tmp_path, monke
     other = replace(row, no="002", row=3)
     linked, pending = entry(), entry(id="203", issue="支付状态不一致")
     session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "absent.xlsx")
+    session.sign_in("offline")
     session.ledger = Ledger([row, other], {CUTOVER: [linked, pending]},
                             manual_links={linked.id: [row.row]}, table_meta={"warning": "HTTP 500"})
     session.model = CollectionView(session.ledger)
@@ -758,6 +761,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path, for
             bills.append(entry(id=str(500 + i), contract=code, club=club, state="1", count=1, pay_count=1))
 
     session = PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx")
+    session.sign_in("offline")
     session.ledger = Ledger(rows).synced(CUTOVER, bills)
     session.model = CollectionView(session.ledger)
     hub = PaymentHub(session=session)
@@ -898,6 +902,7 @@ def test_payment_pager_size_options_and_jump(tmp_path, monkeypatch):
     rows = [replace(binding(), row=100 + i, no=f"T{i:03}", club=f"分页球房{i:03}", code=f"C{i:03}")
             for i in range(205)]
     session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "none.xlsx")
+    session.sign_in("offline")
     session.ledger = Ledger(rows)
     session.model = CollectionView(session.ledger)
     hub = PaymentHub(session=session)
@@ -1157,6 +1162,7 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
     assert f3["cancel_date"] == "2026-11-20" and f3["contract_start"] == "2026-08-01"
 
     session = PaymentSession(None, tmp_path / "c.json", tmp_path / "none.xlsx")
+    session.sign_in("offline")
     session.ledger = loaded
     session.model = model
     hub = PaymentHub(session=session)

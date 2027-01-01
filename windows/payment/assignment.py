@@ -16,7 +16,7 @@ from core.design_tokens import DIALOG_SIZE, SEMANTIC, UI_V2, ui_color, with_alph
 from core.payment_ledger import CUTOVER, export_xlsx, money_text, text
 from core.payment_roster import row_label
 from windows.record_widgets import RecordTable
-from windows.payment.common import SIZE, SPACE
+from windows.payment.common import SIZE, SPACE, selectable_text
 from windows.payment.reconciliation import DifferencePage
 
 
@@ -31,23 +31,9 @@ _COUNT_TIPS = {
 
 def _review_counts(ledger, month, bill):
     """核对页和待核导出共用三项台数，未知值留空。"""
-    code = bill.contract
-    if not code:
-        return (None, bill.count, None), ()
-
-    # 档案以合同 ID 为键。合同号重名时用球房区分，不借用同球房的其他合同。
-    contracts = ledger.table_meta.get("contracts") or {}
-    records = [c for c in contracts.values() if isinstance(c, dict) and text(c.get("contractNo")) == code]
-    matches = [c for c in records if not bill.club or text(c.get("clubName")) in ("", bill.club)]
-    raw = text(matches[0].get("equipmentNum")) if len(matches) == 1 else ""
-    contract_count = int(raw) if raw.isdecimal() else None
-
-    # 绑定快照只按合同号索引。历史补缴、旧缓存缺清单或重号时，不能把缺失显示成零台。
-    tables = ledger.bridge_by_month.get(month)
-    if month < CUTOVER or not tables or len(records) > 1:
-        return (contract_count, bill.count, None), ()
-    numbers = tuple(dict.fromkeys(text(no).upper() for no in tables.get(code, ()) if text(no)))
-    return (contract_count, bill.count, len(numbers)), numbers
+    review = ledger.contract_review(month, bill)
+    bound = len(review.numbers) if review.numbers is not None else None
+    return (review.equipment_count, bill.count, bound), review.numbers or ()
 
 
 class _CompareRows:
@@ -117,8 +103,7 @@ def _splitter(parent):
 
 
 def _plain(label):
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    selectable_text(label)
     label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     return label
 
@@ -293,7 +278,8 @@ class ConflictDialog(FluentWidget):
         self.facts = {}
         grid = QGridLayout()
         grid.setHorizontalSpacing(SPACE["xs"])
-        grid.setVerticalSpacing(SPACE["xs"])
+        # 待核原因展开到三行时，最小窗口也要留出最后一行应付参考。
+        grid.setVerticalSpacing(SPACE["2xs"])
         grid.setColumnStretch(1, 1)
         for index, name in enumerate(("合同号", "账单 ID", "订单号", "付款渠道", "收费设备数",
                                       "本期应收", "本期优惠", "本期实付", "应付参考")):
@@ -508,6 +494,9 @@ class ConflictDialog(FluentWidget):
         self.binding_label.setVisible(self.month >= CUTOVER)
         self.related_rows = {n for (n, month), bills in model.conflicts.items()
                              if month == self.month and bill in bills}
+        # 疑似转正只调整核对顺序，默认仍展示同球房的其他桌台供对照。
+        self.trial_rows = {n for (n, month), bills in model.trial_reviews.items()
+                           if month == self.month and bill in bills}
         if self.scope.currentIndex() == 1:
             self.related_rows.update(linked)
             self.related_rows.update(n for (n, m), target in model.matches.items()
@@ -534,8 +523,11 @@ class ConflictDialog(FluentWidget):
         linked = self.session.ledger.manual_links.get(bill.id, ())
         pool = [r for r in ledger_rows if r.row in linked or
                 (r.row not in replaced and self.month >= model.billing_start(r))]
-        scopes = ([r for r in pool if r.row in self.related_rows], [r for r in pool if r.club == bill.club], pool)
+        focus = self.trial_rows or self.related_rows
+        scopes = ([r for r in pool if r.row in focus], [r for r in pool if r.club == bill.club], pool)
         related = "归属桌台" if self.scope.currentIndex() == 1 else "待核候选"
+        if self.trial_rows:
+            related = "疑似转正"
         for i, title in enumerate((related, "同球房", "全部桌台")):
             self.desk_scope.setItemText(i, f"{title} {len(scopes[i])}")
         pool = scopes[self.desk_scope.currentIndex()]
@@ -544,7 +536,7 @@ class ConflictDialog(FluentWidget):
             pool = [r for r in pool if any(term in s.casefold() for s in (r.no, r.club, r.venue, r.code))
                     or (self.month >= CUTOVER and term in str(model.device(r).get("id", "")))]
         state_rank = {"未付": 0, "无合同": 1, "待核对": 2, "已付": 3}
-        pool.sort(key=lambda r: (r.row not in self.related_rows, r.no.upper() not in self.bound,
+        pool.sort(key=lambda r: (r.row not in focus, r.no.upper() not in self.bound,
                                  r.club != bill.club, r.state != "生效中",
                                  state_rank.get(model.payment(r, self.month), 4), r.no))
         self.candidates.setVisible(bool(pool))
@@ -557,6 +549,8 @@ class ConflictDialog(FluentWidget):
                 assigned = model.matches[key] if key in model.manual_matched else None
                 if r.row in replaced:
                     source = "手动版已退单"
+                elif r.row in self.trial_rows:
+                    source = "疑似试用转正"
                 elif assigned:
                     source = f"人工归属 {assigned.id}"
                 elif r.no.upper() in self.bound:
@@ -574,6 +568,8 @@ class ConflictDialog(FluentWidget):
                 identity = f"设备 ID {device['id']}" if device.get("id") else row_label(r.row)
                 place = f"{r.club or '未填球房'}　场地 {r.venue or '—'}"
                 reference = f"台账参考　{r.state}　{r.code or '无编号'}"
+                if r.row in self.trial_rows:
+                    reference = f"试用合同　{model.trial_contract(r, self.month)['code']}"
                 label = "　".join(part for part in (
                     source, identity, version, r.no, place, f"当月接口 {state}", reference,
                     row_label(r.row) if device.get("id") and r.row > 0 else "") if part)
@@ -597,7 +593,7 @@ class ConflictDialog(FluentWidget):
             return
         default = f"待核账单_{self.month}.xlsx"
         path, _ = QFileDialog.getSaveFileName(self, "导出待核账单", default, "Excel 工作簿 (*.xlsx)")
-        if not path:
+        if not path or not self.session.check_access():
             return
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"

@@ -1,5 +1,5 @@
 """设备收款一级导航与三个 Pivot 子页。"""
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from qfluentwidgets import FluentIcon
 
 from windows.payment.assignment import ConflictDialog
@@ -26,8 +26,6 @@ class PaymentHub(PivotPage):
         self.lock_pivot_width()
         for page in self.pages():
             page.periodChanged.connect(self._sync_period)
-        if session is None:
-            QTimer.singleShot(0, self, self.session.start)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -78,5 +76,9 @@ class PaymentHub(PivotPage):
             self._popout_initialized = False
 
     def closeEvent(self, event):
-        self.detach_workers()
+        # 独立运维窗口会缓存 PaymentWindow，关闭后再显示时仍需允许重新登录。
+        if self.session.parent() is self:
+            self.session.lock("")
+        else:
+            self.detach_workers()
         super().closeEvent(event)

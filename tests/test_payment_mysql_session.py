@@ -69,6 +69,7 @@ def store(tmp_path, monkeypatch):
 
     def open_session():
         client = api.PaymentSession(None, None, None)
+        client.sign_in("offline")
         db.clients.append(client)
         client.start()
         client.task.run()
@@ -130,6 +131,7 @@ def test_page_reload_after_read_failure_and_local_mode_label(store, monkeypatch)
         assert page.sync.text() == "同步账单" and not store.writes
         monkeypatch.setattr(store.api.payment_db, "enabled", lambda: False)
         host.session = local = store.api.PaymentSession(host, None, None)
+        local.sign_in("offline")
         assert not local.shared and local.apply_local(_ledger())
         assert local.cache.exists() and "本机" in PaymentPage(host, TABLES).info.text()
     finally:
@@ -222,6 +224,48 @@ def test_background_check_is_deferred_while_dialog_is_open(store, monkeypatch):
     assert store.reads == 2 and not store.writes
 
 
+def test_locked_session_does_not_read_shared_data_or_accept_a_late_result(store):
+    client = store.api.PaymentSession(None, None, None)
+    store.clients.append(client)
+    client.start()
+    client.poll_now()
+    client._state_changed(Qt.ApplicationState.ApplicationActive)
+    assert not client.task and not client._probe and not client._poll_timer.isActive()
+    assert not store.reads and not store.probes
+
+    client.sign_in("offline")
+    client.start()
+    task = client.task
+    result = task.action(None, None)
+    client.lock()
+    client._done(result)
+    assert not client.model.current and not client.task and not client._poll_timer.isActive()
+    client.sign_in("new")
+    client.start()
+    client.task.run()
+    assert client.ledger == store.ledger and store.reads == 2
+    client.poll_now()
+    probe = client._probe
+    client.lock()
+    probe.run()
+    assert not client._probe and not client.task and not client.model.current
+
+
+def test_relogin_waits_for_inflight_commit_and_reads_confirmed_snapshot(store, difference):
+    client = store.open()
+    updated = client.ledger.with_difference_resolution(difference)
+    assert client.apply_local(updated)
+    pending = client.task
+    client.lock()
+    assert not pending.cancel.is_set() and not client.model.current
+    client.sign_in("new")
+    client.start()
+    pending.run()
+    assert not client.model.current and client.task is not pending
+    client.task.run()
+    assert client.ledger == updated and store.reads == 2 and store.writes == [4]
+
+
 def test_mysql_reads_probes_and_commits_run_outside_ui_thread(store, difference, monkeypatch):
     pool = QThreadPool()
     monkeypatch.setattr(store.api, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
@@ -239,6 +283,7 @@ def test_mysql_reads_probes_and_commits_run_outside_ui_thread(store, difference,
 
     # 真实工作线程只操作存储，更新界面所用的 changed 必须回到主线程。
     client = store.api.PaymentSession(None, None, None)
+    client.sign_in("offline")
     store.clients.append(client)
     updated = []
     client.changed.connect(lambda *_: updated.append(get_ident()))

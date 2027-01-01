@@ -58,6 +58,15 @@ def _match_kind(model, row_no, month, *, detailed=False):
     return "合同号自动匹配" if detailed else "合同匹配"
 
 
+def selectable_text(label):
+    """收款详情和核对窗口的可选文字统一用文本光标，点击后接收复制快捷键。"""
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                  Qt.TextInteractionFlag.TextSelectableByKeyboard)
+    label.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+    label.setCursor(Qt.CursorShape.IBeamCursor)
+
+
 def _state_color_item(label, align=True):
     item = QTableWidgetItem(label)
     if align:

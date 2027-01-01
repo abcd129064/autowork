@@ -10,7 +10,7 @@ from core.design_tokens import DIALOG_SIZE, SEMANTIC, UI_V2, ui_color
 from core.payment_ledger import CUTOVER, money_text, table_rent, table_share
 from core.theme_qss import set_transparent_bg
 from windows.record_widgets import RecordTable
-from windows.payment.common import SPACE, SIZE, TRIALS, _match_kind, _missing_money, available_months
+from windows.payment.common import SPACE, SIZE, TRIALS, _match_kind, _missing_money, available_months, selectable_text
 from windows.payment.detail_widgets import (DetailPanel, DetailScrollArea, DetailValue, Disclosure,
                                             PaymentBadge, detail_link, field_grid)
 from windows.payment.dialogs import PaymentDialog
@@ -42,6 +42,11 @@ class MonthDetailDialog(PaymentDialog):
         if self.pending:
             self.on_conflict(self.month, self.pending[0].id)
 
+    def _review_trial(self, bill_id):
+        # 未归属账单单独跳转，原来的复制按钮始终对应试用合同。
+        self.accept()
+        self.on_conflict(self.month, bill_id)
+
     def validate(self):
         if self.pending and self.on_conflict:
             return True
@@ -56,6 +61,8 @@ class MonthDetailDialog(PaymentDialog):
         self.buttonGroup.setFixedHeight(SIZE["control"] + 2 * SPACE["sm"])
         self.viewLayout.removeWidget(self.titleLabel)
         heading = QHBoxLayout()
+        selectable_text(self.titleLabel)
+        self.titleLabel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         heading.addWidget(self.titleLabel)
         heading.addStretch()
         close = TransparentToolButton(FluentIcon.CLOSE, self.widget)
@@ -212,8 +219,10 @@ class MonthDetailDialog(PaymentDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACE["sm"])
         club = StrongBodyLabel(box)
-        club.setTextFormat(Qt.TextFormat.PlainText)
+        selectable_text(club)
+        club.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         club.setText(row.club or "未知球房")
+        club.setAccessibleName("球房")
         club.setWordWrap(True)
         identity = QHBoxLayout()
         identity.addWidget(club, 1)
@@ -256,6 +265,16 @@ class MonthDetailDialog(PaymentDialog):
                      ("起收月", "设备 ID", "设备差异", "退单日期", "合同编号", "合同开始时间", "接口匹配情况")]
             if extra:
                 right.content.addLayout(field_grid(right, extra))
+            reviews = self.model.trial_reviews.get((row.row, self.month), ())
+            if self.trial and reviews:
+                right.content.addWidget(DetailValue("疑似试用转正，同球房的正式账单尚未归属本桌。", right))
+                for candidate in reviews:
+                    if self.on_conflict:
+                        link = detail_link(f"核对正式合同 {candidate.contract}", right)
+                        link.clicked.connect(lambda _, key=candidate.id: self._review_trial(key))
+                        right.content.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+                    else:
+                        right.content.addWidget(DetailValue(f"待核正式合同 {candidate.contract}", right))
         pair.addWidget(right, 1)
         layout.addLayout(pair)
 

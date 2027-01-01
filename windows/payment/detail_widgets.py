@@ -10,7 +10,7 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, ScrollArea, Smo
                             setCustomStyleSheet, themeColor)
 
 from core.design_tokens import SEMANTIC, UI_V2, ui_color, with_alpha
-from windows.payment.common import SIZE, SPACE
+from windows.payment.common import SIZE, SPACE, selectable_text
 from windows.worklog.common import TagPill, tag_colors
 
 
@@ -70,12 +70,10 @@ class DetailValue(BodyLabel):
 
     def __init__(self, value, parent):
         super().__init__(parent)
-        self.setTextFormat(Qt.TextFormat.PlainText)
+        selectable_text(self)
         # 连续的订单号和合同号没有自然断行点。软换行只供显示，复制仍用原值。
         self.raw = value or "—"
         self.setText(re.sub(r"[A-Za-z0-9_-]{16}(?=[A-Za-z0-9_-]{4})", r"\g<0>" + "\u200b", self.raw))
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setWordWrap(True)
         self.setTextColor(ui_color("title"), ui_color("title", True))

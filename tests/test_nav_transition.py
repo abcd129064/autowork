@@ -675,7 +675,8 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     """从主窗口实际点击收款入口，核对导航、历史预填、弹出面板和返回路径。"""
     from datetime import date
     from core.payment_ledger import Binding, HISTORY, Ledger
-    from windows.payment import common, hub as payment
+    from windows.payment import common, hub as payment, login
+    from workers.payment_worker import LeaseGrant
     from main_window.hub_pages import SettingsHubPage
     from qfluentwidgets import ComboBox
 
@@ -693,6 +694,9 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     session_class = payment.PaymentSession
     monkeypatch.setattr(payment, "PaymentSession",
                         lambda parent, *_: session_class(parent, cache, tmp_path / "absent.xlsx"))
+    monkeypatch.setattr(login, "saved_account", lambda: {"username": "offline", "password": "secret"})
+    monkeypatch.setattr(login, "captcha", lambda: ("", b""))
+    monkeypatch.setattr(login, "authenticate", lambda *a, **kw: LeaseGrant("offline", time.time() + 600))
 
     w = isolated_main_window
     key = "paymentHub"
@@ -710,6 +714,18 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     # 等待线程池读完快照，核对三张业务页和仅作用于明细的支付状态卡。
     tables, rooms, trials = hub.pages()
     assert [label for _, label, _ in hub._page_meta] == ["逐桌明细", "催款球房", "已付仍试用"]
+    end = time.monotonic() + 2
+    while not hub.session.login_dialog and time.monotonic() < end:
+        qapp.processEvents()
+    form = hub.session.login_dialog
+    assert form is not None and hub.isVisible() and tables.isVisible()
+    assert form.isVisible() and tables.placeholder.isVisible() and not tables.content.isVisible()
+    assert not hub.session.task and not hub.session.ledger.bindings
+    end = time.monotonic() + 3
+    while form.task and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    form.yesButton.click()
     end = time.monotonic() + 3
     while not hub.session.ledger.bindings and time.monotonic() < end:
         qapp.processEvents()
@@ -759,6 +775,12 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     assert w._hub_popouts[key] is popout and popout.stackedWidget.currentWidget() is other
     assert other.month.currentText() == "2026-11" and other.status_index == 1
     assert other.table.rowCount() == 1 and other.table.item(0, 1).text() == "001"
+    hub.session.lock()
+    qapp.processEvents()
+    assert other.placeholder.isVisible() and trials.placeholder.isVisible()
+    assert not any(p.table.isVisible() for p in hub.pages() + popout.hub.pages())
+    assert sum(d.isVisible() for host in (w, popout) for d in host.findChildren(login.LeaseLogin)) == 1
+    hub.session.login_dialog.reject()
     popout.close()
     qapp.processEvents()
     hub.btn_popout.click()

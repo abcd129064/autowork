@@ -1,4 +1,6 @@
-"""设备收款复用登录态、令牌续登和验证码回到发起页的离线回归。"""
+"""收款登录到期、整批同步和令牌隔离的离线回归。"""
+from base64 import urlsafe_b64encode
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,10 +19,9 @@ def auth(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
     monkeypatch.delenv("AUTOWORK_LEASE_TOKEN", raising=False)
     from windows.payment import session as payment
-    from windows.payment.page import PaymentPage
     from workers import payment_worker as worker
 
-    # 手动运行真实 PaymentTask，两个页面共用会话，登录弹窗只记录请求。
+    # 手动运行真实任务，按测试指定的顺序交付回包。
     pool = SimpleNamespace(start=lambda task: None)
     monkeypatch.setattr(payment, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
     session = payment.PaymentSession(None, tmp_path / "收款.json", tmp_path / "支付.xlsx")
@@ -28,18 +29,9 @@ def auth(tmp_path, monkeypatch):
                   {m: "未付" for m in HISTORY})
     bill = Bill("101", "B1", row.club, "", 1, "0", False, "350", "36")
     old = Ledger([row]).synced(CUTOVER, [bill])
+    session.sign_in("cached-token")
     assert session.apply_local(old)
-
-    class Page:
-        _resume_sync = PaymentPage._resume_sync
-
-        def __init__(self):
-            self._login = Mock()
-            session.login_required.connect(self._resume_sync)
-
-    account = Mock(return_value={"username": "offline-user", "password": "offline-secret"})
-    monkeypatch.setattr(payment, "saved_account", account)
-    case = SimpleNamespace(session=session, page=Page(), other=Page(), account=account,
+    case = SimpleNamespace(session=session, page=object(), worker=worker,
                            old=old, original=session.cache.read_bytes(), accesses=[], periods=[], logins=[],
                            failures=[], challenges=0, captcha={"code": 200, "captchaEnabled": False},
                            login={"code": 200, "token": "Bearer renewed-token"})
@@ -69,7 +61,7 @@ def auth(tmp_path, monkeypatch):
             return response({"code": 200, "rows": [entry], "total": 1})
         if url.endswith(("/contract/list", "/leaseOrder/list")):
             return response({"code": 200, "rows": [], "total": 0})
-        pytest.fail("续登不应请求其他接口")
+        pytest.fail("不应请求其他接口")
 
     monkeypatch.setattr(worker, "service_url", lambda: "https://lease.invalid")
     monkeypatch.setattr(worker.LeaseClient, "table_meta", lambda self: {})
@@ -82,7 +74,6 @@ def _sync(case, **kwargs):
     case.session.sync_month(case.page, CUTOVER, **kwargs)
     case.session.task.run()
     assert case.session.task is None
-    case.other._login.assert_not_called()
 
 
 def _unchanged(case):
@@ -91,78 +82,66 @@ def _unchanged(case):
 
 
 def test_session_token_skips_account_and_login(auth):
-    auth.session.lease_token = "cached-token"
     _sync(auth)
     assert auth.accesses == ["Bearer cached-token"] * 2
     assert auth.periods == [CUTOVER, "2027-01"]
     assert auth.session.lease_token == "cached-token"
     assert not auth.logins and not auth.challenges
-    auth.account.assert_not_called()
-    auth.page._login.assert_not_called()
     assert Ledger.load(auth.session.cache).snapshots[CUTOVER][0].id == "202"
 
 
-def test_saved_account_without_captcha_signs_in_after_restart(auth):
-    _sync(auth)
-    assert auth.challenges == len(auth.logins) == 1
-    assert auth.session.lease_token == "renewed-token"
-    assert auth.accesses == ["Bearer renewed-token"] * 2
-    auth.page._login.assert_not_called()
-
-
-def test_first_login_without_saved_account_waits_for_user(auth):
-    auth.account.return_value = None
-    _sync(auth)
-    auth.page._login.assert_called_once()
-    assert not auth.accesses and not auth.challenges and not auth.logins
+def test_restart_blocks_cache_roster_import_and_sync_until_login(auth):
+    client = type(auth.session)(None, auth.session.cache, auth.session.source)
+    client.start()
+    client.refresh_roster()
+    client.import_history(client.source)
+    client.sync_month(auth.page, CUTOVER, token="external")
+    assert not client.apply_local(auth.old)
+    assert not client.check_access() and not client.task and not client.model.current
+    assert not auth.logins and not auth.challenges and not auth.accesses
     _unchanged(auth)
 
 
 @pytest.mark.parametrize("expired", [(401, 200), (200, "401")])
-def test_expired_token_renews_once_then_other_window_reuses_login(auth, expired):
-    auth.session.lease_token = "expired-token"
-    auth.failures = [expired]
+def test_401_locks_without_silent_login_and_discards_partial_months(auth, expired):
+    changed = Mock()
+    auth.session.access_changed.connect(changed)
+    auth.failures = [(200, 200), expired]
     _sync(auth)
-    assert auth.session.lease_token == "renewed-token"
-    assert auth.accesses == ["Bearer expired-token", "Bearer renewed-token", "Bearer renewed-token"]
-    assert auth.challenges == 1
-    assert auth.logins == [{**auth.account.return_value, "code": "", "uuid": ""}]
-    auth.page._login.assert_not_called()
+    changed.assert_called_once_with(False)
+    assert not auth.session.lease_token and not auth.session.model.current
+    assert not auth.logins and not auth.challenges and "登录已失效" in auth.session.message
+    assert auth.session.cache.read_bytes() == auth.original
+    assert auth.accesses == ["Bearer cached-token"] * 2
 
-    # 弹出面板再同步时不重复登录，本地账单也不包含任何认证字段。
-    auth.session.sync_month(auth.other, CUTOVER)
+    auth.session.sign_in("new-token")
+    auth.session.start()
     auth.session.task.run()
-    assert auth.accesses[-2:] == ["Bearer renewed-token"] * 2 and len(auth.accesses) == 5
-    assert len(auth.logins) == auth.challenges == 1
-    auth.account.assert_called_once_with()
-    saved = auth.session.cache.read_bytes()
-    assert b"renewed-token" not in saved and b"offline-secret" not in saved and b"offline-user" not in saved
+    assert auth.session.ledger == auth.old
+    _sync(auth)
+    assert auth.accesses[-2:] == ["Bearer new-token"] * 2
+    assert b"new-token" not in auth.session.cache.read_bytes()
 
 
 @pytest.mark.parametrize("denied", [(403, 200), (200, "403")])
 def test_forbidden_never_retries_with_saved_account(auth, denied):
-    auth.session.lease_token = "restricted-token"
+    auth.session.sign_in("restricted-token")
     auth.failures = [denied]
     _sync(auth)
     assert auth.accesses == ["Bearer restricted-token"]
     assert "没有账单权限" in auth.session.message
     assert not auth.logins and not auth.challenges
-    auth.account.assert_not_called()
-    auth.page._login.assert_not_called()
     _unchanged(auth)
 
 
 @pytest.mark.parametrize("success", [False, True])
 def test_explicit_token_never_falls_back_or_replaces_session_token(auth, success):
-    auth.session.lease_token = "cached-token"
     if not success:
         auth.failures = [(200, 401)]
     _sync(auth, token="external-token")
     assert auth.accesses == ["Bearer external-token"] * (2 if success else 1)
     assert auth.session.lease_token == "cached-token"
     assert not auth.logins and not auth.challenges
-    auth.account.assert_not_called()
-    auth.page._login.assert_not_called()
     if not success:
         assert "登录已失效" in auth.session.message
         _unchanged(auth)
@@ -186,64 +165,65 @@ def test_three_months_publish_once_and_late_failure_discards_the_batch(auth):
     assert [saved.snapshots[m][0].id for m in sorted(saved.snapshots)] == ["202", "203", "204"]
 
 
-def test_temporary_login_never_reverts_to_previous_saved_account(auth):
-    auth.session.lease_token = "temporary-token"
-    auth.session.can_renew_lease = False
-    auth.failures = [(401, 200)]
-    _sync(auth)
-    assert auth.accesses == ["Bearer temporary-token"]
-    assert not auth.logins and not auth.challenges
-    auth.account.assert_not_called()
-    auth.page._login.assert_called_once()
-    _unchanged(auth)
+@pytest.mark.parametrize("values,seconds", [
+    ({}, 600), ({"expires_in": 900}, 900), ({"expiresIn": "180"}, 180),
+    ({"expireTime": 1800000123000}, 123), ({"expires_at": "1800000040"}, 40),
+    ({"expires_in": "invalid"}, 600), ({"expireTime": None}, 600),
+])
+def test_login_uses_server_expiry_or_ten_minute_fallback(auth, monkeypatch, values, seconds):
+    monkeypatch.setattr(auth.worker, "time", lambda: 1800000000)
+    auth.login.update(values)
+    grant = auth.worker.authenticate({}, with_expiry=True)
+    assert grant.token == "renewed-token" and grant.expires_at == 1800000000 + seconds
+    assert "renewed-token" not in repr(grant)
+    assert auth.worker.authenticate({}) == "renewed-token"
 
 
-def test_captcha_goes_only_to_requesting_page_with_original_month(auth):
-    auth.session.lease_token = "expired-token"
-    auth.failures = [(401, 200)]
-    auth.captcha = {"code": 200, "uuid": "offline-challenge", "img": "aGk="}
-    _sync(auth)
-    auth.page._login.assert_called_once()
-    request, = auth.page._login.call_args.args
-    assert request.page is auth.page and request.month == CUTOVER
-    assert request.challenge == ("offline-challenge", b"hi")
-    assert auth.challenges == 1 and not auth.logins and not auth.session.lease_token
-    _unchanged(auth)
-
-
-@pytest.mark.parametrize("fresh", [False, True])
-def test_expired_again_returns_to_login_instead_of_looping(auth, fresh):
-    auth.session.lease_token = "expired-token"
-    auth.failures = [(401, 200), (200, 401)]
-    _sync(auth, fresh=fresh)
-    assert len(auth.logins) == auth.challenges == (0 if fresh else 1)
-    assert len(auth.accesses) == (1 if fresh else 2)
-    assert not auth.session.lease_token and "登录已失效" in auth.session.message
-    auth.page._login.assert_called_once()
-    _unchanged(auth)
+@pytest.mark.parametrize("seconds", [-1, 0, 120, 900])
+def test_token_expiry_and_earlier_login_deadline(auth, monkeypatch, seconds):
+    monkeypatch.setattr(auth.worker, "time", lambda: 1800000000)
+    claims = json.dumps({"exp": 1800000000 + seconds}).encode()
+    payload = urlsafe_b64encode(claims).decode().rstrip("=")
+    auth.login.update(token=f"header.{payload}.test", expiresIn=700)
+    if seconds <= 0:
+        with pytest.raises(ValueError, match="失效"):
+            auth.worker.authenticate({}, with_expiry=True)
+    else:
+        grant = auth.worker.authenticate({}, with_expiry=True)
+        assert grant.expires_at == 1800000000 + min(seconds, 700)
 
 
 @pytest.mark.parametrize("reply", [
     {"code": 500}, {"code": 200}, {"code": 200, "token": " "}, {"code": 200, "token": "invalid token"},
 ])
-def test_failed_reauthentication_keeps_snapshot_and_requests_login(auth, reply):
-    auth.session.lease_token = "expired-token"
-    auth.failures = [(200, 401)]
+def test_failed_login_cannot_issue_a_grant(auth, reply):
     auth.login = reply
-    _sync(auth)
-    assert auth.accesses == ["Bearer expired-token"] and len(auth.logins) == 1
-    auth.page._login.assert_called_once()
-    assert auth.page._login.call_args.args[0].message and not auth.session.lease_token
+    with pytest.raises(ValueError):
+        auth.worker.authenticate({}, with_expiry=True)
     _unchanged(auth)
 
 
+@pytest.mark.parametrize("clock", ["time", "monotonic"])
+def test_deadline_locks_without_another_request(auth, monkeypatch, clock):
+    from windows.payment import session
+
+    now = [1800000000]
+    monkeypatch.setattr(session, clock, lambda: now[0])
+    auth.session.sign_in("temporary")
+    now[0] += 599
+    auth.session._check_deadline()
+    assert auth.session.check_access()
+    now[0] += 1
+    auth.session._check_deadline()
+    assert not auth.session.check_access() and not auth.session.ledger.bindings
+    assert not auth.logins and not auth.accesses
+
+
 @pytest.mark.parametrize("delayed", [False, True])
-def test_cancel_prevents_login_prompt_and_snapshot_update(auth, delayed):
-    auth.captcha = {"code": 200, "uuid": "offline-challenge", "img": "aGk="}
+def test_cancel_prevents_snapshot_update(auth, delayed):
     auth.session.sync_month(auth.page, CUTOVER)
     task = auth.session.task
     if delayed:
-        # 验证码已返回，完成信号尚未送到界面，此时取消仍应阻止弹窗。
         result = task.action(task.cancel.is_set, task.signals.progress.emit)
         auth.session.cancel()
         auth.session._done(result)
@@ -251,7 +231,5 @@ def test_cancel_prevents_login_prompt_and_snapshot_update(auth, delayed):
         auth.session.cancel()
         task.run()
     assert auth.session.task is None and "已取消" in auth.session.message
-    assert auth.challenges == int(delayed) and not auth.logins and not auth.accesses
-    auth.page._login.assert_not_called()
-    auth.other._login.assert_not_called()
+    assert not auth.logins and not auth.challenges
     _unchanged(auth)
