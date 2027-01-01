@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""页签 1 记录量化：汇总卡 + 流式工具栏 + 按天分组的记录表。"""
+"""页签 1 记录量化：汇总卡、周目标进度、筛选工具栏与按天分组的记录表。"""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+import time
+from datetime import date
+
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QClipboard
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QGridLayout, QApplication,
                                QHeaderView, QAbstractItemView, QTableWidgetItem)
@@ -12,32 +15,37 @@ from qfluentwidgets import (TableWidget, ComboBox, SearchLineEdit, PushButton,
 
 from core.design_tokens import SPACE, DEFAULT_GAP
 from core.ops_link_delegate import LINKS_ROLE
+from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
 from core.utils import show_info_bar
 from database import worklog_db
 from windows.worklog.common import (CardBox, FlowToolbar, IconBlock, RateRing,
-                                    SummaryCard, DateBox, category_tag,
-                                    status_tag, member_color, accent_press,
-                                    color_hex, day_label, parse_iso, weekday_zh,
-                                    fmt_hours, px_font, text_color_tier)
+                                    SummaryCard, DateBox, WeekGoalBar,
+                                    category_tag, status_tag, member_color,
+                                    accent_press, color_hex, day_label,
+                                    parse_iso, weekday_zh, fmt_hours, px_font,
+                                    text_color_tier)
 from windows.worklog.controller import WorklogController
 from windows.worklog.delegate import (ROLE_GROUP, ROLE_AVATAR, ROLE_TAG,
                                       ROLE_BAR, install_worklog_delegate)
 from windows.worklog.dialogs import EditWorklogDialog
+from windows.worklog.recycle import RecycleBinDialog
 
-# 稿 340-346 的列宽：工作内容列吸收剩余宽度，其余定宽
+# 工作内容列吸收剩余宽度，操作列放得下编辑、复制、删除三条链接
 _COLUMNS = (
     ("日期", 96), ("成员", 110), ("工作内容", 0), ("项目", 110), ("分类", 84),
-    ("工时", 64), ("进度", 130), ("状态", 76), ("操作", 96),
+    ("工时", 64), ("进度", 130), ("状态", 76), ("操作", 132),
 )
-_ROW_H = 38          # 稿 147：数据行 padding 10px 上下 + 13px 行
-_GROUP_ROW_H = 30    # 稿 149：分组行 padding 6px 上下
+_ROW_H = 38
+_GROUP_ROW_H = 30
+_PROGRESS_TOAST_GAP = 1.5
 
 
 class RecordsPage(QWidget):
-    """记录量化页：本页所有后台线程挂在 ``self._ctl`` 上。"""
+    """记录量化页：本页后台线程都挂在 self._ctl 上，数据变动经 data_changed 通知容器的其它页签。"""
+
+    data_changed = Signal()
 
     def __init__(self, parent=None):
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._ctl = WorklogController(self)
         self._seq = 0
@@ -47,20 +55,24 @@ class RecordsPage(QWidget):
         self._members = []
         self._categories = []
         self._projects = []
-        self._row_ids = []          # 表格行号 → 记录 id
+        self._templates = []
+        self._week_goal = 0.0
+        self._options_loaded = False
+        self._row_ids = []
         self._loaded_once = False
-        self._pending_locate = None  # 时间轴跳转过来的记录 id，填表后选中
+        self._pending_locate = None
+        self._last_progress_toast = 0.0
 
         root = QVBoxLayout(self)
-        # 稿 84 .pv-body 的 padding：上 16 左右 28 下 24
         root.setContentsMargins(28, SPACE[4], 28, SPACE[6])
         root.setSpacing(DEFAULT_GAP)
         self._build_cards(root)
+        self.goal_bar = WeekGoalBar(self)
+        root.addWidget(self.goal_bar)
         self._build_toolbar(root)
         self._build_table(root)
         self._connect()
 
-        # 先把业务方法调用准备好，再接着处理实例字段赋值，几步连着做完
         self._search_timer = QTimer(self)
         self._search_timer.setInterval(300)
         self._search_timer.setSingleShot(True)
@@ -69,8 +81,6 @@ class RecordsPage(QWidget):
     # 布局
 
     def _build_cards(self, root):
-        """稿 309-325：四等分汇总卡，gap 12。"""
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         wrap = QWidget(self)
         grid = QGridLayout(wrap)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -92,14 +102,11 @@ class RecordsPage(QWidget):
         root.addWidget(wrap)
 
     def _build_toolbar(self, root):
-        """稿 327-336：日期组 + 三个筛选 + 搜索，右侧复制周报/新增记录。"""
-        # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
         bar = FlowToolbar(self)
         self.date_box = DateBox(bar)
         self.date_box.dateChanged.connect(lambda _d: self.refresh())
         bar.addWidget(self.date_box)
 
-        # 先把界面控件准备好，再接着处理布局和间距，几步连着做完
         self.cbo_member = ComboBox(bar)
         self.cbo_member.setMinimumWidth(120)
         self.cbo_category = ComboBox(bar)
@@ -107,20 +114,20 @@ class RecordsPage(QWidget):
         self.cbo_status = ComboBox(bar)
         self.cbo_status.setMinimumWidth(120)
         for cbo in (self.cbo_member, self.cbo_category, self.cbo_status):
-            # 把信号回调和布局和间距放在一起做，处理完的结果直接给后面用
             cbo.currentIndexChanged.connect(lambda _i: self.refresh())
             bar.addWidget(cbo)
 
-        # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         self.edt_search = SearchLineEdit(bar)
         self.edt_search.setFixedWidth(200)
-        self.edt_search.setPlaceholderText("搜索内容 / 项目 / 备注")
+        self.edt_search.setPlaceholderText("搜索内容/项目/备注")
         self.edt_search.textChanged.connect(
             lambda _t: self._search_timer.start())
         bar.addWidget(self.edt_search)
 
-        # 连续完成布局和间距以及界面控件，每一步都在为下一句做铺垫
         bar.addRight()
+        self.btn_recycle = PushButton(FluentIcon.DELETE, "回收站", bar)
+        self.btn_recycle.clicked.connect(lambda _=False: self._on_recycle())
+        bar.addWidget(self.btn_recycle)
         self.btn_report = PushButton(FluentIcon.COPY, "复制周报", bar)
         self.btn_report.clicked.connect(lambda _=False: self._on_copy_report())
         bar.addWidget(self.btn_report)
@@ -130,8 +137,6 @@ class RecordsPage(QWidget):
         root.addWidget(bar)
 
     def _build_table(self, root):
-        """稿 339-356：贴边表格卡 + 自绘委托；竖表头隐藏。"""
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         card = CardBox(padding=0, parent=self)
         self._table = TableWidget(card)
         self._table.setColumnCount(len(_COLUMNS))
@@ -152,17 +157,16 @@ class RecordsPage(QWidget):
             if w:
                 self._table.setColumnWidth(i, w)
             else:
-                # 工作内容列吸收剩余宽度；不能用 setStretchLastSection，那会把最后的操作列拉宽
                 header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
-        # 这一段连着处理业务方法调用和信号回调，前后顺序接起来看更清楚
         install_worklog_delegate(self._table, self._on_ops_link,
                                  self._on_step_progress)
         self._table.doubleClicked.connect(lambda _idx: self._on_edit())
+        bind_table_copy_shortcut(self._table)
+        bind_refresh_shortcut(self, self.refresh)
         card.lay.addWidget(self._table)
 
-        # 空态提示叠在表格上：表格自身没有「居中占位一行」的能力，塞进模型又会和分组带的行号算法搅在一起
-        self._lbl_empty = BodyLabel("本周还没有记录，点右上角「新增记录」开始留痕",
-                                    card)
+        # 空态提示叠在表格上，表格自身没有居中占位行的能力，塞进模型又会和分组行号搅在一起
+        self._lbl_empty = BodyLabel("", card)
         self._lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._lbl_empty.setFont(px_font(13))
         self._lbl_empty.setTextColor(*text_color_tier(3))
@@ -172,7 +176,6 @@ class RecordsPage(QWidget):
         root.addWidget(card, 1)
 
     def _connect(self):
-        # 把这组控件的事件信号一次性绑好，处理逻辑都放在各自的函数里
         ctl = self._ctl
         ctl.rows_ready.connect(self._on_rows)
         ctl.groups_ready.connect(self._on_groups)
@@ -194,32 +197,30 @@ class RecordsPage(QWidget):
     # 取数
 
     def showEvent(self, event):
-        """首屏取数放在首次显示：构造时 Hub 还没挂进主窗口，查了也没处画。"""
         super().showEvent(event)
         if not self._loaded_once:
-            # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
             self._loaded_once = True
             self.initial_load()
 
     def initial_load(self):
-        """Hub 切到本页时调一次：候选 + 首屏数据。"""
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._ctl.fetch_options()
         self.refresh()
 
     def detach_workers(self):
-        """PivotPage 切页/关窗时的收尾钩子。"""
         self._ctl.stop_all()
 
     def on_options_changed(self):
-        """成员/分类被页签 5 改动后由 Hub 广播：候选与数据都要重拉。"""
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
+        """成员或分类被页签 5 改动后由 Hub 广播，候选与数据都要重拉。"""
+        self._ctl.fetch_options()
+        self.refresh()
+
+    def on_data_changed(self):
+        """其它页签写入或修改记录后由 Hub 广播。"""
         self._ctl.fetch_options()
         self.refresh()
 
     def locate_record(self, rec):
-        """时间轴点条目的落点：已在表里直接选中，不在就把锚点日挪到记录所在周重查、填表后再选中。"""
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
+        """时间轴点条目的落点：已在表里直接选中；不在则清掉筛选、对齐日期重查后再选中。"""
         rec = rec or {}
         rid = rec.get("id")
         if not rid:
@@ -227,13 +228,23 @@ class RecordsPage(QWidget):
         if rid in self._row_ids:
             self._select_row_of(rid)
             return
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
+        self._reset_filters_silent()
         self._pending_locate = rid
         d = parse_iso(rec.get("work_date"))
         if d.isValid() and d != self.date_box.date():
-            self.date_box.setDate(d)      # dateChanged 会带出一次 refresh
+            self.date_box.setDate(d)
         else:
             self.refresh()
+
+    def _reset_filters_silent(self):
+        self._search_timer.stop()
+        self.edt_search.blockSignals(True)
+        self.edt_search.clear()
+        self.edt_search.blockSignals(False)
+        for cbo in (self.cbo_member, self.cbo_category, self.cbo_status):
+            cbo.blockSignals(True)
+            cbo.setCurrentIndex(0)
+            cbo.blockSignals(False)
 
     def _filters(self) -> dict:
         start, end = worklog_db.week_range(
@@ -248,9 +259,14 @@ class RecordsPage(QWidget):
             "keyword": self.edt_search.text().strip(),
         }
 
+    def _has_active_filter(self) -> bool:
+        return bool((self.cbo_member.currentData() or 0)
+                    or self.cbo_category.currentIndex() > 0
+                    or self.cbo_status.currentIndex() > 0
+                    or self.edt_search.text().strip())
+
     def refresh(self):
-        """三族查询并发；seq 递增让晚到的旧结果作废。"""
-        # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
+        """三族查询并发，seq 递增让晚到的旧结果作废。"""
         self._seq += 1
         seq = self._seq
         self._rows = self._groups = self._totals = None
@@ -262,21 +278,18 @@ class RecordsPage(QWidget):
     def _on_rows(self, rows, seq):
         if seq != self._seq:
             return
-        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self._rows = rows or []
         self._maybe_populate()
 
     def _on_groups(self, groups, seq):
         if seq != self._seq:
             return
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._groups = groups or []
         self._maybe_populate()
 
     def _on_totals(self, totals, seq):
         if seq != self._seq:
             return
-        # 先把运行字段收进实例字段，后面的方法直接读这些成员
         self._totals = totals or {}
         self._maybe_populate()
 
@@ -286,14 +299,13 @@ class RecordsPage(QWidget):
         show_info_bar(msg, "error", title="加载失败", parent=self, duration=4000)
 
     def _maybe_populate(self):
-        """三族都到齐才填：任缺其一就等，避免表格与分组头数字对不上。"""
+        """三族数据都到齐才填，任意缺一就等，避免表格与分组头数字对不上。"""
         if self._rows is None or self._groups is None or self._totals is None:
             return
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         self._fill_cards()
         self._fill_table()
 
-    # 填卡 / 填表
+    # 填卡与填表
 
     def _anchor_group(self) -> dict:
         anchor = self.date_box.date().toString("yyyy-MM-dd")
@@ -303,7 +315,6 @@ class RecordsPage(QWidget):
         return {}
 
     def _fill_cards(self):
-        # 统一刷新这组控件的状态，避免有的能用有的还停在旧状态
         g = self._anchor_group()
         t = self._totals or {}
         self.card_hours.setValue(fmt_hours(g.get("hours")), "h")
@@ -314,9 +325,18 @@ class RecordsPage(QWidget):
         self.card_rate.setValue("%d%%" % rate, "",
                                 value_color=color_hex("success"))
         self.card_percap.setValue(t.get("per_capita") or 0, "h/人·日")
+        self._fill_goal()
+
+    def _fill_goal(self):
+        """目标进度按锚点日所在自然周算，锚点不在本周时标题改称该周。"""
+        t = self._totals or {}
+        anchor = self.date_box.date().toString("yyyy-MM-dd")
+        cur_monday, _cur_sunday = worklog_db.week_range(date.today().isoformat())
+        anchor_monday, _anchor_sunday = worklog_db.week_range(anchor)
+        scope = "本周" if anchor_monday == cur_monday else "该周"
+        self.goal_bar.set_data(t.get("hours", 0.0), self._week_goal, scope)
 
     def _fill_table(self):
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         table = self._table
         table.setRowCount(0)
         self._row_ids = []
@@ -325,31 +345,30 @@ class RecordsPage(QWidget):
         for rec in self._rows or []:
             wd = rec.get("work_date") or ""
             if wd != last_date:
-                # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
                 self._append_group_row(wd, groups.get(wd))
                 last_date = wd
             self._append_record_row(rec)
-        # 把中间变量计算和控件状态放在一起做，处理完的结果直接给后面用
         empty = table.rowCount() == 0
+        if empty:
+            self._lbl_empty.setText(
+                "没有符合筛选条件的记录" if self._has_active_filter()
+                else "本周还没有记录")
         self._lbl_empty.setVisible(empty)
         if empty:
             self._place_empty()
         if self._pending_locate:
-            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             rid, self._pending_locate = self._pending_locate, None
             self._select_row_of(rid)
 
     def _select_row_of(self, record_id):
         for row, rid in enumerate(self._row_ids):
             if rid == record_id:
-                # 这一段按顺序调用相关方法，把数据一步步处理到位
                 self._table.selectRow(row)
                 self._table.scrollToItem(self._table.item(row, 0))
                 return
 
     def _append_group_row(self, work_date, group):
-        """分组带行：文案只挂在第 0 列，其余列只铺底色。"""
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
+        """分组带行，文案只挂在第 0 列，其余列负责铺满整行底色。"""
         d = parse_iso(work_date)
         g = group or {}
         text = "%s %s — %d 人　%d 项　%sh　完成率 %d%%" % (
@@ -361,16 +380,14 @@ class RecordsPage(QWidget):
         self._table.insertRow(row)
         self._table.setRowHeight(row, _GROUP_ROW_H)
         for col in range(len(_COLUMNS)):
-            # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
             item = QTableWidgetItem("")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)   # 分组行不可选不可编辑
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
             if col == 0:
                 item.setData(ROLE_GROUP, text)
             self._table.setItem(row, col, item)
         self._row_ids.append(None)
 
     def _append_record_row(self, rec):
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         table = self._table
         row = table.rowCount()
         table.insertRow(row)
@@ -388,11 +405,9 @@ class RecordsPage(QWidget):
             "",
         )
         for col, text in enumerate(values):
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
             item = QTableWidgetItem(text)
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             table.setItem(row, col, item)
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         name = rec.get("member_alias") or rec.get("member_name") or "？"
         table.item(row, 1).setData(
             ROLE_AVATAR, (name[:1], member_color(rec.get("member_id")), name))
@@ -405,6 +420,7 @@ class RecordsPage(QWidget):
             + status_tag(rec.get("status")))
         table.item(row, 8).setData(
             LINKS_ROLE, [("编辑", "primary", "edit"),
+                         ("复制", "primary", "copy"),
                          ("删除", "danger", "del")])
         self._row_ids.append(rec.get("id"))
 
@@ -422,34 +438,33 @@ class RecordsPage(QWidget):
     # 交互
 
     def _on_options(self, data):
-        """候选到位：重建三个筛选框。"""
-        # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
+        self._options_loaded = True
+        data = data or {}
         self._members = data.get("members") or []
         self._categories = data.get("categories") or []
         self._projects = data.get("projects") or []
+        self._templates = data.get("templates") or []
+        self._week_goal = float(data.get("week_goal") or 0)
         self._refill_filter_combos()
+        if self._totals is not None:
+            self._fill_goal()
 
     def _refill_filter_combos(self):
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         keep_m = self.cbo_member.currentData() or 0
         keep_c = self.cbo_category.currentText()
         keep_s = self.cbo_status.currentText()
         for cbo in (self.cbo_member, self.cbo_category, self.cbo_status):
             cbo.blockSignals(True)
-        # 连续完成控件状态以及业务方法调用，每一步都在为下一句做铺垫
         self.cbo_member.clear()
         self.cbo_member.addItem("全部成员", userData=0)
         for m in self._members:
             self.cbo_member.addItem(m.get("alias") or m.get("name") or "",
                                     userData=m.get("id"))
-        # 这一段连着处理控件状态和业务方法调用，前后顺序接起来看更清楚
         self.cbo_category.clear()
         self.cbo_category.addItem("全部分类")
         for c in self._categories:
-            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             name = c.get("name") if isinstance(c, dict) else str(c)
             self.cbo_category.addItem(name)
-        # 先把控件状态准备好，再接着处理业务方法调用，几步连着做完
         self.cbo_status.clear()
         self.cbo_status.addItem("全部状态")
         self.cbo_status.addItems(list(worklog_db.STATUSES))
@@ -457,7 +472,6 @@ class RecordsPage(QWidget):
         self.cbo_member.setCurrentIndex(max(0, i))
         for cbo, keep in ((self.cbo_category, keep_c),
                           (self.cbo_status, keep_s)):
-            # 把中间变量计算和控件状态放在一起做，处理完的结果直接给后面用
             j = cbo.findText(keep)
             cbo.setCurrentIndex(max(0, j))
         for cbo in (self.cbo_member, self.cbo_category, self.cbo_status):
@@ -476,55 +490,107 @@ class RecordsPage(QWidget):
             return
         if action == "edit":
             self._on_edit(rec)
+        elif action == "copy":
+            self._on_copy_record(rec)
         elif action == "del":
             self._on_delete(rec)
 
     def _on_step_progress(self, row, percent):
-        """进度格滚轮/双击：落库后整页刷新。"""
         rec = self._rec_at_row(row)
         if rec is None:
             return
         self._ctl.mutate("progress", worklog_db.set_progress,
                          rec.get("id"), percent)
 
-    def _on_mutation_done(self, tag, _payload):
+    def _on_mutation_done(self, tag, payload):
         if tag == "progress":
-            show_info_bar("进度已更新", "success", parent=self, duration=1500)
+            if not payload:
+                show_info_bar("进度未更新，记录可能已被删除", "warning",
+                              parent=self, duration=2500)
+            else:
+                now = time.monotonic()
+                if now - self._last_progress_toast >= _PROGRESS_TOAST_GAP:
+                    self._last_progress_toast = now
+                    show_info_bar("进度已更新", "success", parent=self,
+                                  duration=1200)
         elif tag == "delete":
-            show_info_bar("记录已删除", "success", parent=self, duration=2000)
+            show_info_bar("记录已删除，可在回收站恢复" if payload
+                          else "删除失败，记录可能已不存在",
+                          "success" if payload else "warning",
+                          parent=self, duration=2500)
         self.refresh()
+        self.data_changed.emit()
+
+    def _on_dialog_saved(self):
+        self.refresh()
+        self.data_changed.emit()
+
+    def _dialog_ctx(self) -> dict:
+        return {
+            "members": self._members,
+            "categories": self._categories,
+            "projects": self._projects,
+            "templates": self._templates,
+        }
+
+    def _ready_for_dialog(self) -> bool:
+        if self._options_loaded:
+            return True
+        self._ctl.fetch_options()
+        show_info_bar("正在加载成员与分类，请稍候", "info", parent=self,
+                      duration=2000)
+        return False
 
     def _on_add(self):
-        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
+        if not self._ready_for_dialog():
+            return
+        if not any(m.get("active", 1) for m in self._members):
+            show_info_bar("请先在「成员与分类」中添加或启用成员", "warning",
+                          parent=self, duration=3000)
+            return
         dlg = EditWorklogDialog(parent=self.window(), continuous=True,
-                                on_saved=self.refresh,
-                                members=self._members,
-                                categories=self._categories,
-                                projects=self._projects)
+                                on_saved=self._on_dialog_saved,
+                                **self._dialog_ctx())
         dlg.exec()
+        self._ctl.fetch_options()
 
     def _on_edit(self, rec=None):
         rec = rec or self._rec_at_row(self._table.currentRow())
-        if rec is None:
+        if rec is None or not self._ready_for_dialog():
             return
-        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
         dlg = EditWorklogDialog(record=rec, parent=self.window(),
-                                on_saved=self.refresh,
-                                members=self._members,
-                                categories=self._categories,
-                                projects=self._projects)
+                                on_saved=self._on_dialog_saved,
+                                **self._dialog_ctx())
         dlg.exec()
+        self._ctl.fetch_options()
+
+    def _on_copy_record(self, rec):
+        if not self._ready_for_dialog():
+            return
+        copy = {k: rec.get(k) for k in worklog_db.RECORD_FIELDS if k in rec}
+        if copy.get("progress") is None:
+            copy["progress"] = 0
+        dlg = EditWorklogDialog(record=copy, parent=self.window(),
+                                continuous=True, on_saved=self._on_dialog_saved,
+                                **self._dialog_ctx())
+        dlg.exec()
+        self._ctl.fetch_options()
 
     def _on_delete(self, rec):
-        # 稿没画确认框，但删除是单向操作；仓库售后面板的同名操作也带确认
         if not MessageBox("删除记录",
-                          "确定删除「%s」这条记录？" % (rec.get("title") or ""),
+                          "确定删除「%s」这条记录？删除后可在回收站恢复"
+                          % (rec.get("title") or ""),
                           self.window()).exec():
             return
         self._ctl.mutate("delete", worklog_db.delete_record, rec.get("id"))
 
+    def _on_recycle(self):
+        dlg = RecycleBinDialog(self.window())
+        dlg.changed.connect(self._on_dialog_saved)
+        dlg.exec()
+        self._ctl.fetch_options()
+
     def _on_copy_report(self):
-        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         f = self._filters()
         self._ctl.build_report(f["date_from"], f["date_to"], f["member_id"],
                                title="周报")
@@ -534,7 +600,6 @@ class RecordsPage(QWidget):
             show_info_bar("本期没有可复制的记录", "warning", parent=self,
                           duration=3000)
             return
-        # 把显示文案和日志和用户提示放在一起做，处理完的结果直接给后面用
         QApplication.clipboard().setText(text, QClipboard.Mode.Clipboard)
         show_info_bar("周报已复制到剪贴板", "success", parent=self,
                       duration=2500)

@@ -678,12 +678,13 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
                                     "编码输出": FluentIcon.SAVE_AS,
                                     "环境检测": FluentIcon.COMMAND_PROMPT,
                                     "质量对比": FluentIcon.PIE_SINGLE},
-                # 工作留痕：五键必须与 WorkLogHub 的五个 addPage 文本逐字一致，少一个就退回内嵌 Pivot 形态
+                # 工作留痕：六键必须与 WorkLogHub 的六个 addPage 文本逐字一致，少一个就退回内嵌 Pivot 形态
                 "worklogHub": {"记录量化": FluentIcon.DOCUMENT,
                                "时间轴": FluentIcon.HISTORY,
                                "思维导图": FluentIcon.VIEW,
                                "统计汇总": FluentIcon.PIE_SINGLE,
-                               "成员与分类": FluentIcon.PEOPLE},
+                               "成员与分类": FluentIcon.PEOPLE,
+                               "番茄钟": FluentIcon.STOP_WATCH},
             }.get(key)
             factory = getattr(hub, "create_popout", type(hub))
             win = HubPopoutWindow(factory, self, title,

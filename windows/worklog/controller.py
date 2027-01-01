@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""工作留痕异步编排层：五个页签所有 QThread 的归属地。"""
+"""工作留痕异步编排层：各页签的 QThread 都挂在这里。"""
 
 from PySide6.QtCore import QObject, Signal
 
@@ -8,24 +8,28 @@ from workers.worklog_worker import spawn
 
 
 def _load_options() -> dict:
-    """一次取齐下拉候选：成员 / 分类 / 历史项目名。拆三个 worker 会多出两次线程创建与三处 error 落点，而这些候选彼此独立、总量都很小，一趟取完更简单。模块级函数而非方法：它跑在 worker 线程里，不该碰 self。"""
+    """一次取齐下拉候选、模板与周目标；这些数据量都小且相互独立，拆多个 worker 只会多出线程开销和错误落点。"""
     return {
         "members": worklog_db.list_members(),
         "categories": worklog_db.list_categories(),
         "projects": worklog_db.project_candidates(),
+        "templates": worklog_db.list_templates(),
+        "week_goal": worklog_db.get_week_goal(),
+        "category_usage": worklog_db.category_usage_map(),
     }
 
 
 class WorklogController(QObject):
-    """工作留痕面板的后台任务编排器。每个页签各持一个实例，这样 detach_workers 能按页面粒度收尾，不会把别的页签正在跑的查询打断。"""
+    """工作留痕面板的后台任务编排器。每个页签各持一个实例，收尾时按页面粒度停线程。"""
 
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     rows_ready = Signal(object, object)
     groups_ready = Signal(object, object)
     totals_ready = Signal(object, object)
     stacked_ready = Signal(object, object)
     cats_ready = Signal(object, object)
     summary_ready = Signal(object, object)
+    deleted_ready = Signal(object, object)
+    goal_ready = Signal(object, object)
     load_failed = Signal(str, object)
     options_ready = Signal(object)
     options_failed = Signal(str)
@@ -38,13 +42,15 @@ class WorklogController(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        # 属性名统一以 _worker 结尾，stop_all 靠 dir() 扫这个后缀；少一个后缀，关窗时那个线程就没人中断，页面销毁后回调会崩
+        # 属性名统一以 _worker 结尾，stop_all 靠 dir() 扫描后缀收线程
         self._rows_worker = None
         self._groups_worker = None
         self._totals_worker = None
         self._stacked_worker = None
         self._cats_worker = None
         self._summary_worker = None
+        self._deleted_worker = None
+        self._goal_worker = None
         self._options_worker = None
         self._mutate_worker = None
         self._export_worker = None
@@ -54,7 +60,7 @@ class WorklogController(QObject):
 
     @staticmethod
     def _running(worker) -> bool:
-        """worker 是否还在跑；底层 C++ 对象已销毁时按未运行处理。线程收尾后再去 isRunning 一个已 deleteLater 的包装对象会抛 RuntimeError，这里吞掉，调用方才不用每次判断都套 try。"""
+        """worker 是否还在跑；底层对象已销毁时按未运行处理。"""
         if worker is None:
             return False
         try:
@@ -63,7 +69,7 @@ class WorklogController(QObject):
             return False
 
     def is_running(self, *attrs) -> bool:
-        """给定属性名里是否有正在运行的。名字可带或不带前导下划线与 ``_worker`` 后缀：调用方按业务叫"rows" 更直观，属性上却带前后缀，统一在这里补。"""
+        """给定属性名里是否有正在运行的线程，名字可带或不带前后缀。"""
         for attr in attrs:
             name = attr if attr.startswith("_") else "_" + attr
             if not name.endswith("_worker"):
@@ -73,7 +79,7 @@ class WorklogController(QObject):
         return False
 
     def stop_all(self):
-        """请求中断所有后台线程；只 interrupt 不 wait，与主窗口口径一致。扫 dir(self) 找 *_worker 后缀而不是逐个点名：新加线程时漏改清单不会报错，只会在关窗时崩，所以让扫描自动覆盖更安全。"""
+        """请求中断全部后台线程，只 interrupt 不 wait，与主窗口口径一致。"""
         for attr in dir(self):
             if not attr.endswith("_worker"):
                 continue
@@ -88,11 +94,10 @@ class WorklogController(QObject):
     # 查询
 
     def _start_query(self, attr, signal, seq, func, *args, **kwargs):
-        """起一族查询：先中断同族的上一条，结果与错误都带 seq 回传。error 必须接，只接 result 的 worker 一旦抛异常就静默失败，界面停在旧数据上。"""
+        """起一类查询：先中断同族上一条，结果与错误都带 seq 回传。"""
         cur = getattr(self, attr, None)
         if self._running(cur):
             cur.requestInterruption()
-        # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
         worker = spawn(func,
                        lambda result, _s=seq: signal.emit(result, _s),
                        lambda msg, _s=seq: self.load_failed.emit(msg, _s),
@@ -100,42 +105,45 @@ class WorklogController(QObject):
         setattr(self, attr, worker)
 
     def query_records(self, seq, **filters):
-        """记录明细。"""
         self._start_query("_rows_worker", self.rows_ready, seq,
                           worklog_db.query_records, **filters)
 
     def query_groups(self, seq, **filters):
-        """按天聚合。"""
         self._start_query("_groups_worker", self.groups_ready, seq,
                           worklog_db.daily_groups, **filters)
 
     def query_totals(self, seq, **filters):
-        """区间总计。"""
         self._start_query("_totals_worker", self.totals_ready, seq,
                           worklog_db.totals, **filters)
 
     def query_stacked(self, seq, date_from, date_to, member_id=0):
-        """按天×成员堆叠。"""
         self._start_query("_stacked_worker", self.stacked_ready, seq,
                           worklog_db.stacked_daily, date_from, date_to,
                           member_id)
 
     def query_categories(self, seq, date_from, date_to, member_id=0):
-        """按分类聚合工时。"""
         self._start_query("_cats_worker", self.cats_ready, seq,
                           worklog_db.category_hours, date_from, date_to,
                           member_id)
 
     def query_member_summary(self, seq, date_from, date_to):
-        """成员汇总。"""
         self._start_query("_summary_worker", self.summary_ready, seq,
                           worklog_db.member_summary, date_from, date_to)
+
+    def query_deleted(self, seq, keyword=""):
+        self._start_query("_deleted_worker", self.deleted_ready, seq,
+                          worklog_db.list_deleted, keyword=keyword)
+
+    def query_goal_totals(self, seq, date_from, date_to):
+        """统计页的周目标进度只算总工时，不带成员筛选，与目标口径一致。"""
+        self._start_query("_goal_worker", self.goal_ready, seq,
+                          worklog_db.totals, date_from=date_from,
+                          date_to=date_to)
 
     def fetch_options(self) -> bool:
         """拉下拉候选；已有在跑则跳过。"""
         if self._running(self._options_worker):
             return False
-        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         worker = spawn(_load_options,
                        lambda data: self.options_ready.emit(data),
                        lambda msg: self.options_failed.emit(msg))
@@ -145,8 +153,7 @@ class WorklogController(QObject):
     # 写操作
 
     def mutate(self, tag: str, func, *args) -> bool:
-        """单条写操作。tag 告诉页面这是哪一种写，据此决定怎么收尾。不做「已有在跑就跳过」的拦截：连续录入会连着提交多条，拦下来就等于吞掉用户的输入。"""
-        # 连续完成中间变量计算以及实例字段赋值，每一步都在为下一句做铺垫
+        """单条写操作，tag 标识操作类型；不拦截连续提交，否则连续录入会吞输入。"""
         worker = spawn(func,
                        lambda payload, _t=tag:
                        self.mutation_done.emit(_t, payload),
@@ -158,10 +165,9 @@ class WorklogController(QObject):
 
     def export_xlsx(self, path: str, date_from="", date_to="",
                     member_id=0) -> bool:
-        """导出整表；已有导出在跑则忽略本次触发。走 query_records(limit=0) 的整表口径：分页查询被钳在 1~500 行，拿它导出会在数据量大时静默少行。"""
+        """导出整表；已有导出在跑则忽略本次触发。"""
         if self._running(self._export_worker):
             return False
-        # 这一段连着处理中间变量计算和实例字段赋值，前后顺序接起来看更清楚
         worker = spawn(worklog_db.export_xlsx,
                        lambda count: self.export_done.emit(count),
                        lambda msg: self.export_failed.emit(msg),
@@ -171,10 +177,9 @@ class WorklogController(QObject):
 
     def build_report(self, date_from="", date_to="", member_id=0,
                      title="") -> bool:
-        """后台拼报告纯文本；剪贴板与 InfoBar 由页面在槽里做。QClipboard 只能在 GUI 线程碰，所以 worker 只负责拼串。"""
+        """后台拼报告纯文本，剪贴板与提示由页面在槽里处理。"""
         if self._running(self._report_worker):
             return False
-        # 把中间变量计算和实例字段赋值放在一起做，处理完的结果直接给后面用
         worker = spawn(worklog_db.build_report_text,
                        lambda text: self.report_ready.emit(text),
                        lambda msg: self.report_failed.emit(msg),

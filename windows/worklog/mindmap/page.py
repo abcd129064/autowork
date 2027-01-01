@@ -10,6 +10,7 @@ from qfluentwidgets import BodyLabel, ComboBox, isDarkTheme, qconfig
 
 from core.design_tokens import (FONT_WEIGHTS, GRAY_DARK, GRAY_LIGHT,
                                 MINDMAP_TOKENS, RADIUS, TYPE_SCALE_PX)
+from core.table_shortcuts import bind_refresh_shortcut
 from core.utils import show_info_bar
 from database import worklog_db
 from windows.worklog.common import (FlowToolbar, WorklogPage, category_color,
@@ -40,7 +41,7 @@ _BAR_W, _BAR_H = 24, 6      # 稿 490 的迷你进度条
 _EMPTY_H = 400              # 稿 467 svg 的 height：首帧还没数据时铺点阵底用
 _MAX_NODES = 500            # 稿 512 的护栏
 
-# 项目 / 日期两条轴的分支配色板：不含 accent，按名字码点求和取模而非 hash()——后者带 PYTHONHASHSEED 随机化，同一分支每次启动换色
+# 项目与日期轴的分支配色板不含 accent；按名字码点求和取模，不用 hash()，后者受 PYTHONHASHSEED 影响，同一分支每次启动会换色
 _BRANCH_KEYS = ("accent_dark", "info", "success", "warning", "violet", "lime")
 
 
@@ -82,12 +83,10 @@ def _tokens():
 class _NodeItem(QGraphicsObject):
     """节点基类：矩形 + 圆角 + 左键单击/双击信号。用 QGraphicsObject 而不是 QGraphicsItem：折叠与开对话框都要回调页面，图元自带 Signal 比挂裸函数属性稳。"""
 
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
     clicked = Signal(object)
     doubleClicked = Signal(object)
 
     def __init__(self, w, h, parent=None):
-        # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__(parent)
         self._w = float(w)
         self._h = float(h)
@@ -98,14 +97,12 @@ class _NodeItem(QGraphicsObject):
         return QRectF(-1, -1, self._w + 2, self._h + 2)
 
     def shape(self):
-        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         path = QPainterPath()
         path.addRoundedRect(QRectF(0, 0, self._w, self._h),
                             _NODE_R, _NODE_R)
         return path
 
     def _round_path(self, inset=0.0):
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         path = QPainterPath()
         r = QRectF(inset, inset, self._w - 2 * inset, self._h - 2 * inset)
         path.addRoundedRect(r, _NODE_R, _NODE_R)
@@ -113,7 +110,6 @@ class _NodeItem(QGraphicsObject):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            # 这一段连着处理结果通知和业务方法调用，前后顺序接起来看更清楚
             self.clicked.emit(self)
             event.accept()
             return
@@ -121,7 +117,6 @@ class _NodeItem(QGraphicsObject):
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            # 先把结果通知准备好，再接着处理业务方法调用，几步连着做完
             self.doubleClicked.emit(self)
             event.accept()
             return
@@ -132,13 +127,11 @@ class _RootNode(_NodeItem):
     """根节点：主色实底 + 「本周工作总览」+「38 项　112.5h」。"""
 
     def __init__(self, title, sub):
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(_ROOT_W, _ROOT_H)
         self._title = title
         self._sub = sub
 
     def paint(self, painter, _option, _widget=None):
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(color_hex("accent")))
@@ -159,7 +152,6 @@ class _GroupNode(_NodeItem):
     """二级分支：分组色实底 + 名称+ −/+ 折叠钮。"""
 
     def __init__(self, key, label, sub, hex_color, collapsed=False):
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(_GROUP_W, _GROUP_H)
         self.key = key
         self.color = hex_color
@@ -171,12 +163,10 @@ class _GroupNode(_NodeItem):
         self.setToolTip("点击折叠 / 展开")
 
     def setCollapsed(self, value):
-        # 把传入的运行字段保存到成员属性里，后续方法不用再问外面要
         self.collapsed = bool(value)
         self.update()
 
     def paint(self, painter, _option, _widget=None):
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._color)
@@ -207,7 +197,6 @@ class _LeafNode(_NodeItem):
     """任务叶子：白底 + 分组色 55% 描边 + 标题/工时进度/迷你条。"""
 
     def __init__(self, rec, hex_color):
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(_LEAF_W, _LEAF_H)
         self.rec = rec
         self._stroke = QColor(hex_color)
@@ -217,7 +206,6 @@ class _LeafNode(_NodeItem):
         self.setToolTip("双击打开编辑对话框")
 
     def paint(self, painter, _option, _widget=None):
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         gray, mm = _tokens()
         painter.setBrush(QColor(gray["surface"]))
@@ -226,7 +214,6 @@ class _LeafNode(_NodeItem):
         # 内缩半个笔宽：不缩的话 1.2px 描边有一半画在几何矩形外，相邻叶子的描边会互相压到
         painter.drawPath(self._round_path(0.6))
 
-        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         text_w = _LEAF_W - 34 - 8 - 14      # 右侧让出迷你条
         title = self.rec.get("title") or "（无标题）"
         fm = QFontMetrics(px_font(TYPE_SCALE_PX["sm"]))
@@ -245,7 +232,6 @@ class _LeafNode(_NodeItem):
                          Qt.AlignmentFlag.AlignLeft
                          | Qt.AlignmentFlag.AlignVCenter, sub)
 
-        # 连续完成中间变量计算以及业务方法调用，每一步都在为下一句做铺垫
         bar_x = _LEAF_W - 34
         bar_y = (_LEAF_H - _BAR_H) / 2.0
         painter.setPen(Qt.PenStyle.NoPen)
@@ -253,7 +239,6 @@ class _LeafNode(_NodeItem):
         painter.drawRoundedRect(QRectF(bar_x, bar_y, _BAR_W, _BAR_H), 3, 3)
         fill_w = _BAR_W * max(0, min(100, progress)) / 100.0
         if fill_w > 0:
-            # 这组调用配合完成一段连贯处理，结果留给后面接着用
             painter.setBrush(self._fill)
             painter.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, _BAR_H), 3, 3)
 
@@ -262,7 +247,6 @@ class _LinkItem(QGraphicsObject):
     """贝塞尔连线：控制点取两端 x 的中点，横向 S 形。稿的路径 M190,200 C260,200 260,80 330,80 就是这个算式：260 = /2。"""
 
     def __init__(self, p1, p2, hex_color, width, alpha=1.0):
-        # 这一段按顺序调用相关方法，把数据一步步处理到位
         super().__init__()
         self._path = QPainterPath()
         mid = (p1.x() + p2.x()) / 2.0
@@ -278,7 +262,6 @@ class _LinkItem(QGraphicsObject):
         return self._path.boundingRect().adjusted(-3, -3, 3, 3)
 
     def paint(self, painter, _option, _widget=None):
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(self._color, self._width))
@@ -293,7 +276,6 @@ class _MindView(QGraphicsView):
     _DOT_STEP = 18
 
     def __init__(self, parent=None):
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
         super().__init__(parent)
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
@@ -322,7 +304,6 @@ class _MindView(QGraphicsView):
         self.viewport().update()
 
     def drawBackground(self, painter, rect):
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         gray, mm = _tokens()
         view = QRectF(self.mapToScene(self.viewport().rect()).boundingRect())
         path = QPainterPath()
@@ -342,7 +323,7 @@ class _MindView(QGraphicsView):
         while x <= rect.right():
             y = y0
             while y <= rect.bottom():
-                # 稿的 radial-gradient(circle at 1px 1px, … 1px)：半径 1 的圆点
+                # 稿里 radial-gradient 的圆点半径 1px，按 18px 网格铺满
                 painter.drawEllipse(QPointF(x + 1.0, y + 1.0), 1.0, 1.0)
                 y += step
             x += step
@@ -353,7 +334,6 @@ class _CanvasBox(QWidget):
     """稿 466 的 .mm-scroll 外框：高 430、圆角 6、1px --border。"""
 
     def __init__(self, parent=None):
-        # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         super().__init__(parent)
         self.setFixedHeight(430)
         lay = QVBoxLayout(self)
@@ -364,7 +344,6 @@ class _CanvasBox(QWidget):
         qconfig.themeChanged.connect(self.update)
 
     def paintEvent(self, _event):
-        # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
         gray, _mm = _tokens()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -380,8 +359,9 @@ class _CanvasBox(QWidget):
 class MindmapPage(WorklogPage):
     """思维导图页：只读回看 + 双击叶子编辑。"""
 
+    data_changed = Signal()
+
     def __init__(self, parent=None):
-        # 构造时把运行字段和运行字段存到 self 上，整个对象生命周期都能用
         super().__init__(parent)
         self._ctl = WorklogController(self)
         self._seq = 0
@@ -391,13 +371,13 @@ class MindmapPage(WorklogPage):
         self._members = []
         self._categories = []
         self._projects = []
+        self._templates = []
+        self._options_loaded = False
 
-        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         self._build_toolbar()
         self.canvas = _CanvasBox(self)
         self.lay.addWidget(self.canvas)
 
-        # 连续完成业务方法调用以及布局和间距，每一步都在为下一句做铺垫
         self._lbl_state = BodyLabel("", self.body)
         self._lbl_state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._lbl_state.setFont(px_font(TYPE_SCALE_PX["base"]))
@@ -406,40 +386,35 @@ class MindmapPage(WorklogPage):
         self.lay.addWidget(self._lbl_state)
         self.lay.addStretch(1)
 
-        # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
         self._ctl.rows_ready.connect(self._on_rows)
         self._ctl.load_failed.connect(self._on_load_failed)
         self._ctl.options_ready.connect(self._on_options)
         self._ctl.options_failed.connect(
             lambda msg: show_info_bar(msg, "error", title="候选加载失败",
                                       parent=self, duration=4000))
+        bind_refresh_shortcut(self, self.refresh)
 
     # 布局
 
     def _build_toolbar(self):
         """稿 460-465：分组维度 + 周期，右端只读说明。"""
-        # 连续完成中间变量计算以及界面控件，每一步都在为下一句做铺垫
         bar = FlowToolbar(self)
         self.cbo_axis = ComboBox(bar)
         self.cbo_axis.setMinimumWidth(150)
         for key, text in _AXES:
             self.cbo_axis.addItem(text, userData=key)
-        # 连续完成信号回调以及布局和间距，每一步都在为下一句做铺垫
-        self.cbo_axis.currentIndexChanged.connect(lambda _i: self._populate())
+        self.cbo_axis.currentIndexChanged.connect(self._on_axis_changed)
         bar.addWidget(self.cbo_axis)
 
-        # 先把界面控件准备好，再接着处理布局和间距，几步连着做完
         self.cbo_period = ComboBox(bar)
         self.cbo_period.setMinimumWidth(110)
         for key, text in _PERIODS:
             self.cbo_period.addItem(text, userData=key)
-        # 先把控件状态准备好，再接着处理信号回调，几步连着做完
         self.cbo_period.setCurrentIndex(1)      # 默认「本周」
         self.cbo_period.currentIndexChanged.connect(
             lambda _i: self.refresh())
         bar.addWidget(self.cbo_period)
 
-        # 把业务方法调用和布局和间距放在一起做，处理完的结果直接给后面用
         bar.addRight()
         self._note = BodyLabel(
             "单击折叠分支　双击编辑任务", bar)
@@ -453,12 +428,10 @@ class MindmapPage(WorklogPage):
     def showEvent(self, event):
         super().showEvent(event)
         if not self._loaded_once:
-            # 构造时把运行字段存到 self 上，整个对象生命周期都能用
             self._loaded_once = True
             self.initial_load()
 
     def initial_load(self):
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._ctl.fetch_options()
         self.refresh()
 
@@ -466,23 +439,29 @@ class MindmapPage(WorklogPage):
         self._ctl.stop_all()
 
     def on_options_changed(self):
-        """成员/分类被页签 5 改动后由 Hub 广播：候选与导图都要重拉。"""
-        # 这组调用配合完成一段连贯处理，结果留给后面接着用
+        """成员或分类被页签 5 改动后由 Hub 广播：候选与导图都要重拉。"""
         self._ctl.fetch_options()
         self.refresh()
+
+    def on_data_changed(self):
+        """其它页签写入或修改记录后由 Hub 广播。"""
+        self._ctl.fetch_options()
+        self.refresh()
+
+    def _on_axis_changed(self, _index):
+        self._collapsed.clear()
+        self._populate()
 
     def _axis(self) -> str:
         return self.cbo_axis.currentData() or "member"
 
     def _period(self) -> tuple:
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
         key = self.cbo_period.currentData() or "week"
         text = dict(_PERIODS)[key]
         start, end = period_window(key, QDate.currentDate())
         return text, start, end
 
     def refresh(self):
-        # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
         self._seq += 1
         seq = self._seq
         self._rows = None
@@ -494,7 +473,6 @@ class MindmapPage(WorklogPage):
     def _on_rows(self, rows, seq):
         if seq != self._seq:
             return
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._rows = rows or []
         self._populate()
         # 换周期/换维度后回到左上角；折叠触发的重排不走这里，视图位置保持
@@ -505,18 +483,18 @@ class MindmapPage(WorklogPage):
     def _on_load_failed(self, msg, seq):
         if seq != self._seq:
             return
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._set_state("加载失败，请稍后重试")
         self.canvas.view.reset([], QRectF())
         show_info_bar(msg, "error", title="思维导图加载失败", parent=self,
                       duration=4000)
 
     def _on_options(self, data):
-        # 先把运行字段和运行字段收进实例字段，后面的方法直接读这些成员
         data = data or {}
         self._members = data.get("members") or []
         self._categories = data.get("categories") or []
         self._projects = data.get("projects") or []
+        self._templates = data.get("templates") or []
+        self._options_loaded = True
 
     def _set_state(self, text):
         # 把这几个控件的状态一起调整好，保证交互跟当前逻辑同步
@@ -532,11 +510,9 @@ class MindmapPage(WorklogPage):
             return
         period_text, _start, _end = self._period()
         if not rows:
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
             self.canvas.view.reset([], QRectF())
             self._set_state("%s还没有留痕记录" % period_text)
             return
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         groups = self._group(rows)
         leaves = sum(len(g[3]) for g in groups)
         total = 1 + len(groups) + leaves
@@ -549,26 +525,22 @@ class MindmapPage(WorklogPage):
                           "warning", title="思维导图", parent=self,
                           duration=4000)
             return
-        # 下面几步连续调用方法把这段流程走完，顺序有先后
         self._set_state("")
         items, bounds = self._build_scene(groups, rows, period_text)
         self.canvas.view.reset(items, bounds)
 
     def _group(self, rows):
         """[(键, 一级标签, 分支色, 记录列表)]，顺序按维度各自的口径。"""
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         axis = self._axis()
         buckets, order = {}, []
         for rec in rows:
             key = self._key_of(axis, rec)
             if key not in buckets:
-                # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
                 buckets[key] = []
                 order.append(key)
             buckets[key].append(rec)
         out = []
         for key in self._sort_keys(axis, order, buckets):
-            # 把中间变量计算和业务方法调用放在一起做，处理完的结果直接给后面用
             recs = buckets[key]
             out.append((key, self._label_of(axis, key, recs),
                         self._color_of(axis, key, recs), recs))
@@ -612,7 +584,6 @@ class MindmapPage(WorklogPage):
             sort_of = {}
             for recs in buckets.values():
                 for rec in recs:
-                    # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                     mid = int(rec.get("member_id") or 0)
                     sort_of.setdefault(mid, int(rec.get("member_sort") or 0))
             return sorted(order, key=lambda k: (sort_of.get(k, 0), k))
@@ -626,12 +597,10 @@ class MindmapPage(WorklogPage):
 
     def _build_scene(self, groups, rows, period_text):
         """按稿的三列坐标摆节点，返回 (图元列表, 场景矩形)。"""
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         items = []
         blocks = []          # [(组节点, [叶节点])]
         cursor = float(_TOP)
         for key, label, color, recs in groups:
-            # 这段连续算出几个关键变量备用，后面几步直接引用结果
             collapsed = bool(self._collapsed.get(key))
             hours = sum(float(r.get("hours") or 0) for r in recs)
             node = _GroupNode(key,
@@ -641,30 +610,25 @@ class MindmapPage(WorklogPage):
             node.clicked.connect(self._on_group_clicked)
             leaves = []
             if collapsed:
-                # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                 node.setPos(_GROUP_X, cursor)
                 height = float(_GROUP_H)
             else:
                 y = cursor
                 for rec in recs:
-                    # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
                     leaf = _LeafNode(rec, color)
                     leaf.setPos(_LEAF_X, y)
                     leaf.doubleClicked.connect(self._on_leaf_double)
                     leaves.append(leaf)
                     y += _LEAF_H + _LEAF_GAP
-                # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
                 span = y - _LEAF_GAP - cursor
                 height = max(span, float(_GROUP_H))
                 # 分支节点几何中心对齐叶子跨度中心
                 node.setPos(_GROUP_X, cursor + (span - _GROUP_H) / 2.0)
-            # 这一段按顺序调用相关方法，把数据一步步处理到位
             blocks.append((node, leaves))
             items.append(node)
             items.extend(leaves)
             cursor += height + _BLOCK_GAP
 
-        # 这段连续算出几个关键变量备用，后面几步直接引用结果
         bottom = cursor - _BLOCK_GAP
         root_top = self._center_of(blocks) - _ROOT_H / 2.0
         root = _RootNode("%s工作总览" % period_text,
@@ -675,11 +639,9 @@ class MindmapPage(WorklogPage):
         root.setPos(_ROOT_X, root_top)
         items.insert(0, root)
 
-        # 这几行连续准备后续要用的数据，中间变量都在这里算好
         _gray, mm = _tokens()
         root_anchor = QPointF(_ROOT_X + _ROOT_W, root_top + _ROOT_H / 2.0)
         for node, leaves in blocks:
-            # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
             gy = node.pos().y() + _GROUP_H / 2.0
             items.append(_LinkItem(root_anchor, QPointF(_GROUP_X, gy),
                                    mm["link"], 1.4))
@@ -706,7 +668,6 @@ class MindmapPage(WorklogPage):
 
     @staticmethod
     def _group_sub(recs):
-        # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
         done = sum(1 for r in recs
                    if r.get("status") == worklog_db.DONE_STATUS)
         rate = int(round(done * 100.0 / len(recs))) if recs else 0
@@ -716,19 +677,28 @@ class MindmapPage(WorklogPage):
 
     def _on_group_clicked(self, node):
         """折叠/展开：只改内存态并就地重排，不重查库。"""
-        # 构造时把运行字段存到 self 上，整个对象生命周期都能用
         self._collapsed[node.key] = not node.collapsed
         self._populate()
 
+    def _on_dialog_saved(self):
+        self.refresh()
+        self.data_changed.emit()
+
     def _on_leaf_double(self, leaf):
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        if not self._options_loaded:
+            self._ctl.fetch_options()
+            show_info_bar("正在加载成员与分类，请稍候", "info",
+                          parent=self.window(), duration=2000)
+            return
         rec = leaf.rec or {}
         dlg = EditWorklogDialog(record=rec, parent=self.window(),
-                                on_saved=self.refresh,
+                                on_saved=self._on_dialog_saved,
                                 members=self._members,
                                 categories=self._categories,
-                                projects=self._projects)
+                                projects=self._projects,
+                                templates=self._templates)
         dlg.exec()
+        self._ctl.fetch_options()
 
 
 __all__ = ["MindmapPage"]
