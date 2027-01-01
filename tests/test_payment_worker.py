@@ -32,6 +32,7 @@ def client(monkeypatch):
     routes = {
         "contractInfo/list": page(bill()),
         "contract/list": page(),
+        "trialContract/list": page(),
         "equipment/list": page(),
         "leaseOrder/list": page({"id": 7}),
         "leaseOrder/contractInfoList/7": data(bill()),
@@ -245,6 +246,47 @@ def test_cross_month_prefers_success_order_but_keeps_conflicts(client):
     assert "减免后金额" in old.issue
 
 
+def test_window_fetch_shares_lookups_and_keeps_outside_settlements(client, monkeypatch):
+    from contextlib import nullcontext
+    from workers import payment_worker as worker
+
+    monkeypatch.setattr(worker.requests, "Session", lambda: nullcontext(client.session))
+    monkeypatch.setattr(worker, "service_url", lambda: "https://lease.invalid")
+    dates = [(2026, 11), (2026, 12), (2027, 1), (2027, 2)]
+    entries = [bill(id=i, year=y, month=m, paymentState=1) for i, (y, m) in enumerate(dates, 100)]
+    requested, progress = [], []
+
+    def monthly(params):
+        key = params["year"], params["month"]
+        requested.append(key)
+        return page(entries[dates.index(key)])
+
+    client.session.routes.update({
+        "contractInfo/list": monthly,
+        "leaseOrder/list": page({"id": 7, "orderNo": "O7", "months": "2026-11,2026-12,2027-01,2027-02"}),
+        "leaseOrder/contractInfoList/7": data(*entries),
+        "listext": listext(1, dict(id=5, name="62-08", roomName="甲球房", roomCode="62", status=0)),
+    })
+    batches, meta = worker.fetch_bill_window("example", "2027-01", lambda: False,
+                                             lambda n, total: progress.append(n / total))
+    assert requested == dates[1:]
+    assert progress == sorted(progress) and progress[0] == 0 and progress[-1] == 1
+    assert [b[0].id for b in batches.values()] == ["101", "102", "103"]
+    for route in ("contract/list", "equipment/list", "trialContract/list", "listext", "leaseOrder/list",
+                  "leaseOrder/contractInfoList/7", "leaseOrder/paymentRecords/7"):
+        assert client.session.calls.count(route) == 1
+    saved = Ledger().synced_window(batches, meta)
+    assert set(saved.snapshots) == {CUTOVER, "2027-01", "2027-02"}
+    assert list(saved.related_bills) == ["2026-11"]
+    assert [b.id for b in saved.bills_for("2026-11")] == ["100"]
+
+    # 下次同步必须重新取数。中途取消不能继续请求剩余月份和设备清单。
+    requested.clear()
+    with pytest.raises(InterruptedError):
+        worker.fetch_bill_window("example", "2027-01", lambda: len(requested) >= 2, lambda *_: None)
+    assert requested == dates[1:3] and client.session.calls.count("listext") == 1
+
+
 def test_related_bills_only_attached_to_nonempty_metadata(client, monkeypatch):
     from contextlib import nullcontext
     from workers import payment_worker as worker
@@ -411,6 +453,33 @@ def test_pending_attempt_is_not_a_second_payment_channel(client, records):
 
 def listext(count, *rows):
     return {"code": 200, "data": {"count": count, "lists": list(rows)}}
+
+
+def test_expired_trial_contracts_are_paged_separately_from_formal_contracts(client):
+    # 正式合同有相同的数字 ID，不能把另一家球房的合同编号带到这两桌上。
+    trial = dict(id=77, contractNo="20261117002", clubName="甲球房", contractState="EXPIRED",
+                 startTime="2026-11-17", endTime="2026-11-30")
+    pages = [dict(page(dict(trial, id=76, delFlag="2")), total=2), dict(page(trial), total=2)]
+    client.session.routes.update({
+        "contract/list": page(dict(id=77, contractNo="F", clubName="乙球房")),
+        "trialContract/list": lambda params: pages[params["pageNum"] - 1],
+        "equipment/list": page(dict(id=1, tableNo="31-05", clubName="甲球房", contractNo=trial["contractNo"]),
+                               dict(id=2, tableNo="31-06", clubName="甲球房", trialContractId=77)),
+        "listext": listext(2, *(dict(id=n, name=f"31-0{n}", roomCode="31", roomName="甲球房", status=0)
+                                for n in (5, 6))),
+    })
+    meta = client.table_meta()
+    assert client.session.calls.count("trialContract/list") == 2
+    assert list(meta["trial_contracts"]) == ["77"] and meta["contracts"]["77"]["contractNo"] == "F"
+    model = CollectionView(Ledger([]).synced(CUTOVER, [], meta))
+    assert [model.payment(row, CUTOVER) for row in model.current] == ["试用", "试用"]
+    assert all(model.table_fields(row)["contract_no"] == trial["contractNo"] for row in model.current)
+
+
+def test_partial_trial_contract_list_cannot_overwrite_snapshot(client):
+    client.session.routes["trialContract/list"] = dict(page(), total=1)
+    with pytest.raises(ValueError, match="试用合同"):
+        client.table_meta()
 
 
 def test_cancel_dates_count_rows_without_dates_and_continue_after_short_page(client):

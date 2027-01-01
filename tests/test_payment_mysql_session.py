@@ -276,11 +276,12 @@ def test_explicit_import_roster_and_bills_write_only_after_success(store, monkey
     client.task.run()
     client.task.run()
     january = replace(client.ledger.snapshots[CUTOVER][0], id="102")
-    monkeypatch.setattr(store.api, "fetch_bills", lambda *a, **kw: ([january], {}))
+    batches = {CUTOVER: client.ledger.snapshots[CUTOVER], "2027-01": [january], "2027-02": []}
+    monkeypatch.setattr(store.api, "fetch_bill_window", lambda *a: (batches, {}))
     client.sync_month(None, "2027-01", token="test")
     client.task.run()
     client.task.run()
-    assert store.ledger.snapshots["2027-01"] == [january]
+    assert store.ledger.snapshots == batches
     assert store.ledger.table_meta["roster"] == devices and store.writes == [4, 5, 6]
     assert not client.cache.exists()
 

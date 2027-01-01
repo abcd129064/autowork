@@ -1,158 +1,337 @@
 """桌台历史与单月账单详情。"""
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QHeaderView, QTableWidgetItem
-from qfluentwidgets import BodyLabel, CaptionLabel, PushButton, TextEdit, TransparentPushButton
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLayout, QSizePolicy,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
+from qfluentwidgets import (CaptionLabel, FluentIcon, IconWidget, PushButton, StrongBodyLabel, getFont,
+                            TransparentToolButton)
 
-from core.design_tokens import DIALOG_SIZE
+from core.design_tokens import DIALOG_SIZE, SEMANTIC, UI_V2, ui_color
 from core.payment_ledger import CUTOVER, money_text, table_rent, table_share
+from core.theme_qss import set_transparent_bg
 from windows.record_widgets import RecordTable
-from windows.payment.common import SPACE, SIZE, _match_kind, _state_color_item, _missing_money
+from windows.payment.common import SPACE, SIZE, TRIALS, _match_kind, _missing_money, available_months
+from windows.payment.detail_widgets import (DetailPanel, DetailScrollArea, DetailValue, Disclosure,
+                                            PaymentBadge, detail_link, field_grid)
 from windows.payment.dialogs import PaymentDialog
 
 
-class TableDetailDialog(PaymentDialog):
-    """单台桌子的总览弹窗，逐月列出状态并为每个月提供「查看详情」入口。"""
-
-    def __init__(self, parent, model, row, months, initial_month=None):
-        super().__init__(parent, f"{row.no} 桌台详情", "复制桌号",
-                         width=DIALOG_SIZE["M"][0], height=DIALOG_SIZE["L"][1])
-        self.model = model
-        self.row = row
-        self.month_order = list(reversed(months))
-        self.month_buttons = {}
-        root = self.viewLayout
-
-        paid = [month for month in model.paid[row.row] if month in months]
-        latest = model.trial_flags.get(row.row)
-        meta = model.table_fields(row)
-        lines = [
-            f"{row.club or '未填球房'}　桌号 {row.no}　销售 {row.owner or '未填'}",
-            f"场地号　{row.venue or '未填'}　台账编号　{row.code or '未填'}",
-            f"台账收费模式　{row.mode}　台账类型　{row.kind}　台账状态　{row.state}",
-            f"安装时间　{meta['install_time'] or '—'}　退单日期　{meta['cancel_date'] or '—'}",
-            f"合同编号　{meta['contract_no'] or '未绑合同'}　合同开始时间　{meta['contract_start'] or '—'}",
-            f"已付月份　{'、'.join(paid) or '暂无'}",
-        ]
-        device = model.device(row)
-        if model.billing_start(row):
-            lines.insert(1, f"起收月　{model.billing_start(row)}")
-        if row.remark:
-            lines.insert(1, f"备注　{row.remark}")
-        if device:
-            identity = model.roster.flags.get(row.row, "球桌管理清单" if row.row < 0 else "台账一致")
-            if row.row in model.roster.renamed:
-                old = model.roster.renamed[row.row]
-                identity = f"球房更名　{old} 改为 {device['roomName']}"
-            elif row.row in model.roster.replaced:
-                identity = "手动版已退单"
-            elif row.row in model.roster.upgraded:
-                identity = "自动版"
-            lines.insert(1, f"设备 ID　{device['id']}　{identity}")
-        if latest:
-            lines.append(f"{latest[0]} 接口试用标记　{'是' if latest[1] else '否'}")
-        if model.trial(row) and paid:
-            lines.append("已有已付记录，试用状态待后台核实。")
-        summary = TextEdit(self)
-        summary.setReadOnly(True)
-        summary.setPlainText("\n".join(lines))
-        summary.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        root.addWidget(summary, 2)
-
-        self.month_table = RecordTable(self)
-        self.month_table.setColumnCount(3)
-        self.month_table.setHorizontalHeaderLabels(["账期", "支付状态", "操作"])
-        self.month_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.month_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.month_table.setColumnWidth(2, SIZE["field_narrow"] + SPACE["lg"])
-        self.month_table.setRowCount(len(self.month_order))
-        for i, m in enumerate(self.month_order):
-            month_item = QTableWidgetItem(m)
-            month_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.month_table.setItem(i, 0, month_item)
-            self.month_table.setItem(i, 1, _state_color_item(model.payment(row, m)))
-            btn = TransparentPushButton("查看详情", self.month_table)
-            btn.clicked.connect(lambda _, period=m: self.open_month(period))
-            self.month_table.setCellWidget(i, 2, btn)
-            self.month_buttons[m] = btn
-            if m == initial_month:
-                self.month_table.setCurrentCell(i, 0)
-        self.month_table.cellDoubleClicked.connect(
-            lambda r, _c: self.open_month(self.month_order[r]))
-        root.addWidget(self.month_table, 3)
-
-    def validate(self):
-        QApplication.clipboard().setText(self.row.no)
-        self.yesButton.setText("已复制")
-        return False
-
-    def open_month(self, month):
-        MonthDetailDialog(self, self.model, self.row, month, back_to_table=True).present()
-
-
 class MonthDetailDialog(PaymentDialog):
-    """单桌单月详情：接口订单号、合同号、合同总金额与本桌金额。"""
+    """在同一扇窗口里查看桌台档案、各月支付记录和所选账单。"""
 
-    def __init__(self, parent, model, row, month, *, back_to_table=False, on_open_table=None,
-                 on_conflict=None):
-        super().__init__(parent, f"{row.no}　{month} 详情", "复制合同编号",
-                         cancel="返回整台详情" if back_to_table else "关闭",
-                         width=DIALOG_SIZE["M"][0], height=DIALOG_SIZE["L"][1])
+    def __init__(self, parent, model, row, month, *, on_conflict=None):
+        super().__init__(parent, f"{row.no}　{month} 详情", "复制合同编号", width=DIALOG_SIZE["M"][0])
         self.model = model
         self.row = row
-        self.month = month
-        self.bill = model.matches.get((row.row, month))
-        self.pending = model.conflicts.get((row.row, month), ())
-        self.resolve = False
-        self.state = model.payment(row, month)
-        self.pairs = self._build_pairs()
-        if row.remark:
-            self.pairs.append(("备注", row.remark))
-        root = self.viewLayout
-        head = BodyLabel(f"{row.club or '未知球房'}　{self.state}", self.widget)
-        head.setWordWrap(True)
-        root.addWidget(head)
+        self.on_conflict = on_conflict
+        self.copy_table = PushButton("复制桌号", self.buttonGroup)
+        self.copy_table.setMinimumWidth(SIZE["button_min_w"])
+        self.copy_table.clicked.connect(self._copy_table)
+        self.buttonLayout.insertWidget(0, self.copy_table)
+        self._setup_body(parent, month)
+        if on_conflict:
+            self.accepted.connect(self._resolve_conflict)
 
-        self.table = RecordTable(self)
-        self.table.setColumnCount(2)
-        self.table.setHorizontalHeaderLabels(["项目", "内容"])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.table.setRowCount(len(self.pairs))
-        for i, (key, value) in enumerate(self.pairs):
-            key_item = QTableWidgetItem(key)
-            value_item = QTableWidgetItem(value or "—")
-            if key in ("支付状态（接口）", "支付状态"):
-                value_item = _state_color_item(value or "—", align=False)
-            value_item.setToolTip(value)
-            self.table.setItem(i, 0, key_item)
-            self.table.setItem(i, 1, value_item)
-        self.table.cellDoubleClicked.connect(self._copy_value)
-        root.addWidget(self.table, 1)
+    def _copy_table(self):
+        QApplication.clipboard().setText(self.row.no)
+        self.copy_table.setText("已复制")
+        if not (self.pending and self.on_conflict):
+            self.yesButton.setText("复制合同编号")
 
-        if self.bill:
-            note = CaptionLabel("本期金额取自月账单。订单可含多月、多桌，均摊金额仅供参考，无法据此确认单桌实收。", self.widget)
-            note.setWordWrap(True)
-            root.addWidget(note)
-
-        # 从列表直达单月时，等当前遮罩关闭再开整台详情，避免两个窗口同时抢焦点。
-        if not back_to_table and on_open_table is not None:
-            table_btn = PushButton("整台详情", self.buttonGroup)
-            table_btn.clicked.connect(self.accept)
-            self.accepted.connect(lambda: on_open_table(row) if not self.resolve else None)
-            self.buttonLayout.insertWidget(0, table_btn)
-        self.copy_contract = self.yesButton
-        self.copy_contract.setEnabled(bool(self.bill and self.bill.contract))
-        if self.pending and on_conflict:
-            self.yesButton.setText("冲突核对")
-            self.yesButton.setEnabled(True)
-            self.accepted.connect(lambda: on_conflict(month, self.pending[0].id) if self.resolve else None)
+    def _resolve_conflict(self):
+        if self.pending:
+            self.on_conflict(self.month, self.pending[0].id)
 
     def validate(self):
-        if self.pending:
-            self.resolve = True
+        if self.pending and self.on_conflict:
             return True
         self._copy_contract()
         return False
+
+    def _setup_body(self, parent, month):
+        # 标题和操作区固定，单月明细、档案和支付记录随内容滚动。
+        inset = SPACE["md"]
+        self.viewLayout.setContentsMargins(inset, inset, inset, inset)
+        self.buttonLayout.setContentsMargins(SPACE["md"], SPACE["sm"], SPACE["md"], SPACE["sm"])
+        self.buttonGroup.setFixedHeight(SIZE["control"] + 2 * SPACE["sm"])
+        self.viewLayout.removeWidget(self.titleLabel)
+        heading = QHBoxLayout()
+        heading.addWidget(self.titleLabel)
+        heading.addStretch()
+        close = TransparentToolButton(FluentIcon.CLOSE, self.widget)
+        close.setAccessibleName(self.cancelButton.text())
+        close.clicked.connect(self.reject)
+        heading.addWidget(close)
+        self.viewLayout.addLayout(heading)
+
+        self.scroll = DetailScrollArea(self.widget)
+        self.body = QWidget()
+        self.content = QVBoxLayout(self.body)
+        self.content.setContentsMargins(0, 0, SPACE["sm"], 0)
+        self.content.setSpacing(SPACE["sm"])
+        self.content.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self.scroll.setWidget(self.body)
+        set_transparent_bg(self.scroll)
+        self.viewLayout.addWidget(self.scroll, 1)
+
+        # 已付月份沿用试用核对的实付口径，年度入口只保留所选年的记录。
+        annual = getattr(parent, "annual", None)
+        months = annual.months if annual else available_months(self.model.ledger)
+        self.month_order = sorted({*months, month}, reverse=True)
+        self.paid = [m for m in self.model.paid.get(self.row.row, ()) if m in self.month_order]
+        self.archive = Disclosure(self.body, "设备档案与备注", self._archive(),
+                                  expanded=getattr(parent, "view", None) == TRIALS)
+        self.table = self._history_table()
+        self.timeline = Disclosure(self.body, f"{len(self.month_order)} 个月支付记录",
+                                   self.table, expanded=True)
+        self.content.addWidget(self.archive)
+        self.content.addWidget(self.timeline)
+        self.content.addStretch()
+        self.summary = None
+        self._select_month(month)
+
+    def _select_month(self, month):
+        # 在原遮罩内切换，复制和冲突核对都必须指向新账期。
+        self.month = month
+        self.setWindowTitle(f"{self.row.no}　{month} 详情")
+        self.titleLabel.setText(self.windowTitle())
+        self.bill = self.model.matches.get((self.row.row, month))
+        self.pending = self.model.conflicts.get((self.row.row, month), ())
+        self.state = self.model.payment(self.row, month)
+        self.trial = self.model.trial_contract(self.row, month) if self.state == "试用" else None
+        self.contract = self.trial["code"] if self.trial else self.bill.contract if self.bill else ""
+        self.pairs = self._build_pairs()
+        if self.row.remark:
+            self.pairs.append(("备注", self.row.remark))
+        can_review = bool(self.pending and self.on_conflict)
+        self.copy_table.setText("复制桌号")
+        self.yesButton.setText("冲突核对" if can_review else "复制合同编号")
+        self.yesButton.setEnabled(can_review or bool(self.contract))
+
+        if self.summary is not None:
+            self.content.removeWidget(self.summary)
+            self.summary.hide()
+            self.summary.deleteLater()
+        self.summary = self._summary()
+        self.content.insertWidget(0, self.summary)
+        self.summary.show()
+        self.scroll.updateGeometry()
+        self.table.setCurrentCell(self.month_order.index(month), 0)
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def _archive(self):
+        row = self.row
+        meta = self.model.table_fields(row)
+        fields = [("台账编号", row.code), ("台账类型", row.kind),
+                  ("台账状态", row.state), ("台账模式", row.mode),
+                  ("当前合同", meta["contract_no"]), ("合同开始", meta["contract_start"]),
+                  ("安装时间", meta["install_time"]), ("起收月", self.model.billing_start(row))]
+        latest = self.model.trial_flags.get(row.row)
+        if latest:
+            fields.append(("试用标记", f"{latest[0]}　{'是' if latest[1] else '否'}"))
+        for name, value in (("原桌号", row.previous_no), ("退单日期", meta["cancel_date"])):
+            if value:
+                fields.append((name, value))
+
+        # 同号桌换版或球房更名后，保留清单里这台设备的身份和变更记录。
+        device = self.model.device(row)
+        roster = self.model.roster
+        if device:
+            fields.append(("设备 ID", str(device["id"])))
+            if row.row in roster.renamed:
+                fields.append(("球房更名", f"{roster.renamed[row.row]} 改为 {device['roomName']}"))
+            elif row.row in roster.replaced:
+                fields.append(("设备变更", "手动版已退单"))
+            elif row.row in roster.upgraded:
+                fields.append(("设备变更", "自动版"))
+            elif row.row not in roster.flags:
+                fields.append(("设备来源", "球桌管理清单") if row.row < 0 else ("设备匹配", "台账一致"))
+        if row.row in roster.flags:
+            fields.append(("设备差异", roster.flags[row.row]))
+
+        archive = QWidget(self.body)
+        layout = QVBoxLayout(archive)
+        layout.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], SPACE["sm"])
+        layout.setSpacing(SPACE["sm"])
+        layout.addLayout(field_grid(archive, fields))
+        for name, text in (("已付月份", "　".join(self.paid) or "暂无"), ("备注", row.remark)):
+            if text:
+                layout.addWidget(CaptionLabel(name, archive))
+                value = DetailValue(text, archive)
+                value.setAccessibleName(name)
+                layout.addWidget(value)
+        return archive
+
+    def _history_table(self):
+        table = RecordTable(self.body, row_height=SIZE["table_row"])
+        table.setAccessibleName("支付记录")
+        titles = ("账期", "合同编号", "付款渠道", "本期实付", "支付状态")
+        table.set_columns([(t, t, SIZE["field_narrow"]) for t in titles], expand=("合同编号",))
+        table.setRowCount(len(self.month_order))
+        table.setFixedHeight(table.horizontalHeader().sizeHint().height()
+                             + SIZE["table_row"] * min(6, table.rowCount()) + 2 * table.frameWidth())
+        digits = getFont(UI_V2["type"]["body"]["size"])
+        if hasattr(QFont, "Tag"):
+            digits.setFeature(QFont.Tag.fromString("tnum"), 1)
+
+        # 每月只显示一项支付状态。整单可能跨月，不能用订单实付填补缺失的月账单金额。
+        for i, month in enumerate(self.month_order):
+            state = self.model.payment(self.row, month)
+            bill = self.model.matches.get((self.row.row, month))
+            paid = money_text(bill.bill_payable) if bill and bill.payment == "已付" and state in ("已付", "试用") else "—"
+            trial = self.model.trial_contract(self.row, month) if state == "试用" else None
+            code = trial["code"] if trial else bill.contract if bill else ""
+            values = (month, code, bill.channel_text if bill else "", paid, state)
+            for col, value in enumerate(values):
+                value = value or "—"
+                item = QTableWidgetItem(value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if col == 3:
+                    item.setFont(digits)
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                # 账期和状态由控件显示，单元格仍保留文本供 Ctrl+C 复制整行。
+                if col in (0, 4):
+                    item.setForeground(Qt.GlobalColor.transparent)
+                table.setItem(i, col, item)
+            link = detail_link(month, table)
+            link.clicked.connect(lambda _, period=month: self._select_month(period))
+            table.setCellWidget(i, 0, link)
+            cell = QWidget(table)
+            cell.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            layout = QHBoxLayout(cell)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(PaymentBadge(state, cell))
+            table.setCellWidget(i, 4, cell)
+        table.cellActivated.connect(lambda r, _: self._select_month(self.month_order[r]))
+        return table
+
+    def _summary(self):
+        row, bill = self.row, self.bill
+        box = QWidget(self.body)
+        layout = QVBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE["sm"])
+        club = StrongBodyLabel(box)
+        club.setTextFormat(Qt.TextFormat.PlainText)
+        club.setText(row.club or "未知球房")
+        club.setWordWrap(True)
+        identity = QHBoxLayout()
+        identity.addWidget(club, 1)
+        if self.paid and self.model.trial(row):
+            warning = CaptionLabel("已有已付记录，试用状态待后台核实。", box)
+            color = QColor(SEMANTIC["warning"])
+            warning.setTextColor(color.darker(140), color.lighter(145))
+            identity.addWidget(warning)
+        layout.addLayout(identity)
+
+        # 左侧只放单桌信息。合同金额和支付状态都属于本期账单。
+        pair = QHBoxLayout()
+        pair.setSpacing(SPACE["sm"])
+        left = DetailPanel(box, "桌台信息")
+        fields = [("桌号", row.no), ("场地号", row.venue), ("销售负责人", row.owner),
+                  ("收费模式", self.model.charge_mode(row, self.month))]
+        if bill:
+            fields += [("单台月租", self.value_of("单台月租")),
+                       ("均摊参考", self.value_of("本桌均摊金额（参考）"))]
+        left.content.addLayout(field_grid(left, fields))
+        pair.addWidget(left, 1)
+
+        right = DetailPanel(box, "本期账单", self.state)
+        if self.pending:
+            right.content.addWidget(DetailValue(self.value_of("待核原因"), right))
+            right.content.addLayout(field_grid(right, self._candidate_fields(self.pending[0])))
+        elif bill and not self.trial and self.state != "退单":
+            right.content.addLayout(field_grid(right, [
+                ("合同编号", self.value_of("合同编号（contractNo）")), ("账单 ID", bill.id),
+                ("本期应收", self.value_of("本期实际应收（账单 price）")),
+                ("本期优惠", self.value_of("本期优惠（账单 discountAmount）")),
+                ("本期实付" if self.state == "已付" else "本期应付",
+                 self.value_of("本期实际付款（账单 payableAmount）")),
+                ("设备数量", f"{bill.count} 台"),
+            ]))
+        else:
+            reason = self.value_of("说明") or self.value_of("来源") or "本月没有关联账单。"
+            right.content.addWidget(DetailValue(reason, right))
+            extra = [(k, v) for k, v in self.pairs if k in
+                     ("起收月", "设备 ID", "设备差异", "退单日期", "合同编号", "合同开始时间", "接口匹配情况")]
+            if extra:
+                right.content.addLayout(field_grid(right, extra))
+        pair.addWidget(right, 1)
+        layout.addLayout(pair)
+
+        # 首笔候选与冲突核对入口对应，其余候选各自保留原因和付款依据。
+        for candidate in self.pending[1:]:
+            details = QWidget(box)
+            inner = QVBoxLayout(details)
+            inner.addWidget(DetailValue(self.model.reasons[candidate.id], details))
+            inner.addLayout(field_grid(details, self._candidate_fields(candidate)))
+            layout.addWidget(Disclosure(box, f"候选账单 {candidate.id}", details))
+        if bill and not self.pending:
+            self._order(box, layout)
+        return box
+
+    @staticmethod
+    def _candidate_fields(bill):
+        return [("候选合同号", bill.contract), ("候选订单号", bill.order_no),
+                ("账单 ID", bill.id), ("账单支付", bill.payment),
+                ("付款渠道", bill.channel_text), ("应付参考", money_text(bill.payable))]
+
+    def _order(self, parent, layout):
+        bill = self.bill
+        bar = DetailPanel(parent)
+        icon = IconWidget(FluentIcon.DOCUMENT, bar)
+        icon.setFixedSize(SPACE["md"], SPACE["md"])
+        bar.content.addWidget(icon)
+        order = DetailValue(bill.order_no or ("订单号未获取" if bill.order else "未生成支付订单"), bar)
+        order.setAccessibleName("订单编号")
+        bar.content.addWidget(order, 1)
+        if bill.channel_text != "—":
+            channel = DetailValue(bill.channel_text, bar)
+            channel.setAccessibleName("付款渠道")
+            channel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+            bar.content.addWidget(channel)
+        paid = self.value_of("订单实付金额（整笔订单）")
+        amount = StrongBodyLabel(f"整单实付 {paid}" if bill.payment == "已付" else paid, bar)
+        bar.content.addWidget(amount)
+        show_bill = detail_link("账单详情", bar)
+        show_bill.setCheckable(True)
+        bar.content.addWidget(show_bill)
+        records = detail_link("支付记录", bar)
+        records.clicked.connect(self._show_records)
+        bar.content.addWidget(records)
+        layout.addWidget(bar)
+
+        details = QWidget(parent)
+        fields = [("系统订单 ID", self.value_of("系统订单 ID")),
+                  ("整单原价", self.value_of("订单原价（整笔订单）")),
+                  ("本期总额", self.value_of("本期账单总金额（整笔 totalRent）")),
+                  ("收费设备数", f"{bill.pay_count} 台" if bill.pay_count is not None else "—"),
+                  ("试用标记", self.value_of("试用标记（接口 isTrial）")),
+                  ("归属方式", self.value_of("归属方式"))]
+        if self.value_of("本期应付参考"):
+            fields.append(("应付参考", self.value_of("本期应付参考")))
+        if self.trial or self.state == "退单":
+            fields.extend([("账单合同编号", bill.contract), ("账单 ID", bill.id),
+                           ("账单支付状态", bill.payment), ("本期实付", money_text(bill.bill_payable)
+                            if bill.payment == "已付" else "—")])
+        details.setLayout(field_grid(details, fields))
+        details.hide()
+        show_bill.toggled.connect(details.setVisible)
+        layout.addWidget(details)
+
+        if bill.issue:
+            layout.addWidget(DetailValue(bill.issue, parent))
+        note = CaptionLabel("订单可含多月、多桌。均摊金额仅供参考，无法据此确认单桌实收。", parent)
+        note.setTextColor(ui_color("secondary"), ui_color("secondary", True))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+    def _show_records(self):
+        self.timeline.button.setChecked(True)
+        self.table.scrollToItem(self.table.item(self.month_order.index(self.month), 0))
+        # 支付记录在最下方，等折叠区重新排版后再滚到表头。
+        bar = self.scroll.verticalScrollBar()
+        QTimer.singleShot(0, self, lambda: bar.setValue(bar.maximum()))
 
     def _build_pairs(self):
         model, row, month, bill = self.model, self.row, self.month, self.bill
@@ -195,6 +374,19 @@ class MonthDetailDialog(PaymentDialog):
                     ("本期应付参考", money_text(candidate.payable)),
                 ])
             return pairs
+        cancelled = model.cancellation_date(row, month)
+        if self.state == "退单" and cancelled:
+            pairs = [("支付状态", self.state), ("退单日期", cancelled), ("来源", "球桌管理退单记录")]
+            if not bill:
+                return pairs
+            pairs.extend([("说明", "退单当月起不计未付，原账单保留供核对。"),
+                          ("合同编号", bill.contract), ("支付状态（接口）", bill.payment)])
+        if self.trial:
+            pairs = [("支付状态", self.state), ("来源", "试用合同"),
+                     ("合同编号", self.trial["code"]), ("合同开始时间", self.trial["start"])]
+            if not bill:
+                return pairs
+            pairs.append(("支付状态（接口）", bill.payment))
         if bill is None:
             if (row.row, month) in model.gifts:
                 return [("支付状态", self.state), ("来源", "球桌管理标记免赠，已与本月合同绑定和收费台数核对")]
@@ -225,15 +417,16 @@ class MonthDetailDialog(PaymentDialog):
                     ("台账编号 / 收费模式", f"{row.code or '未填'} / {row.mode or '未填'}"),
                 ]
             why = {
-                "待同步": "该账期尚未同步接口账单，点「同步账单」后再查看。",
-                "待核对": "当月账单与桌台无法唯一对应。请在后台网页核对合同绑定和设备类型，更正后重新同步账单。",
-                "无合同": "当月未匹配到合同账单。请在后台网页核对合同和设备绑定。",
+                "待同步": "该账期尚未同步接口账单。",
+                "待核对": "当月账单与桌台无法唯一对应，合同绑定和设备类型待核实。",
+                "无合同": "当月未匹配到合同账单。",
             }.get(self.state, "该月暂无对应接口账单。")
             return [("支付状态（接口）", self.state), ("说明", why)]
 
         rent_value, rent_basis = table_rent(bill)
-        rent_display = (rent_value if rent_basis == "接口 rent 单台月租"
-                        else f"{rent_value}（{rent_basis}）" if rent_value != "—" else rent_basis)
+        rent_display = rent_value
+        if rent_value != "—" and rent_basis != "接口 rent 单台月租":
+            rent_display = f"{rent_value}（{rent_basis.partition('（')[0]}）"
         no_order_tip = "未生成支付订单（账单未下单支付）"
         no_order_money = "退款待核" if bill.refund else "暂无已付订单金额"
         if not pairs:
@@ -265,11 +458,8 @@ class MonthDetailDialog(PaymentDialog):
     def value_of(self, key):
         return next((v for k, v in self.pairs if k == key), "")
 
-    def _copy_value(self, row, _col):
-        if 0 <= row < len(self.pairs):
-            QApplication.clipboard().setText(self.pairs[row][1])
-
     def _copy_contract(self):
-        if self.bill and self.bill.contract:
-            QApplication.clipboard().setText(self.bill.contract)
-            self.copy_contract.setText("已复制")
+        if self.contract:
+            QApplication.clipboard().setText(self.contract)
+            self.copy_table.setText("复制桌号")
+            self.yesButton.setText("已复制")

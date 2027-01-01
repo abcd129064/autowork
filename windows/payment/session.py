@@ -6,11 +6,11 @@ from typing import NamedTuple
 from PySide6.QtCore import QLockFile, QObject, QStandardPaths, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from core.payment_ledger import CUTOVER, CollectionView, Ledger, read_history
+from core.payment_ledger import CUTOVER, CollectionView, Ledger, read_history, sync_months
 from database import backend, payment_db
 from windows.payment.account import saved_account
 from windows.payment.dialogs import PaymentDialog
-from workers.payment_worker import LeaseExpiredError, PaymentTask, authenticate, captcha, fetch_bills, fetch_roster
+from workers.payment_worker import LeaseExpiredError, PaymentTask, authenticate, captcha, fetch_bill_window, fetch_roster
 
 
 @dataclass(repr=False)
@@ -203,7 +203,7 @@ class PaymentSession(QObject):
         self.run(lambda cancel, _: ledger.with_roster(fetch_roster(cancel)), "正在更新球桌清单")
 
     def sync_month(self, page, month, *, token="", fresh=False):
-        """优先用指定令牌或会话令牌，旧会话过期后最多重新登录一次。"""
+        """同步所选月和相邻账期，旧会话过期后整批最多重新登录一次。"""
         if self.task or not self.model.current or month < CUTOVER:
             return
         ledger = self.ledger
@@ -212,8 +212,8 @@ class PaymentSession(QObject):
 
         def sync(cancel, report):
             def fetch(access):
-                bills, meta = fetch_bills(access, month, cancel, report, with_meta=True)
-                return ledger.synced(month, bills, meta)
+                batches, meta = fetch_bill_window(access, month, cancel, report)
+                return ledger.synced_window(batches, meta)
 
             # 环境令牌和手填令牌只用于本次请求，失败时不能自动换成另一个账号。
             if token:
@@ -245,7 +245,8 @@ class PaymentSession(QObject):
             except LeaseExpiredError as exc:
                 return _LoginRequest(page, month, message=str(exc))
 
-        self.run(sync, f"正在同步 {month}")
+        months = sync_months(month)
+        self.run(sync, f"正在同步 {months[0]} 至 {months[-1]}")
 
     def _save(self, ledger, version):
         if (self._generation is not None and self._generation != backend.mysql_settings_generation()
@@ -352,7 +353,7 @@ class PaymentSession(QObject):
 
     def _progress(self, index, total):
         if self.task and not self.task.cancel.is_set():
-            self._notify(f"正在核对月度账单　{index} / {total}")
+            self._notify(f"正在核对月度账单　{index * 100 // max(1, total)}%")
 
     def _failed(self, message):
         self.task = None

@@ -368,9 +368,59 @@ def test_conflict_window_closes_when_host_detaches(page):
     hub.deleteLater()
 
 
+def test_cancelled_month_displays_cancellation_date_and_preserves_unpaid_invoice(page):
+    from windows.payment.details import MonthDetailDialog
+
+    desk = replace(page.ledger.bindings[0], no="62-08", venue="62", code="B1")
+    due = replace(page.ledger.snapshots[CUTOVER][0], state="0", order="", bill_payable="350")
+    device = dict(id="80", name=desk.no, roomName=desk.club, roomCode=desk.venue,
+                  status="2", cancelOrderDate="2026-12-31")
+    ledger = Ledger([desk]).synced("2027-01", [due]).with_roster([device])
+    assert page.session.apply_local(ledger)
+    page.set_period("2027-01")
+    col = next(i for i, m in page.month_columns.items() if m == "2027-01")
+    assert page.table.item(0, col).text() == "退单"
+    detail = MonthDetailDialog(page, page.model, desk, "2027-01")
+    _show(detail, page.window(), "2027-01")
+    assert detail.value_of("支付状态") == "退单" and detail.value_of("退单日期") == "2026-12-31"
+    assert detail.value_of("支付状态（接口）") == "未付"
+    assert detail.value_of("账单 ID") == due.id and detail.yesButton.isEnabled()
+    _finish(detail, detail.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
+@pytest.mark.parametrize("paid", [True, False])
+def test_expired_trial_detail_uses_the_period_contract_for_display_and_copy(page, monkeypatch, paid):
+    from windows.payment.details import MonthDetailDialog
+
+    row = replace(page.ledger.bindings[0], no="31-05", venue="31")
+    code = "20261117002"
+    meta = {"equipments": [dict(tableNo=row.no, clubName=row.club, contractNo=code)],
+            "trial_contracts": {"1": dict(contractNo=code, clubName=row.club, startTime="2026-11-17")}}
+    receipt = replace(page.ledger.snapshots[CUTOVER][0], contract=code, bill_payable="350")
+    assert page.session.apply_local(Ledger([row]).synced(CUTOVER, [receipt] if paid else [], meta))
+    page.set_period(CUTOVER)
+    assert page.table.item(0, next(i for i, m in page.month_columns.items() if m == CUTOVER)).text() == "试用"
+    detail = MonthDetailDialog(page, page.model, row, CUTOVER)
+    _show(detail, page.window(), CUTOVER)
+    assert detail.value_of("来源") == "试用合同" and detail.value_of("合同编号") == code
+    assert detail.value_of("合同开始时间") == "2026-11-17"
+    assert detail.table.item(detail.month_order.index(CUTOVER), 1).text() == code
+    if paid:
+        assert detail.value_of("支付状态（接口）") == "已付"
+        assert detail.table.item(detail.month_order.index(CUTOVER), 3).text() == "350 元"
+    copied = []
+    monkeypatch.setattr(QApplication, "clipboard", staticmethod(lambda: SimpleNamespace(setText=copied.append)))
+    detail.yesButton.click()
+    assert copied == [code]
+    detail._select_month(HISTORY[-1])
+    assert not detail.yesButton.isEnabled()
+    _finish(detail, detail.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
 def test_version_change_details_and_assignment_only_offer_new_table(page):
     from windows.payment.assignment import ConflictDialog
     from windows.payment.details import MonthDetailDialog
+    from windows.payment.detail_widgets import DetailValue
 
     row = page.ledger.bindings[0]
     old = replace(row, mode="退单", state="未绑账单")
@@ -382,9 +432,16 @@ def test_version_change_details_and_assignment_only_offer_new_table(page):
             "equipments": [{"tableNo": row.no, "clubName": row.club, "contractId": 1}]}
     ledger = Ledger([old, new]).synced(CUTOVER, [], meta)
     assert page.session.apply_local(ledger)
-    for desk, field, expected in [(old, "退单日期", "未提供"), (new, "合同开始时间", "2027-01-01")]:
+    # 同号桌的手动版和自动版在档案中保留各自的设备 ID。
+    for desk, field, expected, device, change in [
+        (old, "退单日期", "未提供", "1", "手动版已退单"),
+        (new, "合同开始时间", "2027-01-01", "2", "自动版"),
+    ]:
         detail = MonthDetailDialog(page, page.model, desk, CUTOVER)
         assert detail.value_of("支付状态") == desk.mode and detail.value_of(field) == expected
+        fields = {w.accessibleName(): w.raw for w in detail.archive.body.findChildren(DetailValue)}
+        assert fields["设备 ID"] == device and fields["设备变更"] == change
+        assert fields["已付月份"] == "暂无"
         detail.deleteLater()
 
     other = Bill("102", "B", row.club, "", 1, "1", False, "350", "36")
@@ -441,7 +498,7 @@ def test_quantity_conflict_stays_pending_until_verified_binding_is_synced(page, 
         {"contractNo": bill.contract, "tableNo": rows[1].no, "clubName": bill.club}]}
     pool = SimpleNamespace(start=lambda task: None)
     monkeypatch.setattr(session, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))
-    monkeypatch.setattr(session, "fetch_bills", lambda *args, **kwargs: ([other, bill], meta))
+    monkeypatch.setattr(session, "fetch_bill_window", lambda *args: ({CUTOVER: [other, bill], "2027-01": []}, meta))
     page.session.sync_month(page, CUTOVER, token="test")
     page.session.task.run()
     assert [page.model.payment(r, CUTOVER) for r in rows] == ["无合同", "已付"]
@@ -507,24 +564,129 @@ def test_standalone_detail_releases_temporary_host(page):
     assert released.count() == 1
 
 
-def test_detail_mask_follows_window_and_nested_month_returns_to_table(page):
-    from windows.payment.details import MonthDetailDialog, TableDetailDialog
+def test_month_detail_one_payment_state_and_copyable_fields(page):
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.detail_widgets import DetailPanel, DetailValue, PaymentBadge
 
+    # 同一笔订单覆盖多期，月实付、整单实付和单台月租各有自己的口径。
+    row = replace(page.ledger.bindings[0], code="B1", remark="设备备注")
+    bill = replace(page.ledger.snapshots[CUTOVER][0], order_no="D" + "1234567890" * 6,
+                   bill_price="350", bill_payable="300", discount_amount="50", rent="350",
+                   order_price="1050", channel="WX_PAY")
+    assert page.session.apply_local(Ledger([row]).synced(CUTOVER, [bill]))
+    dialog = MonthDetailDialog(page, page.model, row, CUTOVER)
+    _show(dialog, page.window(), CUTOVER)
+    badges = dialog.summary.findChildren(PaymentBadge)
+    assert [b.accessibleName() for b in badges] == ["已付"]
+    fields = {w.accessibleName(): w for w in dialog.summary.findChildren(DetailValue)}
+    assert fields["单台月租"].raw == "350 元"
+    assert fields["本期实付"].raw == "300 元"
+    assert fields["付款渠道"].width() > 0 and fields["付款渠道"].raw == "微信"
+    assert [dialog.table.horizontalHeaderItem(i).text() for i in range(dialog.table.columnCount())] == [
+        "账期", "合同编号", "付款渠道", "本期实付", "支付状态"]
+    current = dialog.month_order.index(CUTOVER)
+    assert dialog.table.item(current, 3).text() == "300 元"
+    assert dialog.table.item(current, 4).text() == "已付"
+
+    # 展示长编号允许换行，双击和键盘复制都要得到可直接查询的原文。
+    order = fields["订单编号"]
+    QTest.mouseDClick(order, Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == bill.order_no
+    QApplication.clipboard().clear()
+    QTest.keyClick(order, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == bill.order_no
+    dialog.yesButton.click()
+    assert dialog.isVisible() and QApplication.clipboard().text() == bill.contract
+
+    # 宿主来回缩放时，不让长编号撑宽单侧卡片或把操作挤出遮罩。
+    cards = [c for c in dialog.summary.findChildren(DetailPanel) if c.objectName() == "paymentFacts"]
+    for size in ((1000, 600), (1920, 1080), (1000, 600)):
+        page.window().resize(*size)
+        QApplication.processEvents()
+        assert len(cards) == 2 and abs(cards[0].width() - cards[1].width()) <= 1
+        assert dialog.table.horizontalScrollBar().maximum() == 0
+        assert dialog.rect().contains(dialog.widget.geometry())
+        assert dialog.widget.rect().contains(dialog.buttonGroup.geometry())
+    dialog.archive.button.click()
+    assert dialog.archive.body.isVisible()
+    dialog.timeline.button.click()
+    assert dialog.table.isHidden()
+    next(b for b in dialog.summary.findChildren(PushButton) if b.text() == "支付记录").click()
+    QTest.qWait(20)
+    assert dialog.table.isVisible()
+    bar = dialog.scroll.verticalScrollBar()
+    assert bar.value() == bar.maximum() > 0
+    _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
+def test_month_switch_reuses_mask_and_targets_selected_conflict(page):
+    from windows.payment.details import MonthDetailDialog
+
+    # 从历史月份切到接口月，原弹窗中的核对入口必须跟随新账期。
     row = page.ledger.bindings[0]
-    table = TableDetailDialog(page, page.model, row, page.months)
-    _show(table, page.window(), "桌台详情")
-    month = MonthDetailDialog(table, page.model, row, CUTOVER, back_to_table=True)
-    _show(month, table, CUTOVER)
-    assert month.cancelButton.text() == "返回整台详情"
-    _finish(month, month.cancelButton.click, QDialog.DialogCode.Rejected)
-    assert table.isVisible() and table.month_table.isVisible()
-    _finish(table, table.cancelButton.click, QDialog.DialogCode.Rejected)
+    opened = Mock()
+    dialog = MonthDetailDialog(page, page.model, row, HISTORY[-1], on_conflict=opened)
+    _show(dialog, page.window(), HISTORY[-1])
+    assert not dialog.yesButton.isEnabled()
+    dialog.table.cellWidget(dialog.month_order.index(CUTOVER), 0).click()
+    QApplication.processEvents()
+    assert dialog.month == CUTOVER and CUTOVER in dialog.titleLabel.text()
+    assert dialog.yesButton.isEnabled() and dialog.yesButton.text() == "冲突核对"
+    assert [d for d in page.window().findChildren(MonthDetailDialog) if d.isVisible()] == [dialog]
+    _finish(dialog, dialog.yesButton.click, QDialog.DialogCode.Accepted)
+    opened.assert_called_once_with(CUTOVER, page.ledger.snapshots[CUTOVER][0].id)
 
-    # 从列表直达月份时，打开整台详情前必须先收起当前遮罩。
-    opened = []
-    direct = MonthDetailDialog(page, page.model, row, CUTOVER,
-                               on_open_table=lambda target: opened.append((target, direct.isVisible())))
-    _show(direct, page.window(), CUTOVER)
-    button = next(b for b in direct.buttonGroup.findChildren(PushButton) if b.text() == "整台详情")
-    _finish(direct, button.click, QDialog.DialogCode.Accepted)
-    assert opened == [(row, False)]
+
+def test_trial_details_keep_latest_flag_and_scope_payments_to_year(page):
+    from windows.payment.common import TRIALS
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.detail_widgets import DetailValue
+    from windows.payment.page import PaymentPage
+
+    # 新年同步后回看上年，保留最新试用标记的真实日期，实付记录只列当年。
+    row = replace(page.ledger.bindings[0], code="B1", remark="设备备注")
+    bill = page.ledger.snapshots[CUTOVER][0]
+    ledger = Ledger([row]).synced(CUTOVER, [bill]).synced("2027-01", [replace(bill, id="102", trial=True)])
+    assert page.session.apply_local(ledger)
+    trials = PaymentPage(page.window(), TRIALS)
+    trials.set_period("2026")
+    trials.table.setCurrentCell(0, 0)
+    trials.details.click()
+    dialog = page.window().findChild(MonthDetailDialog)
+    _show(dialog, page.window(), CUTOVER)
+    assert dialog.month_order == trials.annual.months[::-1] and dialog.archive.body.isVisible()
+    fields = {w.accessibleName(): w.raw for w in dialog.archive.body.findChildren(DetailValue)}
+    assert fields["已付月份"] == CUTOVER and fields["试用标记"] == "2027-01　是"
+    assert fields["台账编号"] == "B1" and fields["台账类型"] == row.kind
+    assert fields["台账状态"] == row.state and fields["台账模式"] == row.mode
+    assert fields["备注"] == row.remark
+    assert any("试用状态待后台核实" in label.text() for label in dialog.summary.findChildren(CaptionLabel))
+
+    # 两个复制按钮都留在当前页，且只给最近复制的内容反馈。
+    assert dialog.cancelButton.text() == "关闭" and dialog.copy_table.text() == "复制桌号"
+    dialog.yesButton.click()
+    assert QApplication.clipboard().text() == bill.contract
+    dialog.copy_table.click()
+    assert QApplication.clipboard().text() == row.no and dialog.yesButton.text() == "复制合同编号"
+    dialog.table.cellWidget(dialog.month_order.index(HISTORY[-1]), 0).click()
+    assert dialog.copy_table.text() == "复制桌号" and not dialog.yesButton.isEnabled()
+    dialog.copy_table.click()
+    assert dialog.isVisible() and QApplication.clipboard().text() == row.no
+    _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
+def test_renamed_room_keeps_device_identity_in_selected_month(page):
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.detail_widgets import DetailValue
+
+    # 更名前后的月份共用设备档案，变更记录仍能查到原球房名。
+    row = page.ledger.bindings[0]
+    device = dict(id=10, name=row.no, roomName="新球房", roomCode=row.venue, status=0)
+    ledger = Ledger([row], table_meta={"roster": [device]})
+    assert page.session.apply_local(ledger.with_difference_resolution(ledger.roster().differences[0]))
+    detail = MonthDetailDialog(page, page.model, page.model.current[0], CUTOVER)
+    detail.table.cellWidget(detail.month_order.index(HISTORY[-1]), 0).click()
+    fields = {w.accessibleName(): w.raw for w in detail.archive.body.findChildren(DetailValue)}
+    assert fields["设备 ID"] == "10" and fields["球房更名"] == "甲球房 改为 新球房"
+    assert "设备差异" not in fields
+    detail.deleteLater()

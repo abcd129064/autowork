@@ -40,7 +40,7 @@ def auth(tmp_path, monkeypatch):
     account = Mock(return_value={"username": "offline-user", "password": "offline-secret"})
     monkeypatch.setattr(payment, "saved_account", account)
     case = SimpleNamespace(session=session, page=Page(), other=Page(), account=account,
-                           old=old, original=session.cache.read_bytes(), accesses=[], logins=[],
+                           old=old, original=session.cache.read_bytes(), accesses=[], periods=[], logins=[],
                            failures=[], challenges=0, captcha={"code": 200, "captchaEnabled": False},
                            login={"code": 200, "token": "Bearer renewed-token"})
 
@@ -57,10 +57,14 @@ def auth(tmp_path, monkeypatch):
             return response(case.login)
         if url.endswith("/contractInfo/list"):
             case.accesses.append(kwargs["headers"]["Authorization"])
+            year, month = kwargs["params"]["year"], kwargs["params"]["month"]
+            case.periods.append(f"{year}-{month:02}")
             if case.failures:
                 http, code = case.failures.pop(0)
-                return response({"code": code}, http)
-            entry = {"id": 202, "year": 2026, "month": 12, "contractNo": "B1", "clubName": row.club,
+                if code != 200 or http != 200:
+                    return response({"code": code}, http)
+            entry = {"id": 202 if year == 2026 else 202 + month, "year": year, "month": month,
+                     "contractNo": "B1", "clubName": row.club,
                      "equipmentNum": 1, "paymentState": 1, "isTrial": False, "price": 350}
             return response({"code": 200, "rows": [entry], "total": 1})
         if url.endswith(("/contract/list", "/leaseOrder/list")):
@@ -89,7 +93,8 @@ def _unchanged(case):
 def test_session_token_skips_account_and_login(auth):
     auth.session.lease_token = "cached-token"
     _sync(auth)
-    assert auth.accesses == ["Bearer cached-token"]
+    assert auth.accesses == ["Bearer cached-token"] * 2
+    assert auth.periods == [CUTOVER, "2027-01"]
     assert auth.session.lease_token == "cached-token"
     assert not auth.logins and not auth.challenges
     auth.account.assert_not_called()
@@ -101,7 +106,7 @@ def test_saved_account_without_captcha_signs_in_after_restart(auth):
     _sync(auth)
     assert auth.challenges == len(auth.logins) == 1
     assert auth.session.lease_token == "renewed-token"
-    assert auth.accesses == ["Bearer renewed-token"]
+    assert auth.accesses == ["Bearer renewed-token"] * 2
     auth.page._login.assert_not_called()
 
 
@@ -119,7 +124,7 @@ def test_expired_token_renews_once_then_other_window_reuses_login(auth, expired)
     auth.failures = [expired]
     _sync(auth)
     assert auth.session.lease_token == "renewed-token"
-    assert auth.accesses == ["Bearer expired-token", "Bearer renewed-token"]
+    assert auth.accesses == ["Bearer expired-token", "Bearer renewed-token", "Bearer renewed-token"]
     assert auth.challenges == 1
     assert auth.logins == [{**auth.account.return_value, "code": "", "uuid": ""}]
     auth.page._login.assert_not_called()
@@ -127,7 +132,7 @@ def test_expired_token_renews_once_then_other_window_reuses_login(auth, expired)
     # 弹出面板再同步时不重复登录，本地账单也不包含任何认证字段。
     auth.session.sync_month(auth.other, CUTOVER)
     auth.session.task.run()
-    assert auth.accesses[-1] == "Bearer renewed-token" and len(auth.accesses) == 3
+    assert auth.accesses[-2:] == ["Bearer renewed-token"] * 2 and len(auth.accesses) == 5
     assert len(auth.logins) == auth.challenges == 1
     auth.account.assert_called_once_with()
     saved = auth.session.cache.read_bytes()
@@ -153,7 +158,7 @@ def test_explicit_token_never_falls_back_or_replaces_session_token(auth, success
     if not success:
         auth.failures = [(200, 401)]
     _sync(auth, token="external-token")
-    assert auth.accesses == ["Bearer external-token"]
+    assert auth.accesses == ["Bearer external-token"] * (2 if success else 1)
     assert auth.session.lease_token == "cached-token"
     assert not auth.logins and not auth.challenges
     auth.account.assert_not_called()
@@ -161,6 +166,24 @@ def test_explicit_token_never_falls_back_or_replaces_session_token(auth, success
     if not success:
         assert "登录已失效" in auth.session.message
         _unchanged(auth)
+
+
+def test_three_months_publish_once_and_late_failure_discards_the_batch(auth):
+    changed = Mock()
+    auth.session.changed.connect(changed)
+    auth.failures = [(200, 200), (200, 200), (403, 403)]
+    auth.session.sync_month(auth.page, "2027-01", token="example")
+    auth.session.task.run()
+    assert auth.periods == [CUTOVER, "2027-01", "2027-02"]
+    _unchanged(auth)
+    changed.assert_not_called()
+
+    auth.session.sync_month(auth.page, "2027-01", token="example")
+    auth.session.task.run()
+    changed.assert_called_once()
+    saved = Ledger.load(auth.session.cache)
+    assert set(saved.snapshots) == set(saved.updated) == set(auth.periods)
+    assert [saved.snapshots[m][0].id for m in sorted(saved.snapshots)] == ["202", "203", "204"]
 
 
 def test_temporary_login_never_reverts_to_previous_saved_account(auth):

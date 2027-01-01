@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import requests
 from PySide6.QtCore import QObject, QRunnable, Signal
 
-from core.payment_ledger import Bill, CUTOVER, is_test_bill, month_key, period_of, text
+from core.payment_ledger import Bill, CUTOVER, is_test_bill, month_key, period_of, sync_months, text
 from workers.table_worker import API1_BASE, BASE_URL as LISTEXT_URL, DEFAULT_HEADERS
 
 VALID_METHODS = ("WX_PAY", "MANUAL", "ALI_PAY")
@@ -178,7 +178,7 @@ def authenticate(credentials):
 
 
 class LeaseClient:
-    def __init__(self, base, token, session, cancelled):
+    def __init__(self, base, token, session, cancelled, *, cache_reads=False):
         origin = urlsplit(base)
         if (origin.scheme != "https" or not origin.hostname or origin.username or
                 origin.password or origin.query or origin.fragment):
@@ -190,6 +190,7 @@ class LeaseClient:
         self.headers = {**DEFAULT_HEADERS, "Authorization": "Bearer " + token}
         self.cancelled = cancelled
         self._cmap_cache = None
+        self._responses = {} if cache_reads else None
         self.related_bills: dict[str, list[Bill]] = {}
 
     def get(self, route, **params):
@@ -198,9 +199,16 @@ class LeaseClient:
     def _get_url(self, url, **params):
         if self.cancelled():
             raise InterruptedError
+        # 一次同步中，跨月订单的明细、流水和全量列表只读一次。不同月份的主表参数不同。
+        key = url, tuple(params.items())
+        if self._responses is not None and key in self._responses:
+            return self._responses[key]
         response = self.session.get(url, headers=self.headers, params=params,
                                     timeout=(5, 15), allow_redirects=False)
-        return _body(response)
+        body = _body(response)
+        if self._responses is not None:
+            self._responses[key] = body
+        return body
 
     def _paged(self, url, label, **extra):
         """列表分页按 total 校验取全，防部分页覆盖旧快照；label 用「订单」「月度账单」等。"""
@@ -258,11 +266,10 @@ class LeaseClient:
 
     def _contract_map(self, month_bills):
         """contractId -> 合同记录（提供 contractNo、clubName）；列表缺档的合同逐个单查兜底。"""
-        cmap = {}
-        for row in self._paged(self.api_base + "contract/list", "合同"):
-            cid = text(row.get("id"))
-            if cid:
-                cmap[cid] = row
+        # 相邻月份补查到的子合同也要交给最后一次设备匹配。
+        cmap = self._cmap_cache if self._responses is not None else None
+        if cmap is None:
+            cmap = {text(row["id"]): row for row in self._paged(self.api_base + "contract/list", "合同")}
         extra_ids = []
         for item in month_bills:
             cid = text(item.get("contractId"))
@@ -304,9 +311,13 @@ class LeaseClient:
         return out
 
     def table_meta(self):
-        """拉取安装时间、合同档案和同一批球桌名单与退单日期。"""
+        """同步租赁设备、正式和试用合同，以及球桌清单和退单日期。"""
         eq_rows = [e for e in self._paged(self.api_base + "equipment/list", "设备")
                    if text(e.get("delFlag")) != "2"]
+        # 试用合同到期后仍要核对绑定。两个列表的 ID 分开保存，避免同号覆盖正式合同。
+        trials = {text(c["id"]): {k: text(c.get(k)) for k in ("contractNo", "clubName", "startTime")}
+                  for c in self._paged(self.api_base + "trialContract/list", "试用合同")
+                  if text(c.get("delFlag")) != "2" and text(c.get("contractNo"))}
         cmap = dict(self._cmap_cache or self._contract_map([]))
         missing_cids = []
         for e in eq_rows:
@@ -343,8 +354,10 @@ class LeaseClient:
             "equipments": [{"id": e.get("id"), "tableNo": text(e.get("tableNo")),
                             "clubName": text(e.get("clubName")), "contractId": e.get("contractId"),
                             "contractNo": text(e.get("contractNo")), "installTime": text(e.get("installTime")),
+                            **{k: text(e[k]) for k in ("trialContractId", "trialContractNo") if text(e.get(k))},
                             "createTime": text(e.get("createTime"))} for e in eq_rows if text(e.get("tableNo"))],
             "contracts": contracts,
+            "trial_contracts": trials,
             "roster": roster,
             "cancel_dates": cancels,
             "warning": warning,
@@ -676,3 +689,40 @@ def fetch_bills(auth, month, cancelled, progress, *, with_meta=False):
         if cancelled():
             raise InterruptedError
         return bills, meta
+
+
+def fetch_bill_window(token, month, cancelled, progress):
+    """一次登录读取相邻账期和一份设备档案，整批完成后才交给台账。"""
+    months = sync_months(month)
+    batches, related = {}, {}
+    last_percent = -1
+
+    # 三个月共用进度条。合并同一百分比的通知，留出最后一步核对合同和球桌清单。
+    def report(done, total):
+        nonlocal last_percent
+        percent = (len(batches) * 99 + done * 99 // max(1, total)) // len(months)
+        if percent != last_percent:
+            last_percent = percent
+            progress(percent, 100)
+
+    with requests.Session() as session:
+        client = LeaseClient(service_url(), token, session, cancelled, cache_reads=True)
+        for period in months:
+            if cancelled():
+                raise InterruptedError
+            report(0, 1)
+            batches[period] = client.fetch(period, report)
+            for other, entries in client.related_bills.items():
+                related.setdefault(other, []).extend(entries)
+        if cancelled():
+            raise InterruptedError
+        meta = client.table_meta()
+        if cancelled():
+            raise InterruptedError
+
+    # 整月主表已核对过关联订单，不能再用相邻月的订单副本覆盖。保留窗口外的补缴与预付。
+    extra = {m: list(dict.fromkeys(entries)) for m, entries in related.items() if not batches.get(m)}
+    if extra:
+        meta["related_bills"] = extra
+    progress(100, 100)
+    return batches, meta

@@ -85,9 +85,8 @@ def annual_cells(year, view, value, *, compact=False):
     front = [row.club, row.no]
     if view == TRIALS:
         paid = _trial_months(year, row)
-        flag = year.model.trial_flags.get(row.row)
         return front + [row.owner, paid[0], paid[-1], _month_labels(paid, compact),
-                        flag[0] + " 账单" if flag else "表格收费模式",
+                        year.model.trial_source(row),
                         year.mode(row), year.channel(row), row.state, row.code]
     meta = year.model.table_fields(row)
     front.extend([str(len(year.paid_months(row))), str(len(year.unpaid_months(row)))])

@@ -67,44 +67,40 @@ def _click_under_mask(host):
     assert clicked.count() == 1
 
 
-def test_nested_details_release_one_mask_at_a_time(pages):
-    from windows.payment.details import TableDetailDialog, MonthDetailDialog
+def test_detail_month_switch_and_escape_release_single_mask(pages):
+    from windows.payment.details import MonthDetailDialog
 
     page, other = pages
     host = page.window()
-    page._open_summary(0)
-    table = host.findChild(TableDetailDialog)
-    assert table.widget.isVisible() and table.graphicsEffect() is None
-    assert host.childAt(host.button.geometry().center()) is table.windowMask
+    page._open(0)
+    detail = host.findChild(MonthDetailDialog)
+    assert detail.widget.isVisible() and detail.graphicsEffect() is None
+    assert host.childAt(host.button.geometry().center()) is detail.windowMask
     _click_under_mask(other.window())
 
-    # 单月返回后保留桌台详情，连续打开同一笔时只保留一个可交互的遮罩。
-    table.open_month(HISTORY[-1])
-    table.open_month(HISTORY[-1])
-    month, = [d for d in table.findChildren(MonthDetailDialog) if d.isVisible()]
-    assert month.widget.isVisible()
-    QTest.keyClick(month.table, Qt.Key.Key_Escape)
-    assert not month.isVisible() and table.isVisible()
-    table.cancelButton.click()
+    # 重复请求和切换账期都不叠加遮罩，一次 Esc 回到主表。
+    page._open(0)
+    detail.table.cellWidget(detail.month_order.index(HISTORY[-1]), 0).click()
+    assert detail.month == HISTORY[-1]
+    assert [d for d in host.findChildren(MonthDetailDialog) if d.isVisible()] == [detail]
+    QTest.keyClick(detail.table, Qt.Key.Key_Escape)
+    assert detail.isHidden()
     _click_under_mask(host)
-    QApplication.sendPostedEvents(table, QEvent.Type.DeferredDelete)
-    assert host.findChild(TableDetailDialog) is None
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert host.findChild(MonthDetailDialog) is None
 
 
-def test_hidden_panel_releases_nested_details_before_reopen(pages):
-    from windows.payment.details import TableDetailDialog, MonthDetailDialog
+def test_hidden_panel_releases_detail_before_reopen(pages):
+    from windows.payment.details import MonthDetailDialog
 
     _, page = pages
     host = page.window()
-    page._open_summary(0)
-    table = host.findChild(TableDetailDialog)
-    table.open_month(HISTORY[-1])
-    month = table.findChild(MonthDetailDialog)
-    finished = [QSignalSpy(d.finished) for d in (table, month)]
+    page._open(0)
+    detail = host.findChild(MonthDetailDialog)
+    finished = QSignalSpy(detail.finished)
     host.hide()
     host.show()
-    assert [spy.count() for spy in finished] == [1, 1]
-    assert table.isHidden() and month.isHidden()
+    assert finished.count() == 1 and detail.isHidden()
     _click_under_mask(host)
 
 

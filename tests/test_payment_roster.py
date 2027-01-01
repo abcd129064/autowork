@@ -21,6 +21,199 @@ def bill(number, code, state="0"):
     return Bill(str(number), code, "甲球房", "", 1, state, False, "350", "100")
 
 
+def test_cancelled_table_overrides_cached_dues_until_confirmed_new_contract(tmp_path):
+    from core.payment_year import PaymentYear
+    from database.payment_codec import decode, encode, pack_meta
+
+    # 先缓存未来月份，再从较早账期拿到退单信息。日期之前的欠款、实付和退款都保留。
+    row = history(2, "62-08", venue="62", code="C")
+    desk_info = desk(8, row.no, venue="62", status="0")
+    ledger = Ledger([row]).with_roster([desk_info])
+    for i, m in enumerate([CUTOVER, "2027-01", "2027-02", "2027-03", "2027-06"]):
+        entry = replace(bill(i + 1, "C", "1" if i in (2, 3) else "0"), refund=i == 3)
+        ledger = ledger.synced(m, [entry])
+    cancelled = dict(desk_info, status="2", cancelOrderDate="2027-01-10 11:30:00")
+    refreshed = ledger.synced_window({CUTOVER: [bill(1, "C")], "2027-01": [], "2027-02": []},
+                                     {"roster": [cancelled]})
+    assert refreshed.table_meta["kept_months"] == ["2027-01", "2027-02"]
+    assert refreshed.snapshots["2027-06"] == ledger.snapshots["2027-06"]
+    assert CollectionView(ledger).payment(row, "2027-06") == "未付"
+    view = CollectionView(decode(pack_meta(refreshed), encode(refreshed)))
+    assert [view.payment(row, m) for m in (CUTOVER, "2027-01", "2027-02", "2027-03", "2027-06", "2027-07")] == [
+        "未付", "退单", "已付", "退款待核", "退单", "退单"]
+    assert not view.groups("2027-06")[1] and not view.groups("2027-06")[2]
+    assert view.matches[row.row, "2027-06"].payment == "未付"
+    assert not PaymentYear(view, "2027").unpaid_months(row)
+    assert not PaymentYear(view, "2027").due_months(row)
+
+    # 清单恢复在用不等于重新起租，其他桌的正式合同也不能重启这桌。
+    reactivated = refreshed.with_roster([desk_info])
+    assert CollectionView(reactivated).payment(row, "2027-06") == "退单"
+    other = {"roster": [desk_info], "contracts": {"2": dict(contractNo="NEW", clubName=row.club,
+             startTime="2027-05-01", contractState="EFFECTIVE")},
+             "equipments": [dict(tableNo="62-07", clubName=row.club, contractId=2)]}
+    assert CollectionView(reactivated.synced("2027-05", [], other)).payment(row, "2027-06") == "退单"
+    current = dict(other, equipments=[dict(tableNo=row.no, clubName=row.club, contractId=2)])
+    resumed = reactivated.synced("2027-05", [bill(9, "NEW")], current)
+    resumed.save(tmp_path / "cache.json")
+    view = CollectionView(Ledger.load(tmp_path / "cache.json"))
+    assert view.payment(row, "2027-04") == "退单" and view.payment(row, "2027-05") == "未付"
+    assert view.payment(row, "2027-02") == "已付"
+    replacement = refreshed.with_roster([dict(desk_info, id="55")])
+    assert not CollectionView(replacement).cancellation_date(row, "2027-06")
+
+
+def test_same_club_cancellation_only_applies_to_the_returned_device():
+    rows = [history(i, f"62-0{i}", venue="62", code="C") for i in (7, 8)]
+    devices = [desk(7, "62-07", venue="62", status="0"),
+               desk(8, "62-08", venue="62", status="2", cancelOrderDate="2026-12-31")]
+    old = Ledger(rows).synced("2027-01", [replace(bill(1, "C"), count=2)])
+    updated = old.with_roster(devices)
+    view = CollectionView(updated)
+    assert [view.payment(row, "2027-01") for row in rows] == ["未付", "退单"]
+    assert view.groups("2027-01")[2] == [rows[:1]]
+    assert view.payment(rows[1], HISTORY[-1]) == "未付"
+    assert view.payment(rows[1], CUTOVER) == "退单"
+
+
+def trial_meta():
+    code = "20261117002"
+    return {
+        "roster": [desk(i, f"31-0{i}", venue="31", status="0") for i in (5, 6)],
+        "equipments": [dict(tableNo=f"31-0{i}", clubName="甲球房", contractNo=code) for i in (5, 6)],
+        "trial_contracts": {"1": dict(contractNo=code, clubName="甲球房", startTime="2026-11-17",
+                                      endTime="2026-12-17", contractState="EXPIRED")},
+        "contracts": {},
+    }
+
+
+@pytest.mark.parametrize("payment, expected", [("0", "未付"), ("1", "已付")])
+def test_trial_survives_expiry_until_each_device_converts_or_is_removed(tmp_path, payment, expected):
+    from core.payment_year import PaymentYear
+    from database.payment_codec import decode, encode, pack_meta
+
+    # 过期后接口不再返回这笔试用合同，设备也可能暂时解绑。
+    meta = trial_meta()
+    rows = [replace(history(i, f"31-0{i}", venue="31", code="F" if i == 5 else ""), mode="试用",
+                    history=dict.fromkeys(HISTORY, "试用")) for i in (5, 6)]
+    original = Ledger(rows).synced(CUTOVER, [], meta)
+    empty = dict(meta, trial_contracts={}, equipments=[dict(eq, contractNo="") for eq in meta["equipments"]])
+    extended = original.synced("2027-01", [], empty)
+    extended.save(tmp_path / "trial.json")
+    saved = Ledger.load(tmp_path / "trial.json")
+    model = CollectionView(saved)
+    for row in rows:
+        assert model.trial(row) and model.trial_source(row) == "试用合同"
+        assert model.table_fields(row)["contract_no"] == "20261117002"
+        assert model.payment(row, "2027-01") == "试用" and model.payment(row, "2027-02") == "待同步"
+    assert model.groups("2027-01")[1:3] == ([], [])
+
+    # 只将 31-05 绑定到正式合同，另一桌保留试用。转正后没出账单也不能催款。
+    formal = dict(contractNo="F", clubName="甲球房", startTime="2027-02-01", contractState="EFFECTIVE")
+    converted = dict(empty, contracts={"1": formal}, equipments=[
+        dict(empty["equipments"][0], contractId="1", contractNo="F"), empty["equipments"][1]])
+    pending = saved.synced("2027-02", [], converted)
+    view = CollectionView(pending)
+    assert view.payment(rows[0], "2027-02") == "待核对" and not view.groups("2027-02")[2]
+    settled = pending.synced("2027-02", [bill(1, "F", payment)], converted)
+    view = CollectionView(decode(pack_meta(settled), encode(settled)))
+    assert view.payment(rows[0], "2027-02") == expected and not view.trial(rows[0])
+    assert view.payment(rows[1], "2027-02") == "试用" and view.trial(rows[1])
+    assert all(view.payment(row, m) == "试用" for row in rows for m in (HISTORY[-1], CUTOVER, "2027-01"))
+    assert not PaymentYear(view, "2027").due_months(rows[1])
+    assert not any(e["until"] for e in original.table_meta["trial_bindings"])
+
+    removed = dict(converted, roster=[meta["roster"][0],
+                                     dict(meta["roster"][1], status="2", cancelOrderDate="2027-03-11")])
+    view = CollectionView(settled.synced("2027-03", [], removed))
+    assert view.payment(rows[1], "2027-02") == "试用"
+    assert view.payment(rows[1], "2027-03") == "退单" and not view.trial(rows[1])
+    assert not view.groups("2027-03")[2]
+
+
+def test_trial_cannot_be_assigned_by_club_or_pass_to_a_replacement_device():
+    meta = trial_meta()
+    other = dict(contractNo="F", clubName="甲球房", startTime="2026-11-01", contractState="EFFECTIVE")
+    meta["contracts"] = {"1": other}
+    ledger = Ledger([]).synced(CUTOVER, [replace(bill(1, "F"), count=2)], meta)
+    model = CollectionView(ledger)
+    assert not model.matches and [model.payment(r, CUTOVER) for r in model.current] == ["试用", "试用"]
+    assert model.groups(CUTOVER)[1:3] == ([], [])
+
+    # 同号换机不沿用旧设备合同，另一个球房的同号合同也不能匹配。
+    changed = dict(meta, roster=[dict(meta["roster"][0], id="7"), meta["roster"][1]],
+                   trial_contracts={"1": dict(meta["trial_contracts"]["1"], clubName="乙球房")})
+    updated = CollectionView(ledger.synced("2027-01", [], changed))
+    assert not updated.trial_contract(updated.current[0], "2027-01")
+    assert updated.trial_contract(updated.current[1], "2027-01")
+
+
+def test_trial_unpaid_flag_and_advance_bill_do_not_start_collection():
+    meta = trial_meta()
+    code = meta["trial_contracts"]["1"]["contractNo"]
+    rows = [history(i, f"31-0{i}", venue="31", code="F" if i == 5 else "") for i in (5, 6)]
+    # 试用合同上的未付账单即使没有标记 isTrial，也不能当作正式欠款。
+    ledger = Ledger(rows).synced(CUTOVER, [replace(bill(1, code), count=2)], meta)
+    view = CollectionView(ledger)
+    assert all(view.payment(r, CUTOVER) == "试用" for r in rows)
+    assert not view.groups(CUTOVER)[1]
+
+    formal = dict(contractNo="F", clubName="甲球房", startTime="2027-02-01", contractState="EFFECTIVE")
+    advance = dict(meta, contracts={"1": formal}, equipments=[
+        dict(meta["equipments"][0], contractNo="F", contractId="1"), meta["equipments"][1]])
+    view = CollectionView(ledger.synced("2027-01", [bill(2, "F")], advance))
+    assert view.payment(rows[0], "2027-01") == "试用" and not view.groups("2027-01")[2]
+
+
+def test_paid_bill_during_trial_stays_available_for_review():
+    from core.payment_year import PaymentYear
+
+    meta = trial_meta()
+    code = meta["trial_contracts"]["1"]["contractNo"]
+    receipt = replace(bill(1, code, "1"), count=2, payable="700")
+    view = CollectionView(Ledger([]).synced(CUTOVER, [receipt], meta))
+    assert all(view.payment(r, CUTOVER) == "试用" and view.paid[r.row] == [CUTOVER] for r in view.current)
+    assert view.groups(CUTOVER)[1:] == ([], [], view.current)
+    assert PaymentYear(view, "2026").groups()[1:] == ([], [], view.current)
+    refunded = CollectionView(Ledger([]).synced(CUTOVER, [replace(receipt, refund=True)], meta))
+    assert all(refunded.payment(r, CUTOVER) == "退款待核" for r in refunded.current)
+    assert not refunded.groups(CUTOVER)[3]
+
+
+def test_retired_trial_does_not_resume_when_dates_are_missing():
+    meta = trial_meta()
+    meta["roster"][0]["status"] = "2"
+    retired = replace(history(6, "31-06", venue="31"), state="拆除")
+    view = CollectionView(Ledger([retired]).synced(CUTOVER, [], meta))
+    assert [view.payment(r, CUTOVER) for r in view.current] == ["退单", "退单"]
+    assert not any(view.trial(r) for r in view.current)
+
+
+def test_reminder_requires_formal_start_and_unpaid_bill(monkeypatch):
+    from datetime import date
+    from core import payment_ledger
+    from core.payment_year import PaymentYear
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return cls(2027, 1, 14)
+
+    monkeypatch.setattr(payment_ledger, "date", Today)
+    row = history(2, "31-05", venue="31", code="F")
+    formal = dict(contractNo="F", clubName=row.club, contractState="EFFECTIVE", startTime="2027-01-14")
+    for info, due in [(formal, True), (dict(formal, startTime="2027-01-15"), False),
+                      (dict(formal, startTime=""), False), (dict(formal, contractState="EXPIRED"), False),
+                      (dict(formal, contractNo="OTHER"), False), (dict(formal, clubName="乙球房"), False)]:
+        meta = {"contracts": {"42": info}, "trial_contracts": {}}
+        ledger = Ledger([row]).synced(CUTOVER, [bill(1, "F")], meta)
+        ledger = ledger.synced("2027-01", [bill(2, "F")], meta).synced("2027-02", [bill(3, "F", "1")], meta)
+        view = CollectionView(ledger)
+        assert not view.eligible(row, CUTOVER) and not view.eligible(row, "2027-02")
+        assert view.groups("2027-01")[2] == ([[row]] if due else [])
+        assert list(PaymentYear(view, "2027").due_months(row)) == (["2027-01"] if due else [])
+
+
 def test_current_only_desks_stay_in_current_rows_without_becoming_differences():
     rows = [history(2, "A", code="A"), history(3, "B"), history(4, "C"),
             history(5, "D"), history(6, "D")]
@@ -461,7 +654,8 @@ def test_expired_or_missing_roster_never_shrinks_latest_complete_list():
     synced = ledger.synced(CUTOVER, [bill(1, "one")], {"roster": [], "warning": "获取失败"})
     view = CollectionView(synced)
     assert len(view.current) == 2 and synced.table_meta["roster_warning"]
-    assert view.payment(row, CUTOVER) == "未付" and not view.eligible(row, CUTOVER)
+    assert view.matches[row.row, CUTOVER].payment == "未付"
+    assert view.payment(row, CUTOVER) == "退单" and not view.eligible(row, CUTOVER)
     assert view.table_fields(row)["cancel_date"] == "2026-12-10"
     assert view.eligible(row, HISTORY[-1])
     with pytest.raises(ValueError):

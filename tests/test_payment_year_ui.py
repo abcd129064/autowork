@@ -165,6 +165,8 @@ def test_year_exports_all_filtered_rows_and_monthly_reminder(hub, monkeypatch, t
     rooms._open(0, -1)
     assert "2026-09　01-02\n2026-11　01-02、01-03" in drafts[0]
     assert "2026-12" not in drafts[0]
+    rooms.table.cellClicked.emit(0, rooms.headers.index("未付桌号"))
+    assert rooms.table.rowCount() == 4
 
     monkeypatch.setattr("core.utils.show_info_bar", lambda *args, **kwargs: None)
 
@@ -188,7 +190,105 @@ def test_year_exports_all_filtered_rows_and_monthly_reminder(hub, monkeypatch, t
     assert read(trials)[0]["已付月份"] == CUTOVER
     rooms.search.setText("01-03")
     rooms._reset()
+    assert rooms.table.rowCount() == 1 and rooms.table.columnSpan(0, 0) == 1
     assert read(rooms)[0]["欠费月份"] == "2026-11"
+
+
+def test_unpaid_room_rows_only_open_the_matching_desk_month(hub, monkeypatch):
+    from windows.payment.page import MonthDetailDialog, ReminderDialog
+
+    page = hub.rooms_page
+    table = page.table
+    column = page.headers.index("未付桌号")
+    drafts, opened = [], []
+    monkeypatch.setattr(ReminderDialog, "present", lambda d: drafts.append(d.copy_text))
+    monkeypatch.setattr(MonthDetailDialog, "present", lambda d: opened.append((d.row.no, d.month)))
+    assert not table.item(0, column).icon().isNull()
+    table.cellClicked.emit(0, column)
+    table.cellDoubleClicked.emit(0, column)
+    assert not drafts and not opened
+    assert [table.item(i, 0).text().split("\t")[:3] for i in range(1, 4)] == [
+        ["01-02", "未付", "2026-11"], ["01-02", "未付", "2026-09"], ["01-03", "未付", "2026-11"]]
+    assert "台账编号 C2" in table.item(2, 0).text()
+    table.cellClicked.emit(2, 0)
+    assert opened == [("01-02", "2026-09")]
+    table.setCurrentCell(2, 0)
+    page.details.click()
+    assert len(drafts) == 1 and "2026-11　01-02、01-03" in drafts[0]
+
+    # 切换账期后重新展开，只保留所选月份仍在催款范围的桌台。
+    page.set_period("2026-09")
+    assert table.rowCount() == 1
+    table.setCurrentCell(0, page.headers.index("未付桌号"))
+    QTest.keyClick(table, Qt.Key.Key_Space)
+    assert table.rowCount() == 2 and "01-02" in table.item(1, 0).text()
+    QTest.keyClick(table, Qt.Key.Key_Return)
+    assert table.rowCount() == 1
+
+
+def test_room_expansion_keeps_group_selection_widths_and_pagination(hub, monkeypatch):
+    from windows.payment.page import ReminderDialog
+
+    # 一笔未付账单覆盖两桌。已付桌不列入子行，整笔应付不当作单台租金。
+    rows, bills = [], []
+    for i in range(3):
+        name = f"球房{i}"
+        rows.extend(Binding(i * 3 + j, name, str(i), f"{i}-{j}", f"C{i}", "小陈", "月收", "生效中",
+                            "普通", {}) for j in (1, 2))
+        bills.append(Bill(str(i + 1), f"C{i}", name, "", 2, "0", False, "700", "", rent="350", pay_count=2))
+    rows.append(Binding(21, "球房0", "0", "0-3", "P", "小陈", "月收", "生效中", "普通", {}))
+    bills.append(Bill("21", "P", "球房0", "", 1, "1", False, "350", "", pay_count=1))
+    page = hub.rooms_page
+    page.page_size = 2
+    page.set_period(CUTOVER)
+    assert hub.session.apply_local(Ledger(rows).synced(CUTOVER, bills))
+    table = page.table
+    column = page.headers.index("未付桌号")
+    width = table.columnWidth(column) + 40
+    table.setColumnWidth(column, width)
+    drafts = []
+    monkeypatch.setattr(ReminderDialog, "present", lambda d: drafts.append(d.copy_text))
+    assert table.rowCount() == 2 and page._total_pages() == 2
+    table.cellClicked.emit(0, column)
+    table.cellClicked.emit(3, column)
+    assert table.rowCount() == 6 and len(page.filtered_rows) == 3 and page._total_pages() == 2
+    line = table.item(1, 0).text()
+    assert "合同编号 C0" in line and "账单 ID 1" in line and "单台月租 350 元" in line and "700" not in line
+    assert "0-3" not in table.item(0, column).text()
+    table.cellDoubleClicked.emit(3, 0)
+    assert len(drafts) == 1 and "球房1" in drafts[0]
+    table.cellClicked.emit(0, column)
+    assert table.rowCount() == 4 and table.item(1, 0).text() == "球房1"
+    assert table.columnSpan(2, 0) == table.columnCount()
+    table.horizontalHeader().sectionClicked.emit(column)
+    assert table.rowCount() == 2 and table.columnWidth(column) == width
+    table.cellClicked.emit(0, column)
+    page.next.click()
+    assert table.rowCount() == 1 and table.item(0, 0).text() == "球房2"
+    assert table.columnWidth(column) == width and table.columnSpan(0, 0) == 1
+
+
+def test_last_room_expands_inside_the_viewport(hub):
+    # 末行已处于原滚动范围的底部，展开后应同时看到球房和它的未付桌台。
+    page = hub.rooms_page
+    hub.switchTo(page)
+    hub.resize(1000, 600)
+    hub.show()
+    page.set_period("2026-11")
+    rows = [Binding(i, f"球房{i}", str(i), f"{i}-01", f"C{i}", "小陈", "月收", "生效中",
+                    "普通", {"2026-11": "未付"}) for i in range(1, 21)]
+    assert hub.session.apply_local(Ledger(rows))
+    table = page.table
+    table.scrollToBottom()
+    QApplication.processEvents()
+    assert table.verticalScrollBar().value() == table.verticalScrollBar().maximum() > 0
+    last = table.rowCount() - 1
+    arrow = table.item(last, page.headers.index("未付桌号"))
+    QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=table.visualItemRect(arrow).center())
+    QApplication.processEvents()
+    assert table.rowCount() == len(rows) + 1
+    for i in (last, last + 1):
+        assert table.viewport().rect().contains(table.visualItemRect(table.item(i, 0)))
 
 
 def test_year_has_distinct_full_partial_and_missing_months(hub):
@@ -205,7 +305,7 @@ def test_year_has_distinct_full_partial_and_missing_months(hub):
     assert not hub.rooms_page.filtered_rows
 
 
-def test_year_menu_passes_only_selected_month_to_sync(hub, monkeypatch):
+def test_year_menu_selects_the_center_month_for_sync(hub, monkeypatch):
     from windows.payment.page import Action, RoundMenu
 
     page = hub.tables_page
@@ -218,5 +318,8 @@ def test_year_menu_passes_only_selected_month_to_sync(hub, monkeypatch):
         choices[0].trigger()
 
     monkeypatch.setattr(RoundMenu, "exec", select)
+    assert page.sync.text() == "同步账单" and "前后各一个月" in page.sync.toolTip()
     page._sync()
     assert calls == [CUTOVER]
+    page.set_period(CUTOVER)
+    assert page.sync.toolTip() == "同步 2026-12 至 2027-01 的账单"

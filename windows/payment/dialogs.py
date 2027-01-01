@@ -11,21 +11,17 @@ class PaymentDialog(MessageBoxBase):
     """遮罩覆盖当前窗口，内容和底部按钮限制在宿主可用区域内。"""
 
     def __init__(self, parent, title, action, *, cancel="关闭", width=None, height=None):
-        # 单月详情从整台详情打开时，第二层遮罩跟随第一层关闭。
         if parent is None:
             host = QWidget()
             host.resize(SIZE["window_min_w"], SIZE["window_min_h"])
         else:
-            host = parent if isinstance(parent, MessageBoxBase) else parent.window()
+            host = parent.window()
         super().__init__(host)
         self._finished = False
         if parent is None:
             # QFW 构造时需要宿主尺寸。让独立弹窗脱离临时宿主，避免销毁时递归释放父子控件。
             host.removeEventFilter(self)
             self.setParent(None, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
-        elif host is not self.window():
-            # QFW 只监听顶层窗口，单月详情还要跟随整台详情的关闭。
-            host.installEventFilter(self)
         self._target_width = width or DIALOG_SIZE["S"][0]
         self._target_height = height
 

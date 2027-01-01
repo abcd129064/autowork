@@ -27,6 +27,15 @@ def _prev_month(period):
     return f"{year - 1 if mon == 1 else year:04d}-{12 if mon == 1 else mon - 1:02d}"
 
 
+def sync_months(period):
+    """围绕所选账期取相邻月份，历史台账不请求月度接口。"""
+    if period < CUTOVER or month_key(*period.split("-")) != period:
+        raise ValueError("历史月份不请求接口。")
+    year, month = map(int, period.split("-"))
+    following = month_key(year + month // 12, month % 12 + 1)
+    return tuple(m for m in (_prev_month(period), period, following) if m >= CUTOVER)
+
+
 def period_of(record):
     """账期由账单年月确定，缺失时才看账期开始日。"""
     try:
@@ -277,6 +286,120 @@ def _contract_tables(meta):
     return {key: sorted(numbers) for key, numbers in tables.items()}
 
 
+def _formal_start(info):
+    """只采用能核实的正式合同生效日期。"""
+    if not info or text(info.get("contractState")) not in ("", "EFFECTIVE"):
+        return ""
+    try:
+        return date.fromisoformat(text(info.get("startTime"))[:10]).isoformat()
+    except ValueError:
+        return ""
+
+
+def _contract_index(records):
+    """球房和合同号都相同的重复档案不能用于自动匹配。"""
+    index = {}
+    for info in records.values():
+        if not isinstance(info, dict):
+            continue
+        key = text(info.get("clubName")), text(info.get("contractNo"))
+        if all(key):
+            index[key] = info if key not in index else None
+    return index
+
+
+def _bound_contracts(meta):
+    """逐台核实球桌清单和租赁设备，供试用转正和退单后重新起租共用。"""
+    contracts = meta.get("contracts") or {}
+    formal_by_no = _contract_index(contracts)
+    trials = meta.get("trial_contracts") or {}
+    trial_by_no = _contract_index(trials)
+    devices = defaultdict(list)
+    for d in meta.get("roster") or []:
+        devices[text(d.get("roomName")), text(d.get("name")).upper()].append(text(d.get("id")))
+    rentals = defaultdict(list)
+    for eq in meta.get("equipments") or []:
+        rentals[text(eq.get("clubName")), text(eq.get("tableNo")).upper()].append(eq)
+
+    # 正式合同与试用合同可能共用数字 ID。只用明确的试用 ID 或同球房合同编号识别试用。
+    for (club, no), group in rentals.items():
+        ids = devices.get((club, no), [])
+        if not club or not no or len(group) != 1 or (devices and len(ids) != 1):
+            continue
+        device = ids[0] if ids else ""
+        eq = group[0]
+        formal = contracts.get(text(eq.get("contractId"))) or {}
+        code = text(eq.get("contractNo")) or text(formal.get("contractNo"))
+        trial_code = text(eq.get("trialContractNo")) or code
+        trial = trials.get(text(eq.get("trialContractId"))) or trial_by_no.get((club, trial_code))
+        if text(formal.get("contractNo")) != code:
+            formal = formal_by_no.get((club, code))
+        if not code or (club, code) in trial_by_no or text((formal or {}).get("clubName")) not in ("", club):
+            formal = None
+        yield club, no, device, eq, trial, formal
+
+
+def _trial_bindings(meta, previous):
+    """按设备保留试用合同的起始时间和转正月份，过期或解绑不清空原记录。"""
+    if not meta.get("trial_contracts") and not previous:
+        return []
+
+    # 旧月份仍需展示转正前的试用合同。重新同步时不能修改上次快照里的记录。
+    records = defaultdict(dict)
+    for entry in previous:
+        records[entry["club"], entry["no"], entry["device"]][entry["code"]] = dict(entry)
+    for club, no, device, eq, trial, formal in _bound_contracts(meta):
+        if trial and text(trial.get("clubName")) == club:
+            trial_no = text(trial.get("contractNo"))
+            start = text(trial.get("startTime"))
+            if trial_no:
+                known = records[club, no, device].get(trial_no, {})
+                records[club, no, device][trial_no] = dict(
+                    club=club, no=no, device=device, code=trial_no,
+                    start=start or known.get("start") or text(eq.get("installTime")), until=known.get("until", ""))
+
+        # 同店其他桌已转正不影响本桌。只有该设备实际绑定的正式合同能截断试用期。
+        if not formal:
+            continue
+        code = text(formal.get("contractNo"))
+        stop = _formal_start(formal)[:7]
+        for record in records.get((club, no, device), {}).values():
+            if stop and record["start"][:7] <= stop and record["code"] != code and not record["until"]:
+                record["until"] = stop
+    return [entry for group in records.values() for entry in group.values()]
+
+
+def _cancellation_periods(meta, previous):
+    """按清单设备 ID 记录退单日和重新起租月，换机后同桌号不继承原设备的退单。"""
+    periods = {key: dict(terms) for key, terms in previous.items()}
+    active = set()
+    for device in meta.get("roster") or ():
+        key = text(device.get("id"))
+        if not key:
+            continue
+        if text(device.get("status")) == "0":
+            active.add(key)
+        raw = text(device.get("cancelOrderDate"))
+        if not raw or text(device.get("status")) not in ("2", ""):
+            continue
+        try:
+            start = date.fromisoformat(raw[:10]).isoformat()
+        except ValueError:
+            continue
+        periods.setdefault(key, {}).setdefault(start, "")
+
+    # 恢复在用不等于重新签约，只有绑定到这台设备的新正式合同才能结束退单区间。
+    if active.intersection(periods):
+        for _, _, key, _, _, formal in _bound_contracts(meta):
+            if key not in active or key not in periods:
+                continue
+            start = _formal_start(formal)
+            for cancelled, until in periods[key].items():
+                if not until and start > cancelled:
+                    periods[key][cancelled] = start[:7]
+    return periods
+
+
 def _period_fees(meta, period):
     """按设备 ID 固定球桌管理的收费标记，租赁设备只用于核实合同绑定。"""
     rentals = defaultdict(list)
@@ -498,6 +621,13 @@ class Ledger:
         return result
 
     def __post_init__(self):
+        if self.table_meta.get("roster") and "cancellation_periods" not in self.table_meta:
+            periods = _cancellation_periods(self.table_meta, {})
+            if periods:
+                self.table_meta = {**self.table_meta, "cancellation_periods": periods}
+        if self.table_meta.get("trial_contracts") and "trial_bindings" not in self.table_meta:
+            bindings = _trial_bindings(self.table_meta, ())
+            self.table_meta = {**self.table_meta, "trial_bindings": bindings}
         # 旧缓存只有一份设备资料。先按原有资料固定每个月的归属，避免下次同步改写旧月份。
         missing = self.snapshots.keys() - self.bridge_by_month.keys()
         if missing:
@@ -585,6 +715,11 @@ class Ledger:
 
     def _replace_sources(self, rows, meta, *, resolutions=None):
         from core.payment_roster import DeviceRoster
+
+        # 单独刷新清单和整批同步都要保留退单区间，避免重新签约后旧月份又出现欠款。
+        previous = self.table_meta.get("cancellation_periods")
+        if previous and meta is not self.table_meta:
+            meta = {**meta, "cancellation_periods": _cancellation_periods(meta, previous)}
 
         # 接口返回的是设备资料，处理记录来自收款台账。重新配对后只保留仍唯一命中的旧行。
         records = self.table_meta.get("difference_resolutions", ()) if resolutions is None else resolutions
@@ -679,7 +814,31 @@ class Ledger:
                 "cancel_dates": [r for r in devices if r.get("cancelOrderDate")], "warning": "", "roster_warning": False}
         if self.snapshots and "retired_by_month" not in meta:
             meta["retired_by_month"] = self._retired_periods()
+        if not self.table_meta.get("roster") and meta.get("trial_contracts"):
+            meta["trial_bindings"] = _trial_bindings(meta, meta.get("trial_bindings", ()))
         return self._replace_sources(self.bindings, meta)
+
+    def synced_window(self, batches, table_meta):
+        """分月核对绑定和跨月付款，返回一次性保存的整批结果。"""
+        meta = dict(table_meta)
+        related = meta.pop("related_bills", {})
+        # 未来账单可能尚未生成。空主表不能清掉上次同步的账单或已有的跨月实付。
+        kept = [m for m, bills in batches.items() if not bills and self.bills_for(m)]
+        if kept:
+            meta["kept_months"] = kept
+        months = [m for m, bills in batches.items() if bills or (m not in kept and m not in related)]
+        if not months:
+            # 整批都没有可替换的主表时仍可接收核实过的退单日期。
+            if not meta.get("roster"):
+                raise ValueError("本次返回空账单，保留原有快照。")
+            result = self.with_roster(meta["roster"])
+            result.table_meta["kept_months"] = kept
+            return result
+        result = self
+        for month in months:
+            result = result.synced(month, batches[month], {**meta, "related_bills": related})
+            related = {}
+        return result
 
     def synced(self, period, bills, table_meta=None):
         if month_key(*period.split("-")) != period or period < CUTOVER:
@@ -720,6 +879,8 @@ class Ledger:
         if not meta.get("roster") and self.table_meta.get("roster"):
             meta = {**meta, "roster": self.table_meta["roster"],
                     "roster_updated": self.table_meta.get("roster_updated", self.table_meta.get("updated", ""))}
+        if table_meta is not None and (meta.get("trial_contracts") or self.table_meta.get("trial_bindings")):
+            meta["trial_bindings"] = _trial_bindings(meta, self.table_meta.get("trial_bindings", ()))
         # 首次收到预付月明细时也要核对设备绑定。已核对过的月份保留当时的资料。
         bridges = {**self.bridge_by_month, period: tables}
         for month in related:
@@ -947,7 +1108,7 @@ class _BindingIndex:
                 if code:
                     self.by_contract[code].append(row)
 
-    def candidates(self, bills, links, tables, *, historical=False, verified=None):
+    def candidates(self, bills, links, tables, *, historical=False, verified=None, trials=()):
         # 当月后台已经逐台核实的绑定优先。旧人工记录只作对照，不再占用原桌或改写存档。
         plans = {}
         for bill in bills:
@@ -1021,7 +1182,8 @@ class _BindingIndex:
             rows = []
             if bill.club and not bill.issue and bill.contract not in self.absent_codes:
                 rows = [r for r in self.by_club.get(bill.club, ())
-                        if r.row not in reserved and (not bill.no or r.no.upper() == bill.no.upper())]
+                        if r.row not in reserved and (r.no.upper() == bill.no.upper() if bill.no
+                                                      else r.row not in trials)]
                 if len({r.venue for r in rows}) > 1:
                     rows = []
             # 新增或移出的设备只作为待核候选，不能凭剩余桌数自动分配。
@@ -1053,15 +1215,17 @@ class CollectionView:
         self.differences = self.roster.differences
         self.resolved_differences = self.roster.resolved_differences
         self._starts = ledger._billing_rows(self.roster)
-        # 起收前的试用记录只供历史查询，接口月的试用状态由账单给出。
+        # 手工确认过起收月的设备沿用确认记录，历史表的试用标记不覆盖它。
         self.current = [replace(r, mode="") if r.row in self._starts and r.mode == "试用" else r
                         for r in self.roster.rows]
         removed = [r for r in ledger.bindings if self.roster.devices and r.row not in self.roster.devices]
         self.all_rows = [*self.current, *removed]
+        self.repeats = Counter(r.no.upper() for r in self.current if r.row not in self.roster.replaced)
+        self._latest_month = max(ledger.snapshots, default="")
+        self._trials = self._trial_index()
         shared_periods = ledger._shared_periods()
         retired_periods = ledger._retired_periods()
         self.table_fields_cache, unbound = self._build_table_fields(ledger.table_meta, shared_periods)
-        self.repeats = Counter(r.no.upper() for r in self.current if r.row not in self.roster.replaced)
         self.history_repeats = Counter(r.no.upper() for r in ledger.bindings)
         self.rooms = defaultdict(set)
         self.history_rooms = defaultdict(set)
@@ -1093,7 +1257,10 @@ class CollectionView:
             shared = shared_periods.get(month, {})
             retired = retired_periods.get(month, {})
             bindings = self._verified_bindings(index, bills, tables, fees, shared, retired) if fees else {}
-            plans = index.candidates(bills, ledger.manual_links, tables, historical=historical, verified=bindings)
+            # 只有同店和台数相符时，不能把其他桌的正式账单分给仍在试用的设备。
+            trials = {n for n in self._trials if self._trial_at(n, month)}
+            plans = index.candidates(bills, ledger.manual_links, tables, historical=historical,
+                                     verified=bindings, trials=trials)
             clubs = Counter(b.club for b in bills)
             for bill in bills:
                 kind, rows = plans[bill.id]
@@ -1190,11 +1357,17 @@ class CollectionView:
             for number, period in keys:
                 if period >= CUTOVER:
                     self._carry_end[number] = min(period, self._carry_end.get(number, period))
+        # 试用期的实付仍需在“已付仍试用”核对，逐桌状态则等设备转正后再改。
         self.paid = {}
-        periods = sorted(set(HISTORY) | months)
+        live_months = sorted(m for m in months if m >= CUTOVER)
         for row in self.all_rows:
-            self.paid[row.row] = [m for m in periods if self.payment(row, m) == "已付"
-                                  and (m < CUTOVER or self.matches[row.row, m].positive)]
+            paid = [m for m in HISTORY if self.payment(row, m) == "已付"]
+            for month in live_months:
+                bill = self.matches.get((row.row, month))
+                if (bill and bill.payment == "已付" and bill.positive
+                        and self.payment(row, month) in ("已付", "试用")):
+                    paid.append(month)
+            self.paid[row.row] = paid
 
     def rows_for(self, month):
         return self.current if month >= CUTOVER else self.ledger.bindings
@@ -1209,6 +1382,42 @@ class CollectionView:
         """返回该设备已确认的起收月，未确认时为空。"""
         rule = self._starts.get(row.row)
         return rule.month if rule else ""
+
+    def _trial_index(self):
+        # 同一桌号换机、移场后不能带走原设备的试用合同。
+        terms = defaultdict(list)
+        records = self.ledger.table_meta.get("trial_bindings", ())
+        if not records:
+            return terms
+        by_device = {(r.club, r.no.upper(), text(self.device(r).get("id"))): r for r in self.current
+                     if self.repeats[r.no.upper()] == 1 and r.row not in self.roster.replaced
+                     and r.row not in self._starts and r.row not in self.roster.flags}
+        for entry in sorted(records, key=lambda e: e["start"], reverse=True):
+            row = by_device.get((entry["club"], entry["no"], entry["device"]))
+            if row:
+                terms[row.row].append(entry)
+        return terms
+
+    def _trial_at(self, number, month):
+        if month < CUTOVER:
+            return None
+        return next((entry for entry in self._trials.get(number, ())
+                     if entry["start"][:7] <= month and (not entry["until"] or month < entry["until"])), None)
+
+    def _trial_removed(self, row, month):
+        device = self.device(row)
+        if row.row in self._cancelled:
+            return bool(self.cancellation_date(row, month))
+        return (text(device.get("status")) == "2" or row.kind == "拆除" or row.state in ("拆除", "退单")
+                or row.mode in ("拆除", "退单") or status(row.history.get(HISTORY[-1])) in ("拆除", "退单"))
+
+    def trial_contract(self, row, month):
+        """返回所选账期仍适用的试用合同，未同步月份不预判支付状态。"""
+        if row.row not in self._trials or month not in self.ledger.snapshots:
+            return None
+        if self._trial_removed(row, month) or text(self.device(row).get("createTime"))[:7] > month:
+            return None
+        return self._trial_at(row.row, month)
 
     def _removed_contract_candidate(self, bill, index, month):
         previous = self._removed_by_contract.get(bill.contract)
@@ -1229,8 +1438,10 @@ class CollectionView:
         return month >= CUTOVER and self.ledger._fee(row, self.roster, month).get("fee") == "50"
 
     def charge_mode(self, row, month):
-        """接口月的免赠标记用于列表、筛选和导出，原台账保留旧值。"""
-        return "免赠" if self.is_gift(row, month) else row.mode
+        """列表、筛选和导出共用当月的免赠和试用依据，原台账保留旧值。"""
+        if self.is_gift(row, month):
+            return "免赠"
+        return "试用" if self.trial_contract(row, month) else row.mode
 
     def _verified_bindings(self, index, bills, tables, fees, shared, retired):
         """校验全量绑定、场地和逐桌收费标记，不按台数差值推断哪桌免赠。"""
@@ -1380,8 +1591,16 @@ class CollectionView:
         by_contract_no = {}
         for info in contracts.values():
             cno = text(info.get("contractNo"))
-            if cno and cno not in by_contract_no:
-                by_contract_no[cno] = info
+            if cno:
+                by_contract_no[cno] = info if cno not in by_contract_no else None
+
+        # 催款核对账单上的合同，不能拿桌台后来换签的合同替代。旧快照可能没有合同档案。
+        self._formal_starts = None
+        if "contracts" in meta or "trial_contracts" in meta:
+            self._formal_starts = {code: (_formal_start(info), text(info.get("clubName")))
+                                   for code, info in by_contract_no.items() if info}
+        self._trial_codes = {(text(t.get("clubName")), text(t.get("contractNo")))
+                             for t in (meta.get("trial_contracts") or {}).values()}
 
         eq_by_no = defaultdict(list)
         for e in meta.get("equipments") or []:
@@ -1397,8 +1616,30 @@ class CollectionView:
 
         result = {}
         unbound = []
+        self._cancelled = {}
+        cancellations = meta.get("cancellation_periods", {})
         for r in self.all_rows:
             device = self.device(r)
+            cands = cancel_by_no.get(r.no.strip().upper(), [])
+            if len(cands) > 1:
+                narrowed = [c for c in cands if c.get("roomCode") and c["roomCode"] == r.venue]
+                if not narrowed:
+                    narrowed = [c for c in cands if club_hit(text(c.get("roomName")), r.club)]
+                cands = narrowed or cands
+            cancel_date = text(cands[0]["cancelOrderDate"]) if cands else ""
+            if self.roster.devices:
+                cancel_date = text(device.get("cancelOrderDate"))
+            terms = cancellations.get(text(device.get("id")))
+            if terms:
+                self._cancelled[r.row] = terms
+            elif not self.roster.devices and cancel_date and len(cands) == 1 and self.repeats[r.no.upper()] == 1:
+                source = cands[0]
+                if text(source.get("roomName")) == r.club and text(source.get("roomCode")) == r.venue:
+                    try:
+                        self._cancelled[r.row] = {date.fromisoformat(cancel_date[:10]).isoformat(): ""}
+                    except ValueError:
+                        pass
+
             rentals = eq_by_no.get(r.no.strip().upper(), [])
             pool = rentals
             if self.roster.devices:
@@ -1425,8 +1666,11 @@ class CollectionView:
             contract_no = (text((info or {}).get("contractNo")) or text(eq.get("contractNo"))) if eq else ""
             contract_start = text((info or {}).get("startTime"))
             # 台账编号只供账单核对。设备未绑合同时，不能用历史编号补成当前设备绑定。
-            if contract_no and not contract_start and contract_no in by_contract_no:
+            if contract_no and not contract_start and by_contract_no.get(contract_no):
                 contract_start = text(by_contract_no[contract_no].get("startTime"))
+            trial = self.trial_contract(r, self._latest_month)
+            if trial:
+                contract_no, contract_start = trial["code"], trial["start"]
 
             # 租赁设备同号、缺档或只返回合同 ID 时仍需核对。后续新签合同只影响起租月及以后。
             if (r.row < 0 and r.row not in self.roster.flags and r.row not in self._starts
@@ -1436,15 +1680,6 @@ class CollectionView:
                 elif contract_no and re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", contract_start[:7]):
                     unbound.append((r, contract_start[:7]))
 
-            cands = cancel_by_no.get(r.no.strip().upper(), [])
-            if len(cands) > 1:
-                narrowed = [c for c in cands if c.get("roomCode") and c["roomCode"] == r.venue]
-                if not narrowed:
-                    narrowed = [c for c in cands if club_hit(text(c.get("roomName")), r.club)]
-                cands = narrowed or cands
-            cancel_date = text(cands[0]["cancelOrderDate"]) if cands else ""
-            if self.roster.devices:
-                cancel_date = text(device.get("cancelOrderDate"))
             result[r.row] = {
                 "install_time": (text(eq.get("installTime")) if eq else "") or text(device.get("createTime")),
                 "contract_start": contract_start,
@@ -1483,6 +1718,13 @@ class CollectionView:
                           and self.table_fields(r)["install_time"][:7] <= month)
         return result
 
+    def cancellation_date(self, row, month):
+        """返回覆盖本账期的退单日期，历史预填月份仍保留表格原值。"""
+        if month < CUTOVER or row.row not in self._cancelled:
+            return ""
+        return max((day for day, until in self._cancelled[row.row].items()
+                    if day[:7] <= month and (not until or month < until)), default="")
+
     def payment(self, row, month):
         if month < self.billing_start(row):
             return "/"
@@ -1493,6 +1735,12 @@ class CollectionView:
         if (row.row, month) in self.gifts:
             return "免赠"
         bill = self.matches.get((row.row, month))
+        # 退单后已缓存的未付单不再形成欠款，保留实付、退款和待核记录供追溯。
+        if (not bill or bill.payment == "未付") and self.cancellation_date(row, month):
+            return "退单"
+        trial = self.trial_contract(row, month)
+        if trial and (not bill or bill.payment in ("未付", "已付")):
+            return "试用"
         if bill:
             return bill.payment
         if month < CUTOVER:
@@ -1502,13 +1750,18 @@ class CollectionView:
         if row.row < 0 and month < text(device.get("createTime"))[:7]:
             return "/"
         cancelled = text(device.get("cancelOrderDate"))[:7]
-        if (row.row, month) in self._retired or (text(device.get("status")) == "2" and cancelled and cancelled <= month):
+        if (row.row, month) in self._retired:
             return "退单"
         # 手动版可能只有退单标识。换版前的账期不倒推退单日期，明确账单仍优先。
         if row.row in self.roster.replaced and not cancelled:
             auto = self.roster.devices[self.roster.replaced[row.row]]
             if text(auto.get("createTime"))[:7] <= month:
                 return "退单"
+        if row.row in self._trials and month in self.ledger.snapshots:
+            if self._trial_removed(row, month):
+                return "退单"
+            if any(e["until"] and e["until"] <= month for e in self._trials[row.row]):
+                return "待核对"
         if (row.row < 0 or row.previous_no) and month in self.ledger.snapshots:
             return "无合同" if (row.row, month) in self._new_without_contract else "待核对"
         if row.row in self.roster.upgraded:
@@ -1537,7 +1790,18 @@ class CollectionView:
         latest = self.trial_flags.get(row.row)
         if (not latest or self._latest_fee_month >= latest[0]) and self.is_gift(row, self._latest_fee_month):
             return False
+        if row.row in self._trials:
+            if self.trial_contract(row, self._latest_month):
+                return True
+            if not latest or latest[0] < self._latest_month:
+                return False
         return self.trial_flags.get(row.row, ("表格", row.row not in self._starts and row.mode == "试用"))[1]
+
+    def trial_source(self, row):
+        if self.trial_contract(row, self._latest_month):
+            return "试用合同"
+        flag = self.trial_flags.get(row.row)
+        return flag[0] + " 账单" if flag else "表格收费模式"
 
     def eligible(self, row, month):
         if self.payment(row, month) != "未付":
@@ -1548,9 +1812,17 @@ class CollectionView:
                     and self.history_repeats[row.no.upper()] == 1
                     and row.state == "生效中" and row.mode in RENT)
         # 归属时已核对收费数。催款只收人工确认或合同、球房和场地均能核实的桌台。
-        if text(self.device(row).get("status")) == "2":
+        if (text(self.device(row).get("status")) == "2" or self.trial_contract(row, month)
+                or "拆除" in (row.state, row.kind, row.mode, status(row.history.get(HISTORY[-1])))):
             return False
         bill = self.matches[row.row, month]
+        # 预生成账单可能早于起租月，月内签约也要等到实际开始日。
+        if self._formal_starts is not None:
+            start, club = self._formal_starts.get(bill.contract, ("", ""))
+            if not start or start[:7] > month or start > date.today().isoformat():
+                return False
+            if (club and club != row.club) or (row.club, bill.contract) in self._trial_codes:
+                return False
         manual = (row.row, month) in self.manual_matched
         if not (row.club and row.venue) or self.repeats[row.no.upper()] > 1:
             return False

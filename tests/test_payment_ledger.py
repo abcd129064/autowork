@@ -499,7 +499,7 @@ def test_bill_order_amount_fields_and_per_table_helpers(tmp_path):
     assert table_rent(loaded.snapshots[CUTOVER][0])[0] == "350 元"
 
 
-def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
+def test_unified_payment_detail_end_to_end(tmp_path, monkeypatch):
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -512,20 +512,9 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
                  order_original="5250", order_price="5250", rent="350", total_rent="1750")
     ledger = Ledger([row]).synced(CUTOVER, [bill]).with_manual_link(bill.id, [row.row])
     model = CollectionView(ledger)
-    months = ["2026-11", CUTOVER]
-
-    td = mod.TableDetailDialog(None, model, row, months, initial_month=CUTOVER)
-    assert td.month_table.rowCount() == 2
-    row_index = td.month_order.index(CUTOVER)
-    assert td.month_table.item(row_index, 1).text() == "已付"
-    assert td.month_buttons[CUTOVER].text() == "查看详情"
-
-    opened = []
-    monkeypatch.setattr(mod.MonthDetailDialog, "present", lambda self: opened.append(self.month))
-    td.month_buttons[CUTOVER].click()
-    assert opened == [CUTOVER]
-
-    md = mod.MonthDetailDialog(td, model, row, CUTOVER, back_to_table=True)
+    md = mod.MonthDetailDialog(None, model, row, CUTOVER)
+    row_index = md.month_order.index(CUTOVER)
+    assert md.table.item(row_index, 4).text() == "已付"
     assert md.windowTitle() == "40-09　2026-12 详情"
     assert md.value_of("支付状态（接口）") == "已付"
     assert md.value_of("订单编号（orderNo）") == "DD202612001"
@@ -537,30 +526,27 @@ def test_table_and_month_detail_dialogs_end_to_end(tmp_path, monkeypatch):
     assert QApplication.clipboard().text() == "HT001"
     assert md.value_of("支付状态") == ""  # 历史月字段不会混进接口月
 
-    hist = mod.MonthDetailDialog(td, model, row, "2026-11")
-    assert hist.value_of("支付状态") == "未付" and hist.value_of("订单编号（orderNo）") == ""
+    md.table.cellWidget(md.month_order.index("2026-11"), 0).click()
+    assert md.value_of("支付状态") == "未付" and md.value_of("订单编号（orderNo）") == ""
 
-    # 主表双击月份格直接进单月详情，点「查看详情」按钮进整台详情
-    hub = PaymentHub(session=PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx"))
+    # 双击月份格按列打开，双击桌号和底部按钮都按页面选月打开。
+    session = PaymentSession(None, tmp_path / "c.json", tmp_path / "x.xlsx")
+    assert session.apply_local(ledger)
+    hub = PaymentHub(session=session)
     try:
         tables = hub.tables_page
-        tables.ledger = ledger
-        tables.model = model
-        tables.months = months
-        tables._render()
-        tables.group_rows = [row]
-        opened.clear()
-        monkeypatch.setattr(mod.MonthDetailDialog, "present", lambda self: opened.append(("month", self.month)))
-        monkeypatch.setattr(mod.TableDetailDialog, "present", lambda self: opened.append(("table", self.row.no)))
-        col = next(c for c, m in tables.month_columns.items() if m == CUTOVER)
-        tables._open(0, col)
-        tables._open_summary(0)
-        assert opened == [("month", CUTOVER), ("table", "40-09")]
+        tables.set_period(CUTOVER)
+        tables.table.setCurrentCell(0, 0)
+        opened = []
+        monkeypatch.setattr(mod.MonthDetailDialog, "present", lambda self: opened.append((self.row.no, self.month)))
+        col = next(c for c, m in tables.month_columns.items() if m == "2026-11")
+        tables.table.cellDoubleClicked.emit(0, col)
+        tables.table.cellDoubleClicked.emit(0, 0)
+        tables.details.click()
+        assert opened == [("40-09", "2026-11"), ("40-09", CUTOVER), ("40-09", CUTOVER)]
     finally:
         hub.close()
         hub.deleteLater()
-        td.close()
-        td.deleteLater()
         md.close()
         md.deleteLater()
 
@@ -1155,7 +1141,7 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
     assert loaded.synced("2027-01", [entry()]).table_meta == loaded.table_meta
     assert loaded.with_manual_link("b1", [10]).table_meta == loaded.table_meta
 
-    from qfluentwidgets import TextEdit
+    from windows.payment.detail_widgets import DetailValue
     from windows.payment import PaymentHub, PaymentSession, page as mod
     model = CollectionView(loaded)
     f1 = model.table_fields(r1)
@@ -1196,10 +1182,11 @@ def test_table_meta_fields_sort_export_and_persistence(tmp_path, monkeypatch):
         ci = captured["h"].index("退单日期")
         assert any(row[ci] == "2026-11-20" for row in captured["r"])
 
-        dlg = mod.TableDetailDialog(hub, model, r3, ["2026-12"])
+        dlg = mod.MonthDetailDialog(hub, model, r3, CUTOVER)
         try:
-            summary = dlg.findChild(TextEdit).toPlainText()
-            assert "安装时间" in summary and "2026-11-20" in summary and "2026-08-01" in summary
+            fields = {w.accessibleName(): w.raw for w in dlg.archive.body.findChildren(DetailValue)}
+            assert fields["安装时间"] == f3["install_time"]
+            assert fields["退单日期"] == "2026-11-20" and fields["合同开始"] == "2026-08-01"
         finally:
             dlg.close()
             dlg.deleteLater()
@@ -1218,6 +1205,7 @@ def test_lease_client_table_meta_and_fetch_bills_with_meta(monkeypatch):
            for i in (1, 2)] + [{"id": 99, "tableNo": "10-99", "clubName": "test", "delFlag": "2"}]
     session = FakeSession({
         "equipment/list": {"code": 200, "total": len(eqs), "rows": eqs},
+        "trialContract/list": {"code": 200, "total": 0, "rows": []},
         "contract/list": {"code": 200, "total": 1, "rows": [
             {"id": 139, "contractNo": "C-139", "clubName": "甲球房", "startTime": "2026-04-01"}]},
         "contract/500": {"code": 200, "data": {"id": 500, "contractNo": "C-500", "startTime": "2026-05-01"}},

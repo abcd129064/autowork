@@ -84,8 +84,8 @@ def test_compare_current_and_history_without_binding(dialog, monkeypatch):
 
 
 def test_new_table_without_history_is_not_flagged_in_details(dialog):
-    from windows.payment.details import MonthDetailDialog, TableDetailDialog
-    from qfluentwidgets import TextEdit
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.detail_widgets import DetailValue
 
     # 清单独有设备仍可查看每月状态，未找到对应账单不代表台账有差异。
     view = CollectionView(dialog.model.ledger.synced(CUTOVER, []))
@@ -94,11 +94,9 @@ def test_new_table_without_history_is_not_flagged_in_details(dialog):
     assert month.value_of("支付状态") == "待核对"
     assert month.value_of("来源") == "球桌管理清单"
     assert "设备差异" not in dict(month.pairs)
-    table = TableDetailDialog(dialog, view, added, [CUTOVER])
-    summary = table.findChild(TextEdit).toPlainText()
-    assert "球桌管理清单" in summary and "台账一致" not in summary
+    fields = {w.accessibleName(): w.raw for w in month.archive.body.findChildren(DetailValue)}
+    assert fields["设备来源"] == "球桌管理清单" and "台账一致" not in fields.values()
     month.deleteLater()
-    table.deleteLater()
 
 
 def test_repeated_numbers_export_separate_devices_and_candidate_rows(dialog, monkeypatch, tmp_path):
