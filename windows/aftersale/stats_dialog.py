@@ -14,26 +14,20 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFrame,
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, FluentIcon,
     PushButton, SegmentedWidget, TableWidget, isDarkTheme)
 
-from core.design_tokens import SEMANTIC, darken
+from core.design_tokens import SEMANTIC, darken, ui_color
 from core.perf import apply_table_smooth_mode
-from core.theme_qss import apply_window_qss, current_accent_hex
+from core.theme_qss import (apply_window_qss, bind_table_theme, current_accent_hex,
+                            set_cell_tone, set_label_tone)
 from database import aftersale_db
 from workers.db_worker import DBWorker as AftersaleDBWorker
 
 # 主题取色辅助 QSS 能写主题变量，但 QPainter 取色必须落到具体色值，故统一收口在这里
 def _text_color() -> str:
-    """正文与轴标签色：图中所有文字共用，保证与当前主题一致。"""
-    return "#6B7280" if not isDarkTheme() else "#8892a2"
+    return ui_color("body", isDarkTheme())
 
 
 def _grid_color() -> str:
-    """网格线与空条底色；刻意比正文浅，避免盖过数据本身。"""
-    return "#E0E0E0" if not isDarkTheme() else "#383838"
-
-
-def _muted_color() -> str:
-    """次要说明文字色。"""
-    return "#9CA3AF" if not isDarkTheme() else "#555f6b"
+    return ui_color("line", isDarkTheme())
 
 
 # 每日趋势柱状图
@@ -374,8 +368,7 @@ class AfterSaleStatsDialog(QDialog):
         self._lbl_chart = CaptionLabel("统计加载中…", trend_card)
         # 居中通栏显示：加载/失败文案不应与左对齐的标题混成一片
         self._lbl_chart.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._lbl_chart.setStyleSheet(
-            "color: %s; background: transparent;" % _muted_color())
+        set_label_tone(self._lbl_chart, "secondary")
         tlay.addWidget(self._lbl_chart)
         # 3:4 伸缩比：趋势图吃掉多余高度，下方两栏只需稳定可读的高度
         root.addWidget(trend_card, 3)
@@ -394,8 +387,7 @@ class AfterSaleStatsDialog(QDialog):
         rhead.addStretch(1)
         # 右上角计数随数据刷新，先建空标签占位，避免卡片高度跳变
         self._lbl_region = CaptionLabel("", region_card)
-        self._lbl_region.setStyleSheet(
-            "color: %s; background: transparent;" % _muted_color())
+        set_label_tone(self._lbl_region, "secondary")
         rhead.addWidget(self._lbl_region)
         rlay.addLayout(rhead)
         # 地区数不可控：放进滚动区，卡片高度不会随地区数量膨胀
@@ -421,11 +413,11 @@ class AfterSaleStatsDialog(QDialog):
         t2head.addWidget(BodyLabel("问题类型分布", type_card))
         t2head.addStretch(1)
         t2hint = CaptionLabel("与导出同口径", type_card)
-        t2hint.setStyleSheet(
-            "color: %s; background: transparent;" % _muted_color())
+        set_label_tone(t2hint, "secondary")
         t2head.addWidget(t2hint)
         t2lay.addLayout(t2head)
         self._type_table = TableWidget(type_card)
+        bind_table_theme(self._type_table)
         # 与记录/排行表共用「售后」平滑滚动开关，不再一直保持库默认 LINEAR
         self._apply_table_smooth_all()
         # 5 列固定：前 4 列是文本/数字，第 5 列整列交给 delegate 画构成条
@@ -480,7 +472,7 @@ class AfterSaleStatsDialog(QDialog):
         num.setStyleSheet(
             "font-size: 26px; font-weight: 600; background: transparent;")
         sub = CaptionLabel("", card)
-        sub.setStyleSheet("color: %s; background: transparent;" % _muted_color())
+        set_label_tone(sub, "secondary")
         lay.addWidget(cap)
         lay.addWidget(num)
         lay.addWidget(sub)
@@ -614,16 +606,16 @@ class AfterSaleStatsDialog(QDialog):
         def _set(key, text, color=""):
             _c, num, _sub = self._kpis[key]
             num.setText(text)
-            num.setStyleSheet(base + (f" color: {color};" if color else ""))
+            set_label_tone(num, color or "number", base)
 
         # 总数不着色：它是基准量，着色反而会和其他指标抢注意力
         _set("total", str(total))
-        _set("resolved", str(resolved), SEMANTIC["success"])
+        _set("resolved", str(resolved), "success")
         _set("unresolved", str(unresolved),
-             SEMANTIC["danger"] if unresolved else "")
-        _set("rate", f"{rate}%", SEMANTIC["info"] if rate else "")
-        _set("initiative", str(initiative), SEMANTIC["info"])
-        _set("our_problem", str(our), SEMANTIC["warning"])
+             "danger" if unresolved else "")
+        _set("rate", f"{rate}%", "info" if rate else "")
+        _set("initiative", str(initiative), "info")
+        _set("our_problem", str(our), "warning")
         # 副文案给出分母或占比，主数字才有参照系；total 为 0 时不能做除法
         self._kpis["total"][2].setText("按当前筛选口径")
         self._kpis["resolved"][2].setText(f"占 {rate}%")
@@ -674,11 +666,10 @@ class AfterSaleStatsDialog(QDialog):
                 it1.setFont(f)
                 it2 = QTableWidgetItem(str(rd))
                 it2.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                it2.setForeground(QColor(SEMANTIC["success"]))
+                set_cell_tone(it2, "success")
                 it3 = QTableWidgetItem(str(un))
                 it3.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                it3.setForeground(QColor(SEMANTIC["danger"]) if un
-                                  else QColor(SEMANTIC["neutral"]))
+                set_cell_tone(it3, "danger" if un else "secondary")
                 # 构成条数据放 UserRole，不占用可见文本列，也免去解析字符串
                 it4 = QTableWidgetItem()
                 it4.setData(Qt.ItemDataRole.UserRole, rd)

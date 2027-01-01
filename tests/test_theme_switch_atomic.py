@@ -265,6 +265,100 @@ def test_log_preview_and_output_follow_theme_without_losing_text(clean_qconfig, 
         qapp.processEvents()
 
 
+def test_live_theme_keeps_record_selection_and_recolors_controls(clean_qconfig, qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QListWidget, QTableWidget, QTableWidgetItem
+    from core.design_tokens import ROW_HIGHLIGHT, text_color
+    from core.theme_qss import bind_table_theme, highlight_cell, set_cell_tone
+    from windows.hub_widgets import style_batch_bar, style_candidate_list
+    from windows.run_video.records.view_parts import RecordsStatePanel
+
+    setTheme(Theme.DARK, save=False)
+    panel = RecordsStatePanel()
+    candidates = QListWidget(panel)
+    style_candidate_list(candidates)
+    bar = QWidget(panel)
+    bar.setObjectName("batchBar")
+    style_batch_bar(bar)
+
+    # 高亮行排序后移到另一行，切换主题不能重建表格或发出业务编辑信号。
+    table = QTableWidget(2, 1, panel)
+    bind_table_theme(table)
+    marked = QTableWidgetItem("B")
+    marked.setCheckState(Qt.CheckState.Checked)
+    highlight_cell(marked)
+    set_cell_tone(marked, "danger")
+    table.setItem(0, 0, marked)
+    table.setItem(1, 0, QTableWidgetItem("A"))
+    table.sortItems(0, Qt.SortOrder.AscendingOrder)
+    table.setCurrentItem(marked)
+    changes = []
+    table.itemChanged.connect(changes.append)
+    try:
+        for theme in (Theme.DARK, Theme.LIGHT, Theme.DARK):
+            qconfig.set(qconfig.themeMode, theme, save=False)
+            qss_runtime.apply_stylesheet_once(theme)
+            dark = theme == Theme.DARK
+            panel.ensurePolished()
+            qapp.processEvents()
+            assert panel.palette().window().color() == QColor(ui_color("card", dark))
+            assert bar.palette().window().color() == QColor(ui_color("control", dark))
+            assert candidates.palette().base().color() == QColor(ui_color("control", dark))
+            assert table.currentItem() is marked and marked.row() == 1
+            assert marked.checkState() == Qt.CheckState.Checked
+            assert marked.foreground().color() == QColor(text_color("danger", dark))
+            assert marked.background().color() == QColor(*ROW_HIGHLIGHT[dark])
+            assert not changes
+    finally:
+        panel.deleteLater()
+        qapp.processEvents()
+
+
+def test_camera_and_reader_theme_changes_keep_content(clean_qconfig, qapp, monkeypatch):
+    from core.design_tokens import text_color
+    from windows.camera.encode_page import EncodePage
+    from windows.management import moyu_widgets as reader
+
+    monkeypatch.setattr(reader, "load_moyu_state", lambda: {})
+    monkeypatch.setattr(reader, "save_moyu_state", lambda *_: None)
+    setTheme(Theme.LIGHT, save=False)
+    page = EncodePage()
+    page._set_pv_state("异常", "warning")
+    book = reader.MoyuReaderWidget(page)
+    book._raw_text = "第一章\n" * 100
+    book._apply_font()
+    # 离屏控件没有显示事件，先让文档排版生成实际滚动范围。
+    book._browser.document().setTextWidth(book._browser.viewport().width())
+    cursor = book._browser.textCursor()
+    cursor.setPosition(0)
+    cursor.setPosition(3, cursor.MoveMode.KeepAnchor)
+    book._browser.setTextCursor(cursor)
+    book._browser.verticalScrollBar().setValue(200)
+    try:
+        for theme in (Theme.LIGHT, Theme.DARK, Theme.LIGHT):
+            qconfig.set(qconfig.themeMode, theme, save=False)
+            qss_runtime.apply_stylesheet_once(theme)
+            dark = theme == Theme.DARK
+            page.ensurePolished()
+            qapp.processEvents()
+            assert page._lb_pv_info.palette().windowText().color() == QColor(ui_color("body", dark))
+            assert text_color("warning", dark) in page._lb_pv_info.text()
+            assert book._browser.textCursor().selectedText() == "第一章"
+            assert book._browser.verticalScrollBar().value() == 200
+            palette = reader._reader_palette(False, dark)
+            assert book._browser.palette().base().color() == QColor(palette["bg"])
+
+        # 用户主动选了纸张配色后，系统主题不再影响正文。
+        book._chk_paper.setChecked(True)
+        paper = book._browser.palette().base().color()
+        assert paper == QColor(reader._reader_palette(True, False)["bg"])
+        setTheme(Theme.DARK, save=False)
+        assert book._browser.palette().base().color() == paper
+    finally:
+        page.deleteLater()
+        qapp.processEvents()
+
+
 def test_on_theme_selected_persists_mode_and_stops_polling(clean_qconfig, qapp):
     from main_window.ui import appearance as ap
     setTheme(Theme.LIGHT, save=False)

@@ -14,14 +14,14 @@ from qfluentwidgets import (TableWidget, SearchLineEdit, PushButton,
     LineEdit, PlainTextEdit, BodyLabel, CaptionLabel, TitleLabel,
     ScrollArea, CardWidget, MessageBox, MessageBoxBase, CheckBox,
     FluentWindow, NavigationItemPosition, MenuAnimationType,
-    setCustomStyleSheet, qconfig, isDarkTheme, ZhDatePicker, RadioButton,
+    setCustomStyleSheet, isDarkTheme, ZhDatePicker, RadioButton,
     SpinBox, SegmentedWidget, ProgressBar, FlowLayout)
 
 from core.design_tokens import (SEMANTIC, lighten, darken,
     UI_V2, ui_color, ui_hover_colors, ui_qss)
 from core.flow_widgets import FlowToolbarScrollArea
 from core.perf import is_acrylic_enabled
-from core.theme_qss import current_accent_hex
+from core.theme_qss import current_accent_hex, set_label_tone
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
 from workers.db_worker import DBWorker as AftersaleDBWorker
@@ -62,6 +62,7 @@ def _default_creator() -> str:
 # 候选列表样式统一放在 windows.hub_widgets，本模块保留旧私有名转发，兼容存量调用方
 from windows.hub_widgets import (
     CAND_LIST_QSS_TMPL as _CAND_LIST_QSS_TMPL, style_candidate_list,
+    FormSectionCard as _SectionCard, FormFieldLabel as _field_label,
 )
 
 
@@ -80,39 +81,6 @@ def _hex_rgba(hex_color: str, alpha: int) -> str:
     h = hex_color.lstrip("#")
     r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
     return f"rgba({r}, {g}, {b}, {alpha})"
-
-
-# 表单分组与自定义 Fluent 组件
-
-class _SectionCard(CardWidget):
-    """表单分组卡片：左侧强调色竖条 + 分组标题，对应设计稿的三段式分组。"""
-
-    def __init__(self, title, parent=None):
-        super().__init__(parent)
-        s, r = UI_V2["space"], UI_V2["radius"]
-        self.content_layout = QVBoxLayout(self)
-        # 四边统一 16px，标题和内容对得更齐
-        self.content_layout.setContentsMargins(s["md"], s["md"], s["md"], s["md"])
-        self.content_layout.setSpacing(s["sm"])
-        self.setStyleSheet("CardWidget { border-radius: %dpx; }" % r["card"])
-        head = QHBoxLayout()
-        head.setSpacing(s["xs"])
-        bar = QLabel(self)
-        # 竖条 4x16 落在网格上；2px 圆角是它的半宽，不做装饰性 1px
-        bar.setFixedSize(UI_V2["base"], s["md"])
-        bar.setStyleSheet(
-            f"background: {_accent_hex()}; border-radius: 2px;")
-        try:
-            qconfig.themeColorChanged.connect(lambda _c: bar.setStyleSheet(
-                f"background: {_accent_hex()}; border-radius: 2px;"))
-        except Exception:
-            pass
-        head.addWidget(bar)
-        ttl = BodyLabel(title, self)
-        ttl.setStyleSheet(ui_qss("title"))
-        head.addWidget(ttl)
-        head.addStretch(1)
-        self.content_layout.addLayout(head)
 
 
 def make_overview_card(parent, layout) -> tuple:
@@ -169,33 +137,10 @@ class YesNoSegment(SegmentedWidget):
             self.setCurrentItem(self._DEFAULT)
 
 
-def _field_label(text, required=False, parent=None) -> QLabel:
-    """字段标签：统一 12/16/400，必填追加语义红 * 富文本。颜色走中性灰阶的 secondary 角色、亮暗反相；构造期即设色，因为 themeChanged 只在主题「改变」时触发，深色启动时初始样式会失效。"""
-    lb = QLabel(parent)
-    if required:
-        lb.setText(text + ' <span style="color:%s;">*</span>'
-                   % SEMANTIC["danger"])
-    else:
-        lb.setText(text)
-
-    def _apply():
-        lb.setStyleSheet("%s color: %s; background: transparent;" % (
-            ui_qss("caption"), ui_color("secondary", isDarkTheme())))
-
-    _apply()
-    try:
-        qconfig.themeChanged.connect(lambda: _apply())
-    except Exception:
-        pass
-    return lb
-
-
 def _inline_error(text, parent=None) -> QLabel:
     """字段级内联错误提示：创建即隐藏，由表单在校验失败时显示。用独立 QLabel 而不是改字段样式，错误文案不会把输入框撑高，用户修正后也无需额外恢复边框。"""
     lb = QLabel(text, parent)
-    lb.setStyleSheet(
-        "%s color: %s; background: transparent;"
-        % (ui_qss("error"), SEMANTIC["danger"]))
+    set_label_tone(lb, "danger", ui_qss("error") + "background: transparent;")
     lb.setVisible(False)
     return lb
 

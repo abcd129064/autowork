@@ -6,23 +6,18 @@ import logging
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
+                               QScrollArea, QSizePolicy, QVBoxLayout,
                                QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
-                            ComboBox, PrimaryPushButton, PushButton, SpinBox)
+                            ComboBox, PrimaryPushButton, PushButton, Slider, SpinBox,
+                            isDarkTheme, qconfig)
 
-from core.theme_qss import set_transparent_bg
+from core.design_tokens import UI_V2, text_color, ui_color, ui_qss
+from core.theme_qss import set_label_tone, set_theme_style, set_transparent_bg
 from core.utils import show_info_bar
 from windows.camera.camera_page import _PreviewCanvas
 
 logger = logging.getLogger(__name__)
-
-# 设计稿配色
-_C_SUB = "#9aa1b5"
-_C_ACCENT = "#4f8cff"
-_C_OK = "#70d49c"
-_C_WARN = "#e0a855"
-_C_LINE = "#3a4056"
 
 _TOP_NOTE = "全部参数按通道生效；能力位不支持的控件置灰"
 _TIP_NA = "设备侧未开放：core/dahua_sdk 暂无该字段的读写接口，按设计稿置灰占位"
@@ -123,14 +118,19 @@ def _opts(*texts):
     return [(t, t) for t in texts]
 
 
-def _badge(parent, text: str, kind: str = "p1") -> CaptionLabel:
+def _badge(parent, text: str, kind: str = "p1") -> QLabel:
     """设计稿 .badge 胶囊徽标：kind=p1 蓝 / p2 橙 / p3 灰。"""
-    # 先把中间变量计算准备好，再接着处理界面控件，几步连着做完
-    color = {"p1": _C_ACCENT, "p2": _C_WARN, "p3": _C_SUB}[kind]
-    border = _C_LINE if kind == "p3" else color
-    lb = CaptionLabel(text, parent)
-    lb.setStyleSheet(f"color:{color};border:1px solid {border};"
-                     f"border-radius:9px;padding:0 9px;font-size:11px;")
+    role = {"p1": "info", "p2": "warning", "p3": "secondary"}[kind]
+    lb = QLabel(text, parent)
+
+    def style(dark):
+        color = text_color(role, dark)
+        border = ui_color("line", dark) if kind == "p3" else color
+        pad = UI_V2["space"]["xs"]
+        return (f"QLabel {{{ui_qss('caption')}color:{color};border:{UI_V2['line']['width']}px solid {border};"
+                f"border-radius:{pad}px;padding:0 {pad}px;}}")
+
+    set_theme_style(lb, style(False), style(True))
     # 徽标文字较长，水平方向设 Ignored 免得把卡片最小宽撑大
     lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     return lb
@@ -148,25 +148,29 @@ def _sep(text: str, parent) -> QWidget:
         # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
         w = QWidget(box)
         w.setAttribute(Qt.WA_StyledBackground, True)  # 纯 QWidget 不设则背景不绘
-        w.setStyleSheet(f"background:{_C_LINE};")
+        set_theme_style(w, *(f"background:{ui_color('line', dark)};" for dark in (False, True)))
         w.setFixedHeight(1)
         return w
 
     # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
     lb = CaptionLabel(text, box)
-    lb.setStyleSheet(f"color:{_C_SUB};font-size:11px;")
+    set_label_tone(lb, "secondary")
     h.addWidget(_line(), 1)
     h.addWidget(lb)
     h.addWidget(_line(), 1)
     return box
 
 
-def _subhead(text: str, parent) -> CaptionLabel:
+def _subhead(text: str, parent) -> QLabel:
     """设计稿 .subhead：卡片内子分组标题。"""
     # 连续完成界面控件以及样式外观，每一步都在为下一句做铺垫
-    lb = CaptionLabel(text, parent)
-    lb.setStyleSheet(f"color:{_C_SUB};font-size:11.5px;"
-                     f"border-top:1px dashed {_C_LINE};padding-top:6px;")
+    lb = QLabel(text, parent)
+    def style(dark):
+        return (f"QLabel {{{ui_qss('caption')}color:{ui_color('secondary', dark)};"
+                f"border-top:{UI_V2['line']['width']}px dashed {ui_color('line', dark)};"
+                f"padding-top:{UI_V2['space']['2xs']}px;}}")
+
+    set_theme_style(lb, style(False), style(True))
     return lb
 
 
@@ -174,7 +178,7 @@ def _lab(text: str, parent) -> CaptionLabel:
     """设计稿 .lab：右对齐灰色字段名。"""
     # 先把界面控件准备好，再接着处理样式外观，几步连着做完
     lb = CaptionLabel(text, parent)
-    lb.setStyleSheet(f"color:{_C_SUB};")
+    set_label_tone(lb, "secondary")
     lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
     return lb
 
@@ -206,7 +210,7 @@ def _slider_cell(parent, lo, hi, val, fmt=None):
     hl = QHBoxLayout(row)
     hl.setContentsMargins(0, 0, 0, 0)
     hl.setSpacing(4)
-    sld = QSlider(Qt.Horizontal, row)
+    sld = Slider(Qt.Horizontal, row)
     sld.setRange(int(lo), int(hi))
     sld.setMinimumWidth(70)
     show = fmt or str
@@ -343,7 +347,7 @@ class EncodePage(QWidget):
         top.addWidget(self._cmb_ch)
         top.addSpacing(8)
         self._lb_state = CaptionLabel(_TOP_NOTE, self)
-        self._lb_state.setStyleSheet(f"color:{_C_SUB};")
+        set_label_tone(self._lb_state, "secondary")
         top.addWidget(self._lb_state)
         top.addStretch(1)
         self._btn_read = PushButton("读取全部", self)
@@ -545,9 +549,10 @@ class EncodePage(QWidget):
         # 画布是 SDK 直渲的原生 HWND，上面盖不住 Qt 子控件，信息只能放在画布外
         self._pv_fields = {"stream": "未读取", "fps": "-",
                            "codec": "-", "state": "● 未连接"}
-        self._pv_state_color = _C_SUB
+        self._pv_state_role = "secondary"
         self._lb_pv_info = CaptionLabel("", card)
-        self._lb_pv_info.setStyleSheet("color:#e6e9f2;font-size:11.5px;")
+        set_label_tone(self._lb_pv_info, "body")
+        qconfig.themeChanged.connect(self._render_pv_info)
         self._lb_pv_info.setTextFormat(Qt.RichText)
         self._lb_pv_info.setWordWrap(False)
         self._render_pv_info()
@@ -560,7 +565,7 @@ class EncodePage(QWidget):
         self._lb_pv_info.setText(
             f"码流 {f['stream']}&nbsp;&nbsp;&nbsp;帧率 {f['fps']}"
             f"&nbsp;&nbsp;&nbsp;编码 {f['codec']}"
-            f"&nbsp;&nbsp;&nbsp;<span style='color:{self._pv_state_color};'>"
+            f"&nbsp;&nbsp;&nbsp;<span style='color:{text_color(self._pv_state_role, isDarkTheme())};'>"
             f"{f['state']}</span>")
 
     # 码流卡
@@ -1164,11 +1169,11 @@ class EncodePage(QWidget):
         v.addLayout(head)
         desc = CaptionLabel(
             "聚焦模式 / 当前焦距 / 变倍位置 / 对焦状态 —— 只读展示。", card)
-        desc.setStyleSheet(f"color:{_C_SUB};font-size:12px;")
+        set_label_tone(desc, "secondary")
         desc.setWordWrap(True)
         v.addWidget(desc)
         self._lb_focus = CaptionLabel("未读取", card)
-        self._lb_focus.setStyleSheet(f"color:{_C_SUB};font-size:11px;")
+        set_label_tone(self._lb_focus, "secondary")
         self._lb_focus.setWordWrap(True)
         v.addWidget(self._lb_focus)
         row = QHBoxLayout()
@@ -1326,18 +1331,18 @@ class EncodePage(QWidget):
             self._preview.set_playing(False)  # 先铺暗底，防切回闪旧帧
             self._stop_preview()
 
-    def _set_pv_state(self, text: str, color: str = _C_SUB):
+    def _set_pv_state(self, text: str, role: str = "secondary"):
         """刷新信息行的状态字段。"""
         # 构造时把状态标记存到 self 上，整个对象生命周期都能用
         self._pv_fields["state"] = text
-        self._pv_state_color = color
+        self._pv_state_role = role
         self._render_pv_info()
 
     def _sync_pv_state(self):
         if not self._client():
             self._set_pv_state("● 未连接")
         elif self._preview.playing:
-            self._set_pv_state("● 渲染中", _C_OK)
+            self._set_pv_state("● 渲染中", "success")
         else:
             self._set_pv_state("● 已停止")
 
@@ -1355,9 +1360,9 @@ class EncodePage(QWidget):
         self._submit(
             work,
             lambda _r: (self._preview.set_playing(True),
-                        self._set_pv_state("● 渲染中", _C_OK)),
+                        self._set_pv_state("● 渲染中", "success")),
             lambda m: (self._preview.set_playing(False),
-                       self._set_pv_state("● 起流失败", _C_WARN),
+                       self._set_pv_state("● 起流失败", "warning"),
                        _toast(self, m, error=True, duration=3500)))
 
     def _stop_preview(self):
@@ -1404,11 +1409,11 @@ class EncodePage(QWidget):
             if pending["bad"]:
                 # 这一段连着处理显示文案和样式外观，前后顺序接起来看更清楚
                 self._lb_state.setText(f"部分读取失败（{pending['bad']} 项）")
-                self._lb_state.setStyleSheet(f"color:{_C_WARN};")
+                set_label_tone(self._lb_state, "warning")
             else:
                 # 把显示文案和样式外观放在一起做，处理完的结果直接给后面用
                 self._lb_state.setText("已读取（改完点各卡片「应用」）")
-                self._lb_state.setStyleSheet(f"color:{_C_OK};")
+                set_label_tone(self._lb_state, "success")
             _toast(self, "已读取全部" if not pending["bad"]
                    else f"读取完成，{pending['bad']} 项失败",
                    error=bool(pending["bad"]), duration=2500)

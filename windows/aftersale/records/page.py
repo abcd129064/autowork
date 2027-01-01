@@ -29,8 +29,9 @@ from qfluentwidgets.components.widgets.menu import (
 
 import json
 
+from windows.hub_widgets import style_batch_bar
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC, UI_V2, darken, lighten, ui_color
+from core.design_tokens import SEMANTIC, UI_V2, darken, lighten, text_color, ui_color
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import (
@@ -38,7 +39,8 @@ from core.perf import (
     is_table_smooth_animating,
 )
 from core.table_shortcuts import bind_refresh_shortcut, bind_table_copy_shortcut
-from core.theme_qss import current_accent_hex
+from core.theme_qss import (bind_table_theme, current_accent_hex, highlight_cell,
+                            set_cell_tone, set_theme_style)
 from core.utils import show_info_bar
 from database import aftersale_db, table_db
 from database.record_identity import write_ref
@@ -614,6 +616,7 @@ class RecordsPage(QWidget):
 
         # 表格
         self._table = TableWidget(self)
+        bind_table_theme(self._table)
         self._table.viewport().installEventFilter(self)
         # 操作列文字链接委托：单元格内自绘「已解决/编辑/删除」+ 矩形命中，取代原 cellWidget
         # 必须装为视图级委托：qfluentwidgets 的 hover/selected 行状态是视图推给视图级委托实例的，用 setItemDelegateForColumn 会丢整行高亮
@@ -819,6 +822,7 @@ class RecordsPage(QWidget):
             f" padding: 0 {_SPACE['md']}px; height: {_SIZE['control']}px; }}"
             f"QHeaderView::section:hover {{ background: {ui_color('hover', dark)}; }}")
         self._btn_web.setText(_web_link_html())
+        self._style_unresolved_count()
 
     def _make_batch_bar(self) -> QWidget:
         """批量操作条：勾选后浮现的实底卡片。"""
@@ -855,28 +859,21 @@ class RecordsPage(QWidget):
             btn.clicked.connect(slot)
             setattr(self, attr, btn)
             lay.addWidget(btn)
-        self._refresh_batch_bar_style(bar)
+        style_batch_bar(bar)
+        set_theme_style(self._btn_batch_delete, self._delete_style(False), self._delete_style(True))
         return bar
 
-    def _refresh_batch_bar_style(self, bar):
-        """按当前深浅主题刷新批量条和删除按钮配色。"""
-        if bar is None:
-            return
-        dark = isDarkTheme()
-        bg, bd, sep = ("#2C2C2C", "#383838", "#454545") if dark else ("#FFFFFF", "#E0E0E0", "#E0E0E0")
-        bar.setStyleSheet(
-            f"QWidget#batchBar {{ background-color: {bg};"
-            f" border: 1px solid {bd}; border-radius: 8px; }}"
-            f"QFrame#batchSep {{ background-color: {sep}; }}")
-        # 深色卡片上提亮危险按钮文字保证对比度
-        danger = lighten(SEMANTIC["danger"], 0.22) if dark else SEMANTIC["danger"]
-        self._btn_batch_delete.setStyleSheet(
+    @staticmethod
+    def _delete_style(dark):
+        danger = text_color("danger", dark)
+        return (
             f"QPushButton {{ color: {danger};"
-            f" border: 1px solid {_hex_rgba(danger, 130)};"
-            " border-radius: 4px; background: transparent; }"
+            f" border: {_LINE}px solid {_hex_rgba(danger, 130)};"
+            f" border-radius: {UI_V2['radius']['control']}px; background: transparent; }}"
             f"QPushButton:hover {{ background: {_hex_rgba(danger, 36)};"
             f" border-color: {danger}; }}"
-            f"QPushButton:pressed {{ background: {_hex_rgba(danger, 60)}; }}")
+            f"QPushButton:pressed {{ background: {_hex_rgba(danger, 60)}; }}"
+        )
 
     def _make_error_banner(self) -> QWidget:
         """查询失败常驻错误条：带原因、旧数据时间与重试按钮。右下角 InfoBar 几秒就消失，失败后用户只剩底部一行小字可看；把失败原因固定在表格上方，既不用回想刚才闪过的提示，也能一眼看出表格里残留的是旧数据。"""
@@ -1590,6 +1587,14 @@ class RecordsPage(QWidget):
 
     # 概览指标卡
 
+    def _style_unresolved_count(self):
+        pending = self._card_unresolved[2]
+        style = self._card_total[2].styleSheet()
+        if pending.text() != "0":
+            style += f" color: {text_color('danger', isDarkTheme())};"
+        if pending.styleSheet() != style:
+            pending.setStyleSheet(style)
+
     def _update_overview(self, stats: dict):
         """判定筛选只收窄表格，概览中的比例沿用同一分母。"""
         total = int(stats.get("total") or 0)
@@ -1598,14 +1603,10 @@ class RecordsPage(QWidget):
         self._card_total[2].setText(str(total))
         self._card_total[3].setText(f"已解决 {resolved}　未解决 {unresolved}")
 
-        # 只覆盖未解决数的颜色，清零时保留卡片的字号和字重。
+        # 清零时回到普通数字配色，保留卡片的字号和字重。
         pending = self._card_unresolved[2]
         pending.setText(str(unresolved))
-        style = self._card_total[2].styleSheet()
-        if unresolved:
-            style += f" color: {SEMANTIC['danger']};"
-        if pending.styleSheet() != style:
-            pending.setStyleSheet(style)
+        self._style_unresolved_count()
         self._sync_unresolved_card_state()
 
         for key, card in (("initiative", self._card_initiative), ("our_problem", self._card_our_problem)):
@@ -1645,7 +1646,7 @@ class RecordsPage(QWidget):
                 chk.setCheckState(Qt.CheckState.Unchecked)
                 chk.setData(Qt.ItemDataRole.UserRole, rec.get("id"))
                 if row_bg is not None:
-                    chk.setBackground(row_bg)
+                    highlight_cell(chk)
                 self._table.setItem(r, _COL_CHECK, chk)
 
                 for i, spec in enumerate(data_cells(rec)):
@@ -1655,7 +1656,7 @@ class RecordsPage(QWidget):
                     if font is not None:
                         cell.setFont(font)
                     if spec.fg is not None:
-                        cell.setForeground(spec.fg)
+                        set_cell_tone(cell, spec.fg)
                     if spec.bg is not None:
                         cell.setBackground(spec.bg)
                     if spec.align_center:
@@ -1665,7 +1666,7 @@ class RecordsPage(QWidget):
                     cell.setToolTip(tip)
                     cell.setFlags(_RO_FLAGS)
                     if row_bg is not None:
-                        cell.setBackground(row_bg)
+                        highlight_cell(cell)
                     self._table.setItem(r, col, cell)
         finally:
             self._table.setUpdatesEnabled(True)
@@ -1775,7 +1776,6 @@ class RecordsPage(QWidget):
         finally:
             self._chk_all.blockSignals(False)
         if n > 0:
-            self._refresh_batch_bar_style(self._batch_bar)
             self._batch_bar.setVisible(True)
             self._position_batch_bar()
             self._batch_bar.raise_()

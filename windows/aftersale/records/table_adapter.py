@@ -5,13 +5,9 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtGui import QColor
 from qfluentwidgets import isDarkTheme
 
-from core.design_tokens import SEMANTIC, lighten
+from core.design_tokens import ROW_HIGHLIGHT, SEMANTIC, darken
 from windows.aftersale.common import TABLE_COLUMNS, _YES_NO_COLORS
 from windows.aftersale.records.query_state import short_dt as _short_dt
-
-# 重要标记行底色：勾选「重要」后该条在列表中淡黄显示
-_IMPORTANT_BG_LIGHT = QColor(255, 243, 205)
-_IMPORTANT_BG_DARK = QColor(64, 57, 28)
 
 # 操作列链接清单：
 # 未解决行 3 段、已解决行 2 段，按行取而非按行号
@@ -48,17 +44,15 @@ def row_background(rec: dict):
     if not bool(rec.get("is_important")):
         return None
     # 深浅两套都偏暗黄而不是纯黄：纯黄在深色主题下会刺眼到看不清文字
-    return _IMPORTANT_BG_DARK if isDarkTheme() else _IMPORTANT_BG_LIGHT
+    return QColor(*ROW_HIGHLIGHT[isDarkTheme()])
 
 
 def _badge_color(key: str, is_yes: bool) -> str:
     # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
     yes_c, _no_c = _YES_NO_COLORS[key]
     color = yes_c if is_yes else SEMANTIC["neutral"]
-    if isDarkTheme():
-        # SEMANTIC 为浅色底选的低饱和色，深色背景上「否」的石板灰近乎全黑、「是」的蓝也偏暗 → 统一提亮 35%
-        color = lighten(color, 0.35)
-    return color
+    # 单元格保留浅色基准，深色由表格统一提亮。
+    return darken(color, .18)
 
 
 def _badge_cell(key: str, rec: dict, row_bg) -> CellSpec:

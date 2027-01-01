@@ -23,12 +23,14 @@ from PySide6.QtWidgets import QApplication
 
 import database.backend as backend
 import database.table_db as table_db
+from qfluentwidgets import isDarkTheme
 from core.design_tokens import SEMANTIC
+from core.theme_qss import ink_pair
 import workers.table_worker as tw
 import windows.management.table_page as tp
 from windows.management.common import TABLE_COLUMNS
 
-GREEN = QColor(SEMANTIC["success"])
+GREEN = ink_pair(QColor(SEMANTIC["success"]))
 OPEN_LABEL = "打开 ToDesk"
 
 
@@ -199,7 +201,7 @@ def _cell(page, row):
 
 
 def _is_green(item):
-    return item.foreground().color() == GREEN
+    return item.foreground().color() == QColor(GREEN[isDarkTheme()])
 
 
 def _pump_ms(ms):
@@ -293,7 +295,7 @@ def test_color_stays_unchanged_until_report_confirmed(env):
     page = env.page
     item = _cell(page, 0)
     initial_color = item.foreground().color()
-    assert initial_color != GREEN
+    assert initial_color != QColor(GREEN[isDarkTheme()])
 
     _open_action(page, 0).trigger()
     w1 = _FakeToggleWorker.instances[-1]

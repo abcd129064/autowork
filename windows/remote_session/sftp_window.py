@@ -19,6 +19,7 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, BodyLabel, CaptionLab
     RoundMenu, Action, FluentIcon, MenuAnimationType,
     MessageBox, MessageBoxBase)
 
+from windows.remote_session.tunnel_notice import style_health_indicator, style_warning_bar
 from core.conn_logger import conn_logger
 from core.perf import is_animation_enabled
 from core.theme_qss import apply_window_qss
@@ -653,10 +654,8 @@ class SFTPPanel(QWidget):
         """断线重连条。"""
         # 橙色半透明底 + 实心描边：断线是「还能救」的异常态，用错误红会让人以为会话已经废了；与 SSH 终端页保持同一视觉语言，用户不必重新学一遍
         self._reconnect_bar = QFrame(self)
-        self._reconnect_bar.setStyleSheet(
-            "QFrame { background-color: rgba(255, 152, 0, 0.15);"
-            " border: 1px solid #ff9800; border-radius: 4px; }"
-        )
+        self._reconnect_bar.setObjectName("reconnectBar")
+        style_warning_bar(self._reconnect_bar)
         bar_layout = QHBoxLayout(self._reconnect_bar)
         bar_layout.setContentsMargins(8, 2, 8, 2)
         bar_layout.setSpacing(4)
@@ -877,7 +876,7 @@ class SFTPPanel(QWidget):
         self._tree.itemSelectionChanged.connect(self._update_delete_btn_text)
         # 连接健康指示器用文本圆点而非三张状态图标：切颜色只改 stylesheet，不必为红/橙/绿各备一份资源
         self._lbl_health = BodyLabel('●')
-        self._lbl_health.setStyleSheet('color: gray; font-size: 14px;')
+        style_health_indicator(self._lbl_health, "gray")
         self._lbl_health.setToolTip('连接状态: 未连接')
         btn_row.addWidget(self._lbl_health)
         self._lbl_status = BodyLabel('就绪')
@@ -1135,13 +1134,9 @@ class SFTPPanel(QWidget):
 
     def _set_health_indicator(self, color, tooltip):
         """设置健康指示器颜色和提示。"""
-        color_map = {'green': '#4CAF50', 'orange': '#FF9800', 'red': '#F44336', 'gray': 'gray'}
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if color != self._last_health_color:
-                # 连续完成样式外观以及实例字段赋值，每一步都在为下一句做铺垫
-                self._lbl_health.setStyleSheet(
-                    f'color: {color_map.get(color, "gray")}; font-size: 14px;')
+                style_health_indicator(self._lbl_health, color)
                 self._last_health_color = color
             tip = f'连接状态: {tooltip}'
             if self._lbl_health.toolTip() != tip:

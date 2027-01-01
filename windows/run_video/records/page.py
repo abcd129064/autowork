@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHeaderView,
 
 from qfluentwidgets import FluentIcon, MessageBox, RoundMenu, Action, PushButton
 
+from core.theme_qss import bind_table_theme, set_cell_tone, set_label_tone
 from core.design_tokens import UI_V2
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import apply_table_smooth_mode
@@ -102,6 +103,7 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
         self._search_timer.timeout.connect(self._on_filter_changed)
 
         self._table = RecordTable(self, _ROW_HEIGHT, extended=True)
+        bind_table_theme(self._table)
         install_ops_links(self._table, self._on_ops_link)
         self._apply_smooth_mode()
         bind_refresh_shortcut(self, self.refresh_async)
@@ -151,16 +153,14 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
 
     def _update_source_label(self):
         from database import backend
-        from core.design_tokens import SEMANTIC, ui_color
-        from qfluentwidgets import isDarkTheme
         if not backend.is_mysql_test_mode():
-            text, c = "数据源: 本地 SQLite", ui_color("secondary", isDarkTheme())
+            text, c = "数据源: 本地 SQLite", "secondary"
         elif backend.get_state() == backend.STATE_ONLINE:
-            text, c = "数据源: MySQL", SEMANTIC["success"]
+            text, c = "数据源: MySQL", "success"
         else:
-            text, c = "MySQL 不可用，数据源: 本地 SQLite", SEMANTIC["warning"]
+            text, c = "MySQL 不可用，数据源: 本地 SQLite", "warning"
         self._lbl_source.setText(text)
-        self._lbl_source.setStyleSheet(f"color: {c};")
+        set_label_tone(self._lbl_source, c)
 
     def _populate(self):
         table = self._table
@@ -180,7 +180,7 @@ class RecordsPage(ColumnVisibilityMixin, FilterLogicMixin, QueryFlowMixin, QWidg
                     if spec.font == FONT_BOLD:
                         it.setFont(self._bold_font)
                     if spec.fg is not None:
-                        it.setForeground(spec.fg)
+                        set_cell_tone(it, spec.fg)
                     if spec.bg is not None:
                         it.setBackground(spec.bg)
                     if spec.align_center:

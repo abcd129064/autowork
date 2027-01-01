@@ -17,6 +17,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, StrongBodyLabel
                             FluentIcon, ToolButton, MessageBox, Slider,
                             SwitchButton, CheckBox)
 
+from core.theme_qss import bind_table_theme, set_cell_tone, set_label_tone
 from core.design_tokens import TYPE_SCALE_PX
 from windows.pivot_page import PivotPage
 from windows.hub_widgets import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
@@ -74,7 +75,7 @@ def _paint(label, text, color):
     """给状态文字上色：qfw 标签走 setTextColor，直接 setStyleSheet 会被主题切换轮询冲掉。"""
     label.setText(text)
     try:
-        label.setTextColor(color, color.lighter(135))
+        set_label_tone(label, color)
     except Exception:
         pass
 
@@ -242,11 +243,7 @@ class _StatStrip(QWidget):
         # 先把中间变量计算准备好，再接着处理显示文案，几步连着做完
         lab = self.nums[idx]
         lab.setText(str(text))
-        if color is not None:
-            try:
-                lab.setTextColor(color, color.lighter(135))
-            except Exception:
-                pass
+        set_label_tone(lab, color if color is not None else "number")
 
 
 class _ImagePane(QWidget):
@@ -387,6 +384,7 @@ class EnhanceTaskPage(VePage):
 
         # 这一段按顺序调用相关方法，把数据一步步处理到位
         self.table = TableWidget(card)
+        bind_table_theme(self.table)
         self.table.setColumnCount(len(self.COLS))
         self.table.setHorizontalHeaderLabels(list(self.COLS))
         self.table.setAlternatingRowColors(True)
@@ -524,7 +522,7 @@ class EnhanceTaskPage(VePage):
             # 把这几处界面文字刷新一遍，内容跟当前状态对上
             st.setText(text)
             st.setToolTip(r.get("reason") or "")
-            st.setForeground(color)
+            set_cell_tone(st, color)
 
         pg = self.table.item(i, 7)
         if pg is not None:
@@ -540,7 +538,7 @@ class EnhanceTaskPage(VePage):
                 pg.setText("—")
             # 这一段连着处理显示文案和业务方法调用，前后顺序接起来看更清楚
             pg.setToolTip(r.get("dst") or "")
-            pg.setForeground(_C_SUCCESS if r["state"] == "done"
+            set_cell_tone(pg, _C_SUCCESS if r["state"] == "done"
                              else (_C_DANGER if r["state"] == "failed" else _C_MUTED))
 
     def refresh_row(self, i):
@@ -2074,6 +2072,7 @@ class ComparePage(VePage):
         self.btn_hist_clear.clicked.connect(self._on_clear_history)
         right4.addWidget(self.btn_hist_clear)
         self.hist = TableWidget(card4)
+        bind_table_theme(self.hist)
         self.hist.setColumnCount(len(self.HIST_COLS))
         self.hist.setHorizontalHeaderLabels(list(self.HIST_COLS))
         self.hist.setAlternatingRowColors(True)
@@ -2260,7 +2259,7 @@ class ComparePage(VePage):
                     if col == 3:
                         # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
                         v = h.get("vmaf")
-                        it.setForeground(_C_SUCCESS if isinstance(v, float) and v >= 93
+                        set_cell_tone(it, _C_SUCCESS if isinstance(v, float) and v >= 93
                                          else (_C_MUTED if not isinstance(v, float)
                                                else _C_ACCENT))
                     if col in (3, 4, 5):

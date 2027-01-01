@@ -10,6 +10,7 @@ from qfluentwidgets import (TableWidget, FluentIcon, BodyLabel,
 from qfluentwidgets.window.fluent_window import FluentTitleBar
 from qframelesswindow import FramelessWindow
 
+from core.theme_qss import set_label_tone
 from core.frp_remote import get_session_manager
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import apply_table_smooth_mode
@@ -82,7 +83,7 @@ class TunnelPanelWindow(FramelessWindow):
 
         # 空态提示常驻但默认隐藏：用可见性切换代替反复创建销毁控件
         self._hint = CaptionLabel("暂无活跃隧道 —— 通过远程面板连接或球桌右键远程后在此显示", self)
-        self._hint.setStyleSheet("color: #8a919b;")
+        set_label_tone(self._hint, "secondary")
         self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._hint)
 

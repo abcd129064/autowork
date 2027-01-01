@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
 )
 from PySide6.QtCore import Qt, QTimer, QRectF, QDateTime
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics, QBrush
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QFontMetrics
 from qfluentwidgets import (
     TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
     FluentIcon, ComboBox, RoundMenu, CheckBox, TransparentDropDownPushButton,
@@ -24,8 +24,10 @@ from qfluentwidgets import (
     MessageBoxBase, SwitchButton,
 )
 
+from core.theme_qss import (bind_table_theme, highlight_cell, set_cell_tone,
+                            set_label_tone, set_theme_style)
 from core.app_paths import get_app_dir
-from core.design_tokens import SEMANTIC, with_alpha
+from core.design_tokens import SEMANTIC, UI_V2, text_color, ui_color, with_alpha
 from core.frp_remote import get_session_manager
 from core.perf import apply_table_smooth_mode
 from core.utils import show_info_bar
@@ -38,12 +40,6 @@ from workers.collect_worker import CollectFilesWorker, resolve_device_dir
 from database import table_db
 
 logger = logging.getLogger(__name__)
-
-# stale 行底色：浅色模式淡黄、深色模式暗黄
-# 两个值写死而不是走 SEMANTIC，是因为「警示底色」需要低饱和才不刺眼，语义色板里没有这一档
-# 配色与售后面板「重要」行保持一致：同一个用户在两个页面看到同一种黄，才会把它读成同一类信号
-_STALE_BG_LIGHT = QColor(255, 243, 205)
-_STALE_BG_DARK = QColor(64, 57, 28)
 
 from windows.management.common import *  # noqa: F401,F403
 
@@ -101,9 +97,9 @@ class _TrendChart(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         dark = isDarkTheme()
-        text_c = QColor("#e8ebef") if dark else QColor("#3b4046")
-        faint_c = QColor("#8a919b")
-        grid_c = QColor("#3a414b") if dark else QColor("#e2e6ea")
+        text_c = QColor(ui_color("body", dark))
+        faint_c = QColor(ui_color("secondary", dark))
+        grid_c = QColor(ui_color("line", dark))
         if not self._rows:
             p.setPen(QPen(faint_c))
             p.setFont(QFont("Microsoft YaHei", 10))
@@ -227,7 +223,7 @@ class _AlertRow(CardWidget):
         lay.setContentsMargins(12, 6, 12, 6)
         lay.setSpacing(8)
         icon = QLabel("⚠", self)
-        icon.setStyleSheet(f"color: {SEMANTIC['danger']}; font-size: 15px;")
+        set_label_tone(icon, "danger")
         lay.addWidget(icon)
         # 分母夹到 0.001 而不是 0：历史均值可以是 0，直接除会抛 ZeroDivisionError，让整页预警整块渲染失败。夹紧后倍数会显得很大，但这正是「从零突增」应有的读法
         avg = max(float(info.get("avg_rate") or 0), 0.001)
@@ -238,10 +234,10 @@ class _AlertRow(CardWidget):
             f"{float(info.get('today_rate') or 0):.1f}%，近 "
             f"{info.get('hist_days', 0)} 日均值 "
             f"{float(info.get('avg_rate') or 0):.1f}%（{times:.1f}×）", self)
-        txt.setStyleSheet(f"color: {SEMANTIC['danger']};")
+        set_label_tone(txt, "danger")
         lay.addWidget(txt, 1)
         jump = QLabel("查看设备 →", self)
-        jump.setStyleSheet(f"color: {SEMANTIC['danger']}; font-weight: 600;")
+        set_label_tone(jump, "danger", "font-weight: 600;")
         lay.addWidget(jump)
 
     def mouseReleaseEvent(self, event):
@@ -315,7 +311,7 @@ class TrendPage(QWidget):
         head = QHBoxLayout()
         # 判据直接写在标题里：预警阈值是个容易被质疑的数字，摆在用户眼前才能省掉「多少算突增」的来回解释
         lbl_head = QLabel("⚠ 异常突增预警（今日错误率 > 近 7 日均值×2）", alert_card)
-        lbl_head.setStyleSheet(f"font-weight: 600; color: {SEMANTIC['danger']};")
+        set_label_tone(lbl_head, "danger")
         head.addWidget(lbl_head)
         head.addStretch(1)
         self._btn_alert_refresh = ToolButton(FluentIcon.SYNC, alert_card)
@@ -325,7 +321,7 @@ class TrendPage(QWidget):
         a_lay.addLayout(head)
         # 空状态标签与条目区共存：有预警时隐藏，没预警时给一句明确的话，这块区域永远不留纯空白
         self._lbl_alert_empty = QLabel("暂无突增预警", alert_card)
-        self._lbl_alert_empty.setStyleSheet("color: #8a919b;")
+        set_label_tone(self._lbl_alert_empty, "secondary")
         a_lay.addWidget(self._lbl_alert_empty)
         # 预警区固定 110px 高：条目数不定，留一块固定高度让下方折线图不会被预警挤走。真有多条时在这个区域内滚动，而不是让整页跟着变长
         alert_scroll = ScrollArea(alert_card)
@@ -390,6 +386,7 @@ class TrendPage(QWidget):
         r_head.addWidget(self._lbl_rank_date)
         r_lay.addLayout(r_head)
         self._rank_table = TableWidget(rank_card)
+        bind_table_theme(self._rank_table)
         self._rank_table.setColumnCount(len(self._RANK_COLUMNS))
         self._rank_table.setHorizontalHeaderLabels([c[1] for c in self._RANK_COLUMNS])
         self._rank_table.setSelectionBehavior(
@@ -409,7 +406,7 @@ class TrendPage(QWidget):
             self._rank_table.setColumnWidth(i, w)
         r_lay.addWidget(self._rank_table)
         r_tip = CaptionLabel("双击排行行可跳转设备页查看", rank_card)
-        r_tip.setStyleSheet("color: #8a919b;")
+        set_label_tone(r_tip, "secondary")
         r_lay.addWidget(r_tip)
         root.addWidget(rank_card)
         root.addStretch(1)
@@ -630,13 +627,13 @@ class TrendPage(QWidget):
                 item = QTableWidgetItem(v)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if col == 4 and float(r.get("error_rate") or 0) > 0:
-                    item.setForeground(_HF_COLOR)  # 非零错误率标红
+                    set_cell_tone(item, _HF_COLOR)  # 非零错误率标红
                 # 状态列按语义色上色，颜色查不到就保持默认，未知状态不强行染成红色：那是「没数据」而不是「出故障」
                 if col == 3:
                     color = _DEVICE_STATUS_MAP.get(
                         str(r.get("status") or "").strip(), (None, None))[1]
                     if color is not None:
-                        item.setForeground(color)
+                        set_cell_tone(item, color)
                 t.setItem(i, col, item)
             # 设备码存 itemData 供双击跳转
             first = t.item(i, 0)
@@ -779,6 +776,7 @@ class HealthPage(QWidget):
         layout.addWidget(self._error_bar)
 
         self._table = _HealthCopyTable(self)
+        bind_table_theme(self._table)
         # 平滑滚动是全局开关，这里按管理面板的口径接入：同一个开关在不同页面表现不一致，用户会直接报「滚动时好时坏」
         apply_table_smooth_mode(self._table, panel="management")
         self._table.setColumnCount(5)
@@ -819,16 +817,18 @@ class HealthPage(QWidget):
 
     def _style_count_badge(self, count):
         """徽标配色：有异常告警红、0 条正常绿、首次未加载完中性灰。"""
-        if count is None:
-            c = SEMANTIC["neutral"]
-            bg, bd = with_alpha(c, 0.08), with_alpha(c, 0.16)
-        else:
-            c = SEMANTIC["danger"] if count > 0 else SEMANTIC["success"]
-            bg, bd = with_alpha(c, 0.12), with_alpha(c, 0.28)
-        self._lbl_count.setStyleSheet(
-            f"QLabel {{ color: {c}; background-color: {bg};"
-            f" border: 1px solid {bd}; border-radius: 12px;"
-            " font-size: 12px; font-weight: 600; }")
+        role = "neutral" if count is None else "danger" if count else "success"
+
+        def style(dark):
+            c = text_color(role, dark)
+            bg = with_alpha(c, .08 if count is None else .12)
+            bd = with_alpha(c, .16 if count is None else .28)
+            return (f"QLabel {{ color: {c}; background-color: {bg};"
+                    f" border: {UI_V2['line']['width']}px solid {bd};"
+                    f" border-radius: {UI_V2['size']['chip'] // 2}px;"
+                    f" font-size: {UI_V2['type']['caption']['size']}px; font-weight: 600; }}")
+
+        set_theme_style(self._lbl_count, style(False), style(True))
 
     def _set_alert_count(self, count):
         """更新异常条数徽标，同步条数变化只改这一个控件。"""
@@ -932,12 +932,9 @@ class HealthPage(QWidget):
                 h = float(r.get("health") or 0)
                 # 阈值分级：>5000 严重异常，4000~5000 健康度异常
                 severe = h > table_db.HEALTH_SEVERE
-                color = QColor(SEMANTIC["danger"]) if severe else QColor(SEMANTIC["warning"])
                 level = "严重异常" if severe else "健康度异常"
                 # stale 行：已处理超过 48 小时、数据源仍未刷新。加 * 号并整行标黄，让人一眼分辨「还没修好」和「可能根本没人动过」
                 stale = bool(r.get("stale"))
-                row_bg = (_STALE_BG_DARK if isDarkTheme() else _STALE_BG_LIGHT) \
-                    if stale else None
                 row = t.rowCount()
                 t.insertRow(row)
                 it0 = QTableWidgetItem()
@@ -947,21 +944,21 @@ class HealthPage(QWidget):
                 it0.setCheckState(Qt.CheckState.Unchecked)
                 it0.setToolTip("点击勾选后可标记已处理")
                         # 勾选框同样要上底色，否则整行标黄会在首列断开一截
-                if row_bg is not None:
-                    it0.setBackground(row_bg)
+                if stale:
+                    highlight_cell(it0)
                 t.setItem(row, 0, it0)
                 for col, key in ((1, "name"), (2, "roomName"),
                                  (3, "onlineStatusName")):
                     it = QTableWidgetItem(str(r.get(key) or ""))
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    if row_bg is not None:
-                        it.setBackground(row_bg)
+                    if stale:
+                        highlight_cell(it)
                     t.setItem(row, col, it)
                 it_h = QTableWidgetItem(f"{h:.0f}{' *' if stale else ''}　{level}")
                 it_h.setFlags(it_h.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                it_h.setForeground(QBrush(color))
+                set_cell_tone(it_h, "danger" if severe else "warning")
                 if stale:
-                    it_h.setBackground(row_bg)
+                    highlight_cell(it_h)
                     it_h.setToolTip("超过 48 小时未更新，可重新处理")
                 t.setItem(row, 4, it_h)
         finally:

@@ -2,23 +2,25 @@
 """会话面板顶部的隧道失联提示条：只告知风险，不强制断开会话。面板布局无 layout 或已销毁时静默跳过——提示条是增益信息，绝不能因为它把会话面板搞挂。"""
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel
 
-# 固定的琥珀色而不是主题语义色：深浅主题下都要读成「警告但非错误」，借用主题的 info 色会被当成普通提示，danger 色又像已经断连
-_BG = "rgba(250, 173, 20, 0.14)"
-_BORDER = "rgba(250, 173, 20, 0.55)"
-_FG = "#d48806"
+from core.design_tokens import UI_V2, text_color, with_alpha
+from core.theme_qss import set_label_tone, set_theme_style
 
-# 样式全部挂在 objectName 选择器下，避免顺着父子关系染到面板里其他控件
-_STYLE = f"""
-QFrame#tunnelNoticeBar {{
-    background: {_BG};
-    border: 1px solid {_BORDER};
-    border-radius: 6px;
-}}
-QFrame#tunnelNoticeBar QLabel {{
-    background: transparent;
-    color: {_FG};
-}}
-"""
+
+def style_warning_bar(bar):
+    """重连和隧道失联提示共用警告色，背景仅作用于提示条。"""
+    def style(dark):
+        ink = text_color("warning", dark)
+        return (f"QFrame#{bar.objectName()} {{ background: {with_alpha(ink, .12)};"
+                f" border: {UI_V2['line']['width']}px solid {with_alpha(ink, .55)};"
+                f" border-radius: {UI_V2['radius']['control']}px; }}"
+                f"QFrame#{bar.objectName()} QLabel {{ background: transparent; color: {ink}; }}")
+
+    set_theme_style(bar, style(False), style(True))
+
+
+def style_health_indicator(label, color):
+    roles = {"green": "success", "orange": "warning", "red": "danger"}
+    set_label_tone(label, roles.get(color, "secondary"))
 
 
 def show(panel, snk: str):
@@ -32,7 +34,7 @@ def show(panel, snk: str):
         # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
         bar = QFrame(panel)
         bar.setObjectName("tunnelNoticeBar")
-        bar.setStyleSheet(_STYLE)
+        style_warning_bar(bar)
         h = QHBoxLayout(bar)
         h.setContentsMargins(10, 3, 10, 3)
         lbl = QLabel("", bar)

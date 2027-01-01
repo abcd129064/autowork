@@ -4,10 +4,14 @@
 import os
 import re
 
-from qfluentwidgets import isDarkTheme, qconfig
+from PySide6.QtCore import QObject, QSignalBlocker, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QWidget
+from qfluentwidgets import isDarkTheme, qconfig, setCustomStyleSheet
+from qfluentwidgets.common.style_sheet import CustomStyleSheet, setStyleSheet, styleSheetManager
 
 from core.app_paths import get_resource_dir
-from core.design_tokens import ACCENT_FALLBACK
+from core.design_tokens import ACCENT_FALLBACK, ROW_HIGHLIGHT, lighten, text_color
 
 try:
     from shiboken6 import isValid as _is_valid
@@ -29,6 +33,81 @@ def set_transparent_bg(widget) -> None:
     # 先把业务方法调用准备好，再接着处理样式外观，几步连着做完
     widget.setProperty("awTransparentBg", True)
     widget.setStyleSheet(_TRANSPARENT_BG_QSS)
+
+
+def set_theme_style(widget, light, dark):
+    """原生控件先注册样式源，Fluent 控件保留已有的基础样式。"""
+    if widget in styleSheetManager.widgets:
+        setCustomStyleSheet(widget, light, dark)
+    else:
+        setStyleSheet(widget, CustomStyleSheet(widget).setCustomStyleSheet(light, dark))
+
+
+def ink_pair(tone):
+    """语义角色使用统一色板，自定义业务色保留浅色原值。"""
+    if isinstance(tone, QColor):
+        return tone.name(), lighten(tone.name(), .45)
+    return text_color(tone, False), text_color(tone, True)
+
+
+def set_label_tone(label, tone, extra=""):
+    """状态改变时一起替换两套颜色，切换主题无需重新查询状态。"""
+    light, dark = ink_pair(tone)
+    if not extra and hasattr(label, "setTextColor"):
+        label.setTextColor(light, dark)
+    elif isinstance(label, QWidget):
+        set_theme_style(label, f"QLabel {{ color: {light};{extra} }}",
+                        f"QLabel {{ color: {dark};{extra} }}")
+    else:
+        label.setStyleSheet(f"color: {dark if isDarkTheme() else light};{extra}")
+
+
+# 颜色跟随单元格移动，排序和筛选后无需维护行号映射。
+_INK = Qt.ItemDataRole.UserRole + 101
+_HIGHLIGHT = _INK + 1
+
+
+def set_cell_tone(item, tone):
+    """清空状态时交还默认画刷，避免下次切换又恢复旧色。"""
+    if tone is None:
+        item.setData(_INK, None)
+        item.setData(Qt.ItemDataRole.ForegroundRole, None)
+        return
+    pair = ink_pair(tone)
+    item.setData(_INK, pair)
+    item.setForeground(QColor(pair[isDarkTheme()]))
+
+
+def highlight_cell(item):
+    item.setData(_HIGHLIGHT, True)
+    item.setBackground(QColor(*ROW_HIGHLIGHT[isDarkTheme()]))
+
+
+class _TableTheme(QObject):
+    """只刷新有业务配色的单元格，保留选择、滚动位置和编辑状态。"""
+
+    def refresh(self):
+        table = self.parent()
+        dark = isDarkTheme()
+        bg = QColor(*ROW_HIGHLIGHT[dark])
+        # 更新画刷会发出 itemChanged，不能让它触发勾选处理或回写。
+        with QSignalBlocker(table):
+            for row in range(table.rowCount()):
+                for col in range(table.columnCount()):
+                    item = table.item(row, col)
+                    if item is None:
+                        continue
+                    pair = item.data(_INK)
+                    if pair:
+                        item.setForeground(QColor(pair[dark]))
+                    if item.data(_HIGHLIGHT):
+                        item.setBackground(bg)
+
+
+def bind_table_theme(table):
+    """随表格销毁自动断开信号。"""
+    watcher = _TableTheme(table)
+    qconfig.themeChanged.connect(watcher.refresh)
 
 
 def current_accent_hex() -> str:

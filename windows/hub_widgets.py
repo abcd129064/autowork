@@ -2,13 +2,12 @@
 """Hub 页面通用控件助手：语义色、终端输出区、滚动容器、分隔条。"""
 from PySide6.QtCore import Qt, QEvent, QObject, QRect, QTimer
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QFrame, QLabel, QLayout, QScrollArea, QSizePolicy,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLayout, QScrollArea, QSizePolicy,
                               QSplitter, QVBoxLayout, QWidget)
-from qfluentwidgets import TextEdit, isDarkTheme, setCustomStyleSheet
-from qfluentwidgets.common.style_sheet import CustomStyleSheet, setStyleSheet
+from qfluentwidgets import BodyLabel, CardWidget, TextEdit, isDarkTheme, qconfig
 
-from core.theme_qss import set_transparent_bg, current_accent_hex
-from core.design_tokens import UI_V2, ui_color, ui_hover_colors
+from core.theme_qss import set_label_tone, set_transparent_bg, set_theme_style
+from core.design_tokens import UI_V2, text_color, ui_color, ui_hover_colors, ui_qss
 
 CAND_LIST_QSS_TMPL = """
 QListWidget {{
@@ -40,16 +39,14 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: tran
 """
 
 
-def style_candidate_list(widget):
-    """按当前主题给候选 QListWidget 上 QSS；强调色每次现取，供各面板直接复用。"""
-    dark = isDarkTheme()
+def _candidate_qss(dark):
     hov = ui_hover_colors(dark)
     c = dict(popup_bg=ui_color("control", dark),
              border=ui_color("line", dark),
              text=ui_color("body", dark),
              item_hover=hov["bg"],
              disabled=ui_color("disabled", dark),
-             accent=current_accent_hex(),
+             accent="--ThemeColorPrimary",
              line_w=UI_V2["line"]["width"],
              card_radius=UI_V2["radius"]["card"],
              ctl_radius=UI_V2["radius"]["control"],
@@ -58,14 +55,74 @@ def style_candidate_list(widget):
              font=UI_V2["type"]["caption"]["size"],
              scroll_w=UI_V2["space"]["xs"],
              chip_h=UI_V2["size"]["chip"])
-    widget.setStyleSheet(CAND_LIST_QSS_TMPL.format(**c))
+    return CAND_LIST_QSS_TMPL.format(**c)
 
-# 语义色对齐 core/design_tokens.py：success/warning/danger/info
-_C_SUCCESS = QColor(0x1a, 0x9e, 0x6c)
-_C_DANGER = QColor(0xcf, 0x44, 0x52)
-_C_ACCENT = QColor(0x00, 0x83, 0x8f)
-_C_MUTED = QColor(0x6b, 0x72, 0x80)
-# 单元格着色统一走 setForeground(QColor)，不走 QSS：qfw 主题切换会周期性重合并样式表，只有逐单元格设置的前景色不会被下一次轮询冲掉
+
+def style_candidate_list(widget):
+    """候选列表的背景、选中态和滚动条由 Fluent 统一换色。"""
+    set_theme_style(widget, _candidate_qss(False), _candidate_qss(True))
+
+
+_C_SUCCESS = QColor(text_color("success", False))
+_C_DANGER = QColor(text_color("danger", False))
+_C_ACCENT = QColor(text_color("info", False))
+_C_MUTED = QColor(text_color("secondary", False))
+
+
+class FormSectionCard(CardWidget):
+    """售后和跑视频表单共用的分组标题与内容区。"""
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        space = UI_V2["space"]
+        self.content_layout = QVBoxLayout(self)
+        self.content_layout.setContentsMargins(*[space["md"]] * 4)
+        self.content_layout.setSpacing(space["sm"])
+        card = f"CardWidget {{ border-radius: {UI_V2['radius']['card']}px; }}"
+        set_theme_style(self, card, card)
+
+        # 竖条跟随强调色，控件销毁后无需保留刷新回调。
+        head = QHBoxLayout()
+        head.setSpacing(space["xs"])
+        bar = QLabel(self)
+        bar.setFixedSize(UI_V2["base"], space["md"])
+        accent = f"background: --ThemeColorPrimary; border-radius: {bar.width() // 2}px;"
+        set_theme_style(bar, accent, accent)
+        head.addWidget(bar)
+        label = BodyLabel(title, self)
+        label.pixelFontSize = UI_V2["type"]["title"]["size"]
+        head.addWidget(label)
+        head.addStretch(1)
+        self.content_layout.addLayout(head)
+
+
+class FormFieldLabel(QLabel):
+    """必填标记在富文本中单独着色，信号随标签销毁自动断开。"""
+
+    def __init__(self, text, required=False, parent=None):
+        super().__init__(text, parent)
+        set_label_tone(self, "secondary", ui_qss("caption") + "background: transparent;")
+        if required:
+            self._title = text
+            self._mark_required()
+            qconfig.themeChanged.connect(self._mark_required)
+
+    def _mark_required(self):
+        color = text_color("danger", isDarkTheme())
+        self.setText(f'{self._title} <span style="color:{color};">*</span>')
+
+
+def style_batch_bar(bar):
+    """批量栏悬浮在表格上，使用实底遮住下面的行文字。"""
+    def style(dark):
+        return (
+            f"QWidget#batchBar {{ background-color: {ui_color('control', dark)};"
+            f" border: {UI_V2['line']['width']}px solid {ui_color('line', dark)};"
+            f" border-radius: {UI_V2['radius']['card']}px; }}"
+            f"QFrame#batchSep {{ background-color: {ui_color('line', dark)}; }}"
+        )
+
+    set_theme_style(bar, style(False), style(True))
 
 
 def _term_font():
@@ -98,12 +155,7 @@ def _preview_qss(dark, image):
 def style_preview(view):
     """让只读文本框与图片预览跟随应用主题。"""
     image = isinstance(view, QLabel)
-    light, dark = _preview_qss(False, image), _preview_qss(True, image)
-    # Fluent 输入框已有样式源，原生 QLabel 和 QTextBrowser 需要先注册。
-    if isinstance(view, TextEdit):
-        setCustomStyleSheet(view, light, dark)
-    else:
-        setStyleSheet(view, CustomStyleSheet(view).setCustomStyleSheet(light, dark))
+    set_theme_style(view, _preview_qss(False, image), _preview_qss(True, image))
 
 
 def _make_terminal(parent, height=200):

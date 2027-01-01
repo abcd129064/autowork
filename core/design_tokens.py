@@ -215,6 +215,18 @@ def ui_color(role: str, dark: bool = False) -> str:
     return table.get(role, table["body"])
 
 
+# 售后重要记录和超时健康告警共用同一组行底色。
+ROW_HIGHLIGHT = ((255, 243, 205), (64, 57, 28))
+
+
+def text_color(role: str, dark: bool) -> str:
+    """小字号状态文字在浅底压暗，在深底提亮。"""
+    if role not in SEMANTIC:
+        return ui_color(role, dark)
+    base = SEMANTIC[role]
+    return lighten(base, .45) if dark else darken(base, .22)
+
+
 def ui_hover_colors(dark: bool = False) -> dict:
     """统一 hover 状态色：所有可 hover 控件共用，禁止逐个微调。"""
     return {"line": ui_color("disabled", dark),

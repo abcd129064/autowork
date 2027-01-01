@@ -17,6 +17,18 @@
         --shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.06);
       }
 
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --bg: rgb(23 23 23);
+          --surface: rgb(39 39 39);
+          --text: rgb(245 245 245);
+          --text-2: rgb(196 196 196);
+          --border: rgb(87 87 87);
+          --cyan-dark: color-mix(in srgb, var(--cyan), white 30%);
+        }
+      }
+
       * {
         box-sizing: border-box;
       }
@@ -179,7 +191,7 @@
       }
 
       .badge.old {
-        color: #6b7785;
+        color: var(--text-2);
         background: rgba(144, 147, 153, 0.14);
       }
 
@@ -230,7 +242,7 @@
       }
 
       .card.is-old .go {
-        color: #6b7785;
+        color: var(--text-2);
       }
 
       .go svg {

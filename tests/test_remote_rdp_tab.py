@@ -19,10 +19,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QWidget
+from qfluentwidgets import isDarkTheme
 
 import windows.remote_session.remote_hub as rh
 from core.ops_link_delegate import LINKS_ROLE
+from core.theme_qss import ink_pair
 from core.visitor_probe import VisitorProber
 
 _RECORDS = [
@@ -248,7 +251,8 @@ def test_quality_columns_and_cards_merged(hub, monkeypatch):
     assert work.table.item(1, 6).text() == "—"
     assert work.table.item(1, 7).text() == "30%"
     # 成功率未满 100% 标警告色，没样本不显示 0%
-    assert work.table.item(1, 7).foreground().color() == rh._C_WARNING
+    warning = QColor(ink_pair(rh._C_WARNING)[isDarkTheme()])
+    assert work.table.item(1, 7).foreground().color() == warning
     assert work.num_good.text() == "1"
     assert work.num_bad.text() == "1"
     assert work.num_rtt.text() == "40ms"

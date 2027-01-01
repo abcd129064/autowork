@@ -93,7 +93,7 @@
             <!-- 自定义图表（二期 A） -->
             <div class="chart-card" style="grid-column:1 / -1">
               <div class="c-title">自定义图表
-                <span style="font-weight:400;color:#a6abb3;margin-left:8px;font-size:11px">自由组合维度与度量</span>
+                <span style="font-weight:400;color:var(--td);margin-left:8px;font-size:11px">自由组合维度与度量</span>
               </div>
               <div class="cust-toolbar">
                 <span class="lbl">维度</span>
@@ -184,7 +184,7 @@
             </el-table-column>
           </el-table>
 
-          <div style="display:flex;align-items:center;padding:10px 14px;border-top:1px solid var(--border);font-size:12px;color:#646a73;">
+          <div style="display:flex;align-items:center;padding:10px 14px;border-top:1px solid var(--border);font-size:12px;color:var(--ts);">
             <span>共 {{ total }} 条</span>
             <div style="flex:1"></div>
             <el-pagination background layout="prev, pager, next, sizes" :total="total"
@@ -266,7 +266,16 @@ const chartOur = ref(null)
 const chartIssue = ref(null)
 const chartCustom = ref(null)
 let charts = []
-const PALETTE = ['#00bcd4', '#1a9e6c', '#c98a2d', '#0078d4', '#8f4fd4', '#e05d8a', '#5c6675', '#4a9e5c']
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
+const chartTheme = () => systemTheme.matches ? 'dark' : 'default'
+function applyTheme() {
+  document.documentElement.classList.toggle('dark', systemTheme.matches)
+  // 只换主题，保留图例选择和自定义图表，不重新请求数据。
+  charts.forEach(({ inst }) => inst.setTheme(chartTheme()))
+}
+applyTheme()
+systemTheme.addEventListener('change', applyTheme)
+
 const DIMS = { region: '地区', issue_type: '问题类型', resolved: '是否解决', is_initiative: '主动发起', is_our_problem: '我方问题', table_no: '桌号', creator: '填写人', resolver: '解决人', day: '每天', week: '每周' }
 
 // 自定义图表配置 + 视图持久化
@@ -309,7 +318,7 @@ function initCharts() {
     { el: chartOur.value, type: 'ring' },
     { el: chartIssue.value, type: 'hbar' },
     { el: chartCustom.value, type: 'custom' },
-  ].map(cfg => ({ ...cfg, inst: cfg.el ? echarts.init(cfg.el) : null })).filter(c => c.inst)
+  ].map(cfg => ({ ...cfg, inst: cfg.el ? echarts.init(cfg.el, chartTheme()) : null })).filter(c => c.inst)
   // 容器实际尺寸变化 → 统一驱动 resize（覆盖窗口缩放/侧栏折叠/面板开合所有场景）
   if (window.ResizeObserver) {
     chartRO = new ResizeObserver(() => {
@@ -359,11 +368,11 @@ function renderCharts(d) {
   const rest = d.region_dist.slice(8).reduce((s, x) => s + x.value, 0)
   if (rest > 0) top.push({ name: '其他', value: rest })
   charts[0].inst.setOption({
+    backgroundColor: 'transparent',
     tooltip: { trigger: 'item' },
-    color: PALETTE,
     legend: { bottom: 0, type: 'scroll', itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 10 } },
     series: [{ type: 'pie', radius: ['38%', '62%'], center: ['50%', '44%'], avoidLabelOverlap: true,
-      itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 1 },
+      itemStyle: { borderRadius: 4, borderColor: 'transparent', borderWidth: 1 },
       label: { show: false }, emphasis: { label: { show: true, fontSize: 12, fontWeight: 600 } },
       data: top }],
   })
@@ -372,19 +381,20 @@ function renderCharts(d) {
   if (chartDailyTitle.value) chartDailyTitle.value.textContent = '每日售后量' + agg.gran
   const isMo = agg.gran === '（按月汇总）'
   charts[1].inst.setOption({
+    backgroundColor: 'transparent',
     tooltip: { trigger: 'axis' },
     grid: { left: 34, right: 10, top: 18, bottom: 24 },
     xAxis: { type: 'category', data: agg.pts.map(x => isMo ? x.date : x.date.slice(5)),
       axisLabel: { fontSize: 10, rotate: agg.gran ? 30 : 0 } },
     yAxis: { type: 'value', minInterval: 1, axisLabel: { fontSize: 10 } },
-    series: [{ type: 'bar', data: agg.pts.map(x => x.count), barMaxWidth: 22,
-      itemStyle: { color: '#00bcd4' } }],
+    series: [{ type: 'bar', data: agg.pts.map(x => x.count), barMaxWidth: 22 }],
   })
   // 3) 我方问题占比（环形）
   const y = d.our_problem.yes ?? 0, n = d.our_problem.no ?? 0
   charts[2].inst.setOption({
+    backgroundColor: 'transparent',
     tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-    color: ['#c98a2d', '#e4e7ed'],
+    color: ['#c98a2d', 'rgba(128,128,128,.25)'],
     graphic: { type: 'text', left: 'center', top: '38%', style: { text: `${y}`, fontSize: 22, fontWeight: 700, fill: '#c98a2d', textAlign: 'center' } },
     series: [{ type: 'pie', radius: ['58%', '78%'], center: ['50%', '44%'], silent: true,
       label: { show: false }, data: [
@@ -395,12 +405,12 @@ function renderCharts(d) {
   // 4) 问题类型分布（横向柱状）
   const it = d.issue_type_dist.slice(0, 10)
   charts[3].inst.setOption({
+    backgroundColor: 'transparent',
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     grid: { left: 80, right: 24, top: 10, bottom: 20 },
     xAxis: { type: 'value', minInterval: 1, axisLabel: { fontSize: 10 } },
     yAxis: { type: 'category', data: it.map(x => x.name).reverse(), axisLabel: { fontSize: 10, width: 66, overflow: 'truncate' } },
-    series: [{ type: 'bar', data: it.map(x => x.value).reverse(), barMaxWidth: 16,
-      itemStyle: { color: '#0078d4' } }],
+    series: [{ type: 'bar', data: it.map(x => x.value).reverse(), barMaxWidth: 16 }],
   })
 }
 async function loadCharts() {
@@ -421,10 +431,10 @@ function customOption(d) {
   if (isPie) {
     return {
       tooltip: { trigger: 'item', formatter: d.measure === 'percent' ? '{b}: {c}% ({d}%)' : '{b}: {c} ({d}%)' },
-      color: PALETTE, legend: { bottom: 0, type: 'scroll', itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 10 } },
+      legend: { bottom: 0, type: 'scroll', itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 10 } },
       series: [{
         type: 'pie', radius: d.chart === 'ring' ? ['40%', '64%'] : '66%', center: ['50%', '44%'],
-        itemStyle: { borderRadius: 4, borderColor: '#fff', borderWidth: 1 },
+        itemStyle: { borderRadius: 4, borderColor: 'transparent', borderWidth: 1 },
         label: { show: false }, data: d.columns.map(x => ({ name: x.name, value: d.measure === 'percent' ? x.percent : x.value })),
       }],
     }
@@ -447,7 +457,6 @@ function customOption(d) {
       type: d.chart === 'line' ? 'line' : 'bar',
       data: isHbar ? [...vals].reverse() : vals,
       barMaxWidth: 18, smooth: d.chart === 'line',
-      itemStyle: { color: PALETTE[0] },
       areaStyle: d.chart === 'line' ? { opacity: 0.08 } : undefined,
     }],
   }
@@ -462,7 +471,7 @@ async function loadCustom() {
       filter: { cycle_start: f.cycle_start, issue_type: f.issue_type, resolved: f.resolved,
                 is_initiative: f.is_initiative, is_our_problem: f.is_our_problem },
     })
-    c.inst.setOption(customOption(d), true)
+    c.inst.setOption({ backgroundColor: 'transparent', ...customOption(d) }, true)
   } catch { /* 配置错误不阻断 */ }
 }
 
@@ -514,6 +523,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  systemTheme.removeEventListener('change', applyTheme)
   window.removeEventListener('resize', onWinResize)
   disposeCharts()
 })

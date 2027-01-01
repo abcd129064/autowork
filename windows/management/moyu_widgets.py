@@ -13,7 +13,7 @@ from html import escape as _html_escape
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urljoin, urlparse
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSignalBlocker, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QFont,
                            QFontMetrics, QIntValidator, QKeySequence,
                            QPainter, QPen, QPolygon, QShortcut)
@@ -23,12 +23,12 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout,
                                QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox,
                             FluentIcon, LineEdit, MessageBoxBase, PlainTextEdit,
-                            PushButton, TitleLabel, ToolButton, isDarkTheme)
+                            PushButton, TitleLabel, ToolButton, isDarkTheme, qconfig)
 
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
-from core.theme_qss import current_accent_hex
+from core.theme_qss import current_accent_hex, set_label_tone
 from core.utils import show_info_bar
 from windows.hub_widgets import style_preview
 
@@ -3115,7 +3115,7 @@ class MoyuReaderWidget(QWidget):
         bv.setSpacing(4)
         bv_title = BodyLabel("系统日志（实时）", boss_view)
         bv_cap = CaptionLabel("自动采集　滚动刷新", boss_view)
-        bv_cap.setStyleSheet("color: #8a8f98;")
+        set_label_tone(bv_cap, "secondary")
         self._boss_log = QTextBrowser(boss_view)
         self._boss_log.setReadOnly(True)
         self._boss_log.setFont(QFont("Consolas", 10))
@@ -3138,7 +3138,8 @@ class MoyuReaderWidget(QWidget):
             Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._boss_sc.activated.connect(self.toggle_boss)
 
-        # 恢复上次阅读
+        # 正文的 HTML 也保存了字色，切换主题时需要一起更新。
+        qconfig.themeChanged.connect(self._refresh_reading_theme)
         self._apply_font()
         # 上次是 txt 就直接同步载入；上次是网页则延迟发请求，避免启动瞬间界面被网络阻塞
         if self._last_txt and os.path.isfile(self._last_txt):
@@ -3148,6 +3149,21 @@ class MoyuReaderWidget(QWidget):
             QTimer.singleShot(300, self._restore_last_url)
 
     # 字号
+
+    def _refresh_reading_theme(self):
+        if self._paper_mode:
+            return
+        # 只换字色时保留原选区和滚动条位置，重排中途不保存临时进度。
+        bar = self._browser.verticalScrollBar()
+        value = bar.value()
+        cursor = self._browser.textCursor()
+        anchor, pos = cursor.anchor(), cursor.position()
+        with QSignalBlocker(bar):
+            self._apply_font(keep_scroll=False)
+            cursor.setPosition(anchor)
+            cursor.setPosition(pos, cursor.MoveMode.KeepAnchor)
+            self._browser.setTextCursor(cursor)
+            bar.setValue(value)
 
     def _apply_font(self, keep_scroll=True):
         """按当前字号与配色重排 HTML 正文并同步按钮态；keep_scroll=True 时缩放字号保持当前阅读位置。"""

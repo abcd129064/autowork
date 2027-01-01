@@ -16,10 +16,11 @@ from qfluentwidgets import (PushButton, PrimaryPushButton, DropDownPushButton,
                             TransparentToolButton, LineEdit, FluentIcon, MessageBox,
                             RoundMenu, BodyLabel, ComboBox, CheckBox)
 
+from windows.remote_session.tunnel_notice import style_health_indicator, style_warning_bar
 from core.app_paths import get_app_dir
 from core.conn_logger import conn_logger
 from core.ssh_session import SSHShellSession
-from core.theme_qss import apply_window_qss
+from core.theme_qss import apply_window_qss, set_label_tone
 from core.utils import (close_ssh_client, cleanup_log_dir, release_qthread,
                         show_info_bar, qobject_alive, qthread_running)
 from workers.network_workers import SSHConnectWorker, SSHShellOpenWorker
@@ -61,8 +62,6 @@ _FORENSIC_BTN_TIP = (
     "OOM/MCE/内核死锁记录等，本地规则引擎先给初步结论再交 AI 根因分析。"
 )
 
-_HEALTH_COLORS = {'green': '#4CAF50', 'orange': '#FF9800',
-                  'red': '#F44336', 'gray': 'gray'}
 _CWD_TIP_UNKNOWN = (
     '远端工作目录未知：远端 shell 未上报 OSC 7\n'
     'bash 可在 ~/.bashrc 里加：'
@@ -292,10 +291,8 @@ class SSHTerminalPanel(QWidget):
 
         # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         self._reconnect_bar = QFrame(self)
-        self._reconnect_bar.setStyleSheet(
-            "QFrame { background-color: rgba(255, 152, 0, 0.15);"
-            " border: 1px solid #ff9800; border-radius: 4px; }"
-        )
+        self._reconnect_bar.setObjectName("reconnectBar")
+        style_warning_bar(self._reconnect_bar)
         bar_layout = QHBoxLayout(self._reconnect_bar)
         bar_layout.setContentsMargins(8, 2, 8, 2)
         bar_layout.setSpacing(4)
@@ -391,7 +388,7 @@ class SSHTerminalPanel(QWidget):
 
         # 先把界面控件准备好，再接着处理样式外观，几步连着做完
         self._lbl_cwd = BodyLabel('')
-        self._lbl_cwd.setStyleSheet('color: gray;')
+        set_label_tone(self._lbl_cwd, "secondary")
         self._lbl_cwd.setToolTip('远端工作目录（shell 通过 OSC 7 上报）')
         btn_layout.addWidget(self._lbl_cwd)
 
@@ -457,7 +454,7 @@ class SSHTerminalPanel(QWidget):
 
         # 先把界面控件准备好，再接着处理样式外观，几步连着做完
         self._lbl_health = BodyLabel('●')
-        self._lbl_health.setStyleSheet('color: gray; font-size: 14px;')
+        style_health_indicator(self._lbl_health, "gray")
         self._lbl_health.setToolTip('连接状态: 未连接')
         btn_layout.addWidget(self._lbl_health)
         self._health_timer = QTimer(self)
@@ -919,9 +916,7 @@ class SSHTerminalPanel(QWidget):
         # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
         try:
             if color != self._last_health_color:
-                # 先把中间变量计算准备好，再接着处理样式外观，几步连着做完
-                c = _HEALTH_COLORS.get(color, "gray")
-                self._lbl_health.setStyleSheet(f'color: {c}; font-size: 14px;')
+                style_health_indicator(self._lbl_health, color)
                 self._last_health_color = color
             if self._lbl_health.toolTip() != tip:
                 self._lbl_health.setToolTip(tip)

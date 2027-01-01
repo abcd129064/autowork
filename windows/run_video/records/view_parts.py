@@ -5,10 +5,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, PushButton,
-                            isDarkTheme, setCustomStyleSheet)
+                            setCustomStyleSheet)
 
 from core.design_tokens import UI_V2, ui_color
-from core.theme_qss import current_accent_hex
+from core.theme_qss import current_accent_hex, set_theme_style
 from windows.record_widgets import metric_labels
 
 _CARD_SPECS = (("total", "总记录"), ("问题", "问题"), ("未复现", "未复现"),
@@ -40,18 +40,18 @@ def update_card_selection(page) -> None:
     if not hasattr(page, "_cat_combo"):
         return
     cur_cat = page._cat_combo.currentText().strip()
-    accent, normal_line = current_accent_hex(), ui_color("line", isDarkTheme())
+    accent = "--ThemeColorPrimary"
     r = UI_V2["radius"]["card"]
     from windows.run_video.common import _hex_rgba
     for key, card in page._card_widgets.items():
         active = key != "total" and key == cur_cat and cur_cat != "全部分类"
-        bg_css = (" background-color: %s;" % _hex_rgba(accent, 22)) if active else ""
-        qss = "CardWidget { border: 1px solid %s; border-radius: %dpx;%s }" % (
-            accent if active else normal_line, r, bg_css)
-        try:
-            setCustomStyleSheet(card, qss, qss)
-        except Exception:
-            pass
+        bg_css = (" background-color: %s;" % _hex_rgba(current_accent_hex(), 22)) if active else ""
+        styles = [
+            f"CardWidget {{ border: {UI_V2['line']['width']}px solid "
+            f"{accent if active else ui_color('line', dark)}; border-radius: {r}px;{bg_css} }}"
+            for dark in (False, True)
+        ]
+        setCustomStyleSheet(card, *styles)
 
 
 class RecordsStatePanel(QWidget):
@@ -63,11 +63,13 @@ class RecordsStatePanel(QWidget):
         # 裸 QWidget 子类需显式开启 WA_StyledBackground 才会由 QSS 绘制自身背景与边框
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         # 与表格卡一致的 R8 细边框容器（仅作用于自身 objectName，不级联到内部按钮/标签）
-        self.setStyleSheet(
-            "#ledgerRecordsStatePanel { border: 1px solid %s; border-radius: %dpx;"
-            " background-color: %s; }" % (
-                ui_color("line", isDarkTheme()), UI_V2["radius"]["card"],
-                ui_color("card", isDarkTheme())))
+        def panel_style(dark):
+            return (
+                f"#ledgerRecordsStatePanel {{ border: {UI_V2['line']['width']}px solid {ui_color('line', dark)};"
+                f" border-radius: {UI_V2['radius']['card']}px; background-color: {ui_color('card', dark)}; }}"
+            )
+
+        set_theme_style(self, panel_style(False), panel_style(True))
         s, sz = UI_V2["space"], UI_V2["size"]
         lay = QVBoxLayout(self)
         lay.setContentsMargins(s["lg"], s["lg"], s["lg"], s["lg"])

@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QLabel, QApplication, QFileDialog, QFrame,
 )
 from PySide6.QtCore import Qt, QItemSelectionModel, QTimer, QEvent
-from PySide6.QtGui import QColor, QShortcut, QKeySequence, QPalette, QCursor
+from PySide6.QtGui import QColor, QShortcut, QKeySequence, QCursor
 from qfluentwidgets import (
     TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
     FluentIcon, ComboBox, RoundMenu, CheckBox, Action,
@@ -20,13 +20,14 @@ from qfluentwidgets import (
     PlainTextEdit, FluentWindow, ProgressBar, TitleLabel, BodyLabel,
     CaptionLabel, CalendarPicker, PasswordLineEdit, CardWidget,
     setCustomStyleSheet, qconfig, MessageBox, TreeWidget, MessageBoxBase,
-    SwitchButton, isDarkTheme,
+    SwitchButton,
 )
 
+from windows.hub_widgets import style_batch_bar
 from core.app_paths import get_app_dir
 from core.design_tokens import SEMANTIC
 from core.flow_widgets import make_flow_toolbar
-from core.theme_qss import current_accent_hex
+from core.theme_qss import bind_table_theme, current_accent_hex, set_cell_tone
 from core.frp_remote import get_session_manager, _session_bar_key
 from core.frps_admin import get_frps_client
 from core.perf import apply_table_smooth_mode
@@ -265,6 +266,7 @@ class TablePage(QWidget):
         # 列定义集中在 TABLE_COLUMNS：建列、填充、导出共用同一份元数据，新增字段只改 common.py 一处；代码里取列索引必须动态定位，不能写死数字
         # 排序直连 sectionClicked 手写，不走 QTableView 内置排序：后者只重排当前页，且 Qt 内部 C++ 路径会绕过 Python 重写
         self._table = _SortableTableWidget(self)
+        bind_table_theme(self._table)
         # 性能：管理面板表格接入平滑滚动开关
         apply_table_smooth_mode(self._table, panel="management")
         # 行尾「操作」列：把原先只藏在右键菜单里的整行动作做成可见入口；列号取 len(TABLE_COLUMNS)，不进入 TABLE_COLUMNS，导出与隐藏列索引不受影响
@@ -546,11 +548,11 @@ class TablePage(QWidget):
                     if key == "onlineStatusName":
                         color = _STATUS_COLORS.get(val)
                         if color:
-                            cell.setForeground(color)
+                            set_cell_tone(cell, color)
                         if hf >= _HF_THRESHOLD:
                             # 高频问题设备：状态列标红 + tooltip 显示提交次数
                             cell.setText(f"{val}　高频问题")
-                            cell.setForeground(_HF_COLOR)
+                            set_cell_tone(cell, _HF_COLOR)
                             cell.setToolTip(
                                 f"{tip}\n近 {_HF_DAYS} 天提交 {hf} 次（精度/问题）")
                     elif key == "todesk_id":
@@ -564,7 +566,7 @@ class TablePage(QWidget):
                             # ToDesk 号着色：上报开启→绿色；关闭/未上报→默认色
                             state_txt = _todesk_state_text(todesk_status)
                             if _is_todesk_on(todesk_status):
-                                cell.setForeground(QColor(SEMANTIC["success"]))
+                                set_cell_tone(cell, QColor(SEMANTIC["success"]))
                                 cell.setToolTip(f"{tip}\nToDesk 状态：{state_txt}")
                             else:
                                 cell.setToolTip(
@@ -606,7 +608,7 @@ class TablePage(QWidget):
                          else ("该球桌无 SNK 标识" if not snk else
                                f"frps xtcp proxy 状态：{state}")))
         if snk and state is not None:
-            cell.setForeground(QColor(SEMANTIC[color_key]))
+            set_cell_tone(cell, QColor(SEMANTIC[color_key]))
         return cell
 
     def _refresh_frps_column(self):
@@ -631,9 +633,9 @@ class TablePage(QWidget):
             else:
                 cell.setText(text if snk else "—")
             if snk and state is not None:
-                cell.setForeground(QColor(SEMANTIC[color_key]))
+                set_cell_tone(cell, QColor(SEMANTIC[color_key]))
             else:
-                cell.setForeground(info_fg)
+                set_cell_tone(cell, info_fg)
 
     def update_frps_column(self):
         """供 frps proxies_changed 信号驱动的实时刷新入口。页面不可见时跳过重绘：隐藏页面的行数据没人看，刷了纯属白耗 CPU。"""
@@ -667,7 +669,7 @@ class TablePage(QWidget):
         bar = QWidget(self)
         bar.setObjectName("batchBar")
         bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self._refresh_batch_bar_style(bar)
+        style_batch_bar(bar)
         # 横向一排摆开，四周留内边距跟售后批量条观感一致
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(12, 6, 12, 6)
@@ -731,13 +733,6 @@ class TablePage(QWidget):
         lay.addWidget(self._btn_batch_clear)
         bar.setVisible(False)
         return bar
-
-    def _refresh_batch_bar_style(self, bar):
-        """按深浅主题给悬浮卡片设底色和边框。"""
-        bg, bd = ("#2C2C2C", "#383838") if isDarkTheme() else ("#FFFFFF", "#E0E0E0")
-        bar.setStyleSheet(
-            f"QWidget#batchBar {{ background-color: {bg};"
-            f" border: 1px solid {bd}; border-radius: 8px; }}")
 
     def _position_batch_bar(self):
         """把批量卡片摆在表格下沿居中位置，宽度不超出表格范围。"""
@@ -811,7 +806,6 @@ class TablePage(QWidget):
         # 单选不弹批量条，选满两行及以上才浮出来并抬到表格上层
         self._batch_bar.setVisible(k >= 2)
         if k >= 2:
-            self._refresh_batch_bar_style(self._batch_bar)
             self._position_batch_bar()
             self._batch_bar.raise_()
         # 条上的已选数字也顺手改掉
@@ -1630,11 +1624,7 @@ class TablePage(QWidget):
             return
         item.setData(Qt.ItemDataRole.UserRole, str(status or ""))
         # 判色与文案都走模块级同一口径，不在此重写规则
-        if _is_todesk_on(status):
-            item.setForeground(QColor(SEMANTIC["success"]))
-        else:
-            item.setForeground(
-                self._table.palette().color(QPalette.ColorRole.Text))
+        set_cell_tone(item, QColor(SEMANTIC["success"]) if _is_todesk_on(status) else None)
         item.setToolTip(
             f"{tip}\nToDesk 状态：{_todesk_state_text(status)}{suffix}")
 

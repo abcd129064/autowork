@@ -13,7 +13,7 @@ from qfluentwidgets import (
     TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
     FluentIcon, RoundMenu, LineEdit, PlainTextEdit, BodyLabel, CaptionLabel,
     TitleLabel, CardWidget, MessageBox, MessageBoxBase, CheckBox, FluentWindow,
-    setCustomStyleSheet, qconfig, ZhDatePicker, RadioButton, SpinBox,
+    setCustomStyleSheet, ZhDatePicker, RadioButton, SpinBox,
     SegmentedWidget, ProgressBar, FlowLayout, EditableComboBox,
 )
 
@@ -167,12 +167,6 @@ class AftersaleForm(QWidget):
         self._cand_list.setVisible(False)
         self._cand_list.itemClicked.connect(self._on_candidate_clicked)
         _style_cand_list(self._cand_list)
-        # 主题切换后重刷候选样式；极早期启动路径下 qconfig 可能未就绪，失败只是颜色不跟随，不应阻断表单构建
-        try:
-            qconfig.themeChanged.connect(
-                lambda: _style_cand_list(self._cand_list))
-        except Exception:
-            pass
         sec2.content_layout.addWidget(self._cand_list)
         # 关联确认条：选桌后展示桌号 + SNK，隐藏字段 snk_code 的可视反馈样式用 objectName 限定：同进程还有多个 QLabel，不限定选择器会把绿色底刷到别的控件上
         self._link_bar = QLabel(self)

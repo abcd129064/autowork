@@ -22,7 +22,7 @@ from qfluentwidgets import (TitleLabel, CaptionLabel, BodyLabel, CardWidget,
 
 from core.spin_fit_patch import FittedSpinBox
 from core.utils import parse_upload_conn_settings
-from core.theme_qss import set_transparent_bg
+from core.theme_qss import bind_table_theme, set_cell_tone, set_label_tone, set_transparent_bg
 from windows.pivot_page import PivotPage
 from windows.single_video_dialog import (
     _DEFAULT_SESSION_CODE, _DEFAULT_FORMAT, _DEFAULT_AVATAR_0,
@@ -662,6 +662,7 @@ class PortFakeWork(QWidget):
 
         # 表格：端口 / 协议 / 状态 / 绑定地址 / 操作五列固定，行 key 与 _sockets 的 (port, proto, addr) 一一对应
         self.table = TableWidget(card)
+        bind_table_theme(self.table)
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels(["端口", "协议", "状态", "绑定地址", "操作"])
         self.table.setAlternatingRowColors(True)
@@ -769,7 +770,7 @@ class PortFakeWork(QWidget):
         self.table.setItem(r, 0, it)
         self.table.setItem(r, 1, QTableWidgetItem(proto))
         st = QTableWidgetItem(status)
-        st.setForeground(_C_SUCCESS)
+        set_cell_tone(st, _C_SUCCESS)
         self.table.setItem(r, 2, st)
         at = QTableWidgetItem(addr)
         at.setFont(_term_font())
@@ -904,6 +905,7 @@ class UploadListWork(QWidget):
 
         # 表格：复选框 / 文件名 / 类型 / 大小四列固定，列序是 _add_row / _row_checked / _checked_files 的共同契约
         self.table = TableWidget(card)
+        bind_table_theme(self.table)
         self.table.setColumnCount(4)
         self.table.setHorizontalHeaderLabels(["", "文件名", "类型", "大小"])
         self.table.setAlternatingRowColors(True)
@@ -1068,7 +1070,7 @@ class UploadListWork(QWidget):
         self.table.setItem(r, 1, ft)
         tt = QTableWidgetItem(typ)
         # 只有视频用强调色；日志与清单同色，整列才不至于花成调色板
-        tt.setForeground(_C_ACCENT if typ == "视频" else _C_MUTED)
+        set_cell_tone(tt, _C_ACCENT if typ == "视频" else _C_MUTED)
         self.table.setItem(r, 2, tt)
         st = QTableWidgetItem(_fmt_size(size))
         # 大小右对齐：数字位对齐后，扫一眼就能比出量级差异
@@ -1956,7 +1958,7 @@ class VideoRepairWork(QWidget):
         """给状态文字上色：qfw 标签走 setTextColor，直接 setStyleSheet 会被主题切换轮询冲掉。"""
         label.setText(text)
         try:
-            label.setTextColor(color, color.lighter(135))
+            set_label_tone(label, color)
         except Exception:
             pass
 
@@ -2390,7 +2392,7 @@ class FrameExtractWork(QWidget):
         self.btn_pick.clicked.connect(self._on_pick_videos)
         row.addWidget(self.btn_pick)
         self.lbl_videos = CaptionLabel("未选择视频", card)
-        self.lbl_videos.setTextColor(_C_MUTED)
+        set_label_tone(self.lbl_videos, _C_MUTED)
         row.addWidget(self.lbl_videos, 1)
         self.btn_clear = ToolButton(FluentIcon.DELETE, card)
         self.btn_clear.setToolTip("清空已选视频")
@@ -2466,7 +2468,7 @@ class FrameExtractWork(QWidget):
             self.lbl_videos.setText(
                 f"{n} 个视频: " + "、".join(
                     os.path.basename(v) for v in self._videos[:2]) + " 等")
-        self.lbl_videos.setTextColor(_C_MUTED if n == 0 else _C_DANGER)
+        set_label_tone(self.lbl_videos, _C_MUTED if n == 0 else _C_DANGER)
 
     def _on_browse_out(self):
         d = QFileDialog.getExistingDirectory(self, "选择输出目录",

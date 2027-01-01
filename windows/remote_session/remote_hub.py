@@ -18,7 +18,8 @@ from qfluentwidgets import (CaptionLabel, BodyLabel, StrongBodyLabel,
 # RemoteHub 继承 PivotPage 拿到上面那排横向切换页签
 from windows.pivot_page import PivotPage
 # 透明处理、终端框、滚动区这三个 helper 是各 Hub 共用的
-from windows.hub_widgets import _transparent, _make_terminal, _make_scroll
+from windows.hub_widgets import (_C_ACCENT, _C_DANGER, _C_MUTED, _C_SUCCESS,
+                                 _transparent, _make_terminal, _make_scroll)
 # 配置读写和凭据解析分开引，凭据域加密的事交给 credentials 管
 from core import app_settings, credentials as cred
 # frp 相关的单例入口和两个来源常量从 frp_remote 引过来，服务器默认地址和端口在 _FRPC_SERVER_DEFAULTS 里，
@@ -33,7 +34,8 @@ from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 # 端口框用自适应宽度款，高字号下数字不会跟上下按钮打架
 from core.spin_fit_patch import FittedSpinBox
 # set_transparent_bg 专门处理 qfw 透明背景，直接写样式表容易跟主题轮询打架
-from core.theme_qss import set_transparent_bg
+from core.design_tokens import text_color
+from core.theme_qss import bind_table_theme, set_cell_tone, set_label_tone, set_transparent_bg
 # 查球桌搜索候选直接调 table_db.query_page，复用现成的分页查询
 from database import table_db
 # 查球桌的后台线程工具，构造传函数和参数，跑完发 result_ready
@@ -41,18 +43,8 @@ from workers.db_worker import DBWorker
 # 这句只管当前界面的展示，不改后台任何数据
 from windows.aftersale.common import _style_cand_list
 
-# 状态色跟设计稿走，绿正常、黄提醒、红异常、灰是没数据
-_C_SUCCESS = QColor(0x1a, 0x9e, 0x6c)
-# 警告色偏暖黄，断开和一般超时用它提醒但不至于吓人
-_C_WARNING = QColor(0xc9, 0x8a, 0x2d)
-# 危险色给确定离线和删除操作，跟警告黄区分开
-_C_DANGER = QColor(0xcf, 0x44, 0x52)
-# 主题青色用在强调数字和已连接状态，比较清爽
-_C_ACCENT = QColor(0x00, 0x83, 0x8f)
-# 灰字专门给未启动、无样本、没数据这些不报错的状态用
-_C_MUTED = QColor(0x6b, 0x72, 0x80)
-# 信息蓝给当前连接数和已预热状态，跟在线绿错开
-_C_INFO = QColor(0x2f, 0x6b, 0xd6)
+_C_WARNING = QColor(text_color("warning", False))
+_C_INFO = QColor(text_color("info", False))
 
 # 没拿到感知数据单独给一个状态，别并进 offline 里让用户白跑现场
 _FRPS_CELL = {
@@ -327,8 +319,7 @@ def _stat_card(parent, color):
     v.setSpacing(4)
     # 数字标签初始先给个 0，颜色用传进来的主题色
     num = StrongBodyLabel("0", card)
-    # 数字字号给 22 加粗，放在卡片里最显眼的位置
-    num.setStyleSheet(f"color: {color.name()}; font-size: 22px; font-weight: 700;")
+    _set_num(num, "0", color)
     # 说明标签先留空，等刷新时再写比如 frpc 进程、已注册隧道
     lbl = CaptionLabel("", card)
     # 作用范围仅限当前这一页，别的子页不受影响
@@ -344,7 +335,8 @@ def _set_num(w, text, color, size=22):
     # 先换显示文字，再刷样式颜色
     w.setText(text)
     # 字号默认 22，概览卡那排小数字传 17 进来覆盖
-    w.setStyleSheet(f"color: {color.name()}; font-size: {size}px; font-weight: 700;")
+    w.pixelFontSize = size
+    set_label_tone(w, color)
 
 
 def _hint_label(text, parent, wrap=True):
@@ -387,7 +379,7 @@ def _cell(text, color=None, tip=None):
     # 建完单元格先看要不要上色，不上色就用默认主题字色
     if color is not None:
         # 只改文字前景色不动背景，交替行底色还能透出来
-        item.setForeground(color)
+        set_cell_tone(item, color)
     # 颜色设完再设悬浮提示，两个互不干扰
     if tip is not None:
         # 挂上悬浮提示，列窄省略的文字鼠标一放就全显示
@@ -409,6 +401,7 @@ def _links_item(links):
 def _init_table(table, headers, widths, stretch_col=0):
     """配只读表格的表头列宽和选择方式，禁掉编辑跟换行。"""
     # 列数直接跟表头列表长度走，不会多列少列
+    bind_table_theme(table)
     table.setColumnCount(len(headers))
     # 表头文字按顺序一次性填进去
     table.setHorizontalHeaderLabels(headers)
@@ -699,7 +692,7 @@ class SessionWork(QWidget):
         # frpc 没跑时就算探测线程开着也亮灰字，绿字会让人以为链路正常
         color = _C_SUCCESS if q_on and running else _C_MUTED
         # 两个主题色参数一起传，深浅主题切换后字色不会丢
-        self.lbl_probe.setTextColor(color, color)
+        set_label_tone(self.lbl_probe, color)
 
     def _on_frp_toggle(self):
         """启停 frpc 总开关，停要确认，启动前先看有没有注册隧道。"""
@@ -798,7 +791,7 @@ class SessionWork(QWidget):
             col.setSpacing(0)
             # 数字标签初始显示横线，表示还没拿到 serverinfo 数据
             num = StrongBodyLabel("—", card)
-            num.setStyleSheet("font-size: 17px; font-weight: 700;")
+            num.pixelFontSize = 17
             # 数字放上面，小标签放下面，一格里上下对齐
             col.addWidget(num)
             # 说明标签不折行，免得五格宽度被某句长标签撑歪
@@ -888,7 +881,7 @@ class SessionWork(QWidget):
         # 文字颜色跟运行态走，运行中绿色没运行灰色
         frpc_color = _C_SUCCESS if running else _C_MUTED
         # setTextColor 传浅深两个参数都一样的颜色，切主题不用操心字色
-        self.lbl_frpc.setTextColor(frpc_color, frpc_color)
+        set_label_tone(self.lbl_frpc, frpc_color)
 
         # 感知状态行后面挂个几秒前的尾巴，只有 ok 才挂时间
         snap = self._frps.snapshot()
@@ -898,7 +891,7 @@ class SessionWork(QWidget):
         # 通道颜色 ok 绿、未配置灰、其他异常黄
         scolor = _CHANNEL_COLOR.get(snap["state"], _C_WARNING)
         # 通道标签的字色按 scolor 设置，在线绿、未配置灰、故障黄
-        self.lbl_frps.setTextColor(scolor, scolor)
+        set_label_tone(self.lbl_frps, scolor)
         self._update_overview()
         # 概览卡刷完接着刷探测小标签，两个都只占一小块不涉及表格
         self._update_probe_labels()
@@ -1349,7 +1342,7 @@ class VisitorWork(QWidget):
         # 来源提示小字放在网格下面，账号密码或勾选状态变了都会刷它
         self.xtcp_cred_hint = CaptionLabel("", add_card)
         # 来源提示初始文字为空，下面调 _load_ssh_credentials 时会填上第一句
-        self.xtcp_cred_hint.setTextColor(_C_MUTED, _C_MUTED)
+        set_label_tone(self.xtcp_cred_hint, _C_MUTED)
 
         # 按行把标签和控件塞进网格，第四列之后留弹性列把输入框顶在左边
         grid.addWidget(BodyLabel("secretKey:", add_card), 0, 2)
@@ -1448,7 +1441,7 @@ class VisitorWork(QWidget):
         # 直连来源提示标签建出来放在网格下方
         self.tcp_cred_hint = CaptionLabel("", self.tcp_card)
         # 灰色字统一跟 XTCP 那边一致，不刺眼
-        self.tcp_cred_hint.setTextColor(_C_MUTED, _C_MUTED)
+        set_label_tone(self.tcp_cred_hint, _C_MUTED)
 
         # 第一行左主机右端口
         tcp_grid.addWidget(BodyLabel("主机:", self.tcp_card), 0, 0)
@@ -2578,7 +2571,7 @@ class TunnelConfWork(QWidget):
         # 运行中配绿色字色，没运行配灰色字色
         state_color = _C_SUCCESS if running else _C_MUTED
         # 实心圆点配绿字，空心圆点配灰字，老远也看得出来
-        self.lbl_state.setTextColor(state_color, state_color)
+        set_label_tone(self.lbl_state, state_color)
 
         # 停止按钮只在运行时能点
         self.btn_stop.setEnabled(running)
@@ -2598,7 +2591,7 @@ class TunnelConfWork(QWidget):
         # 通道字色用字典映射拿，查不到的异常态给黄色提醒
         ch_color = _CHANNEL_COLOR.get(snap["state"], _C_WARNING)
         # 把字色应用到通道标签上，深主题浅主题都设同一个色
-        self.lbl_channel.setTextColor(ch_color, ch_color)
+        set_label_tone(self.lbl_channel, ch_color)
 
     def _append_log(self, msg):
         """把一行日志塞进终端框，右边空白先剃掉。"""

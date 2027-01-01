@@ -13,15 +13,14 @@ from qfluentwidgets import (Action, CheckBox, ComboBox, FluentIcon, MenuAnimatio
                             StrongBodyLabel, ToolButton, isDarkTheme, qconfig)
 
 from core.app_paths import get_app_dir
-from core.design_tokens import (ACCENT_FALLBACK, DIALOG_SIZE, SEMANTIC, UI_V2, WINDOW_MIN_H,
-                                WINDOW_MIN_W, darken, lighten, ui_color)
+from core.design_tokens import ACCENT_FALLBACK, DIALOG_SIZE, UI_V2, WINDOW_MIN_H, WINDOW_MIN_W, ui_color
 from core.diagnostic_logs import (LOG_NAME, DiagnosticReader, aggregate_stats, is_conn_fail_record,
                                   is_success_record, load_all_records, log_signature, parse_log_text)
 from core.flow_widgets import make_flow_toolbar
 from core.perf import is_animation_enabled, apply_table_smooth_mode
 from core.record_metrics import format_rate_pct, pager_text, pages_of
 from core.table_shortcuts import bind_refresh_shortcut
-from core.theme_qss import apply_window_qss
+from core.theme_qss import apply_window_qss, bind_table_theme, set_cell_tone, set_label_tone
 from windows.record_widgets import RecordTable
 
 
@@ -65,7 +64,6 @@ class ConnDiagWidget(QWidget):
         self._reading = False
         self._pending_reload = False
         self._init_ui()
-        qconfig.themeChanged.connect(self._refresh_colors)
 
         # 只在可见时检查文件状态。大日志解析交给线程池，控件始终在界面线程更新。
         self._loaded.connect(self._accept_records, Qt.ConnectionType.QueuedConnection)
@@ -147,6 +145,7 @@ class ConnDiagWidget(QWidget):
 
         foot = QHBoxLayout()
         self._lbl_info = QLabel('正在加载…', self)
+        set_label_tone(self._lbl_info, 'secondary')
         foot.addWidget(self._lbl_info, 1)
         self._copy_btn = PushButton(FluentIcon.COPY, '复制完整内容', self)
         self._copy_btn.clicked.connect(self._copy_selected_row)
@@ -168,6 +167,7 @@ class ConnDiagWidget(QWidget):
         splitter = QSplitter(Qt.Orientation.Vertical, self)
         splitter.setChildrenCollapsible(False)
         self._table = RecordTable(splitter, _SIZE['table_row'], copy_slot=self._copy_selected_row)
+        bind_table_theme(self._table)
         self._table.set_columns(_COLUMNS, expand=('msg',))
         header = self._table.horizontalHeader()
         header.setSectionsClickable(True)
@@ -202,6 +202,7 @@ class ConnDiagWidget(QWidget):
             stack.setSpacing(_SPACE['xs'])
             stack.addWidget(StrongBodyLabel(title, box))
             table = RecordTable(box, _SIZE['table_row'])
+            bind_table_theme(table)
             table.set_columns(columns, expand=(columns[0][0],))
             stack.addWidget(table)
             return box, table
@@ -286,9 +287,6 @@ class ConnDiagWidget(QWidget):
         self._sw_fail.setVisible(self._stack.currentIndex() == 0 and self._kind.currentIndex() != 4)
         self._toolbar.refreshHeight()
         self._apply_filter()
-
-    def _refresh_colors(self):
-        self._apply_filter(keep_position=True)
 
     def _apply_filter(self, *args, keep_position=False):
         self._search_timer.stop()
@@ -432,8 +430,7 @@ class ConnDiagWidget(QWidget):
     def _fill_cell(table, row, col, text, tone=None, number=False):
         item = QTableWidgetItem(str(text))
         if tone:
-            color = SEMANTIC[tone]
-            item.setForeground(QColor(lighten(color, 0.42) if isDarkTheme() else darken(color, 0.22)))
+            set_cell_tone(item, tone)
         if number:
             item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         table.setItem(row, col, item)

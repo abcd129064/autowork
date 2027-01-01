@@ -483,7 +483,10 @@ class TestSSHTerminalPanelLifecycle:
         p._disconnected = True
         p._update_conn_health()
         assert p._lbl_health.toolTip() == '连接状态: 连接已断开'
-        assert '#F44336' in p._lbl_health.styleSheet()
+        from core.design_tokens import text_color
+        from qfluentwidgets import isDarkTheme
+        p._lbl_health.ensurePolished()
+        assert p._lbl_health.palette().windowText().color().name() == text_color("danger", isDarkTheme())
 
         # 隐藏页签的 5s 定时 tick 跳过刷新，可见时才执行
         # 注意：不要对 QObject 实例做 monkeypatch.setattr（实例属性 delattr 会损坏

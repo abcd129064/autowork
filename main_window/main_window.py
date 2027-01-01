@@ -17,6 +17,7 @@ from qfluentwidgets import (FluentTitleBar, FluentIcon,
 from qfluentwidgets.window.fluent_window import FluentWindow
 
 from autowork_with_table import Ui_MainWindow
+from core.theme_qss import set_label_tone
 from core.utils import natural_sort_key, show_info_bar
 from core.design_tokens import SEMANTIC, WINDOW_MIN_W, WINDOW_MIN_H
 from core.perf import is_acrylic_enabled
@@ -930,11 +931,11 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         if backend.get_state() == backend.STATE_ONLINE:
             # 连续完成显示文案以及样式外观，每一步都在为下一句做铺垫
             label.setText("数据库: MySQL 在线")
-            label.setStyleSheet("color: #1D9E75;")
+            set_label_tone(label, "success")
         else:
             # 兜底态用琥珀色而不是故障红：走 SQLite 时功能仍然可用，用红色会让人误判成「数据库不可用」而去停业务
             label.setText("数据库: SQLite 兜底")
-            label.setStyleSheet("color: #BA7517;")
+            set_label_tone(label, "warning")
 
     def _poll_backend_state(self):
         """轮询后端状态，变化时提示并刷新右侧标签。"""
@@ -975,7 +976,7 @@ class MainWindow(SettingsMixin, ProcessMixin, RemoteMixin, UIMixin, UpdateMixin,
         # 标签立刻切到「检测中」：测试要等网络超时，标签不变的话用户会以为点击没生效而反复点；完成后由 _on_db_test_done 统一恢复状态文案
         label = self.ui.db_status_label
         label.setText("数据库: 检测中…")
-        label.setStyleSheet("color: #6B7280;")
+        set_label_tone(label, "secondary")
         cfg = self._db_test_cfg()
         from workers.mysql_sync_worker import MysqlTestWorker
         # 引用留在实例上，上面那条「已有测试进行中」的守卫才有对象可查；否则连点状态标签会并发打开多个连接去测同一台库

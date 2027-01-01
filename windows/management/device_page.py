@@ -25,6 +25,7 @@ from qfluentwidgets import (
     MessageBox, TreeWidget, MessageBoxBase, SwitchButton,
 )
 
+from core.theme_qss import bind_table_theme, set_cell_tone
 from core.app_paths import get_app_dir
 from core.flow_widgets import make_flow_toolbar
 from core.frp_remote import get_session_manager
@@ -723,6 +724,7 @@ class DevicePage(QWidget):
 
         # 表格
         self._table = _SortableTableWidget(self)
+        bind_table_theme(self._table)
         # 性能：管理面板表格接入平滑滚动开关
         apply_table_smooth_mode(self._table, panel="management")
         self._sort_key = ""   # 当前排序字段，空=默认 id 顺序
@@ -1089,7 +1091,7 @@ class DevicePage(QWidget):
                         cell = QTableWidgetItem(text)
                         cell.setToolTip(tip)
                         if color is not None:
-                            cell.setForeground(color)
+                            set_cell_tone(cell, color)
                         self._table.setItem(r, c, cell)
                         continue
                     if isinstance(val, list):
@@ -1106,7 +1108,7 @@ class DevicePage(QWidget):
                     cell.setToolTip(tip if tip else "(空)")
                     if key in self._FILE_VIEW_FIELDS:
                         # 可点击列：链接色提示，点击滑出右侧文件面板
-                        cell.setForeground(_LINK_COLOR)
+                        set_cell_tone(cell, _LINK_COLOR)
                         cell.setToolTip("点击查看文件列表")
                     self._table.setItem(r, c, cell)
         finally:

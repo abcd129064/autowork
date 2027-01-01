@@ -14,13 +14,14 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
     SegmentedWidget, TableWidget, ZhDatePicker,
     isDarkTheme)
 
-from core.design_tokens import SEMANTIC
+from core.design_tokens import SEMANTIC, darken, ui_color
 from core.flow_widgets import make_flow_toolbar
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
 from core.perf import (apply_table_smooth_mode, get_table_smooth,
                        make_smooth_wheel_controller,
                        stop_table_smooth_animation)
-from core.theme_qss import current_accent_hex, set_transparent_bg
+from core.theme_qss import (bind_table_theme, current_accent_hex, set_cell_tone,
+                            set_label_tone, set_transparent_bg)
 from core.utils import show_info_bar
 from database import aftersale_db
 from workers.db_worker import DBWorker as AftersaleDBWorker
@@ -29,23 +30,18 @@ from windows.aftersale.common import (  # noqa: F401
     _FIXED_ROW_HEIGHT, YesNoSegment, make_overview_card,
 )
 
-# 主题取色辅助
 def _text_color() -> str:
-    """图表刻度与空态文案的文字色。QPainter 自绘的文字不走 QSS，没有主题自动反色，只能在这里按明暗主题各给一套中灰值；换成纯黑或纯白会在卡片底色上过冲，看起来比数据还重。"""
-    return "#6B7280" if not isDarkTheme() else "#8892a2"
+    return ui_color("body", isDarkTheme())
 
 
 def _muted_color() -> str:
-    """次要信息色。比 _text_color 再淡一档，用来在视觉上把时间戳这类辅助字段压到指标列之后，避免用户第一眼读到的是时间而不是数量。"""
-    return "#9CA3AF" if not isDarkTheme() else "#555f6b"
+    return ui_color("secondary", isDarkTheme())
 
 
 def _primary_text_color() -> str:
-    """主文本色：与右侧表格的默认字色保持一致。图表和表格并排放，两处正文颜色不一致时，左图会显得比右表"轻"，用户会下意识觉得左侧数据不重要。"""
-    return "#20242B" if not isDarkTheme() else "#C8D0DC"
+    return ui_color("title", isDarkTheme())
 
 
-# 排名前三徽章色。取中明度而不是标准奖牌色：饱和的金银铜在深色主题下会发光刺眼，在浅色主题下又容易糊在白底上，折中后才两个主题都能读
 _MEDAL_COLORS = ("#d4af37", "#9aa3ad", "#c08457")
 
 # 表格列定义：(字段, 表头, 列宽)。0 表示该列吃掉剩余宽度。名称列给 0 是唯一合理选择：球房名长度差异最大，固定宽度不是截断就是留白；其余列都是数字或短文案，固定宽度才能让行与行之间的数字对齐好比较
@@ -453,8 +449,7 @@ class RankPage(QWidget):
         self._btn_back.hide()
         head.addWidget(self._btn_back)
         self._lbl_drill = CaptionLabel("", card)
-        self._lbl_drill.setStyleSheet(
-            f"color: {current_accent_hex()}; background: transparent;")
+        set_label_tone(self._lbl_drill, "info")
         self._lbl_drill.hide()
         head.addWidget(self._lbl_drill)
         head.addStretch(1)
@@ -504,6 +499,7 @@ class RankPage(QWidget):
         body.addWidget(self._chart_scroll, 2, Qt.AlignmentFlag.AlignTop)
 
         self._table = TableWidget(card)
+        bind_table_theme(self._table)
         install_ops_links(self._table, self._on_ops_link)
         self._apply_smooth_mode()
         self._table.setColumnCount(len(_RANK_COLUMNS))
@@ -774,7 +770,7 @@ class RankPage(QWidget):
     # 渲染
 
     def _update_summary_cards(self):
-        """按汇总数据刷新四张概览卡：每个数字都重新 setStyleSheet：未解决数非零时要把数字染成警示色，染色与复原必须走同一条路径，否则上一次的红色会留在清零后的卡上。"""
+        """刷新四张概览卡，未解决数清零时恢复普通数字颜色。"""
         s = self._summary
         total = int(s.get("total") or 0)
         unresolved = int(s.get("unresolved") or 0)
@@ -784,14 +780,14 @@ class RankPage(QWidget):
         _c, lbl, num, sub = self._card_rooms
         lbl.setText("覆盖球房")
         num.setText(str(int(s.get("rooms") or 0)))
-        num.setStyleSheet(base)
+        set_label_tone(num, "number", base)
         # 副标题写明「去重」：球房数不等于记录里出现过的球房次数，不写清楚会有人拿它跟记录数相除来核对占比
         sub.setText("去重非空球房数")
 
         _c, lbl, num, sub = self._card_tables
         lbl.setText("覆盖球桌")
         num.setText(str(int(s.get("tables") or 0)))
-        num.setStyleSheet(base)
+        set_label_tone(num, "number", base)
         # 球桌的唯一键是「球房 + 桌号」，不是桌号本身：
         # 各家球房的 1 号桌是同一串字符，按桌号去重会把它们合成一张
         sub.setText("按球房与桌号去重")
@@ -799,7 +795,7 @@ class RankPage(QWidget):
         _c, lbl, num, sub = self._card_total
         lbl.setText("记录总数")
         num.setText(str(total))
-        num.setStyleSheet(base)
+        set_label_tone(num, "number", base)
         # 总数受左侧筛选影响，副标题点明口径，免得有人拿它跟售后首页的累计数对不上就来报 bug
         sub.setText("当前筛选口径")
 
@@ -808,8 +804,7 @@ class RankPage(QWidget):
         lbl.setText("未解决")
         num.setText(str(unresolved))
         # 未解决为 0 时去掉染色：0 还标红会让人以为还有积压要处理
-        num.setStyleSheet(base + (
-            f" color: {SEMANTIC['danger']};" if unresolved else ""))
+        set_label_tone(num, "danger" if unresolved else "number", base)
         sub.setText("待处理积压" if unresolved else "全部已处理")
 
     def _update_rank_title(self):
@@ -844,7 +839,7 @@ class RankPage(QWidget):
                 it = QTableWidgetItem(str(rank))
                 it.setTextAlignment(center)
                 if rank <= 3:
-                    it.setForeground(QColor(_MEDAL_COLORS[rank - 1]))
+                    set_cell_tone(it, QColor(darken(_MEDAL_COLORS[rank - 1], .30)))
                     it.setFont(bold)
                 table.setItem(r, 0, it)
 
@@ -872,19 +867,19 @@ class RankPage(QWidget):
                 it = QTableWidgetItem(str(un))
                 it.setTextAlignment(center)
                 if un:
-                    it.setForeground(QColor(SEMANTIC["danger"]))
+                    set_cell_tone(it, "danger")
                 table.setItem(r, 4, it)
 
                 our = int(rec.get("our_problem") or 0)
                 it = QTableWidgetItem(str(our))
                 it.setTextAlignment(center)
                 if our:
-                    it.setForeground(QColor(SEMANTIC["warning"]))
+                    set_cell_tone(it, "warning")
                 table.setItem(r, 5, it)
 
                 # 缺失时间写长破折号而不是留空：空单元格会被当成渲染失败
                 it = QTableWidgetItem(str(rec.get("last_occurred") or "—"))
-                it.setForeground(QColor(_muted_color()))
+                set_cell_tone(it, "secondary")
                 table.setItem(r, 6, it)
 
                 # 操作列：链接清单按层级取。只有球房全局榜才有「下钻」球桌级已经是最细粒度，再下钻没有下一层；已下钻的球房榜也不给，否则会对着同一球房无限套娃

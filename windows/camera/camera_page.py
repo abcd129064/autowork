@@ -21,7 +21,8 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox,
                             SpinBox, ToolButton, isDarkTheme, qconfig)
 
 from core import dahua_sdk
-from core.theme_qss import set_transparent_bg
+from core.design_tokens import UI_V2, text_color, ui_color, ui_qss
+from core.theme_qss import set_label_tone, set_transparent_bg
 from core.dahua_sdk import DahuaClient
 from core.frps_admin import get_frps_client
 from core.utils import show_info_bar
@@ -316,7 +317,7 @@ class DahuaCameraWork(QWidget):
             fv.setContentsMargins(0, 0, 0, 0)
             fv.setSpacing(4)
             cap = CaptionLabel(label_text, box)
-            cap.setStyleSheet("color:#9aa1b5;")
+            set_label_tone(cap, "secondary")
             fv.addWidget(cap)
             fv.addWidget(widget)
             lv.addWidget(box)
@@ -339,7 +340,7 @@ class DahuaCameraWork(QWidget):
         btns.addStretch(1)
         lv.addLayout(btns)
         self._lb_state = BodyLabel("未连接", login_card)
-        self._lb_state.setStyleSheet("color:#9aa1b5;")
+        set_label_tone(self._lb_state, "secondary")
         lv.addWidget(self._lb_state)
 
         # frps 相机隧道
@@ -348,7 +349,7 @@ class DahuaCameraWork(QWidget):
         fh.setSpacing(4)
         self._lb_frps = BodyLabel("frps 相机隧道", login_card)
         self._lb_frps_cnt = CaptionLabel("", login_card)
-        self._lb_frps_cnt.setStyleSheet("color:#4f8cff;")
+        set_label_tone(self._lb_frps_cnt, "info")
         self._btn_frps_refresh = ToolButton(FluentIcon.SYNC, login_card)
         self._btn_frps_refresh.setToolTip("立即拉取 frps 代理名单")
         self._btn_frps_refresh.clicked.connect(self._frps_refresh)
@@ -858,16 +859,15 @@ class DahuaCameraWork(QWidget):
 
     def _style_preset_row(self, row: QWidget) -> None:
         dark = isDarkTheme()
-        bg = "#232838" if dark else "#f3f5f9"
-        name_color = "#e6e9f2" if dark else "#1f2329"
-        link_color = "#6ea1ff" if dark else "#2563eb"
-        del_color = "#e05555" if dark else "#d92d20"
+        bg = ui_color("card", dark)
+        link_color = text_color("info", dark)
+        del_color = text_color("danger", dark)
         row.setStyleSheet(
-            f"QWidget#camPresetRow{{background:{bg};border-radius:6px;}}")
+            f"QWidget#camPresetRow{{background:{bg};border-radius:{UI_V2['radius']['control']}px;}}")
         badge, name_lb, links = row._preset_parts
-        badge.setStyleSheet("background:#4f8cff;color:#fff;border-radius:10px;"
-                            "font-size:11px;font-weight:600;")
-        name_lb.setStyleSheet(f"color:{name_color};")
+        badge.setStyleSheet(f"background:{link_color};color:{ui_color('page', dark)};"
+                            f"border-radius:{badge.height() // 2}px;{ui_qss('caption')}")
+        set_label_tone(name_lb, "title")
         for link in links:
             route = str(link.property("route"))
             c = del_color if route.startswith("del:") else link_color
