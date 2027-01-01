@@ -21,6 +21,7 @@ DEFAULT_SETTINGS = {
     "rounds": 4,
     "auto_log": True,
     "auto_next": False,
+    "notify": True,
 }
 
 _SETTING_BOUNDS = {
@@ -41,7 +42,7 @@ def normalize_settings(raw) -> dict:
         except (TypeError, ValueError):
             value = out[key]
         out[key] = min(max(value, low), high)
-    for key in ("auto_log", "auto_next"):
+    for key in ("auto_log", "auto_next", "notify"):
         if key in src:
             out[key] = bool(src[key])
     return out
@@ -132,7 +133,8 @@ class PomodoroEngine:
         self._deadline = None
         self.phase = PHASE_FOCUS
         self.cycle_done = 0
-        self._remaining = float(self.duration())
+        self._total = float(self.duration())
+        self._remaining = self._total
 
     def skip(self) -> str:
         """跳过当前阶段且不计入完成数，返回跳转后的阶段。"""

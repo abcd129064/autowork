@@ -1499,6 +1499,58 @@ def main() -> int:
     pp.detach_workers()
     check("14.16 detach_workers 停止计时器", not pp._timer.isActive())
 
+    import windows.worklog.pomodoro.page as ppmod
+    pp.chk_notify.setChecked(False)
+    app.processEvents()
+    notify_off = app_settings.get("worklog_pomodoro_settings", {}).get("notify")
+    pp.chk_notify.setChecked(True)
+    app.processEvents()
+    notify_on = app_settings.get("worklog_pomodoro_settings", {}).get("notify")
+    check("14.17 系统通知开关默认开启并写入设置",
+          notify_off is False and notify_on is True,
+          (notify_off, notify_on))
+    sent = []
+    orig_notify = ppmod.notify_system
+    ppmod.notify_system = lambda title, body, msecs=6000, on_click=None: (
+        sent.append((title, body, msecs, on_click)), True)[1]
+    try:
+        pp.chk_log.setChecked(False)
+        pp.chk_auto_next.setChecked(False)
+        pp.edt_title.setText("系统通知任务")
+        pp._engine.reset_cycle()
+        pp._engine._clock = fc
+        pp._refresh_ui()
+        pp._on_toggle()
+        fc.now += 25 * 60
+        pp._on_tick()
+        wait(300)
+    finally:
+        ppmod.notify_system = orig_notify
+    check("14.18 专注完成发送 Windows 系统通知",
+          len(sent) == 1 and sent[0][0] == "番茄钟 · 专注完成"
+          and "系统通知任务" in sent[0][1]
+          and "专注 25 分钟完成" in sent[0][1]
+          and "短休息" in sent[0][1] and sent[0][2] == 6000
+          and callable(sent[0][3]), sent)
+    if sent and sent[0][3]:
+        sent[0][3]()
+    sent2 = []
+    ppmod.notify_system = lambda *a, **k: (sent2.append(a), True)[1]
+    try:
+        pp.chk_notify.setChecked(False)
+        app.processEvents()
+        pp._engine.reset_cycle()
+        pp._refresh_ui()
+        pp._on_toggle()
+        fc.now += 25 * 60
+        pp._on_tick()
+        wait(300)
+    finally:
+        ppmod.notify_system = orig_notify
+        pp.chk_notify.setChecked(True)
+        app.processEvents()
+    check("14.19 关闭系统通知后不再发送", sent2 == [], sent2)
+
     print("\n[15] 真实按钮点击与快捷键")
     hub.switchTo(rp)
     app.processEvents()

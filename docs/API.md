@@ -692,6 +692,15 @@ AI 厂商注册表：统一各厂商的 OpenAI 兼容接入参数（DeepSeek / �
 |------|------|------|
 | `apply_dpi_scale(settings)` | `(dict) -> None` | 读取 `dpi_scale`（百分比，默认 100）；非 100 时写 `QT_SCALE_FACTOR = scale/100`；系统缩放 ≥150% 时经 `core.perf.set_dpi_stack_warning` 落告警（只告警不阻断），任何异常静默 |
 
+### core.system_notify
+
+阶段完成类系统通知：Windows 走 `QSystemTrayIcon.showMessage` 系统托盘气泡（进入通知中心），其他平台或托盘不可用时返回 False 由调用方退回任务栏闪烁。托盘图标惰性创建，通知展示期保留以接收点击，过期自动隐藏并释放回调。
+
+| 函数 | 签名 | 说明 |
+|------|------|------|
+| `notifications_supported()` | `() -> bool` | 仅 `win32` 且 `QApplication` 存在、`QSystemTrayIcon.isSystemTrayAvailable()` 为真时返回 True，异常返回 False |
+| `notify_system(title, body, msecs=6000, on_click=None)` | `(...) -> bool` | 发送系统通知；成功交给系统展示返回 True，不支持或发送异常返回 False；绑定方法回调以弱引用保存，窗口销毁后点击为空操作 |
+
 ### core.design_tokens
 
 设计令牌（Design Tokens）：消除 `windows/*.py` 与 `styles/*.qss` 中散落的硬编码颜色/间距/字号，统一主题色、语义色、灰阶、间距、圆角、排版刻度。纯常量、不依赖 qfluentwidgets；运行时主题色（accent）仍由 `qconfig.themeColor` 提供。
@@ -2496,7 +2505,7 @@ LedgerPanelWindow(parent=None)
 - **思维导图** `mindmap/page.py` + `items.py` + `view.py` + `history.py`：稿 459-518 的自绘三级导图升级为可交互画布（节点与连线均为 QGraphicsObject 自绘）。节点：`_RootNode`/`_GroupNode`/`_LeafNode`（选中环、搜索匹配虚线环、悬停操作按钮、tooltip）、`_LinkItem`（层级贝塞尔连线，拖动时实时改终点并高亮）、`_RelationItem`（记录间虚线关联，不计入层级连线数量）。页面能力：单击选中/Ctrl 多选/Shift 区间/Shift 拖空白橡皮筋框选/Ctrl+A 全选/Esc 清空；工具栏与空白双击「新增记录」弹窗（按当前周期内日期预填）；分组或根节点 `+` 按钮、Enter/Tab 打开的快捷内联新增（按分组轴预填字段，占位图元类名 `_DraftLeafNode`）；F2/双击/悬浮编辑按钮的内联重命名（Enter/Tab/失焦提交、Esc 取消、空标题拒绝，成功就地更新不重建场景）；悬浮删除、Delete 键、右键菜单软删除与批量删除；拖拽叶子到另一分组按当前轴改写下属字段且连线跟随；多选两叶子建立/取消关联线；Ctrl+Z / Ctrl+Y 撤销重做（新增、删除、重命名、移动、关联线，栈深 50，异步成功才移指针，切轴/切周期清栈）；方向键在根/分组/叶子间导航；搜索框防抖匹配并在回车时自动展开折叠分组定位；右键菜单（叶子/分组/根/空白，含复制为新记录与复制大纲）、导出 PNG。视图：`_MindView` 支持 Ctrl+滚轮以光标为锚缩放（0.15~2.5）、Ctrl+0 适应画布/Ctrl+1 复位 100%、中键或空白左键拖拽平移、Shift+滚轮横向滚动、背景点阵按缩放缓存贴图、`_CanvasBox` 自适应高度且右下角悬浮缩放条（缩小/百分比复位/放大/适应画布）。节点上限仍按 1+组+叶 ≤ 500，超过清空场景提示缩小周期。
 - **统计汇总** `stats/page.py`：稿 522-595。`SegmentedWidget` 按日/按周/按月（窗口分别取近 7 天逐日、近 4 周逐周、近 6 月逐月），四卡 + 本周目标进度条 + QPainter 自绘堆叠柱（切片色 = 成员语义色，与页签1 头像、页签3 分支同一套 `member_color`）与分类环图 + 成员汇总表（末列「复制日报/复制周报」走 `LINKS_ROLE`）。切换即重查，不靠 `showEvent`；周目标进度由独立 `query_goal_totals` 查询驱动。
 - **成员与分类** `members/page.py`：稿 598-628。成员表（新增/改名/停用，界面拦截重名，新成员默认排到末尾）+ 分类标签流（新增/改名/停用/删除未引用自定义分类；胶囊带右键管理提示）+ 周目标设置卡（0~168 小时）；改动经 `changed` 信号由 Hub 广播给其余页签。
-- **番茄钟** `pomodoro/page.py`：新增页签。`PomodoroEngine` 纯状态机（`pomodoro/engine.py`，可注入时钟）驱动专注/短休息/长休息循环，盘面自绘圆环，支持开始暂停、重置、跳过、时长与轮数设置、自动开始下一阶段；专注完成累计当日统计（存 `config/misc.json` 的 `worklog_pomodoro_stats`），勾选「完成后自动写入留痕记录」且成员与任务内容齐全时经 `mutate` 异步插入一条记录（工时 = 专注分钟/60）。切页不停止计时，Hub 关闭时由 `detach_workers` 停止。
+- **番茄钟** `pomodoro/page.py`：新增页签。`PomodoroEngine` 纯状态机（`pomodoro/engine.py`，可注入时钟）驱动专注/短休息/长休息循环，盘面自绘圆环，支持开始暂停、重置、跳过、时长与轮数设置、自动开始下一阶段；专注完成累计当日统计（存 `config/misc.json` 的 `worklog_pomodoro_stats`），勾选「完成后自动写入留痕记录」且成员与任务内容齐全时经 `mutate` 异步插入一条记录（工时 = 专注分钟/60）。阶段结束勾选「发送 Windows 系统通知」时经 `core.system_notify.notify_system` 发系统托盘气泡（标题/任务名/下一阶段时长），点击通知切回主窗口；系统通知不可用或关闭开关时退回任务栏闪烁；`reset_cycle` 同时复位当前阶段总时长。切页不停止计时，Hub 关闭时由 `detach_workers` 停止。
 
 #### 共享层
 

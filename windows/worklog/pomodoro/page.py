@@ -17,6 +17,7 @@ from core import app_settings
 from core.design_tokens import (DEFAULT_GAP, FONT_WEIGHTS, SPACE,
                                 TYPE_SCALE_PX)
 from core.spin_fit_patch import FittedSpinBox
+from core.system_notify import DEFAULT_MSECS, notify_system
 from core.utils import show_info_bar
 from database import worklog_db
 from windows.worklog.common import (CardBox, WorklogPage, color_hex, px_font,
@@ -237,6 +238,11 @@ class PomodoroPage(WorklogPage):
         self.chk_auto_next = CheckBox("阶段结束后自动开始下一阶段", card)
         self.chk_auto_next.setFont(px_font(TYPE_SCALE_PX["sm"]))
         card.lay.addWidget(self.chk_auto_next)
+        self.chk_notify = CheckBox("阶段结束时发送 Windows 系统通知", card)
+        self.chk_notify.setFont(px_font(TYPE_SCALE_PX["sm"]))
+        self.chk_notify.setToolTip(
+            "系统通知不可用时自动退回任务栏闪烁；点击通知可切回主窗口")
+        card.lay.addWidget(self.chk_notify)
         return card
 
     def _connect(self):
@@ -245,6 +251,7 @@ class PomodoroPage(WorklogPage):
         self.btn_skip.clicked.connect(lambda _=False: self._on_skip())
         self.chk_log.stateChanged.connect(self._setting_changed)
         self.chk_auto_next.stateChanged.connect(self._setting_changed)
+        self.chk_notify.stateChanged.connect(self._setting_changed)
         self._ctl.options_ready.connect(self._on_options)
         self._ctl.options_failed.connect(
             lambda msg: show_info_bar(msg, "error", title="候选加载失败",
@@ -262,6 +269,7 @@ class PomodoroPage(WorklogPage):
             self.chk_log.setChecked(bool(self._settings.get("auto_log", True)))
             self.chk_auto_next.setChecked(
                 bool(self._settings.get("auto_next", False)))
+            self.chk_notify.setChecked(bool(self._settings.get("notify", True)))
         finally:
             self._syncing = False
 
@@ -275,6 +283,7 @@ class PomodoroPage(WorklogPage):
             "rounds": self._spins["rounds"].value(),
             "auto_log": self.chk_log.isChecked(),
             "auto_next": self.chk_auto_next.isChecked(),
+            "notify": self.chk_notify.isChecked(),
         }
         self._settings = self._engine.update_settings(new)
         app_settings.set(_PREFS_STORE, dict(self._settings))
@@ -374,20 +383,58 @@ class PomodoroPage(WorklogPage):
 
     def _finish_phase(self, event):
         self._timer.stop()
-        if event.get("focus_done"):
-            self._record_focus(int(event.get("minutes") or
-                                   self._settings["focus_min"]))
+        focus_done = bool(event.get("focus_done"))
+        next_phase = event.get("next_phase") or self._engine.phase
+        minutes = int(event.get("minutes") or self._settings["focus_min"])
+        if focus_done:
+            self._record_focus(minutes)
             show_info_bar("专注完成，休息一下", "success", title="番茄钟",
                           parent=self.window(), duration=4000)
         else:
             show_info_bar("休息结束，开始下一轮专注", "success", title="番茄钟",
                           parent=self.window(), duration=4000)
-        QApplication.alert(self.window())
+        sent = False
+        if self._settings.get("notify", True):
+            title, body = self._notify_text(focus_done, minutes, next_phase)
+            sent = notify_system(title, body, msecs=DEFAULT_MSECS,
+                                 on_click=self._on_notification_click)
+        if not sent:
+            QApplication.alert(self.window())
         # 自动开始下一阶段时立刻重新起表，否则停在下一阶段等用户手动开始
         if self._settings.get("auto_next"):
             self._engine.start()
             self._timer.start()
         self._refresh_ui()
+
+    def _notify_text(self, focus_done, minutes, next_phase):
+        """系统通知标题与正文：专注完成带上任务名与下一阶段时长。"""
+        next_label = PHASE_LABELS.get(next_phase, "")
+        next_min = max(1, self._engine.duration(next_phase) // 60)
+        if not focus_done:
+            return "番茄钟 · 休息结束", "休息结束，开始下一轮专注"
+        task = self.edt_title.text().strip()
+        if self._settings.get("auto_next"):
+            tail = "已自动开始%s %d 分钟" % (next_label, next_min)
+        else:
+            tail = "%s %d 分钟，休息一下" % (next_label, next_min)
+        if task:
+            body = "「%s」专注 %d 分钟完成，%s" % (task, minutes, tail)
+        else:
+            body = "本轮专注 %d 分钟完成，%s" % (minutes, tail)
+        return "番茄钟 · 专注完成", body
+
+    def _on_notification_click(self):
+        win = self.window()
+        if win is None:
+            return
+        try:
+            if win.isMinimized():
+                win.showNormal()
+            win.raise_()
+            win.activateWindow()
+            QApplication.alert(win, 0)
+        except RuntimeError:
+            pass
 
     def _record_focus(self, minutes):
         today = date.today().isoformat()

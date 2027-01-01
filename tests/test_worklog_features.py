@@ -271,6 +271,11 @@ def test_engine_skip_and_reset():
     eng.cycle_done = 3
     eng.reset_cycle()
     assert eng.cycle_done == 0 and eng.remaining() == 1500
+    # 重置周期后阶段总时长同步复位，否则下一次完成会按上一阶段时长记分钟
+    assert eng.progress() == 0
+    eng.start()
+    clock.advance(1500)
+    assert eng.tick()["minutes"] == 25
 
 
 def test_engine_update_settings_idle_vs_running():
@@ -336,6 +341,56 @@ def test_pomodoro_settings_keys_registered():
                 "worklog_pomodoro_settings", "worklog_pomodoro_stats",
                 "worklog_mindmap_links"):
         assert KEY_DOMAIN.get(key) == "misc"
+
+
+def test_pomodoro_notify_setting_default_and_coercion():
+    from windows.worklog.pomodoro.engine import normalize_settings
+    assert normalize_settings({})["notify"] is True
+    assert normalize_settings({"notify": 0})["notify"] is False
+    assert normalize_settings({"notify": 1})["notify"] is True
+
+
+def test_system_notify_falls_back_when_unavailable(monkeypatch):
+    import core.system_notify as sn
+    monkeypatch.setattr(sn, "notifications_supported", lambda: False)
+    assert sn.notify_system("专注完成", "正文") is False
+
+
+def test_system_notify_delegates_and_weakens_click(monkeypatch):
+    import core.system_notify as sn
+
+    class Clicker:
+        def __init__(self):
+            self.hits = 0
+
+        def fire(self):
+            self.hits += 1
+
+    class FakeNotifier:
+        def __init__(self):
+            self.calls = []
+
+        def send(self, title, body, msecs, on_click):
+            self.calls.append((title, body, msecs, on_click))
+
+    fake = FakeNotifier()
+    clicker = Clicker()
+    monkeypatch.setattr(sn, "notifications_supported", lambda: True)
+    monkeypatch.setattr(sn, "_notifier", fake)
+    assert sn.notify_system("番茄钟 · 专注完成", "正文", msecs=1234,
+                            on_click=clicker.fire) is True
+    assert len(fake.calls) == 1
+    title, body, msecs, cb = fake.calls[0]
+    assert (title, body, msecs) == ("番茄钟 · 专注完成", "正文", 1234)
+    cb()
+    assert clicker.hits == 1
+
+    class BoomNotifier:
+        def send(self, *args):
+            raise RuntimeError("no tray")
+
+    monkeypatch.setattr(sn, "_notifier", BoomNotifier())
+    assert sn.notify_system("t", "b") is False
 
 
 # ==================== 导图撤销栈 ====================
