@@ -61,11 +61,16 @@ for _t in schema.WORKLOG_TABLES:
 _local.commit()
 _local.close()
 
-from PySide6.QtCore import QDate, QEventLoop, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QDate, QEventLoop, QTimer
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import QApplication
 from qfluentwidgets import Theme, setTheme, setThemeColor  # noqa: E402
 
 app = QApplication(list(sys.argv))
+# 离屏平台默认缺少中文字形，显式挂载系统字体让截图能核对文案
+for _font in (r"C://Windows//Fonts//msyh.ttc", r"C://Windows//Fonts//simhei.ttf"):
+    if os.path.exists(_font):
+        QFontDatabase.addApplicationFont(_font)
 setTheme(Theme.LIGHT)
 setThemeColor("#00BCD4", lazy=True)
 
@@ -102,6 +107,7 @@ def seed():
                 hours=round(0.5 + (n % 6) * 0.5, 1),
                 progress=(n * 15) % 101,
                 status="已完成" if n % 3 == 0 else "进行中"))
+    worklog_db.set_week_goal(40.0)
     return n
 
 
@@ -121,7 +127,8 @@ TABS = (("records", hub.records_page),
         ("timeline", hub.timeline_page),
         ("mindmap", hub.mindmap_page),
         ("stats", hub.stats_page),
-        ("members", hub.members_page))
+        ("members", hub.members_page),
+        ("pomodoro", hub.pomodoro_page))
 
 for name, page in TABS:
     hub.switchTo(page)
@@ -134,6 +141,41 @@ for name, page in TABS:
     pix = hub.grab()
     pix.save(path)
     print("  已保存 %s  (%dx%d)" % (path, pix.width(), pix.height()))
+
+from windows.worklog.dialogs import EditWorklogDialog
+
+# 录入对话框也留一张，便于核对默认状态与月份浮层位置
+opts = {
+    "members": worklog_db.list_members(),
+    "categories": worklog_db.list_categories(),
+    "projects": worklog_db.project_candidates(),
+    "templates": worklog_db.list_templates(),
+}
+dlg = EditWorklogDialog(parent=hub, **opts)
+dlg.show()
+pump(300)
+pix = dlg.grab()
+path = os.path.join(OUT, "shot_worklog_dialog.png")
+pix.save(path)
+print("  已保存 %s  (%dx%d)" % (path, pix.width(), pix.height()))
+dlg.close()
+
+from windows.worklog.recycle import RecycleBinDialog
+
+# 回收站弹窗：放一条已删记录，核对列表、操作链接与空态位置
+rid = worklog_db.insert_record({
+    "work_date": QDate.currentDate().toString("yyyy-MM-dd"), "member_id": 1, "title": "回收站示例任务",
+    "project": "AutoWork", "category": "开发", "hours": 1.0,
+    "progress": 30, "status": "进行中"})
+worklog_db.delete_record(rid)
+rb = RecycleBinDialog(hub)
+rb.show()
+pump(700)
+pix = rb.grab()
+path = os.path.join(OUT, "shot_worklog_recycle.png")
+pix.save(path)
+print("  已保存 %s  (%dx%d)" % (path, pix.width(), pix.height()))
+rb.close()
 
 print("截图完成")
 # os._exit 不走正常析构（避免 MainWindow 那套关窗副作用），缓冲区必须先冲掉，
