@@ -147,6 +147,11 @@ KEY_DOMAIN = {
     # 工作留痕面板：分类清单 = 内置 7 项 + 用户增改[{"name": 分类名, "active": bool}]
     # 落 config 而非 worklog_meta 表：分类是本机录入词汇，MySQL 模式下建表要人工 ALTER，且共享一份会让某人加的分类立刻出现在所有人下拉里
     "worklog_categories": "misc",
+    # 工作留痕：常用模板、周工时目标、番茄钟设置与当日专注统计，都是本机偏好与计数
+    "worklog_templates": "misc",
+    "worklog_week_goal": "misc",
+    "worklog_pomodoro_settings": "misc",
+    "worklog_pomodoro_stats": "misc",
     # 连接质量与 frps 感知调度：interval_sec/enabled 等
     "frp_quality": "misc",
     # 开机静默预连：bool，启动后自动拉起 frpc 并预热打洞，让点 SSH/SFTP 秒连；未登记键也归 misc，登记于此使语义显式
