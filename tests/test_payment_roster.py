@@ -63,11 +63,11 @@ def test_cancelled_table_overrides_cached_dues_until_confirmed_new_contract(tmp_
     assert not CollectionView(replacement).cancellation_date(row, "2027-06")
 
 
-def test_same_club_cancellation_only_applies_to_the_returned_device():
+def test_same_club_cancellation_only_applies_to_the_returned_device(formal_meta):
     rows = [history(i, f"62-0{i}", venue="62", code="C") for i in (7, 8)]
     devices = [desk(7, "62-07", venue="62", status="0"),
                desk(8, "62-08", venue="62", status="2", cancelOrderDate="2026-12-31")]
-    old = Ledger(rows).synced("2027-01", [replace(bill(1, "C"), count=2)])
+    old = Ledger(rows).synced("2027-01", [replace(bill(1, "C"), count=2)], formal_meta(rows[0]))
     updated = old.with_roster(devices)
     view = CollectionView(updated)
     assert [view.payment(row, "2027-01") for row in rows] == ["未付", "退单"]
@@ -189,6 +189,39 @@ def test_retired_trial_does_not_resume_when_dates_are_missing():
     assert not any(view.trial(r) for r in view.current)
 
 
+def test_missing_or_ambiguous_contract_keeps_unpaid_out_of_reminders():
+    from core.payment_year import PaymentYear
+
+    # 旧快照、仅试用合同和同号冲突都不能证明正式合同已起租。
+    row = history(2, "31-05", venue="31", code="F")
+    formal = dict(contractNo="F", clubName=row.club, startTime="2026-11-01", contractState="EFFECTIVE")
+    for meta in ({}, {"contracts": {}}, {"trial_contracts": {"1": formal}},
+                 {"contracts": {"1": formal, "2": formal}},
+                 {"contracts": {"1": formal}, "trial_contracts": {"2": formal}},
+                 {"contracts": {"1": dict(formal, startTime="2026-02-30")}}):
+        model = CollectionView(Ledger([row], {CUTOVER: [bill(1, "F")]}, table_meta=meta))
+        for month in (HISTORY[-1], CUTOVER):
+            assert model.groups(month)[1:3] == ([row], [])
+        year = PaymentYear(model, "2026")
+        assert year.unpaid_months(row) == [*HISTORY, CUTOVER]
+        assert not year.groups()[2] and not year.due_months(row)
+
+
+def test_history_and_current_bill_require_their_own_formal_contract():
+    from core.payment_year import PaymentYear
+
+    # 当期换签后的合同不能为历史台账补起租日，即使两份合同属于同一家球房。
+    row = history(2, "31-05", venue="31", code="OLD")
+    current = dict(contractNo="NEW", clubName=row.club, startTime="2026-01-01")
+    old = dict(current, contractNo="OLD", startTime="2026-11-10")
+    ledger = Ledger([row], {CUTOVER: [bill(1, "NEW")]}, manual_links={"1": [row.row]})
+    for contracts, expected in [({"1": current}, [CUTOVER]), ({"2": old}, ["2026-11"]),
+                                ({"1": current, "2": old}, ["2026-11", CUTOVER])]:
+        model = CollectionView(replace(ledger, table_meta={"contracts": contracts}))
+        assert PaymentYear(model, "2026").due_months(row) == expected
+        assert [m for m in (*HISTORY, CUTOVER) if model.groups(m)[2]] == expected
+
+
 def test_reminder_requires_formal_start_and_unpaid_bill(monkeypatch):
     from datetime import date
     from core import payment_ledger
@@ -214,12 +247,12 @@ def test_reminder_requires_formal_start_and_unpaid_bill(monkeypatch):
         assert list(PaymentYear(view, "2027").due_months(row)) == (["2027-01"] if due else [])
 
 
-def test_current_only_desks_stay_in_current_rows_without_becoming_differences():
+def test_current_only_desks_stay_in_current_rows_without_becoming_differences(formal_meta):
     rows = [history(2, "A", code="A"), history(3, "B"), history(4, "C"),
             history(5, "D"), history(6, "D")]
     devices = [desk(11, "a"), desk(12, "B", "乙球房", "02"), desk(13, "D"),
                desk(14, "D", status="2"), desk(15, "E", tableType="2"), desk(16, "F")]
-    original = Ledger(rows).synced(CUTOVER, [bill(1, "A")])
+    original = Ledger(rows).synced(CUTOVER, [bill(1, "A")], formal_meta(rows[0]))
     view = CollectionView(original.with_roster(devices))
     assert view.groups(HISTORY[-1]) == CollectionView(original).groups(HISTORY[-1])
     assert len(view.groups(CUTOVER)[0]) == len(devices)
@@ -366,7 +399,7 @@ def test_move_to_existing_table_never_merges_history_or_contracts(tmp_path):
 
 
 @pytest.mark.parametrize("club,venue", [("", ""), ("甲球房", ""), ("", "01")])
-def test_missing_history_site_is_filled_only_for_interface_months(club, venue):
+def test_missing_history_site_is_filled_only_for_interface_months(club, venue, formal_meta):
     original = history(108, "A", club, venue, "C")
     other = history(109, "B", code="C")
     devices = [desk(10, "A"), desk(11, "B")]
@@ -374,6 +407,7 @@ def test_missing_history_site_is_filled_only_for_interface_months(club, venue):
         {"tableNo": d["name"], "clubName": "甲球房", "contractNo": "C"} for d in devices]}
     unpaid = replace(bill(1, "C"), count=2, pay_count=2, payable="700")
     paid = replace(unpaid, id="2", state="1")
+    meta.update(formal_meta(unpaid))
     ledger = Ledger([original, other]).synced(CUTOVER, [unpaid], meta).synced("2027-01", [paid])
     view = CollectionView(ledger)
 
@@ -521,7 +555,7 @@ def test_upgrade_restores_manual_payment_by_device_id(tmp_path, device_id, index
     assert view.groups(CUTOVER)[3] == ([rows[1]] if index else [])
 
 
-def test_confirmed_start_keeps_original_rows_and_only_charges_bound_devices_from_start(tmp_path):
+def test_confirmed_start_keeps_original_rows_and_only_charges_bound_devices_from_start(tmp_path, formal_meta):
     # 三台有旧表试用记录，另两台只在球桌管理中。以设备 ID 保存约定，重新导入后行号会变。
     numbers = {n: f"01-{n}" for n in range(10, 15)}
     devices = [desk(n, no, status="0") for n, no in numbers.items()]
@@ -529,6 +563,7 @@ def test_confirmed_start_keeps_original_rows_and_only_charges_bound_devices_from
     meta = {"roster": devices, "equipments": [
         {"tableNo": no, "clubName": "甲球房", "contractNo": "C"} for no in numbers.values()]}
     due = replace(bill(1, "C"), count=5, pay_count=5, payable="1750")
+    meta.update(formal_meta(due))
     initial = Ledger(original).synced(CUTOVER, [due], meta)
     confirmed = initial.with_billing_start("甲球房", "01", "C", "2027-01", numbers)
     path = tmp_path / "cache.json"
@@ -641,7 +676,7 @@ def test_transfer_does_not_inherit_old_debt_or_contract():
         "roster": [device], "equipments": [{"tableNo": "01", "clubName": row.club, "contractNo": "A"}]})
     model = CollectionView(ledger)
     current, = model.current
-    assert model.groups(HISTORY[-1])[2] == [[row]]
+    assert model.payment(row, HISTORY[-1]) == "未付" and not model.groups(HISTORY[-1])[2]
     assert not model.matches and model.unmatched[CUTOVER] == [bill(1, "A")]
     assert not model.table_fields(current)["contract_no"]
     assert not model.groups(CUTOVER)[2] and model.payment(current, CUTOVER) == "待核对"
@@ -657,7 +692,7 @@ def test_expired_or_missing_roster_never_shrinks_latest_complete_list():
     assert view.matches[row.row, CUTOVER].payment == "未付"
     assert view.payment(row, CUTOVER) == "退单" and not view.eligible(row, CUTOVER)
     assert view.table_fields(row)["cancel_date"] == "2026-12-10"
-    assert view.eligible(row, HISTORY[-1])
+    assert not view.eligible(row, HISTORY[-1])
     with pytest.raises(ValueError):
         ledger.with_roster([])
     with pytest.raises(ValueError):

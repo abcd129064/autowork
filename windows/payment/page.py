@@ -11,7 +11,7 @@ from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox,
 
 from core.design_tokens import UI_V2, ui_color, ui_qss
 from core.flow_widgets import make_flow_toolbar
-from core.payment_ledger import CUTOVER, HISTORY, CollectionView, Ledger, export_xlsx, sync_months
+from core.payment_ledger import CUTOVER, CollectionView, Ledger, export_xlsx, sync_months
 from core.payment_year import PaymentYear
 from core.perf import apply_table_smooth_mode
 from core.record_metrics import format_rate_pct, pager_text, pages_of
@@ -22,7 +22,7 @@ from windows.payment.annual import (annual_cells, annual_headers, annual_export,
                                     annual_sort_value, coverage)
 from windows.payment.common import (SPACE, SIZE, TABLES, ROOMS, TRIALS, LABELS, PAGE_SIZE_OPTIONS,
                                     DEFAULT_PAGE_SIZE,
-                                    COLUMN_WIDTHS, EXTRA_COL_TIPS, STATUS_SORT_ORDER, available_months,
+                                    COLUMN_WIDTHS, EXTRA_COL_TIPS, STATUS_SORT_ORDER, available_months, current_month,
                                     _match_kind, _state_color_item)
 from windows.payment.details import MonthDetailDialog
 from windows.payment.dialogs import JumpDialog, ReminderDialog
@@ -354,14 +354,23 @@ class PaymentPage(QWidget):
         self.info.setText(f"{mode}　{message}".rstrip())
 
     def _set_data(self, ledger, model=None):
-        current = self.month.currentText()
-        year = self.year.currentText() if self.annual else ""
-        initial = not self.ledger.bindings and not self.ledger.table_meta.get("roster")
+        # 异步加载和同步完成时保留用户刚选的账期。
         self.ledger = ledger
         self.model = model or CollectionView(ledger)
-        self.months = available_months(ledger)
-        if initial or current not in self.months:
-            current = max(ledger.snapshots, default=CUTOVER if self.model.roster.devices else HISTORY[-1])
+        self._set_period_options(self.month.currentText(), self.year.currentText() if self.annual else "")
+
+    def show_current_month(self):
+        month = current_month()
+        # 缓存的页面可能跨月复用，新月份还没有快照，也要能选中。
+        if month not in self.months:
+            self._set_period_options(month)
+        elif self.annual or self.month.currentText() != month:
+            self.set_period(month, notify=False)
+
+    def _set_period_options(self, current, year=""):
+        self.months = available_months(self.ledger)
+        if current not in self.months:
+            current = max(self.months[0], current_month())
         years = sorted({m[:4] for m in self.months})
         with QSignalBlocker(self.month), QSignalBlocker(self.year):
             self.month.clear()
@@ -421,9 +430,7 @@ class PaymentPage(QWidget):
         self._render()
 
     def copy_filters(self, source=None):
-        # 弹出时带上当前条件，之后两边各自筛选。重置只清本页条件。
-        if source is not None:
-            self.set_period(source.annual.year if source.annual else source.month.currentText())
+        # 弹出面板沿用筛选条件，账期由面板打开时单独设置。
         with QSignalBlocker(self.search), QSignalBlocker(self.owner), QSignalBlocker(self.mode):
             self.search.setText(source.search.text() if source else "")
             self.owner.setCurrentIndex(source.owner.currentIndex() if source else 0)

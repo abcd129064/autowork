@@ -332,6 +332,7 @@ def test_shared_gift_filter_and_legacy_assignment_kept_for_review_only(store, mo
     host.session = client = store.open()
     try:
         page = PaymentPage(host, TABLES)
+        page.set_period(CUTOVER)
         page.pay_state.setCurrentIndex(page.pay_state.findText("免赠"))
         assert [r.no for r in page.filtered_rows] == ["002"]
         assert page.table.item(0, page.headers.index("收费模式")).text() == "免赠"

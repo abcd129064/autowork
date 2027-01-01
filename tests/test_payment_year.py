@@ -40,12 +40,13 @@ def test_cutover_combines_sources_by_binding_and_preserves_old_months():
     assert year.payment(removed, CUTOVER) == year.payment(rows[-4], "2026-11") == "/"
     assert year.paid_months(rows[2]) == [CUTOVER]
     assert year.unpaid_months(rows[2]) == ["2026-11"]
-    assert not year.due_months(rows[2]) and year.groups()[2] == [[removed]]
-    assert year.due_months(removed) == ["2026-10"]
+    assert year.unpaid_months(removed) == ["2026-10"]
+    assert not year.due_months(rows[2]) and not year.due_months(removed)
+    assert not year.groups()[2]
     assert {r.row for r in PaymentYear(model, "2027").rows} == {2, -4}
 
 
-def test_year_groups_count_desks_once_and_exclude_settled_months():
+def test_year_groups_count_desks_once_and_exclude_settled_months(formal_meta):
     a, b = desk(2), desk(3)
     branch = desk(4, club="甲球房（东店）", venue="02", no="02-4")
     for row in (a, b, branch):
@@ -53,7 +54,8 @@ def test_year_groups_count_desks_once_and_exclude_settled_months():
     a.history["2026-09"] = "未付"
     a.history["2026-10"] = "未付"
     extra = {"2026-10": [bill(2, "1", id="R2", channel="WX_PAY")]}
-    ledger = Ledger([a, b, branch], {CUTOVER: [bill(2), bill(3, trial=True)]}, related_bills=extra)
+    ledger = Ledger([a, b, branch], {CUTOVER: [bill(2), bill(3, trial=True)]},
+                    table_meta=formal_meta(a, b, branch), related_bills=extra)
     view = PaymentYear(CollectionView(ledger), "2026")
     assert view.groups() == ([a, b, branch], [a, b, branch], [[a, b], [branch]], [])
     assert view.paid_months(a) == ["2026-10"]
@@ -67,12 +69,13 @@ def test_year_groups_count_desks_once_and_exclude_settled_months():
     assert view.groups()[2] == [[a, b], [branch]] and view.due_months(a)[-1] == CUTOVER
 
 
-def test_year_filter_keeps_the_month_of_each_device_match_private_to_its_page():
+def test_year_filter_keeps_the_month_of_each_device_match_private_to_its_page(formal_meta):
     # 同一桌次月改绑另一份合同，按旧合同查催款只应列出一月。
     row = desk(2, code="")
     ledger = Ledger([row])
     for month, n in (("2027-01", 2), ("2027-02", 3)):
-        meta = {"equipments": [{"tableNo": row.no, "contractNo": f"C{n}", "clubName": row.club}]}
+        equipment = {"tableNo": row.no, "contractNo": f"C{n}", "clubName": row.club}
+        meta = formal_meta(bill(2), bill(3), equipments=[equipment])
         ledger = ledger.synced(month, [bill(n)], meta).with_manual_link(f"B{n}", [row.row])
     model = CollectionView(ledger)
     left, right = PaymentYear(model, "2027"), PaymentYear(model, "2027")

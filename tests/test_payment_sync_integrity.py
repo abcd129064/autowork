@@ -5,7 +5,7 @@ from core.payment_ledger import Binding, CollectionView, CUTOVER, Ledger
 from workers.payment_worker import LeaseClient
 
 
-def test_deleted_bill_and_reassigned_sheet_row(monkeypatch):
+def test_deleted_bill_and_reassigned_sheet_row(monkeypatch, formal_meta):
     client = object.__new__(LeaseClient)
     client.api_base = ""
     client.cancelled = lambda: False
@@ -29,6 +29,8 @@ def test_deleted_bill_and_reassigned_sheet_row(monkeypatch):
     assert details == ["11"]
     desk = Binding(3, "甲", "V", "N", "C", "", "", "", "", {})
     ledger = Ledger([desk]).synced(CUTOVER, bills).with_manual_link("1", [3])
+    assert not CollectionView(ledger).eligible(desk, CUTOVER)
+    ledger = ledger.synced(CUTOVER, bills, formal_meta(desk))
     assert CollectionView(ledger).eligible(desk, CUTOVER)
     other = replace(desk, club="乙", venue="W", no="M", code="D")
     view = CollectionView(ledger.imported([other]))

@@ -155,7 +155,7 @@ def test_january_settlement_updates_covered_months_without_rewriting_excel(clien
     ("2026-09", "2026-10", "2026-11", "2026-12", "2027-01"),
     ("2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"),
 ])
-def test_january_order_affects_only_explicit_months(client, periods, tmp_path):
+def test_january_order_affects_only_explicit_months(client, periods, tmp_path, formal_meta):
     # 同一付款日，分别付清上年九月至当年一月，或预付当年一至六月。
     january = "2027-01"
     rows = [Binding(n, "甲球房", "01", str(n), code, "", "月收", "生效中", "", dict.fromkeys(HISTORY, "未付"))
@@ -169,7 +169,7 @@ def test_january_order_affects_only_explicit_months(client, periods, tmp_path):
         "leaseOrder/contractInfoList/7": data(*items),
     })
     current = client.fetch(january, lambda *_: None)
-    meta = {"related_bills": client.related_bills}
+    meta = formal_meta(*rows, related_bills=client.related_bills)
     ledger = Ledger(rows).synced(january, current, meta).synced(january, current, meta)
     ledger.save(tmp_path / "cache.json")
     view = CollectionView(Ledger.load(tmp_path / "cache.json"))

@@ -43,7 +43,7 @@ def page(tmp_path, monkeypatch):
     monkeypatch.setattr(PaymentPage, "apply_smooth_mode", lambda self: None)
     tables = PaymentPage(host, TABLES)
     tables.page_size = 1
-    tables._reset()
+    tables.set_period(CUTOVER)
     host.show()
     app.processEvents()
     try:

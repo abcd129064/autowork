@@ -56,6 +56,7 @@ def page(app, tmp_path, monkeypatch):
     host.session = PaymentSession(host, tmp_path / "cache.json", tmp_path / "absent.xlsx")
     assert host.session.apply_local(_ledger())
     tables = PaymentPage(host, TABLES)
+    tables.set_period(CUTOVER)
     tables.setGeometry(host.rect())
     host.show()
     app.processEvents()

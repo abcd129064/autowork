@@ -671,13 +671,16 @@ def test_lazy_hub_coalesces_rapid_clicks_and_skips_intermediate(qapp):
         host.deleteLater()
 
 
-def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monkeypatch, tmp_path):
+def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monkeypatch, tmp_path, formal_meta):
     """从主窗口实际点击收款入口，核对导航、历史预填、弹出面板和返回路径。"""
+    from datetime import date
     from core.payment_ledger import Binding, HISTORY, Ledger
-    from windows.payment import hub as payment
+    from windows.payment import common, hub as payment
     from main_window.hub_pages import SettingsHubPage
     from qfluentwidgets import ComboBox
 
+    # 即使只有历史数据，打开时也应定位到系统当月。
+    monkeypatch.setattr(common, "date", types.SimpleNamespace(today=lambda: date(2027, 1, 1)))
     # 给收款页单独指定临时快照，测试过程中不能回退到用户桌面。
     row = Binding(2, "甲球房", "01", "001", "B1", "小王", "试用", "生效中", "普通",
                   {month: "已付" for month in HISTORY})
@@ -686,7 +689,7 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     unknown = Binding(4, "甲球房", "01", "003", "B3", "小王", "月收", "生效中", "普通",
                       {month: "/" for month in HISTORY})
     cache = tmp_path / "payments.json"
-    Ledger([row, unpaid, unknown]).save(cache)
+    Ledger([row, unpaid, unknown], table_meta=formal_meta(unpaid)).save(cache)
     session_class = payment.PaymentSession
     monkeypatch.setattr(payment, "PaymentSession",
                         lambda parent, *_: session_class(parent, cache, tmp_path / "absent.xlsx"))
@@ -712,7 +715,9 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
         qapp.processEvents()
         time.sleep(0.01)
     _assert_route_consistent(w, key, tables)
-    assert tables.table.rowCount() == 3 and tables.month.currentText() == "2026-11"
+    assert all(p.month.currentText() == "2027-01" for p in hub.pages())
+    tables.set_period("2026-11")
+    assert tables.table.rowCount() == 3
     assert not tables.sync.isEnabled()
     assert [card.number.text() for card in tables.cards] == ["3", "1", "1", "1"]
     assert not rooms.cards and not trials.cards
@@ -734,17 +739,18 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     _assert_route_consistent(w, key, trials)
     assert trials.table.rowCount() == 1
 
-    # 弹出时带上当前页和账期，弹窗内改条件不会改主窗口的筛选。
+    # 新面板沿用当前子页，账期从当月开始，弹窗内改条件不影响主窗口。
     hub.btn_popout.click()
     popout = w._hub_popouts[key]
     assert popout.windowTitle() == "设备收款"
     assert popout.hub.session is hub.session and not popout.hub.btn_popout.isVisible()
     assert popout.stackedWidget.currentWidget() is popout.hub.trial_page
-    assert popout.hub.trial_page.month.currentText() == "2026-12"
+    assert all(p.month.currentText() == "2027-01" for p in popout.hub.pages())
+    assert trials.month.currentText() == "2026-12"
     popout.navigationInterface.widget(payment.TABLES).click()
     _wait_outer_settled(popout, payment.TABLES)
     other = popout.hub.tables_page
-    other.before.click()
+    other.set_period("2026-11")
     other.cards[1].click()
     assert other.table.rowCount() == 1 and tables.status_index == 2
     assert all(c.isVisible() and c.title.height() and c.number.height() for c in other.cards)
@@ -758,7 +764,7 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     hub.btn_popout.click()
     reopened = w._hub_popouts[key]
     assert reopened.stackedWidget.currentWidget() is reopened.hub.trial_page
-    assert reopened.hub.trial_page.month.currentText() == "2026-12"
+    assert all(p.month.currentText() == "2027-01" for p in reopened.hub.pages())
     reopened.close()
     page = w.management_hub.install_page
     w.switch_to_page(page)
@@ -768,7 +774,7 @@ def test_payment_hub_sidebar_install_and_popout(qapp, isolated_main_window, monk
     _wait_outer_settled(w, key)
     _assert_route_consistent(w, key)
     assert w.payment_hub is hub and hub.stack.currentWidget() is trials
-    assert trials.month.currentText() == "2026-12"
+    assert all(p.month.currentText() == "2027-01" for p in hub.pages())
     assert not hasattr(page, "_payment_window")
 
     group = SettingsHubPage._group_startup(types.SimpleNamespace(_win=w), w)

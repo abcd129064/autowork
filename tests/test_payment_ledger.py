@@ -118,7 +118,7 @@ def test_excel_never_prefills_december_or_later(tmp_path):
     assert rows[0].history["2026-11"] == "已付(孙）"
     assert path.read_bytes() == before
     model = CollectionView(Ledger(rows))
-    assert [len(g) for g in model.groups("2026-11")] == [3, 2, 1, 1]
+    assert [len(g) for g in model.groups("2026-11")] == [3, 2, 0, 1]
     assert [len(g) for g in model.groups(CUTOVER)] == [3, 0, 0, 1]
     assert all(model.payment(r, CUTOVER) == "待同步" for r in rows)
     assert model.payment(rows[0], "2027-01") == "待同步"
@@ -142,7 +142,7 @@ def test_round_trip_and_reimport_keep_sources_separate(tmp_path):
     assert not old.snapshots
 
 
-def test_trial_filter_preserves_historical_labels():
+def test_trial_filter_preserves_historical_labels(formal_meta):
     row = replace(binding(), mode="试用")
     ledger = Ledger([row]).synced(CUTOVER, [entry(trial=True, state="1")])
     assert CollectionView(ledger).groups(CUTOVER)[3] == [row]
@@ -150,7 +150,7 @@ def test_trial_filter_preserves_historical_labels():
     assert not CollectionView(corrected).groups(CUTOVER)[3]
     zero = ledger.synced(CUTOVER, [entry(trial=True, state="1", payable="0.00")])
     assert not CollectionView(zero).groups(CUTOVER)[3]
-    live_trial = Ledger([binding()]).synced(CUTOVER, [entry(trial=True)])
+    live_trial = Ledger([binding()]).synced(CUTOVER, [entry(trial=True)], formal_meta(binding()))
     assert CollectionView(live_trial).groups("2026-11")[2] == [[binding()]]
 
 
@@ -159,15 +159,15 @@ def test_trial_filter_preserves_historical_labels():
     {"payable": ""}, {"payable": "-1"}, {"payable": "NaN"}, {"refund": True},
     {"club": "乙球房"}, {"contract": "B2"}, {"state": "9"}, {"no": "009"}, {"pay_count": 0},
 ])
-def test_unsafe_bill_excluded_from_reminders(change):
-    model = CollectionView(Ledger([binding()]).synced(CUTOVER, [entry(**change)]))
+def test_unsafe_bill_excluded_from_reminders(change, formal_meta):
+    model = CollectionView(Ledger([binding()]).synced(CUTOVER, [entry(**change)], formal_meta(binding())))
     assert not model.groups(CUTOVER)[2]
 
 
-def test_group_and_ambiguous_binding():
+def test_group_and_ambiguous_binding(formal_meta):
     row = binding()
     other = replace(row, row=3, no="002")
-    shared = Ledger([row, other]).synced(CUTOVER, [entry(count=2)])
+    shared = Ledger([row, other]).synced(CUTOVER, [entry(count=2)], formal_meta(row))
     assert CollectionView(shared).groups(CUTOVER)[2] == [[row, other]]
     repeated = shared.imported([row, replace(other, no="001")])
     assert not CollectionView(repeated).groups(CUTOVER)[2]
@@ -231,7 +231,7 @@ def test_shared_bill_across_orders_merges_order_context():
     assert bills == [replace(entry(), contract="B1", no="002", refund=True, order="36", bill_payable="350")]
 
 
-def test_shared_bill_conflict_quarantines_without_blocking_snapshot(tmp_path):
+def test_shared_bill_conflict_quarantines_without_blocking_snapshot(tmp_path, formal_meta):
     item = {"year": 2026, "month": 12, "contractNo": "B1", "clubName": "甲球房",
             "equipmentNum": 1, "isTrial": False, "paymentState": 1}
     row = binding()
@@ -250,7 +250,7 @@ def test_shared_bill_conflict_quarantines_without_blocking_snapshot(tmp_path):
     assert [b.id for b in bills] == ["11853", "205"]
     bad = bills[0]
     assert "订单 866 与 836" in bad.issue and "减免后金额 0.01 / 0.0" in bad.issue
-    ledger = Ledger([row, neighbor]).synced(CUTOVER, bills)
+    ledger = Ledger([row, neighbor]).synced(CUTOVER, bills, formal_meta(row, neighbor))
     model = CollectionView(ledger)
     assert model.payment(row, CUTOVER) == "待核对"
     assert model.payment(neighbor, CUTOVER) == "未付"
@@ -429,12 +429,13 @@ def test_manual_link_binds_unbound_row_and_persists(tmp_path):
     assert cleared.manual_links == {} and CollectionView(cleared).unmatched[CUTOVER] == [bill]
 
 
-def test_dec_reminders_follow_interface_not_excel_code_or_state():
+def test_dec_reminders_follow_interface_not_excel_code_or_state(formal_meta):
     row = replace(binding(), code="", state="未绑合同", mode="月收",
                   history={**{m: "未付" for m in HISTORY}, "2026-11": "已付"})
     bill = entry(state="0", trial=False, payable="350", pay_count=1)
-    # 自动匹配因 Excel 无合同号进待核；人工归属到该行后，12 月按接口判未付并进入催款。
-    linked = Ledger([row]).synced(CUTOVER, [bill]).with_manual_link(bill.id, [row.row])
+    # 人工归属仍须按账单合同核实起租日，历史表的空编号不影响当期核对。
+    meta = formal_meta(bill)
+    linked = Ledger([row]).synced(CUTOVER, [bill], meta).with_manual_link(bill.id, [row.row])
     view = CollectionView(linked)
     assert view.payment(row, CUTOVER) == "未付"
     assert view.groups(CUTOVER)[2] == [[row]]
@@ -444,11 +445,11 @@ def test_dec_reminders_follow_interface_not_excel_code_or_state():
 
     # 人工确认可少选，催款仍要求非试用、正金额且没有退款标记。
     part = entry(state="0", trial=False, payable="350", count=5, pay_count=4)
-    part_linked = Ledger([row]).synced(CUTOVER, [part]).with_manual_link(part.id, [row.row])
+    part_linked = Ledger([row]).synced(CUTOVER, [part], meta).with_manual_link(part.id, [row.row])
     assert CollectionView(part_linked).groups(CUTOVER)[2] == [[row]]
     for override in ({"trial": True}, {"payable": "0"}, {"refund": True}):
         bad = replace(part, **override)
-        led = Ledger([row]).synced(CUTOVER, [bad]).with_manual_link(bad.id, [row.row])
+        led = Ledger([row]).synced(CUTOVER, [bad], meta).with_manual_link(bad.id, [row.row])
         assert CollectionView(led).groups(CUTOVER)[2] == []
 
 
@@ -580,7 +581,7 @@ def test_conflict_dialog_and_export_end_to_end(tmp_path, monkeypatch):
     hub = PaymentHub(session=session)
     try:
         tables = hub.tables_page
-        tables._set_data(session.ledger, session.model)
+        tables.set_period(CUTOVER)
         assert tables.model.unmatched[CUTOVER] == [bill]
 
         dialog = mod.ConflictDialog(tables, CUTOVER)
@@ -657,6 +658,7 @@ def test_previous_manual_record_and_new_binding_are_both_visible(tmp_path, monke
     session.model = CollectionView(session.ledger)
     hub = PaymentHub(session=session)
     page = hub.tables_page
+    page.set_period(CUTOVER)
     dialog = ConflictDialog(page, CUTOVER)
     try:
         assert page.origin.text() == "接口账单"
@@ -736,7 +738,7 @@ def test_test_bills_filtered_on_sync_and_cached_view():
     assert model.matches[binding().row, CUTOVER].id == "r1"
 
 
-def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
+def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path, formal_meta):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QHeaderView
     QApplication.instance() or QApplication([])
@@ -817,7 +819,7 @@ def test_payment_table_compact_and_global_sort_reference_room_page(tmp_path):
         many_bills = [entry(id=f"M{i}", contract=r.code, club=r.club, count=1, pay_count=1)
                       for i, r in enumerate(many)]
         r_session = PaymentSession(None, tmp_path / "rc.json", tmp_path / "x.xlsx")
-        r_session.ledger = Ledger(many).synced(CUTOVER, many_bills)
+        r_session.ledger = Ledger(many).synced(CUTOVER, many_bills, formal_meta(*many_bills))
         r_session.model = CollectionView(r_session.ledger)
         rooms_page = hub.rooms_page
         rooms_page._set_data(r_session.ledger, r_session.model)
@@ -947,7 +949,7 @@ def test_payment_pager_size_options_and_jump(tmp_path, monkeypatch):
         hub.deleteLater()
 
 
-def test_buyout_and_return_states_carry_forward_when_unmatched(tmp_path, monkeypatch):
+def test_buyout_and_return_states_carry_forward_when_unmatched(tmp_path, monkeypatch, formal_meta):
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -984,7 +986,7 @@ def test_buyout_and_return_states_carry_forward_when_unmatched(tmp_path, monkeyp
     # 3) 若中间月份真的匹配到接口账单或被争用（ambiguous），接口/待核对优先，后续不沿用买断。
     rebind_tui = replace(r_tui, code="B-TUI")
     bill_tui = entry(id="b-tui", contract="B-TUI", club="甲球房", state="0", pay_count=1)
-    ledger2 = Ledger([rebind_tui, r_mai]).synced(CUTOVER, [bill_tui])
+    ledger2 = Ledger([rebind_tui, r_mai]).synced(CUTOVER, [bill_tui], formal_meta(bill_tui))
     m2 = CollectionView(ledger2)
     assert m2.payment(rebind_tui, CUTOVER) == "未付" and m2.eligible(rebind_tui, CUTOVER)
     # 11 月是买断，但 12 月已按接口结清未付账单，2027-01 未匹配时不继续延续买断。
@@ -1019,7 +1021,7 @@ def test_unpaid_month_bill_without_order_is_fetched_and_matched():
             {"code": 200, "total": 0, "rows": []}),
         "contract/list": {"code": 200, "total": 1, "rows": [
             {"id": 89, "contractNo": "xq20250815000039", "clubName": "锦屹桌球俱乐部", "equipmentNum": 2,
-             "totalRent": 700}]},
+             "totalRent": 700, "startTime": "2025-08-15", "contractState": "EFFECTIVE"}]},
         "leaseOrder/list": {"code": 200, "total": 1, "rows": [
             {"id": 705, "months": "2026-11", "paymentState": "PAY_SUCCESS", "paymentMethod": "WX_PAY"}]},
         "contractInfoList/705": {"code": 200, "data": [paid_nov]},
@@ -1035,7 +1037,8 @@ def test_unpaid_month_bill_without_order_is_fetched_and_matched():
     r1 = replace(binding(), row=1265, no="35-04", club="锦屹桌球俱乐部", code="xq20250815000039",
                  venue="35号")
     r2 = replace(r1, row=1266, no="35-01")
-    model = CollectionView(Ledger([r1, r2]).synced(CUTOVER, bills))
+    meta = {"contracts": {"89": session.mapping["contract/list"]["rows"][0]}}
+    model = CollectionView(Ledger([r1, r2]).synced(CUTOVER, bills, meta))
     assert model.payment(r1, CUTOVER) == "未付" and model.payment(r2, CUTOVER) == "未付"
     assert model.unmatched[CUTOVER] == []
     assert model.groups(CUTOVER)[2] == [[r1, r2]]

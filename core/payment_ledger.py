@@ -1594,11 +1594,9 @@ class CollectionView:
             if cno:
                 by_contract_no[cno] = info if cno not in by_contract_no else None
 
-        # 催款核对账单上的合同，不能拿桌台后来换签的合同替代。旧快照可能没有合同档案。
-        self._formal_starts = None
-        if "contracts" in meta or "trial_contracts" in meta:
-            self._formal_starts = {code: (_formal_start(info), text(info.get("clubName")))
-                                   for code, info in by_contract_no.items() if info}
+        # 只有编号唯一的正式合同能用于催款。旧快照缺少档案时，索引为空。
+        self._formal_starts = {code: (_formal_start(info), text(info.get("clubName")))
+                               for code, info in by_contract_no.items() if info}
         self._trial_codes = {(text(t.get("clubName")), text(t.get("contractNo")))
                              for t in (meta.get("trial_contracts") or {}).values()}
 
@@ -1806,8 +1804,21 @@ class CollectionView:
     def eligible(self, row, month):
         if self.payment(row, month) != "未付":
             return False
-        if month < CUTOVER:
-            return (bool(row.club and row.venue and row.code)
+
+        # 按该账期的编号核实正式合同，不能拿桌台后来换签的合同替代。
+        historical = month < CUTOVER
+        bill = self.matches.get((row.row, month))
+        if not historical and not bill:
+            return False
+        code = row.code if historical else bill.contract
+        start, club = self._formal_starts.get(code, ("", ""))
+        if not start or start[:7] > month or start > date.today().isoformat():
+            return False
+        if (club and club != row.club) or (row.club, code) in self._trial_codes:
+            return False
+
+        if historical:
+            return (bool(row.club and row.venue)
                     and len(self.history_rooms[row.venue]) == 1
                     and self.history_repeats[row.no.upper()] == 1
                     and row.state == "生效中" and row.mode in RENT)
@@ -1815,14 +1826,6 @@ class CollectionView:
         if (text(self.device(row).get("status")) == "2" or self.trial_contract(row, month)
                 or "拆除" in (row.state, row.kind, row.mode, status(row.history.get(HISTORY[-1])))):
             return False
-        bill = self.matches[row.row, month]
-        # 预生成账单可能早于起租月，月内签约也要等到实际开始日。
-        if self._formal_starts is not None:
-            start, club = self._formal_starts.get(bill.contract, ("", ""))
-            if not start or start[:7] > month or start > date.today().isoformat():
-                return False
-            if (club and club != row.club) or (row.club, bill.contract) in self._trial_codes:
-                return False
         manual = (row.row, month) in self.manual_matched
         if not (row.club and row.venue) or self.repeats[row.no.upper()] > 1:
             return False

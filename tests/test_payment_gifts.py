@@ -370,10 +370,10 @@ def test_gift_replaces_trial_in_current_filters_only():
 
 
 @pytest.mark.parametrize("state", ["1", "0"])
-def test_corrected_gift_uses_verified_charged_desk_without_changing_manual_history(state):
+def test_corrected_gift_uses_verified_charged_desk_without_changing_manual_history(state, formal_meta):
     bill = _bill(2, 1, state)
     original = Ledger(_history(2)).synced(CUTOVER, [bill], _source(0, 50)).with_manual_link(bill.id, [2])
-    changed = original.synced(CUTOVER, [bill], _source(50, 40))
+    changed = original.synced(CUTOVER, [bill], formal_meta(bill, **_source(50, 40)))
     meta = json.loads(json.dumps(pack_meta(changed), sort_keys=True))
     for ledger in (changed, decode(meta, encode(changed))):
         model = CollectionView(ledger)

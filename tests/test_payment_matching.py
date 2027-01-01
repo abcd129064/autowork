@@ -62,13 +62,13 @@ def test_old_overallocated_manual_link_keeps_selection_pending(pay_count):
 
 
 @pytest.mark.parametrize("change", [{"refund": True}, {"state": "0"}, {"state": "deleted"}, {"payable": "0"}])
-def test_reversed_settlement_restores_original_history(change):
+def test_reversed_settlement_restores_original_history(change, formal_meta):
     row = replace(OTHER, history=dict.fromkeys(HISTORY, "未付"))
     paid = replace(PAID, trial=False, order="O2")
     meta = {"related_bills": {HISTORY[-1]: [paid]}}
     ledger = Ledger([row]).synced(CUTOVER, [DUE], meta)
     assert CollectionView(ledger).payment(row, HISTORY[-1]) == "已付"
-    reversed_meta = {"related_bills": {HISTORY[-1]: [replace(paid, **change)]}}
+    reversed_meta = formal_meta(row, related_bills={HISTORY[-1]: [replace(paid, **change)]})
     view = CollectionView(ledger.synced(CUTOVER, [DUE], reversed_meta))
     assert view.payment(row, HISTORY[-1]) == "未付"
     assert view.groups(HISTORY[-1])[2] == [[row]]
@@ -147,9 +147,9 @@ def test_more_bound_devices_than_charges_prevents_single_row_fallback():
     assert single.unmatched[CUTOVER] == [PAID] and not single.matches
 
 
-def test_reimport_follows_the_desk_instead_of_the_sheet_row(tmp_path):
+def test_reimport_follows_the_desk_instead_of_the_sheet_row(tmp_path, formal_meta):
     second = replace(OTHER, club="乙", venue="02")
-    ledger = Ledger([DESK, second]).synced(CUTOVER, [DUE]).with_manual_link("1", [2])
+    ledger = Ledger([DESK, second]).synced(CUTOVER, [DUE], formal_meta(DUE)).with_manual_link("1", [2])
     moved = replace(DESK, row=3, no=DESK.no.lower())
     path = tmp_path / "ledger.json"
     ledger.imported([replace(second, row=2), moved]).save(path)
@@ -193,14 +193,14 @@ def _bound_to(target, rows=(DESK, OTHER)):
 
 
 @pytest.mark.parametrize("state", ["0", "1"])
-def test_verified_rebinding_overrides_current_manual_link_but_keeps_historical_payment(state, tmp_path):
+def test_verified_rebinding_overrides_current_manual_link_but_keeps_historical_payment(state, tmp_path, formal_meta):
     bill = replace(DUE, state=state)
     historical = replace(DUE, id="past", state="1")
     initial = _bound_to(DESK)
     initial["related_bills"] = {HISTORY[-1]: [historical]}
     original = Ledger([DESK, OTHER]).synced(CUTOVER, [bill], initial)
     linked = original.with_manual_link(bill.id, [DESK.row]).with_manual_link(historical.id, [DESK.row])
-    corrected = linked.synced(CUTOVER, [bill], _bound_to(OTHER))
+    corrected = linked.synced(CUTOVER, [bill], formal_meta(bill, **_bound_to(OTHER)))
     path = tmp_path / "rebound.json"
     corrected.save(path)
 

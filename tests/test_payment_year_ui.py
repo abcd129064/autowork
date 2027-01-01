@@ -1,4 +1,7 @@
 """离屏核对按年切换、催款文案和三个页签导出的账期。"""
+from datetime import date
+from types import SimpleNamespace
+
 import pytest
 from openpyxl import load_workbook
 from PySide6.QtCore import QEvent, QPoint, Qt
@@ -9,7 +12,7 @@ from core.payment_ledger import Bill, Binding, CollectionView, CUTOVER, HISTORY,
 
 
 @pytest.fixture
-def hub(monkeypatch, tmp_path):
+def hub(monkeypatch, tmp_path, formal_meta):
     from core import app_paths
     from database import backend, table_db
 
@@ -31,15 +34,43 @@ def hub(monkeypatch, tmp_path):
     rows[1].history["2026-09"] = "未付"
     paid = Bill("B2", "C2", "甲球房", "", 1, "1", True, "350", "", pay_count=1)
     session = PaymentSession(None, tmp_path / "cache.json", tmp_path / "input.xlsx")
-    session.ledger = Ledger(rows, {CUTOVER: [paid]})
+    session.ledger = Ledger(rows, {CUTOVER: [paid]}, table_meta=formal_meta(*rows))
     session.model = CollectionView(session.ledger)
     monkeypatch.setattr(PaymentPage, "apply_smooth_mode", lambda self: None)
     parent = PaymentHub(session=session)
+    parent.tables_page.set_period(CUTOVER)
     parent.tables_page.period_mode.setCurrentText("按年")
     yield parent
     parent.deleteLater()
     session.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_open_uses_system_month_and_refresh_keeps_manual_period(hub, monkeypatch):
+    from windows.payment import common
+
+    # 一月已预取二月，三月重新打开缓存页时还没有三月的快照。
+    today = date(2027, 1, 1)
+    monkeypatch.setattr(common, "date", SimpleNamespace(today=lambda: today))
+    session = hub.session
+    session.ledger.snapshots.update({"2027-01": [], "2027-02": []})
+    session.model = CollectionView(session.ledger)
+    other = hub.create_popout(hub)
+    assert all(p.month.currentText() == "2027-01" for p in other.pages())
+    assert other.tables_page.sync.toolTip() == "同步 2026-12 至 2027-02 的账单"
+
+    other.tables_page.set_period("2027-02")
+    session.changed.emit(session.ledger, session.model)
+    assert all(p.month.currentText() == "2027-02" for p in other.pages())
+    assert all(p.annual.year == "2026" for p in hub.pages())
+
+    hub.show()
+    assert all(p.annual is None and p.month.currentText() == "2027-01" for p in hub.pages())
+    hub.hide()
+    today = date(2027, 3, 1)
+    hub.show()
+    assert all(p.month.currentText() == "2027-03" for p in hub.pages())
+    assert hub.tables_page.sync.toolTip() == "同步 2027-02 至 2027-04 的账单"
 
 
 def test_year_and_month_switch_across_tabs_and_independent_popout(hub):
@@ -59,6 +90,7 @@ def test_year_and_month_switch_across_tabs_and_independent_popout(hub):
     # 主窗口切年、回到月度时，已弹出的面板继续显示原有账期和筛选。
     other = hub.create_popout(hub)
     other.tables_page.copy_filters(tables)
+    other.tables_page.set_period("2026")
     rooms.after.click()
     assert all(p.annual.year == "2027" for p in hub.pages())
     assert len(tables.current_months) == 12 and not rooms.filtered_rows and not trials.filtered_rows
@@ -226,7 +258,7 @@ def test_unpaid_room_rows_only_open_the_matching_desk_month(hub, monkeypatch):
     assert table.rowCount() == 1
 
 
-def test_room_expansion_keeps_group_selection_widths_and_pagination(hub, monkeypatch):
+def test_room_expansion_keeps_group_selection_widths_and_pagination(hub, monkeypatch, formal_meta):
     from windows.payment.page import ReminderDialog
 
     # 一笔未付账单覆盖两桌。已付桌不列入子行，整笔应付不当作单台租金。
@@ -241,7 +273,7 @@ def test_room_expansion_keeps_group_selection_widths_and_pagination(hub, monkeyp
     page = hub.rooms_page
     page.page_size = 2
     page.set_period(CUTOVER)
-    assert hub.session.apply_local(Ledger(rows).synced(CUTOVER, bills))
+    assert hub.session.apply_local(Ledger(rows).synced(CUTOVER, bills, formal_meta(*bills)))
     table = page.table
     column = page.headers.index("未付桌号")
     width = table.columnWidth(column) + 40
@@ -268,7 +300,7 @@ def test_room_expansion_keeps_group_selection_widths_and_pagination(hub, monkeyp
     assert table.columnWidth(column) == width and table.columnSpan(0, 0) == 1
 
 
-def test_last_room_expands_inside_the_viewport(hub):
+def test_last_room_expands_inside_the_viewport(hub, formal_meta):
     # 末行已处于原滚动范围的底部，展开后应同时看到球房和它的未付桌台。
     page = hub.rooms_page
     hub.switchTo(page)
@@ -277,7 +309,7 @@ def test_last_room_expands_inside_the_viewport(hub):
     page.set_period("2026-11")
     rows = [Binding(i, f"球房{i}", str(i), f"{i}-01", f"C{i}", "小陈", "月收", "生效中",
                     "普通", {"2026-11": "未付"}) for i in range(1, 21)]
-    assert hub.session.apply_local(Ledger(rows))
+    assert hub.session.apply_local(Ledger(rows, table_meta=formal_meta(*rows)))
     table = page.table
     table.scrollToBottom()
     QApplication.processEvents()

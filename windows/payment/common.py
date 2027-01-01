@@ -37,9 +37,13 @@ STATUS_SORT_ORDER = {"未付": 0, "待核对": 1, "退款待核": 2, "待同步"
                      "未填": 5, "试用": 6, "已付": 7, "/": 8}
 
 
+def current_month():
+    return date.today().strftime("%Y-%m")
+
+
 def available_months(ledger):
     # 保留表头最近的 2027-01 供预览，跨年后按本地月份自然延长。
-    last = max("2027-01", date.today().strftime("%Y-%m"), *ledger.snapshots, *ledger.related_bills)
+    last = max("2027-01", current_month(), *ledger.snapshots, *ledger.related_bills)
     return [f"{y}-{m:02}" for y in range(2026, int(last[:4]) + 1)
             for m in range(1, 13) if f"{y}-{m:02}" <= last]
 

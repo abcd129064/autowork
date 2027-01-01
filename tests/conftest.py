@@ -40,6 +40,24 @@ def pytest_sessionfinish(session, exitstatus):
     gc.collect = _staged_gc_collect
 
 
+@pytest.fixture
+def formal_meta():
+    """为需要可催款数据的测试提供已起租的正式合同档案。"""
+    from core.payment_ledger import Bill
+
+    def build(*records, **fields):
+        # 同一合同可能覆盖多桌，只生成一份合同档案。
+        contracts = {}
+        for row in records:
+            code = row.contract if isinstance(row, Bill) else row.code
+            if code:
+                contracts[code] = dict(contractNo=code, clubName=row.club, contractState="EFFECTIVE",
+                                       startTime="2026-01-01")
+        return {"contracts": contracts, **fields}
+
+    return build
+
+
 @pytest.fixture(autouse=True)
 def _isolate_ext_config_backup(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOWORK_CONFIG_BACKUP_DIR",

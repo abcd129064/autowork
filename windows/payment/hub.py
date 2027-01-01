@@ -31,7 +31,14 @@ class PaymentHub(PivotPage):
 
     def showEvent(self, event):
         super().showEvent(event)
+        # 主窗口会缓存收款页。重新进入时回到当月，最小化后恢复仍保留所选账期。
+        if not event.spontaneous():
+            self._show_current_month()
         self.session.poll_now()
+
+    def _show_current_month(self):
+        for page in self.pages():
+            page.show_current_month()
 
     def _sync_period(self, period):
         # 弹出面板会把子页移出 stack，仍按注册列表同步账期。
@@ -47,6 +54,8 @@ class PaymentHub(PivotPage):
         window = self.window().open_hub_popout(self)
         if window is None or window.hub._popout_initialized:
             return
+        # 弹出面板直接展示子页，不会触发收款页容器的 showEvent。
+        window.hub._show_current_month()
         target = window.hub.pages()[self.stack.currentIndex()]
         target.copy_filters(self.stack.currentWidget())
         window.hub.switchTo(target)
