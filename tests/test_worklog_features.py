@@ -84,6 +84,25 @@ def test_purge_only_touches_deleted_rows(db):
     assert wdb.get_record(live) is not None
 
 
+def test_batch_delete_and_restore_round_trip(db):
+    ids = [wdb.insert_record(_rec(title="批量%d" % i)) for i in range(3)]
+    assert wdb.delete_records(ids[:2]) == 2
+    assert [r["id"] for r in wdb.query_records()] == [ids[2]]
+    # 重复 id 去重，已删或不存在 id 不计数，仅剩下那条未删记录被更新
+    assert wdb.delete_records([ids[0], ids[0], ids[2], 999999, "bad"]) == 1
+    assert wdb.count_deleted() == 3
+    assert wdb.delete_records([]) == 0
+    assert wdb.restore_records(ids[:2]) == 2
+    assert wdb.restore_records(ids[:2]) == 0
+    assert len(wdb.query_records()) == 2 and wdb.count_deleted() == 1
+    assert wdb.restore_records([ids[2]]) == 1
+    assert len(wdb.query_records()) == 3 and wdb.count_deleted() == 0
+    # 彻底删除的记录无法恢复
+    wdb.delete_record(ids[0])
+    wdb.purge_record(ids[0])
+    assert wdb.restore_records([ids[0]]) == 0
+
+
 def test_purge_all_deleted_counts_rows(db):
     ids = [wdb.insert_record(_rec(title="t%d" % i)) for i in range(3)]
     for rid in ids[:2]:
@@ -282,8 +301,67 @@ def test_clock_format_and_day_stats():
                            "minutes": 50}, "2026-11-06")["sessions"] == 2
 
 
+def test_mindmap_links_round_trip_and_dirty_config(cfg):
+    assert wdb.list_mindmap_links() == []
+    assert wdb.add_mindmap_link(2, 1) is True
+    assert wdb.add_mindmap_link(1, 2) is False            # 无序对去重
+    assert wdb.add_mindmap_link(1, 1) is False
+    assert wdb.add_mindmap_link(0, 3) is False
+    assert wdb.list_mindmap_links() == [(1, 2)]
+    assert wdb.remove_mindmap_link(2, 1) is True
+    assert wdb.remove_mindmap_link(1, 2) is False
+    import core.app_settings as fas
+    fas.set("worklog_mindmap_links", "坏数据")
+    assert wdb.list_mindmap_links() == []
+    fas.set("worklog_mindmap_links", [[5, 3], [3, 5], [1, 1], "x", [2], [0, 4]])
+    assert wdb.list_mindmap_links() == [(3, 5)]
+
+
+def test_purge_record_prunes_mindmap_links(db, cfg):
+    a = wdb.insert_record(_rec(title="关联一"))
+    b = wdb.insert_record(_rec(title="关联二"))
+    c = wdb.insert_record(_rec(title="关联三"))
+    assert wdb.add_mindmap_link(a, b) and wdb.add_mindmap_link(b, c)
+    wdb.delete_record(a)
+    wdb.purge_record(a)
+    assert wdb.list_mindmap_links() == [tuple(sorted((b, c)))]
+    wdb.delete_record(c)
+    assert wdb.purge_all_deleted() == 1
+    assert wdb.list_mindmap_links() == []
+
+
 def test_pomodoro_settings_keys_registered():
     from core.app_settings import KEY_DOMAIN
     for key in ("worklog_templates", "worklog_week_goal",
-                "worklog_pomodoro_settings", "worklog_pomodoro_stats"):
+                "worklog_pomodoro_settings", "worklog_pomodoro_stats",
+                "worklog_mindmap_links"):
         assert KEY_DOMAIN.get(key) == "misc"
+
+
+# ==================== 导图撤销栈 ====================
+
+def test_history_stack_linear_undo_redo_and_limit():
+    from windows.worklog.mindmap.history import HistoryEntry, HistoryStack
+    stack = HistoryStack(limit=2)
+    assert not stack.can_undo() and not stack.can_redo()
+    calls = []
+    e1 = HistoryEntry("一", lambda: calls.append("u1"), lambda: calls.append("r1"))
+    e2 = HistoryEntry("二", lambda: calls.append("u2"), lambda: calls.append("r2"))
+    e3 = HistoryEntry("三", lambda: calls.append("u3"), lambda: calls.append("r3"))
+    stack.push(e1)
+    stack.push(e2)
+    assert stack.peek_undo() is e2 and stack.undo_depth() == 2
+    stack.commit_undo()
+    assert stack.peek_undo() is e1 and stack.peek_redo() is e2
+    stack.push(e3)                           # 新操作清空重做栈，且只保留最近 2 条
+    assert not stack.can_redo() and stack.peek_undo() is e3
+    assert stack.undo_depth() == 2
+    stack.commit_undo()
+    stack.commit_undo()
+    assert not stack.can_undo() and stack.peek_redo() is e1
+    assert stack.peek_undo() is None
+    stack.commit_redo()
+    assert stack.peek_undo() is e1 and stack.peek_redo() is e3
+    stack.clear()
+    assert not stack.can_undo() and not stack.can_redo()
+    assert stack.peek_undo() is None and stack.peek_redo() is None

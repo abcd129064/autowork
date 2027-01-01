@@ -137,6 +137,10 @@ for name, page in TABS:
     if refresh:
         refresh()
     pump(1800)
+    if name == "mindmap" and page._leaf_nodes:
+        # 截图带上选中态，核对选中描边与悬浮操作按钮
+        page._select_leaf_single(next(iter(page._leaf_nodes)))
+        pump(120)
     path = os.path.join(OUT, "shot_worklog_%s.png" % name)
     pix = hub.grab()
     pix.save(path)

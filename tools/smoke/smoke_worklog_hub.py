@@ -42,8 +42,8 @@ import ast
 import sqlite3
 import tempfile
 
-from PySide6.QtCore import QDate, QEventLoop, Qt, QTimer
-from PySide6.QtGui import QShortcut
+from PySide6.QtCore import QDate, QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QMouseEvent, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
@@ -99,6 +99,8 @@ def isolate_env():
     for table in schema.WORKLOG_TABLES:
         sl.executescript(schema.to_sqlite_ddl(table))
     sl.commit()
+    # 提前切 WAL，避免多个后台 worker 首次连接并发改 journal_mode 抢锁
+    sl.execute("PRAGMA journal_mode=WAL")
     sl.close()
     return tmp
 
@@ -743,12 +745,13 @@ def main() -> int:
               for i in mp.canvas.view._scene.items()))
     mp.cbo_period.setCurrentIndex(1)
     wait(1300)
-    # 节点上限护栏
-    big = [dict(work_date=QDate.currentDate().toString("yyyy-MM-dd"),
+    # 节点上限护栏：fixture 带 id，覆盖按 id 的选中与索引逻辑
+    big = [dict(id=-1 - i,
+                work_date=QDate.currentDate().toString("yyyy-MM-dd"),
                 member_id=mids[0], member_name="张工", member_alias="",
                 member_sort=1, title="t", hours=1.0, progress=0,
                 status="进行中", category="开发", project="")
-           for _ in range(600)]
+           for i in range(600)]
     mp._on_rows(big, mp._seq)
     app.processEvents()
     check("11.8 超 500 节点走空场景与提示",
@@ -758,30 +761,438 @@ def main() -> int:
           mp._lbl_state.text())
     mp.refresh()
     wait(1500)
-    # 双击叶子打开编辑对话框
-    leaf = next(i for i in mp.canvas.view._scene.items()
-                if type(i).__name__ == "_LeafNode")
+
+    import windows.worklog.mindmap.page as mmmod
+    from PySide6.QtGui import QWheelEvent
+
+    view = mp.canvas.view
+
+    def _mm_group(key):
+        for it in view._scene.items():
+            if type(it).__name__ == "_GroupNode" and it.key == key:
+                return it
+        return None
+
+    def _mm_leaf(prefix):
+        for it in view._scene.items():
+            if type(it).__name__ == "_LeafNode" and \
+                    (it.rec.get("title") or "").startswith(prefix):
+                return it
+        return None
+
+    def _mm_vp(node, frac=(0.5, 0.5)):
+        view.centerOn(node)
+        app.processEvents()
+        return view.mapFromScene(node.mapToScene(
+            QPointF(node._w * frac[0], node._h * frac[1])))
+
+    # 11.9 双击叶子进入内联重命名；编辑详情仍走完整弹窗
+    leaf = next(i for i in view._scene.items()
+                if type(i).__name__ == "_LeafNode" and i.rec.get("id"))
+    leaf_id = leaf.rec["id"]
+    old_title = leaf.rec["title"]
+    mp._on_leaf_double(leaf)
+    app.processEvents()
+    check("11.9 双击叶子打开内联编辑器",
+          mp._editor is not None and mp._edit_ctx.get("kind") == "leaf"
+          and mp._editor.text() == old_title, old_title)
+    if mp._editor is not None:
+        mp._editor.setText("画布重命名任务")
+        QTest.keyClick(mp._editor, Qt.Key.Key_Return)
+    wait(900)
+    check("11.9a 内联重命名落库并就地刷新",
+          wdb.get_record(leaf_id)["title"] == "画布重命名任务"
+          and _mm_leaf("画布重命名任务") is not None)
+    mp._run_history("undo")
+    wait(900)
+    check("11.9b 撤销重命名恢复原标题",
+          wdb.get_record(leaf_id)["title"] == old_title,
+          wdb.get_record(leaf_id)["title"])
+    mp._run_history("redo")
+    wait(900)
+    check("11.9c 重做重命名恢复新标题",
+          wdb.get_record(leaf_id)["title"] == "画布重命名任务")
     captured = []
 
     def _fake_exec2(self):
         captured.append(self)
         return 0
 
-    import windows.worklog.mindmap.page as mmmod
+    cur_leaf = _mm_leaf("画布重命名任务")
     orig_exec = mmmod.EditWorklogDialog.exec
     mmmod.EditWorklogDialog.exec = _fake_exec2
     try:
-        mp._on_leaf_double(leaf)
+        mp._on_leaf_edit_detail(cur_leaf.rec)
     finally:
         mmmod.EditWorklogDialog.exec = orig_exec
-    check("11.9 双击叶子打开对应记录的编辑框",
-          bool(captured)
-          and captured[0].collect()["id"] == leaf.rec["id"],
+    check("11.9d 编辑详情仍打开完整编辑对话框",
+          bool(captured) and captured[0].collect()["id"] == leaf_id,
           captured[0].collect()["title"] if captured else None)
     if captured:
         captured[0].deleteLater()
-    wait(600)
+    wait(400)
 
+    check("11.10 思维导图工具栏有新增记录按钮",
+          mp.btn_add.text() == "新增记录" and mp.btn_add.isVisible())
+    mp.cbo_period.setCurrentIndex(0)
+    wait(1200)
+    base_new = len(wdb.query_records(keyword="导图新建"))
+    added = []
+
+    def _exec_add_new(self):
+        added.append(self)
+        self.edt_title.setText("导图新建记录")
+        self._submit(False)
+        return 0
+
+    mmmod.EditWorklogDialog.exec = _exec_add_new
+    try:
+        mp.btn_add.click()
+        wait(1300)
+    finally:
+        mmmod.EditWorklogDialog.exec = orig_exec
+    check("11.11 工具栏新增入口创建记录写入数据库",
+          len(wdb.query_records(keyword="导图新建")) == base_new + 1,
+          len(wdb.query_records(keyword="导图新建")))
+    leaf_titles = [i.rec.get("title") for i in view._scene.items()
+                   if type(i).__name__ == "_LeafNode"]
+    check("11.12 新建后导图当前周期刷新出新叶子",
+          "导图新建记录" in leaf_titles, leaf_titles[:5])
+    if added:
+        added[0].deleteLater()
+    mp.cbo_period.setCurrentIndex(1)
+    wait(1300)
+
+    # 11.13 分组 + 快捷新增：内联输入
+    hub.activateWindow()
+    app.processEvents()
+    g = _mm_group(mids[0])
+    check("11.13 成员分组节点存在且带新增热点",
+          g is not None and g._action_rects().get("add") is not None)
+    if g is not None:
+        vp = _mm_vp(g)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, vp)
+        wait(250)   # 先触发折叠/展开，再点 + 之前重新取节点
+        g = _mm_group(mids[0])
+        if g is not None and g.collapsed:
+            mp._toggle_group_ui(mids[0])
+            wait(100)
+            g = _mm_group(mids[0])
+        if g is not None:
+            vp = view.mapFromScene(g.mapToScene(
+                QPointF(g._w - 70, g._h / 2.0)))
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, vp)
+            wait(300)
+    check("11.13a 点击分组 + 打开快捷新增编辑器",
+          mp._editor is not None and mp._edit_ctx.get("kind") == "quick",
+          mp._edit_ctx and mp._edit_ctx.get("kind"))
+    if mp._editor is not None:
+        mp._editor.setText("画布快捷新增")
+        QTest.keyClick(mp._editor, Qt.Key.Key_Return)
+    wait(1100)
+    quick_recs = wdb.query_records(keyword="画布快捷新增")
+    check("11.13b 快捷新增写入该分组成员",
+          len(quick_recs) == 1 and quick_recs[0]["member_id"] == mids[0],
+          [(r["title"], r["member_id"], r["work_date"]) for r in quick_recs])
+    check("11.13c 快捷新增后导图出现新叶子",
+          _mm_leaf("画布快捷新增") is not None)
+
+    # 11.14 真实点击分组折叠/展开
+    g = _mm_group(mids[0])
+    before_fold = sum(1 for i in view._scene.items()
+                      if type(i).__name__ == "_LeafNode")
+    if g is not None:
+        vp = _mm_vp(g)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, vp)
+        wait(250)
+    check("11.14 真实点击分组折叠后叶子减少",
+          sum(1 for i in view._scene.items()
+              if type(i).__name__ == "_LeafNode") < before_fold)
+    g = _mm_group(mids[0])
+    if g is not None:
+        vp = _mm_vp(g)
+        QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, vp)
+        wait(250)
+    check("11.14a 再次点击展开恢复叶子",
+          sum(1 for i in view._scene.items()
+              if type(i).__name__ == "_LeafNode") == before_fold)
+
+    # 11.15 Delete 删除 + 撤销/重做
+    quick_leaf = _mm_leaf("画布快捷新增")
+    quick_id = quick_leaf.rec["id"]
+    mp._select_leaf_single(quick_id)
+    view.setFocus()
+    app.processEvents()
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    wait(1000)
+    check("11.15 Delete 软删除选中记录",
+          wdb.get_record(quick_id) is None and _mm_leaf("画布快捷新增") is None)
+    mp._run_history("undo")
+    wait(1000)
+    check("11.15a 撤销删除恢复记录",
+          wdb.get_record(quick_id) is not None
+          and _mm_leaf("画布快捷新增") is not None)
+    mp._run_history("redo")
+    wait(900)
+    check("11.15b 重做删除再次移除", wdb.get_record(quick_id) is None)
+    mp._run_history("undo")
+    wait(1000)
+
+    # 11.16 拖拽叶子到另一分组改组归属 + 撤销
+    dropped_leaf = _mm_leaf("画布快捷新增")
+    if dropped_leaf is not None:
+        view.fit_to_view()
+        app.processEvents()
+        wait(120)
+        src = view.mapFromScene(dropped_leaf.mapToScene(
+            QPointF(dropped_leaf._w / 2, dropped_leaf._h / 2)))
+        target_group = _mm_group(mids[1])
+        dst = view.mapFromScene(target_group.mapToScene(
+            QPointF(target_group._w / 2, target_group._h / 2)))
+        QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton,
+                         Qt.KeyboardModifier.NoModifier, src)
+        for step in range(1, 6):
+            pt = QPointF(src.x() + (dst.x() - src.x()) * step / 5.0,
+                         src.y() + (dst.y() - src.y()) * step / 5.0)
+            ev = QMouseEvent(QEvent.Type.MouseMove, pt,
+                             view.viewport().mapToGlobal(pt.toPoint()),
+                             Qt.MouseButton.NoButton,
+                             Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(view.viewport(), ev)
+            app.processEvents()
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton,
+                           Qt.KeyboardModifier.NoModifier, dst)
+        wait(1100)
+    moved = wdb.query_records(keyword="画布快捷新增")
+    check("11.16 拖拽到另一分组改写成员字段",
+          moved and moved[0]["member_id"] == mids[1],
+          [(r["member_id"]) for r in moved])
+    mp._run_history("undo")
+    wait(1000)
+    moved = wdb.query_records(keyword="画布快捷新增")
+    check("11.16a 撤销拖拽恢复原分组",
+          moved and moved[0]["member_id"] == mids[0],
+          [(r["member_id"]) for r in moved])
+
+    # 11.17 缩放/平移/选择/搜索不重建场景
+    math_leaf = _mm_leaf("画布快捷新增")
+    view.reset_zoom()
+    view.centerOn(math_leaf)
+    app.processEvents()
+    reset_count = {"n": 0}
+    orig_reset = view.reset
+
+    def _counted_reset(items, bounds):
+        reset_count["n"] += 1
+        return orig_reset(items, bounds)
+
+    view.reset = _counted_reset
+    try:
+        view.setFocus()
+        mp._select_leaf_single(math_leaf.rec["id"])
+        anchor_vp = QPointF(view.viewport().width() * 0.4,
+                            view.viewport().height() * 0.4)
+        before_scene = view.mapToScene(anchor_vp.toPoint())
+        wheel = QWheelEvent(anchor_vp,
+                            view.viewport().mapToGlobal(anchor_vp.toPoint()),
+                            QPoint(0, 0), QPoint(0, 120),
+                            Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.ControlModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(view.viewport(), wheel)
+        app.processEvents()
+        after_scene = view.mapToScene(anchor_vp.toPoint())
+        check("11.17 Ctrl+滚轮缩放且锚点稳定",
+              view.zoom_level > 1.0
+              and abs(after_scene.x() - before_scene.x()) < 1.5
+              and abs(after_scene.y() - before_scene.y()) < 1.5,
+              (view.zoom_level, before_scene, after_scene))
+        h0 = view.horizontalScrollBar().value()
+        v0 = view.verticalScrollBar().value()
+        c0 = QPoint(view.viewport().width() // 2,
+                    view.viewport().height() // 2)
+        c1 = QPoint(c0.x() + 30, c0.y() + 24)
+        QTest.mousePress(view.viewport(), Qt.MouseButton.MiddleButton,
+                         Qt.KeyboardModifier.NoModifier, c0)
+        QTest.mouseMove(view.viewport(), c1)
+        QTest.mouseRelease(view.viewport(), Qt.MouseButton.MiddleButton,
+                           Qt.KeyboardModifier.NoModifier, c1)
+        app.processEvents()
+        check("11.17a 中键拖拽平移成功",
+              (view.horizontalScrollBar().value(),
+               view.verticalScrollBar().value()) != (h0, v0))
+        mp.edt_search.setText("画布快捷新增")
+        wait(350)
+        check("11.17b 搜索高亮匹配并显示计数",
+              len(mp._search_matches) >= 1 and mp._lbl_match.isVisible(),
+              (mp._search_matches, mp._lbl_match.text()))
+        QTest.keyClick(mp.edt_search, Qt.Key.Key_Return)
+        wait(200)
+        check("11.17c 搜索回车选中匹配节点",
+              bool(mp._selected_ids)
+              and mp._selected_ids.issubset(set(mp._search_matches)),
+              mp._selected_ids)
+        mp.edt_search.setText("")
+        wait(300)
+        check("11.17d 选择/缩放/平移/搜索全程零重建",
+              reset_count["n"] == 0, reset_count)
+    finally:
+        view.reset = orig_reset
+    view.reset_zoom()
+    app.processEvents()
+
+    # 11.18 右键菜单结构，不阻塞弹菜单
+    leaf_menu = mp._build_context_menu(_mm_leaf("画布快捷新增"))
+    leaf_texts = [a.text() for a in leaf_menu.actions() if a.text()]
+    check("11.18 叶子右键菜单齐全",
+          any("重命名" in t for t in leaf_texts)
+          and any("编辑详情" in t for t in leaf_texts)
+          and any("删除" in t for t in leaf_texts), leaf_texts)
+    gmenu = mp._build_context_menu(_mm_group(mids[0]))
+    gtexts = [a.text() for a in gmenu.actions() if a.text()]
+    check("11.18a 分组右键菜单齐全",
+          any("快捷新增" in t for t in gtexts)
+          and any("折叠" in t or "展开" in t for t in gtexts), gtexts)
+    blank_menu = mp._build_context_menu(None)
+    btexts = [a.text() for a in blank_menu.actions() if a.text()]
+    check("11.18b 空白右键菜单齐全",
+          any("新增" in t for t in btexts)
+          and any("全选" in t for t in btexts)
+          and any("导出 PNG" in t for t in btexts), btexts)
+
+    # 11.19 导出 PNG / 复制大纲 / 全选与折叠
+    png_path = os.path.join(tmp, "smoke_mindmap.png")
+    check("11.19 导出 PNG 落盘",
+          mp._export_png(png_path) and os.path.getsize(png_path) > 0,
+          os.path.getsize(png_path) if os.path.exists(png_path) else 0)
+    outline = mp._outline_text()
+    check("11.19a 大纲文本含总览与任务层级",
+          "工作总览" in outline and "画布快捷新增" in outline,
+          outline.splitlines()[:2])
+    mp._collapse_all()
+    app.processEvents()
+    check("11.19b 折叠全部只留分组",
+          sum(1 for i in view._scene.items()
+              if type(i).__name__ == "_LeafNode") == 0)
+    mp._expand_all()
+    app.processEvents()
+    check("11.19c 展开全部恢复叶子",
+          sum(1 for i in view._scene.items()
+              if type(i).__name__ == "_LeafNode") > 0)
+    mp._select_all_leaves()
+    check("11.19d Ctrl+A 全选当前可见叶子",
+          mp._selected_ids == set(mp._leaf_nodes.keys()),
+          (len(mp._selected_ids), len(mp._leaf_nodes)))
+    mp._on_key_command("escape")
+    check("11.19e Esc 清空选中",
+          not mp._selected_ids and not mp._selected_group
+          and not mp._selected_root)
+    # 批量删除两条 + 撤销
+    pick = sorted(mp._leaf_nodes.keys())[:2]
+    mp._delete_ids(pick)
+    wait(1100)
+    check("11.19f 批量删除软删所选记录",
+          all(wdb.get_record(rid) is None for rid in pick))
+    mp._run_history("undo")
+    wait(1100)
+    check("11.19g 撤销批量删除全部恢复",
+          all(wdb.get_record(rid) is not None for rid in pick))
+
+    # 11.20 节点关联线：多选两项建立关联、渲染、取消与撤销
+    pair = tuple(sorted(mp._leaf_nodes.keys())[:2])
+    mp._selected_ids = set(pair)
+    mp._selected_group = None
+    mp._selected_root = False
+    mp._sync_node_states()
+    one = mp._leaf_nodes[pair[0]]
+    rel_menu = mp._build_context_menu(one)
+    rel_act = next((a for a in rel_menu.actions()
+                    if "关联所选两项" in a.text()), None)
+    check("11.20 多选两项右键提供建立关联", rel_act is not None,
+          [a.text() for a in rel_menu.actions() if a.text()])
+    if rel_act is not None:
+        rel_act.trigger()
+        wait(900)
+    check("11.20a 关联写入配置并在场景绘制",
+          pair in wdb.list_mindmap_links()
+          and any(type(i).__name__ == "_RelationItem"
+                  for i in view._scene.items()),
+          wdb.list_mindmap_links())
+    mp._select_leaf_single(pair[0])
+    one_menu = mp._build_context_menu(mp._leaf_nodes[pair[0]])
+    check("11.20b 单节点右键可取消已有关系",
+          any("取消关联" in a.text() for a in one_menu.actions()),
+          [a.text() for a in one_menu.actions() if a.text()])
+    mp._toggle_relation(pair)
+    wait(900)
+    check("11.20c 取消关联生效并移除连线",
+          pair not in wdb.list_mindmap_links()
+          and not any(type(i).__name__ == "_RelationItem"
+                      for i in view._scene.items()))
+    mp._run_history("undo")
+    wait(900)
+    check("11.20d 撤销取消关联恢复连线",
+          pair in wdb.list_mindmap_links())
+    mp._run_history("redo")
+    wait(900)
+    check("11.20e 重做取消关联再次移除",
+          pair not in wdb.list_mindmap_links())
+
+    # 11.21 画布框选、缩放快捷键与复制为新记录
+    leaf = next(iter(mp._leaf_nodes.values()))
+    mp._clear_selection()
+    view.centerOn(leaf)
+    QApplication.processEvents()
+    tl = view.mapFromScene(leaf.pos())
+    br = view.mapFromScene(leaf.pos() + QPointF(leaf._w, leaf._h))
+    start = QPoint(tl.x() - 16, tl.y() - 10)
+    end = QPoint(br.x() + 8, br.y() + 8)
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.ShiftModifier, start)
+    ev = QMouseEvent(QEvent.Type.MouseMove, QPointF(end),
+                     view.viewport().mapToGlobal(end),
+                     Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.ShiftModifier)
+    QApplication.sendEvent(view.viewport(), ev)
+    QApplication.processEvents()
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.ShiftModifier, end)
+    wait(250)
+    check("11.21 Shift 拖拽空白框选选中叶子",
+          leaf.rec["id"] in mp._selected_ids, mp._selected_ids)
+    view.setFocus()
+    QApplication.processEvents()
+    view.set_zoom(1.6)
+    QApplication.processEvents()
+    QTest.keyClick(view, Qt.Key.Key_1, Qt.KeyboardModifier.ControlModifier)
+    QApplication.processEvents()
+    check("11.22 Ctrl+1 恢复 100%",
+          abs(view.zoom_level - 1.0) < 1e-6, view.zoom_level)
+    view.set_zoom(1.8)
+    QApplication.processEvents()
+    QTest.keyClick(view, Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+    QApplication.processEvents()
+    check("11.23 Ctrl+0 适应画布", view.zoom_level <= 1.0 + 1e-6, view.zoom_level)
+    captured = []
+    orig_copy_exec = mmmod.EditWorklogDialog.exec
+    mmmod.EditWorklogDialog.exec = lambda self: (captured.append(self), 0)[1]
+    try:
+        mp._on_copy_leaf(leaf.rec)
+    finally:
+        mmmod.EditWorklogDialog.exec = orig_copy_exec
+    check("11.24 右键复制为新记录预填且不带 id",
+          bool(captured) and captured[0].collect()["id"] is None
+          and captured[0].collect()["title"] == leaf.rec["title"],
+          captured[0].collect() if captured else None)
+    if captured:
+        captured[0].deleteLater()
+
+    print("\n[12] 统计汇总页")
     print("\n[12] 统计汇总页")
     hub.switchTo(sp)
     sp._ctl.fetch_options()

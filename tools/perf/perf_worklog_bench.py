@@ -66,6 +66,8 @@ def main():
     for table in schema.WORKLOG_TABLES:
         sl.executescript(schema.to_sqlite_ddl(table))
     sl.commit()
+    # 提前切 WAL，避免多个后台 worker 首次连接并发改 journal_mode 抢锁
+    sl.execute("PRAGMA journal_mode=WAL")
     sl.close()
 
     from database import worklog_db as wdb

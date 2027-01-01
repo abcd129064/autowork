@@ -328,6 +328,7 @@ def project_candidates() -> list:
 
 _TEMPLATES_KEY = "worklog_templates"
 _WEEK_GOAL_KEY = "worklog_week_goal"
+_LINKS_KEY = "worklog_mindmap_links"
 
 
 def _template_row(item, fallback_id: int = 0) -> dict | None:
@@ -401,6 +402,67 @@ def delete_template(template_id: int) -> bool:
     if len(rest) == len(items):
         return False
     return _save_templates(rest)
+
+
+def _link_pair(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    a, b = _int(value[0]), _int(value[1])
+    if a <= 0 or b <= 0 or a == b:
+        return None
+    return (a, b) if a < b else (b, a)
+
+
+def list_mindmap_links() -> list:
+    """记录间的手动关联线，返回去重后的 (小id, 大id) 列表，脏数据直接丢弃。"""
+    raw = app_settings.get(_LINKS_KEY) or []
+    out, seen = [], set()
+    if isinstance(raw, list):
+        for item in raw:
+            pair = _link_pair(item)
+            if pair and pair not in seen:
+                seen.add(pair)
+                out.append(pair)
+    return out
+
+
+def _save_mindmap_links(pairs: list) -> bool:
+    return bool(app_settings.set(_LINKS_KEY, [[a, b] for a, b in pairs]))
+
+
+def add_mindmap_link(a, b) -> bool:
+    """新增记录关联线；自关联、非法 id 或已存在返回 False。"""
+    pair = _link_pair([a, b])
+    if pair is None:
+        return False
+    links = list_mindmap_links()
+    if pair in links:
+        return False
+    links.append(pair)
+    return _save_mindmap_links(links)
+
+
+def remove_mindmap_link(a, b) -> bool:
+    """删除记录关联线；不存在返回 False。"""
+    pair = _link_pair([a, b])
+    if pair is None:
+        return False
+    links = list_mindmap_links()
+    if pair not in links:
+        return False
+    links.remove(pair)
+    return _save_mindmap_links(links)
+
+
+def _prune_mindmap_links(record_ids) -> None:
+    """记录被彻底删除后清掉相关关联线，避免新记录复用 id 时挂上旧关系。"""
+    ids = {int(i) for i in record_ids if i}
+    if not ids:
+        return
+    links = list_mindmap_links()
+    kept = [p for p in links if p[0] not in ids and p[1] not in ids]
+    if len(kept) != len(links):
+        _save_mindmap_links(kept)
 
 
 def get_week_goal() -> float:
@@ -515,6 +577,45 @@ def delete_record(record_id: int) -> bool:
     return cur.rowcount > 0
 
 
+def _clean_ids(record_ids) -> list:
+    """去重并剔除非法 id，保留调用方顺序。"""
+    out, seen = [], set()
+    for value in record_ids or []:
+        rid = _int(value)
+        if rid > 0 and rid not in seen:
+            seen.add(rid)
+            out.append(rid)
+    return out
+
+
+def delete_records(record_ids) -> int:
+    """批量软删除未删记录，返回实际更新行数；画布多选删除与撤销共用。"""
+    ids = _clean_ids(record_ids)
+    if not ids:
+        return 0
+    marks = ", ".join(["?"] * len(ids))
+    conn = table_db.unsynced_write_conn()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            f"UPDATE worklog_records SET deleted = 1, updated_at = ? "
+            f"WHERE deleted = 0 AND id IN ({marks})", [now_str()] + ids)
+    return int(cur.rowcount or 0)
+
+
+def restore_records(record_ids) -> int:
+    """批量恢复软删记录，返回实际恢复行数；已被彻底删除的 id 自动跳过。"""
+    ids = _clean_ids(record_ids)
+    if not ids:
+        return 0
+    marks = ", ".join(["?"] * len(ids))
+    conn = table_db.unsynced_write_conn()
+    with table_db._batch_transaction(conn):
+        cur = conn.execute(
+            f"UPDATE worklog_records SET deleted = 0, updated_at = ? "
+            f"WHERE deleted = 1 AND id IN ({marks})", [now_str()] + ids)
+    return int(cur.rowcount or 0)
+
+
 def set_progress(record_id: int, progress: int) -> dict | None:
     """改进度并回读整行，界面就地刷新进度条和状态标签；改不到返回 None。"""
     value = min(max(_int(progress), 0), 100)
@@ -560,20 +661,27 @@ def restore_record(record_id: int) -> bool:
 
 
 def purge_record(record_id: int) -> bool:
-    """彻底删除回收站里的记录；只允许删已软删的行。"""
+    """彻底删除回收站里的记录；只允许删已软删的行，并清理它的关联线。"""
     conn = table_db.unsynced_write_conn()
     cur = conn.execute(
         "DELETE FROM worklog_records WHERE id = ? AND deleted = 1",
         (int(record_id),))
     conn.commit()
-    return cur.rowcount > 0
+    if cur.rowcount > 0:
+        _prune_mindmap_links([record_id])
+        return True
+    return False
 
 
 def purge_all_deleted() -> int:
-    """清空回收站，返回删掉的行数。"""
+    """清空回收站，返回删掉的行数，并清理相关记录关联线。"""
     conn = table_db.unsynced_write_conn()
+    ids = [r[0] for r in conn.execute(
+        "SELECT id FROM worklog_records WHERE deleted = 1").fetchall()]
     cur = conn.execute("DELETE FROM worklog_records WHERE deleted = 1")
     conn.commit()
+    if ids:
+        _prune_mindmap_links(ids)
     return int(cur.rowcount or 0)
 
 

@@ -132,18 +132,18 @@ TABLE_COLUMNS = [
     ("name", "球桌号", 90),
     ("roomName", "球房名称", 200),
     ("onlineStatusName", "在线状态", 80),
-    ("remark", "备注", 360),
-    ("cameraPassExt", "相机密码", 220),
+    ("cameraPassExt", "相机密码", 160),
     # ToDesk 号：query_page 按 code↔xqzg_status.device_code 关联富集
-    ("todesk_id", "ToDesk号", 130),
+    ("todesk_id", "ToDesk号", 100),
     # 向日葵号：query_page 从 remark 文本解析
-    ("sunflower_id", "向日葵", 110),
-    ("snk_code", "SNK标识", 110),
+    ("sunflower_id", "向日葵", 100),
+    ("snk_code", "SNK标识", 100),
     ("code", "设备编码", 200),
     # 设备版本
     ("deviceVersion", "版本号", 170),
     # frps 在线感知：core/frps_admin xtcp proxy 名单实时查询渲染，不落库；放末位避免既有列索引/隐藏集合漂移
-    ("frps_online", "frps在线", 100),
+    ("frps_online", "frps在线", 90),
+    ("remark", "备注", 300),
 ]
 
 # 球桌在线状态 → 前景色；键用接口中文文案而非状态码，改接口时只改这里

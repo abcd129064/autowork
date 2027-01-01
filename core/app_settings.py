@@ -152,6 +152,7 @@ KEY_DOMAIN = {
     "worklog_week_goal": "misc",
     "worklog_pomodoro_settings": "misc",
     "worklog_pomodoro_stats": "misc",
+    "worklog_mindmap_links": "misc",
     # 连接质量与 frps 感知调度：interval_sec/enabled 等
     "frp_quality": "misc",
     # 开机静默预连：bool，启动后自动拉起 frpc 并预热打洞，让点 SSH/SFTP 秒连；未登记键也归 misc，登记于此使语义显式

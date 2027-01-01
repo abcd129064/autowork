@@ -1834,6 +1834,8 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 | `update_record(record_id, record)` | `(int, dict) -> bool` | 只更新 `RECORD_FIELDS` 白名单，其余键静默丢弃 |
 | `get_record(record_id)` | `(int) -> dict|None` | 单条（含成员名/别名）——编辑对话框的数据源 |
 | `delete_record(record_id)` | `(int) -> bool` | 软删置 `deleted=1`，记录可在回收站恢复 |
+| `delete_records(record_ids)` | `(iterable) -> int` | 批量软删未删记录并返回实际行数；画布多选删除与撤销共用，单事务 |
+| `restore_records(record_ids)` | `(iterable) -> int` | 批量恢复软删记录并返回实际行数；已被彻底删除的 id 自动跳过 |
 | `set_progress(record_id, progress)` | `(int, int) -> dict|None` | 改进度并回读整行（含成员名/别名），100% 自动落「已完成」；改不到返回 None |
 
 **回收站（页签1 弹窗）**
@@ -1844,7 +1846,15 @@ MySQL 连接工具。镜像推送（push_all/push_table/push_aftersale 及 `_DDL
 | `count_deleted()` | `() -> int` | 回收站记录条数 |
 | `restore_record(record_id)` | `(int) -> bool` | 恢复软删记录（`deleted=0` 并刷新 `updated_at`）；非删除状态返回 False |
 | `purge_record(record_id)` | `(int) -> bool` | 彻底删除单条，只允许删已软删的行 |
-| `purge_all_deleted()` | `() -> int` | 清空回收站，返回删除行数 |
+| `purge_all_deleted()` | `() -> int` | 清空回收站，返回删除行数；彻底删除时同步清理相关导图关联线 |
+
+**导图关联线（存 `config/misc.json` 的 `worklog_mindmap_links` 键）**
+
+| 函数 | 签名 | 说明 |
+|------|------|------|
+| `list_mindmap_links()` | `() -> list` | 记录间关联线，返回去重后的 `(小id, 大id)` 列表；脏配置项丢弃 |
+| `add_mindmap_link(a, b)` | `(any, any) -> bool` | 新增无序对关联；自关联、非法 id 或已存在返回 False |
+| `remove_mindmap_link(a, b)` | `(any, any) -> bool` | 删除关联；不存在返回 False |
 
 **查询与聚合**
 
@@ -2449,7 +2459,7 @@ LedgerPanelWindow(parent=None)
 
 ### windows.worklog（WorkLogHub 工作留痕面板）
 
-设计稿 `design/worklog_hub_v1.html` 的 1:1 实现，主窗口左侧导航「工作留痕」的 Hub 页（objectName=`worklogHub`）。文件分工：`hub.py` 容器 / `records·timeline·mindmap·stats·members·pomodoro` 六个页签包 / `common.py` 共享词汇与外壳控件 / `controller.py` 异步编排 / `delegate.py` 表格自绘委托 / `dialogs.py` 录入与模板弹窗 / `recycle.py` 记录回收站弹窗。
+设计稿 `design/worklog_hub_v1.html` 的 1:1 实现，主窗口左侧导航「工作留痕」的 Hub 页（objectName=`worklogHub`）。文件分工：`hub.py` 容器 / `records·timeline·mindmap·stats·members·pomodoro` 六个页签包 / `common.py` 共享词汇与外壳控件 / `controller.py` 异步编排 / `delegate.py` 表格自绘委托 / `dialogs.py` 录入与模板弹窗 / `recycle.py` 记录回收站弹窗；思维导图页拆为 `mindmap/page.py`（页面与交互编排）、`mindmap/items.py`（节点/连线/关联线图元）、`mindmap/view.py`（画布视图与缩放控件）、`mindmap/history.py`（撤销栈）。
 
 #### 类 `WorkLogHub`（`windows/worklog/hub.py`）
 
@@ -2483,7 +2493,7 @@ LedgerPanelWindow(parent=None)
 
 - **记录量化** `records/page.py`：稿 308-410。汇总四卡 + 周目标进度条 + 流式工具栏 + 按天分组表；分组带、头像、标签胶囊、迷你进度条、操作链接全部由 `delegate.py` 自绘（不用 cellWidget）。取数口径：前三张「今日*」卡取锚点日聚合，「本周人均工时」与整张表取锚点日所在自然周。操作列含编辑、复制为新记录、删除；工具栏含回收站入口；`data_changed` 信号通知 Hub 刷新其余页签；F5 刷新、Ctrl+C 复制表格选区。
 - **时间轴** `timeline/page.py`：稿 412-455。`QScrollArea + QWidget` 条目卡，竖线与圆点在 `_TimelineBody` 一层自绘；按天/按成员两轴共用页签1 的 `query_records`，小节汇总数字在 Python 侧聚合明细，不再加一族 SQL。点条目经 Hub 转到页签1 定位；重建小节时旧卡片先摘除父子关系再延迟销毁，避免旧卡片残留命中。
-- **思维导图** `mindmap/page.py`：稿 459-518。`QGraphicsView + QGraphicsScene` 自绘三级节点（根 166×48 主色 / 分支 230×48 分组色 / 叶子 330×38 白底描边）与贝塞尔连线，画布 18px 点阵在 `drawBackground` 里画；分支折叠态只存内存，切换分组轴时清空；双击叶子开 `EditWorklogDialog`（带模板与候选），保存后通知其余页签刷新；单次渲染节点 >500 不画，改 InfoBar 提示缩小周期。分组维度四选一（成员/项目/分类/日期），周期六档（今天/本周/上周/本月/上月/近 30 天）。
+- **思维导图** `mindmap/page.py` + `items.py` + `view.py` + `history.py`：稿 459-518 的自绘三级导图升级为可交互画布（节点与连线均为 QGraphicsObject 自绘）。节点：`_RootNode`/`_GroupNode`/`_LeafNode`（选中环、搜索匹配虚线环、悬停操作按钮、tooltip）、`_LinkItem`（层级贝塞尔连线，拖动时实时改终点并高亮）、`_RelationItem`（记录间虚线关联，不计入层级连线数量）。页面能力：单击选中/Ctrl 多选/Shift 区间/Shift 拖空白橡皮筋框选/Ctrl+A 全选/Esc 清空；工具栏与空白双击「新增记录」弹窗（按当前周期内日期预填）；分组或根节点 `+` 按钮、Enter/Tab 打开的快捷内联新增（按分组轴预填字段，占位图元类名 `_DraftLeafNode`）；F2/双击/悬浮编辑按钮的内联重命名（Enter/Tab/失焦提交、Esc 取消、空标题拒绝，成功就地更新不重建场景）；悬浮删除、Delete 键、右键菜单软删除与批量删除；拖拽叶子到另一分组按当前轴改写下属字段且连线跟随；多选两叶子建立/取消关联线；Ctrl+Z / Ctrl+Y 撤销重做（新增、删除、重命名、移动、关联线，栈深 50，异步成功才移指针，切轴/切周期清栈）；方向键在根/分组/叶子间导航；搜索框防抖匹配并在回车时自动展开折叠分组定位；右键菜单（叶子/分组/根/空白，含复制为新记录与复制大纲）、导出 PNG。视图：`_MindView` 支持 Ctrl+滚轮以光标为锚缩放（0.15~2.5）、Ctrl+0 适应画布/Ctrl+1 复位 100%、中键或空白左键拖拽平移、Shift+滚轮横向滚动、背景点阵按缩放缓存贴图、`_CanvasBox` 自适应高度且右下角悬浮缩放条（缩小/百分比复位/放大/适应画布）。节点上限仍按 1+组+叶 ≤ 500，超过清空场景提示缩小周期。
 - **统计汇总** `stats/page.py`：稿 522-595。`SegmentedWidget` 按日/按周/按月（窗口分别取近 7 天逐日、近 4 周逐周、近 6 月逐月），四卡 + 本周目标进度条 + QPainter 自绘堆叠柱（切片色 = 成员语义色，与页签1 头像、页签3 分支同一套 `member_color`）与分类环图 + 成员汇总表（末列「复制日报/复制周报」走 `LINKS_ROLE`）。切换即重查，不靠 `showEvent`；周目标进度由独立 `query_goal_totals` 查询驱动。
 - **成员与分类** `members/page.py`：稿 598-628。成员表（新增/改名/停用，界面拦截重名，新成员默认排到末尾）+ 分类标签流（新增/改名/停用/删除未引用自定义分类；胶囊带右键管理提示）+ 周目标设置卡（0~168 小时）；改动经 `changed` 信号由 Hub 广播给其余页签。
 - **番茄钟** `pomodoro/page.py`：新增页签。`PomodoroEngine` 纯状态机（`pomodoro/engine.py`，可注入时钟）驱动专注/短休息/长休息循环，盘面自绘圆环，支持开始暂停、重置、跳过、时长与轮数设置、自动开始下一阶段；专注完成累计当日统计（存 `config/misc.json` 的 `worklog_pomodoro_stats`），勾选「完成后自动写入留痕记录」且成员与任务内容齐全时经 `mutate` 异步插入一条记录（工时 = 专注分钟/60）。切页不停止计时，Hub 关闭时由 `detach_workers` 停止。
@@ -2496,6 +2506,11 @@ LedgerPanelWindow(parent=None)
 | `delegate.py` | `install_worklog_delegate(table, handler, step_handler=None)` 与自绘角色 `ROLE_GROUP/ROLE_AVATAR/ROLE_TAG/ROLE_BAR`（在 `core.lean_table_delegate` + `core.ops_link_delegate` 之上加四类绘制） |
 | `dialogs.py` | `EditWorklogDialog(record=None, continuous=False, on_saved=None, members/categories/projects/templates=None)`：新增/编辑一条记录；新建只列启用候选、编辑保留停用项；顶部常用模板可保存/应用/删除；`continuous=True` 保存后留窗等下一条；保存结果经窗口信号回主线程；保存中拒绝关闭；高度取 `max(S 档, sizeHint)` |
 | `recycle.py` | `RecycleBinDialog`：已删记录列表、搜索、恢复、彻底删除与清空回收站；恢复成功后发 `changed` 通知记录页刷新 |
+| `mindmap/history.py` | `HistoryEntry(label, undo, redo, meta)` 与 `HistoryStack(limit=50)`：`push/peek_undo/peek_redo/commit_undo/commit_redo/clear`，异步操作先 peek 成功后再 commit，失败保留条目 |
+| `mindmap/items.py` | 几何常量（`_ROOT_X` 等）、`_RootNode/_GroupNode/_LeafNode/_LinkItem/_RelationItem`、字体/图标/主题缓存；节点信号 `clicked/doubleClicked/actionRequested/dragStarted/dragMoved/dragEnded/hoverChanged` |
+| `mindmap/view.py` | `_MindView(QGraphicsView)`：`reset/set_zoom/zoom_in/zoom_out/reset_zoom/fit_to_view/ensure_scene_contains/node_at_scene/group_at_scene`，信号 `zoomChanged/blankClicked/blankDoubleClicked/rubberBandSelected/contextMenuRequested/keyCommand`；`_CanvasBox` 右下角缩放控件 |
+
+---
 
 
 ### windows.mysql_sync_card（MysqlSyncCard MySQL 连接配置卡片）
