@@ -89,30 +89,21 @@ def _seed():
 
 # ==================== 周期区间 ====================
 
-def test_day_range_is_single_day():
+def test_calendar_ranges_day_week_and_month():
+    """单日、自然周（2026-11-06 是周五，周一起 11-02 至 11-08）与跨年月份"""
     assert wdb.day_range("2026-11-06") == ("2026-11-06", "2026-11-06")
-
-
-def test_week_range_starts_monday():
-    """2026-11-06 是周五，自然周应为 11-02(周一) ~ 11-08(周日)"""
     assert wdb.week_range("2026-11-06") == ("2026-11-02", "2026-11-08")
     # 周一自身与周日自身都落在同一周
     assert wdb.week_range("2026-11-02") == ("2026-11-02", "2026-11-08")
     assert wdb.week_range("2026-11-08") == ("2026-11-02", "2026-11-08")
-
-
-def test_month_range_crosses_year():
     assert wdb.month_range("2026-11-06") == ("2026-11-01", "2026-11-30")
     assert wdb.month_range("2026-12-15") == ("2026-12-01", "2026-12-31")
     assert wdb.month_range("2024-02-05") == ("2024-02-01", "2024-02-29")
 
 
-def test_period_range_unknown_key_falls_back_to_day():
-    """未知周期键退回按天：条件为空会打全表，比退回错区间更危险"""
+def test_invalid_period_and_anchor_fall_back_safely():
+    """未知周期键退回按天（条件为空会打全表）；非法锚点退回今天"""
     assert wdb.period_range("year", "2026-11-06") == wdb.day_range("2026-11-06")
-
-
-def test_bad_anchor_falls_back_to_today():
     today = date.today().isoformat()
     assert wdb.day_range("") == (today, today)
     assert wdb.day_range("不是日期") == (today, today)
@@ -325,8 +316,8 @@ def test_query_survives_missing_member_row(db):
 
 # ==================== 聚合 ====================
 
-def test_totals_single_day(db):
-    _seed()
+def test_totals_day_week_empty_and_member_filter(db):
+    ids = _seed()
     t = wdb.totals("2026-11-06", "2026-11-06")
     assert t["count"] == 3
     assert t["hours"] == 6.0
@@ -337,9 +328,6 @@ def test_totals_single_day(db):
     assert t["done_rate"] == 33.3
     assert t["per_capita"] == 2.0        # 6h / (3 人 × 1 天)
 
-
-def test_totals_week_and_empty(db):
-    _seed()
     t = wdb.totals(*wdb.week_range("2026-11-06"))
     assert t["count"] == 6 and t["hours"] == 13.0
     assert t["days"] == 2 and t["members"] == 4
@@ -348,9 +336,6 @@ def test_totals_week_and_empty(db):
     assert empty["count"] == 0 and empty["hours"] == 0.0
     assert empty["done_rate"] == 0.0 and empty["per_capita"] == 0.0
 
-
-def test_totals_respects_member_filter(db):
-    ids = _seed()
     t = wdb.totals(member_id=ids[0])
     assert t["count"] == 2 and t["hours"] == 7.0 and t["members"] == 1
 
@@ -541,22 +526,18 @@ def test_build_report_text_with_note_and_empty(db):
     assert "无记录" in wdb.build_report_text("2020-01-01", "2020-01-02")
 
 
-def test_export_xlsx_writes_all_rows(db, tmp_path):
+def test_export_xlsx_full_and_empty_range(db, tmp_path):
+    from openpyxl import load_workbook
     _seed()
     out = str(tmp_path / "worklog.xlsx")
     count = wdb.export_xlsx(out, *wdb.week_range("2026-11-06"))
     assert count == 6
-    from openpyxl import load_workbook
     ws = load_workbook(out).worksheets[0]
     assert ws.title == "工作留痕"
     assert [c.value for c in ws[1]] == [h for _, h in wdb._EXPORT_HEADERS]
     # 表头之外恰好 6 行数据：导出走整表路径，不受任何分页夹取影响
     assert ws.max_row == 7
     assert ws.cell(row=2, column=2).value == "张工"
-
-
-def test_export_xlsx_empty_range(db, tmp_path):
-    out = str(tmp_path / "empty.xlsx")
-    assert wdb.export_xlsx(out, "2020-01-01", "2020-01-02") == 0
-    from openpyxl import load_workbook
-    assert load_workbook(out).worksheets[0].max_row == 1   # 只剩表头
+    empty = str(tmp_path / "empty.xlsx")
+    assert wdb.export_xlsx(empty, "2020-01-01", "2020-01-02") == 0
+    assert load_workbook(empty).worksheets[0].max_row == 1   # 只剩表头

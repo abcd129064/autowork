@@ -163,7 +163,8 @@ def test_get_kind_candidates_unknown_category(db):
 
 # ==================== 按署名统计 ====================
 
-def test_stats_by_signer(db):
+def test_stats_by_signer_populated_and_empty(db):
+    assert ldb.stats_by_signer() == []
     _seed(db)
     ldb.insert_record(_rec(category="问题", kind="丢杆", signer="乙"))
     ldb.insert_record(_rec(category="问题", kind="丢球:袋口", signer=""))
@@ -181,18 +182,14 @@ def test_stats_by_signer(db):
     assert stats[-1]["signer"] == "未署名"
 
 
-def test_stats_by_signer_empty(db):
-    assert ldb.stats_by_signer() == []
-
-
 # ==================== 导出 xlsx ====================
 
-def test_export_xlsx_sheets_and_rows(db, tmp_path):
+def test_export_xlsx_full_and_single_category(db, tmp_path):
+    from openpyxl import load_workbook
     _seed(db)
     out = str(tmp_path / "ledger_export.xlsx")
     n = ldb.export_xlsx(out)
     assert n == 3
-    from openpyxl import load_workbook
     wb = load_workbook(out)
     assert set(wb.sheetnames) == set(ldb.CATEGORIES)  # 四分类分 sheet
     ws = wb["问题"]
@@ -201,14 +198,10 @@ def test_export_xlsx_sheets_and_rows(db, tmp_path):
                        "复现", "新程序", "备注", "署名"]  # 与在线模板同结构+日期列
     assert ws.max_row == 2  # 表头 + 1 条问题记录
 
-
-def test_export_xlsx_single_category(db, tmp_path):
-    _seed(db)
-    out = str(tmp_path / "single.xlsx")
-    n = ldb.export_xlsx(out, category="使用")
+    single = str(tmp_path / "single.xlsx")
+    n = ldb.export_xlsx(single, category="使用")
     assert n == 1
-    from openpyxl import load_workbook
-    wb = load_workbook(out)
+    wb = load_workbook(single)
     assert wb.sheetnames == ["使用"]
     assert wb["使用"].max_row == 2
 
@@ -363,59 +356,37 @@ def cfg(monkeypatch, tmp_path):
     fas._migrated = False
 
 
-def test_auto_refresh_defaults(cfg):
-    """开关默认关；间隔默认 30"""
+def test_auto_refresh_prefs_defaults_roundtrip_and_clamp(cfg):
+    """开关默认关、间隔默认 30；非法间隔回落 30；间隔 <5 钳制到 5"""
     assert ldb.auto_refresh_enabled() is False
     assert ldb.auto_refresh_interval() == 30
 
-
-def test_set_auto_refresh_roundtrip(cfg):
     ldb.set_auto_refresh(True)
     assert ldb.auto_refresh_enabled() is True
     ldb.set_auto_refresh(False)
     assert ldb.auto_refresh_enabled() is False
 
-
-def test_auto_refresh_interval_clamped(cfg):
-    """间隔 <5 秒钳制到 5；正常值原样保存"""
+    ldb.set_auto_refresh_interval("bad")     # int() 抛错被吞，不写
+    assert ldb.auto_refresh_interval() == 30
     ldb.set_auto_refresh_interval(60)
     assert ldb.auto_refresh_interval() == 60
     ldb.set_auto_refresh_interval(1)
     assert ldb.auto_refresh_interval() == 5   # 下限钳制
 
 
-def test_auto_refresh_interval_invalid_fallback(cfg):
-    """非法间隔回落 30"""
-    ldb.set_auto_refresh_interval("bad")     # int() 抛错被吞，不写
-    assert ldb.auto_refresh_interval() == 30
-
-
-def test_remember_occurred_default_on(cfg):
-    """记住上次日期开关默认开"""
+def test_remember_occurred_defaults_roundtrip_and_empty_guard(cfg):
+    """开关默认开；日期读回一致、空白不覆盖旧值；关闭时读回空串"""
     assert ldb.remember_occurred_enabled() is True
-
-
-def test_save_load_last_occurred(cfg):
     ldb.save_last_occurred("2026-09-23")
     assert ldb.load_last_occurred() == "2026-09-23"
-
-
-def test_save_last_occurred_ignores_empty(cfg):
-    """空值不写"""
-    ldb.save_last_occurred("2026-09-23")
     ldb.save_last_occurred("   ")
     assert ldb.load_last_occurred() == "2026-09-23"  # 保留旧值
-
-
-def test_load_last_occurred_disabled_returns_empty(cfg):
-    """开关关闭时 load 返回空串（表单回落当日）"""
-    ldb.save_last_occurred("2026-09-23")
     ldb.set_remember_occurred(False)
     assert ldb.remember_occurred_enabled() is False
     assert ldb.load_last_occurred() == ""
 
 
-def test_set_remember_occurred_off_clears(cfg):
+def test_remember_occurred_off_clears_stored_date(cfg):
     """关闭开关一并清除已记住的日期（重开后从当日重新开始）"""
     ldb.save_last_occurred("2026-09-23")
     ldb.set_remember_occurred(False)

@@ -120,29 +120,29 @@ def test_created_at_uses_short_dt_not_raw_timestamp():
     assert cell_for("created_at", {}).text == ""
 
 
-@pytest.mark.parametrize("category, hex_rgb", [
-    ("问题", "#cf4452"),
-    ("未复现", "#d97f2f"),
-    ("精度", "#2f7fd9"),
-    ("使用", "#2fae63"),
-])
-def test_category_badge_uses_semantic_color(category, hex_rgb):
-    spec = cell_for("category", {"category": category})
-    assert spec.text == category
-    assert spec.font == FONT_BOLD
-    assert spec.align_center is True
-    assert isinstance(spec.fg, QColor)
-    assert spec.fg.name() == hex_rgb
-    assert spec.fg.alpha() == 255, "前景必须不透明"
+def test_category_badge_uses_semantic_color():
+    for category, hex_rgb in [
+            ("问题", "#cf4452"),
+            ("未复现", "#d97f2f"),
+            ("精度", "#2f7fd9"),
+            ("使用", "#2fae63"),
+        ]:
+        spec = cell_for("category", {"category": category})
+        assert spec.text == category
+        assert spec.font == FONT_BOLD
+        assert spec.align_center is True
+        assert isinstance(spec.fg, QColor)
+        assert spec.fg.name() == hex_rgb
+        assert spec.fg.alpha() == 255, "前景必须不透明"
 
 
-@pytest.mark.parametrize("category", ["问题", "未复现", "精度", "使用"])
-def test_category_plain_text_has_no_background(category):
+def test_category_plain_text_has_no_background():
     """纯字色定稿：语义色前景加粗居中，不铺单元格底色。"""
-    spec = cell_for("category", {"category": category})
-    assert spec.bg is None
-    assert spec.font == FONT_BOLD and spec.align_center is True
-    assert spec.fg.alpha() == 255
+    for category in ["问题", "未复现", "精度", "使用"]:
+        spec = cell_for("category", {"category": category})
+        assert spec.bg is None
+        assert spec.font == FONT_BOLD and spec.align_center is True
+        assert spec.fg.alpha() == 255
 
 
 def test_category_color_is_fresh_instance_per_call():
@@ -171,18 +171,12 @@ def test_description_over_60_chars_is_clipped_with_tooltip():
     assert spec.tooltip == full
 
 
-def test_description_exactly_60_chars_is_not_clipped():
-    full = "描" * 60
-    spec = cell_for("description", {"description": full})
-    assert spec.text == full
-    assert spec.tooltip == ""
-
-
-def test_description_keeps_59_chars_untouched():
-    full = "描" * 59
-    spec = cell_for("description", {"description": full})
-    assert spec.text == full
-    assert spec.tooltip == ""
+def test_description_exactly_60_and_59_chars_not_clipped():
+    for n in (60, 59):
+        full = "描" * n
+        spec = cell_for("description", {"description": full})
+        assert spec.text == full
+        assert spec.tooltip == ""
 
 
 def test_repro_and_new_program_yes_semantic_color():
@@ -214,23 +208,23 @@ def test_ops_cell_is_empty_text_plus_links():
     assert spec.align_center is False
 
 
-@pytest.mark.parametrize("key, value, expected", [
-    ("kind", "遮挡问题", "遮挡问题"),
-    ("room_name", "甲球房", "甲球房"),
-    ("video_name", "a.mp4", "a.mp4"),
-    ("frame", 120, "120"),
-    ("frame", "120", "120"),
-    ("new_program", "是", "是"),
-    ("signer", "沈喆", "沈喆"),
-    ("signer", None, ""),
-    ("signer", "", ""),
-    ("kind", 0, ""),          # 契约：str(rec.get(key) or "")，假值渲染空串
-])
-def test_plain_columns_stringify_with_blank_fallback(key, value, expected):
-    spec = cell_for(key, {key: value})
-    assert spec.text == expected
-    assert spec.tooltip == ""
-    assert spec.links is None
+def test_plain_columns_stringify_with_blank_fallback():
+    for key, value, expected in [
+            ("kind", "遮挡问题", "遮挡问题"),
+            ("room_name", "甲球房", "甲球房"),
+            ("video_name", "a.mp4", "a.mp4"),
+            ("frame", 120, "120"),
+            ("frame", "120", "120"),
+            ("new_program", "是", "是"),
+            ("signer", "沈喆", "沈喆"),
+            ("signer", None, ""),
+            ("signer", "", ""),
+            ("kind", 0, ""),          # 契约：str(rec.get(key) or "")，假值渲染空串
+        ]:
+        spec = cell_for(key, {key: value})
+        assert spec.text == expected
+        assert spec.tooltip == ""
+        assert spec.links is None
 
 
 def test_empty_record_yields_blank_cells_for_every_column():

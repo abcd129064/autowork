@@ -9,8 +9,6 @@ import ast
 import os
 from types import SimpleNamespace
 
-import pytest
-
 from main_window.ui.appearance import AppearanceMixin
 from main_window.ui.context_menus import ContextMenuMixin
 from main_window.ui.menu_actions import MenuBarMixin
@@ -82,11 +80,11 @@ def test_uimixin_only_keeps_theme_statics_and_release():
     assert own == KEPT
 
 
-@pytest.mark.parametrize("owner, name", STATIC_ENTRIES)
-def test_staticmethods_survive_the_split(owner, name):
+def test_staticmethods_survive_the_split():
     """staticmethod 不可省：漏了装饰器会多绑一个 self，且只在信号槽里抛错"""
-    cls = {"UIMixin": UIMixin, "AppearanceMixin": AppearanceMixin}[owner]
-    assert isinstance(cls.__dict__[name], staticmethod), (owner, name)
+    for owner, name in STATIC_ENTRIES:
+        cls = {"UIMixin": UIMixin, "AppearanceMixin": AppearanceMixin}[owner]
+        assert isinstance(cls.__dict__[name], staticmethod), (owner, name)
 
 
 def test_main_window_top_mixin_order_unchanged():

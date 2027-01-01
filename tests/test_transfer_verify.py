@@ -16,11 +16,11 @@ from core.transfer_verify import (
 
 # ---------------------------------------------------------------- 一致场景
 
-@pytest.mark.parametrize("size", [0, 1, 1024, 5 * 1024 * 1024])
-def test_equal_sizes_pass_for_both_directions(size):
-    assert check_transfer_size(size, size, "a.txt") is None
-    assert check_transfer_size(size, size, "a.txt",
-                               direction=DIRECTION_DOWNLOAD) is None
+def test_equal_sizes_pass_for_both_directions():
+    for size in [0, 1, 1024, 5 * 1024 * 1024]:
+        assert check_transfer_size(size, size, "a.txt") is None
+        assert check_transfer_size(size, size, "a.txt",
+                                   direction=DIRECTION_DOWNLOAD) is None
 
 
 def test_string_numbers_accepted():
@@ -103,14 +103,14 @@ def test_exception_is_plain_exception_subclass():
 
 # ---------------------------------------------------------------- 文案工具
 
-@pytest.mark.parametrize("num,expect", [
-    (0, "0 B"), (1, "1 B"), (512, "512 B"),
-    (1024, "1.0 KB"), (1536, "1.5 KB"),
-    (1048576, "1.0 MB"), (3 * 1048576, "3.0 MB"),
-    (1073741824, "1.0 GB"),
-])
-def test_describe_size(num, expect):
-    assert describe_size(num) == expect
+def test_describe_size():
+    for num, expect in [
+            (0, "0 B"), (1, "1 B"), (512, "512 B"),
+            (1024, "1.0 KB"), (1536, "1.5 KB"),
+            (1048576, "1.0 MB"), (3 * 1048576, "3.0 MB"),
+            (1073741824, "1.0 GB"),
+        ]:
+        assert describe_size(num) == expect
 
 
 def test_describe_size_tolerates_garbage():

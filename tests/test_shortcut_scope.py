@@ -160,19 +160,19 @@ def test_defaults_pass_validation():
     assert validate_shortcuts(SettingsMixin.DEFAULT_SHORTCUTS) == {}
 
 
-@pytest.mark.parametrize("bad_key,bad_val", [
-    ("shortcut_pause", "F5"),                       # 与刷新重复
-    ("shortcut_flush", "Ctrl+F"),                   # 与查找快捷键冲突
-    ("shortcut_start", "Esc"),                      # 裸 Esc 禁绑
-    ("shortcut_pause", "Tab"),                      # 裸 Tab 禁绑
-    ("shortcut_start_three", "Enter"),              # 裸回车禁绑
-    ("shortcut_ledger_panel", "A"),                 # 窗口作用域禁裸字母
-])
-def test_validate_shortcuts_rejects_conflicts_and_unsafe_keys(bad_key, bad_val):
-    sc = dict(SHORTCUT_DEFAULTS)
-    sc[bad_key] = bad_val
-    errs = validate_shortcuts(sc)
-    assert bad_key in errs
+def test_validate_shortcuts_rejects_conflicts_and_unsafe_keys():
+    for bad_key, bad_val in [
+            ("shortcut_pause", "F5"),                       # 与刷新重复
+            ("shortcut_flush", "Ctrl+F"),                   # 与查找快捷键冲突
+            ("shortcut_start", "Esc"),                      # 裸 Esc 禁绑
+            ("shortcut_pause", "Tab"),                      # 裸 Tab 禁绑
+            ("shortcut_start_three", "Enter"),              # 裸回车禁绑
+            ("shortcut_ledger_panel", "A"),                 # 窗口作用域禁裸字母
+        ]:
+        sc = dict(SHORTCUT_DEFAULTS)
+        sc[bad_key] = bad_val
+        errs = validate_shortcuts(sc)
+        assert bad_key in errs
 
 
 def test_validate_shortcuts_allows_empty_and_function_keys():
@@ -1002,30 +1002,30 @@ def test_device_file_list_panel_copy_shortcut_scoped_to_list(qapp):
     qapp.processEvents()
 
 
-@pytest.mark.parametrize("rel_path", [
-    "windows/management/table_page.py",
-    "windows/management/room_page.py",
-    "windows/management/install_page.py",
-    "windows/management/device_page.py",
-])
-def test_management_copy_shortcuts_all_use_widget_scope(rel_path):
-    import ast
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    tree = ast.parse(open(os.path.join(root, rel_path), "rb").read().decode("utf-8"))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Name) and func.id == "QShortcut":
-            seg = ast.unparse(node)
-            if "Copy" in seg:
-                assert "self._" in seg
-    # 源码中每个 StandardKey.Copy 的 QShortcut 都必须紧跟 WidgetWithChildrenShortcut 上下文
-    text = open(os.path.join(root, rel_path), encoding="utf-8").read()
-    copy_calls = text.count("QShortcut(QKeySequence.StandardKey.Copy")
-    scoped_calls = text.count("sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)")
-    assert copy_calls >= 1
-    assert copy_calls == scoped_calls
+def test_management_copy_shortcuts_all_use_widget_scope():
+    for rel_path in [
+            "windows/management/table_page.py",
+            "windows/management/room_page.py",
+            "windows/management/install_page.py",
+            "windows/management/device_page.py",
+        ]:
+        import ast
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        tree = ast.parse(open(os.path.join(root, rel_path), "rb").read().decode("utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "QShortcut":
+                seg = ast.unparse(node)
+                if "Copy" in seg:
+                    assert "self._" in seg
+        # 源码中每个 StandardKey.Copy 的 QShortcut 都必须紧跟 WidgetWithChildrenShortcut 上下文
+        text = open(os.path.join(root, rel_path), encoding="utf-8").read()
+        copy_calls = text.count("QShortcut(QKeySequence.StandardKey.Copy")
+        scoped_calls = text.count("sc_copy.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)")
+        assert copy_calls >= 1
+        assert copy_calls == scoped_calls
 
 
 def test_bind_refresh_shortcut_scoped_to_page(qapp):

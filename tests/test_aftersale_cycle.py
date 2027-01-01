@@ -23,6 +23,7 @@ import database.aftersale_db as adb
 TUE = {"type": "tue", "start": "", "span": 7}
 MON = {"type": "mon", "start": "", "span": 7}
 CUSTOM = {"type": "custom", "start": "2026-08-18", "span": 3}
+MONTH = {"type": "month", "start": "", "span": 7}
 
 
 def _d(s):
@@ -37,9 +38,10 @@ def set_cycle(monkeypatch):
     return _apply
 
 
-# ==================== cycle_start_of (tue：周二起周一终) ====================
+# ==================== cycle_start_of ====================
 
-def test_cycle_start_tue(set_cycle):
+def test_cycle_start_of_modes(set_cycle):
+    """tue（周二起周一终）、mon（自然周）、custom（起始日+天数向过去对齐）、month（自然月）"""
     set_cycle(TUE)
     assert adb.cycle_start_of(_d("2026-08-18")) == "2026/08/18"  # 周二：起点自身
     assert adb.cycle_start_of(_d("2026-08-19")) == "2026/08/18"  # 周三：同周期
@@ -47,19 +49,11 @@ def test_cycle_start_tue(set_cycle):
     assert adb.cycle_start_of(_d("2026-08-24")) == "2026/08/18"  # 周一：上周期末日
     assert adb.cycle_start_of(_d("2026-08-17")) == "2026/08/11"  # 周一：更早周期
 
-
-# ==================== cycle_start_of (mon：自然周) ====================
-
-def test_cycle_start_mon(set_cycle):
     set_cycle(MON)
     assert adb.cycle_start_of(_d("2026-08-17")) == "2026/08/17"  # 周一：起点
     assert adb.cycle_start_of(_d("2026-08-23")) == "2026/08/17"  # 周日：同周
     assert adb.cycle_start_of(_d("2026-08-24")) == "2026/08/24"  # 下周一：新周期
 
-
-# ==================== cycle_start_of (custom：起始日+天数，向过去对齐) ====================
-
-def test_cycle_start_custom(set_cycle):
     set_cycle(CUSTOM)
     assert adb.cycle_start_of(_d("2026-08-18")) == "2026/08/18"  # diff 0 → 18
     assert adb.cycle_start_of(_d("2026-08-20")) == "2026/08/18"  # diff 2 → 同周期
@@ -68,61 +62,40 @@ def test_cycle_start_custom(set_cycle):
     assert adb.cycle_start_of(_d("2026-08-24")) == "2026/08/24"  # diff 6 → 24
     assert adb.cycle_start_of(_d("2026-08-15")) == "2026/08/15"  # diff -3 → 历史对齐
 
-
-# ==================== cycle_span_days ====================
-
-def test_cycle_span_days_fixed_modes(set_cycle):
-    set_cycle(TUE)
-    assert adb.cycle_span_days() == 7
-    set_cycle(MON)
-    assert adb.cycle_span_days() == 7
-
-
-def test_cycle_span_days_custom(set_cycle):
-    set_cycle(CUSTOM)
-    assert adb.cycle_span_days() == 3
-
-
-def test_cycle_span_days_custom_invalid_falls_back(set_cycle):
-    set_cycle({"type": "custom", "start": "2026-08-18", "span": "abc"})
-    assert adb.cycle_span_days() == 7  # 非法 span 回退 7
-    set_cycle({"type": "custom", "start": "2026-08-18", "span": None})
-    assert adb.cycle_span_days() == 7  # None 回退 7
-
-
-# ==================== cycle_label ====================
-
-def test_cycle_label_span7(set_cycle):
-    set_cycle(TUE)
-    assert adb.cycle_label("2026/08/18") == "08/18 - 08/24"  # 18 + 6 = 24
-
-
-def test_cycle_label_span3(set_cycle):
-    set_cycle(CUSTOM)
-    assert adb.cycle_label("2026/08/18") == "08/18 - 08/20"  # 18 + 2 = 20
-
-
-def test_cycle_label_invalid_passthrough(set_cycle):
-    set_cycle(TUE)
-    assert adb.cycle_label("garbage") == "garbage"
-    assert adb.cycle_label("") == ""
-
-
-# ==================== month 模式（自然月） ====================
-
-MONTH = {"type": "month", "start": "", "span": 7}
-
-
-def test_cycle_start_of_month(set_cycle):
-    """自然月归属：当月 1 号为周期起点（type=month 配置生效）"""
+    # 自然月归属：当月 1 号为周期起点（type=month 配置生效）
     set_cycle(MONTH)
     assert adb.cycle_start_of(_d("2026-08-15")) == "2026/08/01"
     assert adb.cycle_start_of(_d("2026-08-01")) == "2026/08/01"
     assert adb.cycle_start_of(_d("2026-07-31")) == "2026/07/01"
 
 
-def test_cycle_label_month(set_cycle):
-    """自然月标签：'2026-08'（年月），不受周 span 影响"""
+# ==================== cycle_span_days ====================
+
+def test_cycle_span_days_modes_and_fallback(set_cycle):
+    set_cycle(TUE)
+    assert adb.cycle_span_days() == 7
+    set_cycle(MON)
+    assert adb.cycle_span_days() == 7
+    set_cycle(CUSTOM)
+    assert adb.cycle_span_days() == 3
+    set_cycle({"type": "custom", "start": "2026-08-18", "span": "abc"})
+    assert adb.cycle_span_days() == 7  # 非法 span 回退 7
+    set_cycle({"type": "custom", "start": "2026-08-18", "span": None})
+    assert adb.cycle_span_days() == 7  # None 回退 7
+    set_cycle(MONTH)
+    assert adb.cycle_span_days() >= 28  # 自然月任意月份 28~31 天
+
+
+# ==================== cycle_label ====================
+
+def test_cycle_label_modes_and_passthrough(set_cycle):
+    set_cycle(TUE)
+    assert adb.cycle_label("2026/08/18") == "08/18 - 08/24"  # 18 + 6 = 24
+    assert adb.cycle_label("garbage") == "garbage"
+    assert adb.cycle_label("") == ""
+    set_cycle(CUSTOM)
+    assert adb.cycle_label("2026/08/18") == "08/18 - 08/20"  # 18 + 2 = 20
+    # 自然月标签：'2026-08'（年月），不受周 span 影响
     set_cycle(MONTH)
     assert adb.cycle_label("2026/08/01") == "2026-08"
     assert adb.cycle_label("2026/12/01") == "2026-12"
@@ -130,54 +103,28 @@ def test_cycle_label_month(set_cycle):
     assert adb.cycle_label("2026/08/01") != "2026-08"  # 周口径仍为区间标签
 
 
-def test_record_cycle_month(set_cycle):
-    """记录归属自然月：优先 occurred_at，缺失回退 created_at"""
+# ==================== 周期归属（统一按发生时间动态计算） ====================
+
+def test_record_cycle_resolution(set_cycle):
+    """优先 occurred_at，缺失回退 created_at；自然月模式按当月 1 号归属"""
     set_cycle(MONTH)
     assert adb._record_cycle("2026-08-19 10:00:00", "2026-08-20") == "2026/08/01"
     assert adb._record_cycle("", "2026-07-20") == "2026/07/01"
     assert adb._record_cycle("", "") is None
 
-
-def test_cycle_span_days_month(set_cycle):
-    """自然月天数：当月天数（cycle_label 结束日/录入页周期芯片使用）"""
-    set_cycle(MONTH)
-    assert adb.cycle_span_days() >= 28  # 任意月份 28~31 天
-
-
-# ==================== 周期归属（统一按发生时间动态计算） ====================
-
-def test_record_cycle_prefers_occurred(set_cycle):
     set_cycle(TUE)
     assert adb._record_cycle("2026-08-19", "2026-08-20") == "2026/08/18"
-
-
-def test_record_cycle_falls_back_to_created(set_cycle):
-    set_cycle(TUE)
     assert adb._record_cycle("", "2026-08-20") == "2026/08/18"
-
-
-def test_record_cycle_occurred_with_time_truncated(set_cycle):
-    set_cycle(TUE)
     assert adb._record_cycle("2026-08-19 10:30:00", "") == "2026/08/18"
-
-
-def test_record_cycle_both_empty_returns_none(set_cycle):
-    set_cycle(TUE)
     assert adb._record_cycle("", "") is None
     assert adb._record_cycle(None, None) is None
 
 
 # ==================== _parse_occurred ====================
 
-def test_parse_occurred_valid():
+def test_parse_occurred_formats():
     assert adb._parse_occurred("2026-08-19") == datetime(2026, 8, 19)
-
-
-def test_parse_occurred_with_time_truncated():
     assert adb._parse_occurred("2026-08-19 10:30:00") == datetime(2026, 8, 19)
-
-
-def test_parse_occurred_invalid_returns_none():
     assert adb._parse_occurred("") is None
     assert adb._parse_occurred("garbage") is None
     assert adb._parse_occurred(None) is None

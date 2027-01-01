@@ -109,13 +109,13 @@ def test_incremental_refresh_and_rotation_keep_old_selection_stable(logs, monkey
     assert [r['source'] for r in third] == [APP_LOG_NAME, LOG_NAME + '.2', LOG_NAME + '.1']
 
 
-@pytest.mark.parametrize('value', [
-    "ssh_pass='private with spaces'", 'ssh://demo:private@host:22',
-    'Authorization: Bearer private', '{"api_key": "private"}',
-    'https://host/path?token=private&next=1', 'auth.token = "private"',
-])
-def test_redaction(value):
-    assert 'private' not in redact_log_text(value)
+def test_redaction():
+    for value in [
+            "ssh_pass='private with spaces'", 'ssh://demo:private@host:22',
+            'Authorization: Bearer private', '{"api_key": "private"}',
+            'https://host/path?token=private&next=1', 'auth.token = "private"',
+        ]:
+        assert 'private' not in redact_log_text(value)
 
 
 def test_empty_secret_never_consumes_next_record():

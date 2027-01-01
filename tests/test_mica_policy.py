@@ -28,46 +28,28 @@ class _FakeWinVer(types.SimpleNamespace):
 
 # ==================== mica_block_reason 判定矩阵 ====================
 
-def test_block_reason_non_windows(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert perf.mica_block_reason() == ""          # 非 Windows：不判定为禁用
-
-
-def test_block_reason_win10(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(sys, "getwindowsversion", lambda: _FakeWinVer(19045))
-    assert perf.mica_block_reason() == "below-win11"
-
-
-def test_block_reason_win11_clean(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(sys, "getwindowsversion", lambda: _FakeWinVer(22631))
-    monkeypatch.setattr(perf, "_is_remote_session", lambda: False)
-    monkeypatch.setattr(perf, "_is_transparency_disabled", lambda: False)
-    assert perf.mica_block_reason() == ""
-
-
-def test_block_reason_rdp_session(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(sys, "getwindowsversion", lambda: _FakeWinVer(22631))
-    monkeypatch.setattr(perf, "_is_remote_session", lambda: True)
-    assert perf.mica_block_reason() == "rdp-session"
-
-
-def test_block_reason_transparency_off(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(sys, "getwindowsversion", lambda: _FakeWinVer(22000))
-    monkeypatch.setattr(perf, "_is_remote_session", lambda: False)
-    monkeypatch.setattr(perf, "_is_transparency_disabled", lambda: True)
-    assert perf.mica_block_reason() == "transparency-off"
-
-
-def test_block_reason_version_probe_fails(monkeypatch):
-    def boom():
-        raise OSError("simulate failure")
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(sys, "getwindowsversion", boom)
-    assert perf.mica_block_reason() == "unknown-version"
+def test_block_reason_matrix(monkeypatch):
+    cases = (
+        ("linux", None, False, False, ""),
+        ("win32", 19045, False, False, "below-win11"),
+        ("win32", 22631, False, False, ""),
+        ("win32", 22631, True, False, "rdp-session"),
+        ("win32", 22000, False, True, "transparency-off"),
+        ("win32", "boom", False, False, "unknown-version"),
+    )
+    for platform, build, remote, transparency, expected in cases:
+        monkeypatch.setattr(sys, "platform", platform)
+        if build == "boom":
+            def boom():
+                raise OSError("simulate failure")
+            monkeypatch.setattr(sys, "getwindowsversion", boom)
+        else:
+            monkeypatch.setattr(sys, "getwindowsversion",
+                                lambda b=build: _FakeWinVer(b))
+        monkeypatch.setattr(perf, "_is_remote_session", lambda: remote)
+        monkeypatch.setattr(perf, "_is_transparency_disabled",
+                            lambda: transparency)
+        assert perf.mica_block_reason() == expected, (platform, build)
 
 
 # ==================== patch_mica_policy 双层短路 ====================

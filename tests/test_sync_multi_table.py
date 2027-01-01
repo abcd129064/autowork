@@ -158,19 +158,19 @@ def _row_for(table, **overrides):
     return row
 
 
-@pytest.mark.parametrize("table", list(core.TABLE_SPECS))
-def test_every_table_pulls_and_tracks_its_own_watermark(table):
-    c = _conn_for(table)
-    t = FakeTransport([_row_for(table)])
-    r = svc.SyncService(t, c, table=table).pull_incremental(active_only=True)
-    assert r["inserted"] == 1 and r["rows"] == 1
-    assert t.calls[0][0] == table
-    # 只有带软删除列的表才向服务端请求 active_only
-    assert t.calls[0][3] is core.TABLE_SPECS[table]["has_deleted"]
-    wm = c.execute("SELECT value FROM sync_meta WHERE key=?",
-                   (core.watermark_key(table),)).fetchone()
-    assert wm[0] == "ts|9"
-    assert c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
+def test_every_table_pulls_and_tracks_its_own_watermark():
+    for table in list(core.TABLE_SPECS):
+        c = _conn_for(table)
+        t = FakeTransport([_row_for(table)])
+        r = svc.SyncService(t, c, table=table).pull_incremental(active_only=True)
+        assert r["inserted"] == 1 and r["rows"] == 1
+        assert t.calls[0][0] == table
+        # 只有带软删除列的表才向服务端请求 active_only
+        assert t.calls[0][3] is core.TABLE_SPECS[table]["has_deleted"]
+        wm = c.execute("SELECT value FROM sync_meta WHERE key=?",
+                       (core.watermark_key(table),)).fetchone()
+        assert wm[0] == "ts|9"
+        assert c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
 
 
 def test_overwrite_strategy_replaces_snapshot_row():

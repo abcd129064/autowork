@@ -289,19 +289,19 @@ def test_split_sender_external_and_internal():
 
 # ==================== 占位符分类 ====================
 
-@pytest.mark.parametrize("body,kind", [
-    ("", "empty"),
-    ("   ", "empty"),
-    ("[视频]", "video"),
-    ("[图片]", "image"),
-    ("[文件]", "file"),
-    ("[语音]", "voice"),
-    ("[位置]", "location"),
-    ("[未知的东西]", "placeholder"),
-])
-def test_classify_content(body, kind):
-    got, _ = wc.classify_content(body)
-    assert got == kind
+def test_classify_content():
+    for body, kind in [
+            ("", "empty"),
+            ("   ", "empty"),
+            ("[视频]", "video"),
+            ("[图片]", "image"),
+            ("[文件]", "file"),
+            ("[语音]", "voice"),
+            ("[位置]", "location"),
+            ("[未知的东西]", "placeholder"),
+        ]:
+        got, _ = wc.classify_content(body)
+        assert got == kind
 
 
 def test_classify_content_plain_text_preserved_verbatim():

@@ -10,23 +10,14 @@ from core.theme_policy import (
 
 # ==================== 强调色 ====================
 
-def test_theme_color_prefers_valid_hex_string():
+def test_theme_color_parsing_and_fallback():
     assert parse_theme_color({"theme_color": "#AABBCC"}) == "#AABBCC"
-
-
-def test_theme_color_falls_back_to_legacy_rgb_list():
     assert parse_theme_color(
         {"theme_color": "bad", "highlight_color": [0, 128, 255]}
     ) == "#0080ff"
-
-
-def test_theme_color_clamps_rgb_channels():
     assert parse_theme_color(
         {"highlight_color": [-20, 128, 999]}
     ) == "#0080ff"
-
-
-def test_theme_color_ignores_wrong_shape():
     assert parse_theme_color(
         {"theme_color": "", "highlight_color": [1, 2]}
     ) == DEFAULT_THEME_COLOR
@@ -35,12 +26,9 @@ def test_theme_color_ignores_wrong_shape():
 
 # ==================== 主题模式 ====================
 
-def test_theme_mode_accepts_known_values():
+def test_theme_mode_known_values_and_legacy_fallback():
     for mode in ("auto", "light", "dark"):
         assert theme_mode({"theme_mode": mode}) == mode
-
-
-def test_theme_mode_falls_back_to_legacy_dark_theme():
     assert theme_mode({"theme_mode": "nope", "dark_theme": True}) == "dark"
     assert theme_mode({"theme_mode": "nope", "dark_theme": False}) == "auto"
     assert theme_mode({}) == "auto"
@@ -48,14 +36,11 @@ def test_theme_mode_falls_back_to_legacy_dark_theme():
 
 # ==================== 生效深色状态 ====================
 
-def test_effective_is_dark_honours_explicit_modes():
+def test_effective_is_dark_honours_inputs():
     assert effective_is_dark({"theme_mode": "dark"},
                              system_dark_fn=lambda: False) is True
     assert effective_is_dark({"theme_mode": "light"},
                              system_dark_fn=lambda: True) is False
-
-
-def test_effective_is_dark_auto_uses_injected_system_probe():
     assert effective_is_dark({"theme_mode": "auto"},
                              system_dark_fn=lambda: True) is True
     assert effective_is_dark({"theme_mode": "auto"},

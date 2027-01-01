@@ -200,11 +200,16 @@ def test_existing_msg_ids(db):
 
 # ==================== 采集断点 ====================
 
-def test_cursor_missing_returns_empty_dict(db):
+def test_cursor_missing_defaults_and_scopes_independent(db):
     cur = cadb.get_cursor("after_sales")
     assert cur["scope"] == "after_sales"
     assert cur["next_cursor"] == "" and cur["last_msg_ts"] == ""
     assert cur["updated_at"] == ""
+
+    cadb.set_cursor("room_a", last_msg_ts="2026-01-01 00:00:00")
+    cadb.set_cursor("room_b", last_msg_ts="2026-02-02 00:00:00")
+    assert cadb.get_cursor("room_a")["last_msg_ts"] == "2026-01-01 00:00:00"
+    assert cadb.get_cursor("room_b")["last_msg_ts"] == "2026-02-02 00:00:00"
 
 
 def test_cursor_set_insert_then_update(db):
@@ -224,13 +229,6 @@ def test_cursor_set_insert_then_update(db):
         first_success
 
 
-def test_cursor_scopes_are_independent(db):
-    cadb.set_cursor("room_a", last_msg_ts="2026-01-01 00:00:00")
-    cadb.set_cursor("room_b", last_msg_ts="2026-02-02 00:00:00")
-    assert cadb.get_cursor("room_a")["last_msg_ts"] == "2026-01-01 00:00:00"
-    assert cadb.get_cursor("room_b")["last_msg_ts"] == "2026-02-02 00:00:00"
-
-
 def test_latest_msg_ts(db):
     _seed(db)
     assert cadb.latest_msg_ts() == "2026-09-22 18:14:31"
@@ -246,16 +244,15 @@ def test_count_and_query_all(db):
     assert len(cadb.query_messages()) == 4
 
 
-def test_query_messages_order_is_newest_first(db):
+def test_query_messages_order_room_keyword_and_columns(db):
     _seed(db)
     ts = [r["msg_ts"] for r in cadb.query_messages()]
     assert ts == sorted(ts, reverse=True)
-
-
-def test_query_messages_room_filter(db):
-    _seed(db)
     rows = cadb.query_messages(room_id="room_b")
     assert [r["msg_id"] for r in rows] == ["m4"]
+    rows = cadb.query_messages(keyword="二号台")
+    assert [r["msg_id"] for r in rows] == ["m1"]
+    assert set(rows[0]) == set(cadb.MESSAGE_FIELDS)
 
 
 def test_query_messages_date_range_inclusive(db):
@@ -266,10 +263,6 @@ def test_query_messages_date_range_inclusive(db):
                                date_to="2026-09-21") == 1
 
 
-def test_query_messages_keyword(db):
-    _seed(db)
-    rows = cadb.query_messages(keyword="二号台")
-    assert [r["msg_id"] for r in rows] == ["m1"]
 
 
 def test_query_messages_type_and_source_filter(db):
@@ -288,15 +281,11 @@ def test_query_messages_pagination(db):
     assert {r["msg_id"] for r in page1} & {r["msg_id"] for r in page2} == set()
 
 
-def test_query_messages_returns_all_columns(db):
-    _seed(db)
-    row = cadb.query_messages(keyword="二号台")[0]
-    assert set(row) == set(cadb.MESSAGE_FIELDS)
 
 
 # ==================== 统计 ====================
 
-def test_stats_by_room(db):
+def test_stats_by_room_and_date_filter(db):
     _seed(db)
     stats = {s["room_id"]: s for s in cadb.stats_by_room()}
     assert stats["after_sales"]["msg_count"] == 3
@@ -306,37 +295,54 @@ def test_stats_by_room(db):
     # 排序：消息多的在前
     assert cadb.stats_by_room()[0]["room_id"] == "after_sales"
 
-
-def test_stats_by_room_date_filter(db):
-    _seed(db)
-    stats = cadb.stats_by_room(date_from="2026-09-22", date_to="2026-09-22")
-    assert {s["room_id"] for s in stats} == {"after_sales", "room_b"}
-    assert all(s["msg_count"] == 1 for s in stats)
+    filtered = cadb.stats_by_room(date_from="2026-09-22", date_to="2026-09-22")
+    assert {s["room_id"] for s in filtered} == {"after_sales", "room_b"}
+    assert all(s["msg_count"] == 1 for s in filtered)
 
 
-def test_stats_by_day(db):
+def test_stats_by_day_and_room_filter(db):
     _seed(db)
     days = {d["day"]: d["msg_count"] for d in cadb.stats_by_day()}
     assert days == {"2026-08-10": 1, "2026-08-12": 1, "2026-09-22": 2}
     # 按日期升序
     assert [d["day"] for d in cadb.stats_by_day()] == sorted(days)
-
-
-def test_stats_by_day_room_filter(db):
-    _seed(db)
-    days = cadb.stats_by_day(room_id="room_b")
-    assert len(days) == 1 and days[0]["msg_count"] == 1
+    one_room = cadb.stats_by_day(room_id="room_b")
+    assert len(one_room) == 1 and one_room[0]["msg_count"] == 1
 
 
 # ==================== 三维透视 ====================
 
-def test_query_pivot_untagged_goes_to_uncategorized(db):
+def test_query_pivot_untagged_tagged_and_filters(db):
     _seed(db)
     rows = cadb.query_pivot()
     assert len(rows) == 2          # 两个群各一行
     assert {r["category"] for r in rows} == {cadb.UNCATEGORIZED}
     by_room = {r["room_id"]: r for r in rows}
     assert by_room["after_sales"]["msg_count"] == 3
+
+    # 打过标的按标签分类，其余归「未分类」——未分类可能每个群一行，需按类求和
+    cadb.add_tag("m1", "设备卡死", matched_rule="卡死|卡住", confidence=0.9)
+    rows = cadb.query_pivot()
+    cats = {}
+    for r in rows:
+        cats[r["category"]] = cats.get(r["category"], 0) + r["msg_count"]
+    assert cats["设备卡死"] == 1
+    assert cats[cadb.UNCATEGORIZED] == 3
+    # m2/m3 在 after_sales、m4 在 room_b → 未分类确实分成两行
+    uncat_rows = [r for r in rows if r["category"] == cadb.UNCATEGORIZED]
+    assert len(uncat_rows) == 2
+    assert {r["room_id"] for r in uncat_rows} == {"after_sales", "room_b"}
+
+    cadb.add_tag("m4", "电池/电源")
+    assert {r["category"] for r in cadb.query_pivot(category="设备卡死")} == \
+        {"设备卡死"}
+    assert {r["category"] for r in cadb.query_pivot(category=cadb.UNCATEGORIZED)} \
+        == {cadb.UNCATEGORIZED}
+
+    only_room = cadb.query_pivot(room_id="room_b")
+    assert len(only_room) == 1 and only_room[0]["room_id"] == "room_b"
+    by_date = cadb.query_pivot(date_from="2026-08-10", date_to="2026-08-10")
+    assert len(by_date) == 1 and by_date[0]["msg_count"] == 1
 
 
 def test_query_pivot_groups_by_room_id_not_room_name(db):
@@ -355,38 +361,7 @@ def test_query_pivot_groups_by_room_id_not_room_name(db):
     assert {r["room_name"] for r in rows} == {"售后群"}
 
 
-def test_query_pivot_with_tags(db):
-    """打过标的按标签分类，其余归「未分类」——未分类可能每个群一行，需按类求和"""
-    _seed(db)
-    cadb.add_tag("m1", "设备卡死", matched_rule="卡死|卡住", confidence=0.9)
-    rows = cadb.query_pivot()
-    cats = {}
-    for r in rows:
-        cats[r["category"]] = cats.get(r["category"], 0) + r["msg_count"]
-    assert cats["设备卡死"] == 1
-    assert cats[cadb.UNCATEGORIZED] == 3
-    # m2/m3 在 after_sales、m4 在 room_b → 未分类确实分成两行
-    uncat_rows = [r for r in rows if r["category"] == cadb.UNCATEGORIZED]
-    assert len(uncat_rows) == 2
-    assert {r["room_id"] for r in uncat_rows} == {"after_sales", "room_b"}
 
-
-def test_query_pivot_category_filter(db):
-    _seed(db)
-    cadb.add_tag("m1", "设备卡死")
-    cadb.add_tag("m4", "电池/电源")
-    assert {r["category"] for r in cadb.query_pivot(category="设备卡死")} == \
-        {"设备卡死"}
-    assert {r["category"] for r in cadb.query_pivot(category=cadb.UNCATEGORIZED)} \
-        == {cadb.UNCATEGORIZED}
-
-
-def test_query_pivot_room_and_date_filter(db):
-    _seed(db)
-    rows = cadb.query_pivot(room_id="room_b")
-    assert len(rows) == 1 and rows[0]["room_id"] == "room_b"
-    rows2 = cadb.query_pivot(date_from="2026-08-10", date_to="2026-08-10")
-    assert len(rows2) == 1 and rows2[0]["msg_count"] == 1
 
 
 def test_query_pivot_empty_tags_still_uncategorized(db):

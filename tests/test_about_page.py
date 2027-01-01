@@ -432,6 +432,11 @@ def test_legacy_reexports_and_links_html_escaping():
                                     ("源码", "https://example.com/c")])
     assert "A&lt;B" in html and "&amp;b=2" in html
     assert "&nbsp;&nbsp;|&nbsp;&nbsp;" in html
+    plain = AboutDialog._links_html([("源码", "https://example.com/a"),
+                                     ("反馈", "https://example.com/b")])
+    assert '<a href="https://example.com/a">源码</a>' in plain
+    assert '<a href="https://example.com/b">反馈</a>' in plain
+    assert "&nbsp;&nbsp;|&nbsp;&nbsp;" in plain
 
 
 def test_about_dialog_uses_compact_view_and_fits_host(qapp):

@@ -121,37 +121,22 @@ def _mode(monkeypatch, fade, bigscreen=False, over=True):
 
 # ==================== 模式解析 ====================
 
-def test_mode_auto_over_threshold_is_snapshot(qapp, monkeypatch):
-    """auto 在超阈值机器上改用快照淡入（P0-1 的降级不再等于「没动画」）"""
+def test_mode_matrix(qapp, monkeypatch):
+    """超阈值下 auto 走快照、显式快照保留、card/opacity/direct 归一到直显、
+    大屏一键全降级；未超阈值保持原样；配置脏值按 auto 处理"""
+    real_get = perf.get_dialog_fade_mode
     assert _mode(monkeypatch, "auto") == "snapshot"
-
-
-def test_mode_explicit_snapshot_survives_degrade(qapp, monkeypatch):
     assert _mode(monkeypatch, "snapshot") == "snapshot"
-
-
-def test_mode_explicit_values_converge_to_direct(qapp, monkeypatch):
-    """超阈值下 'card'/'opacity' 被降级接管（既有回归用例的契约）"""
     assert _mode(monkeypatch, "card") == "direct"
     assert _mode(monkeypatch, "opacity") == "direct"
     assert _mode(monkeypatch, "direct") == "direct"
-
-
-def test_mode_bigscreen_wins_over_everything(qapp, monkeypatch):
-    """大屏性能模式是一键全量降级：连快照也不留"""
     assert _mode(monkeypatch, "snapshot", bigscreen=True) == "direct"
     assert _mode(monkeypatch, "card", bigscreen=True) == "direct"
-
-
-def test_mode_under_threshold_unchanged(qapp, monkeypatch):
-    """未超阈值：auto 仍是卡片级淡入，显式值照还（零回归）"""
     assert _mode(monkeypatch, "auto", over=False) == "card"
     assert _mode(monkeypatch, "snapshot", over=False) == "snapshot"
     assert _mode(monkeypatch, "opacity", over=False) == "opacity"
 
-
-def test_mode_dirty_value_falls_back_to_auto(qapp, monkeypatch):
-    """配置里的脏值按 auto 处理（'card' 是 auto 在未超阈值下的落点）"""
+    monkeypatch.setattr(perf, "get_dialog_fade_mode", real_get)
     monkeypatch.setattr(perf, "is_bigscreen_mode", lambda: False)
     monkeypatch.setattr(perf, "_over_dpi_degrade", lambda *a, **k: False)
     monkeypatch.setattr(perf, "_dialog_fade_mode", "whatever")

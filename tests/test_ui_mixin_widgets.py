@@ -2,7 +2,6 @@
 r"""UIMixin 模块级控件的离线基线测试（P0，拆分前先锁行为）。
 
 覆盖：
-- AboutDialog 链接富文本拼装（纯静态，不实例化）；
 - NewLogDialog 四态状态机（idle/organizing/organized/uploading）与按钮分发；
 - _ShortcutKeyEdit 录制/清空/忽略单独修饰键。
 
@@ -21,9 +20,6 @@ from PySide6.QtGui import QKeyEvent, QKeySequence
 from PySide6.QtWidgets import QApplication, QWidget
 
 from main_window.ui_mixin import (
-    ABOUT_LINKS,
-    ABOUT_OSS_LIBS,
-    AboutDialog,
     NewLogDialog,
     UIMixin,
     _ShortcutKeyEdit,
@@ -48,21 +44,6 @@ def host(qapp):
     w = QWidget()
     yield w
     w.deleteLater()
-
-
-# ==================== AboutDialog ====================
-
-def test_links_html_renders_anchor_per_item():
-    html = AboutDialog._links_html([("源码", "https://example.com/a"),
-                                    ("反馈", "https://example.com/b")])
-    assert '<a href="https://example.com/a">源码</a>' in html
-    assert '<a href="https://example.com/b">反馈</a>' in html
-    assert "&nbsp;&nbsp;|&nbsp;&nbsp;" in html
-
-
-def test_about_link_tables_have_license_entries():
-    assert any("GPL" in title for title, _ in ABOUT_LINKS)
-    assert any("Fluent-Widgets" in title for title, _ in ABOUT_OSS_LIBS)
 
 
 def test_ui_mixin_theme_helpers_delegate_to_policy(monkeypatch):

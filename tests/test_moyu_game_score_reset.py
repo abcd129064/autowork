@@ -29,47 +29,32 @@ def isolated_state(monkeypatch):
     monkeypatch.setattr(moyu_widgets, "save_moyu_state", lambda patch: None)
 
 
-def test_2048_r_key_reset_clears_score(qapp):
-    """2048：R 键路径（board.reset）必须把本局得分清零"""
-    w = Game2048Widget()
-    # 模拟两步合并得分
-    w._board.score_changed.emit(100)
-    w._board.score_changed.emit(50)
-    assert w._score == 150
-    assert "150" in w._lbl_score.text()
-
-    # R 键在 keyPressEvent 里就是调 board.reset()
-    w._board.reset()
-    assert w._score == 0
-    assert w._lbl_score.text() == "得分：0"
+def test_2048_reset_paths_clear_score(qapp):
+    """2048：R 键（board.reset）与「重新开始」按钮两条路径都必须把本局得分清零"""
+    for initial, trigger in ((100, lambda w: w._board.reset()),
+                             (88, lambda w: w._restart())):
+        w = Game2048Widget()
+        w._board.score_changed.emit(initial)
+        assert w._score == initial
+        assert str(initial) in w._lbl_score.text()
+        trigger(w)
+        assert w._score == 0
+        assert w._lbl_score.text() == "得分：0"
 
 
-def test_2048_restart_button_clears_score(qapp):
-    """2048：「重新开始」按钮路径同样清零"""
-    w = Game2048Widget()
-    w._board.score_changed.emit(88)
-    assert w._score == 88
-    w._restart()
-    assert w._score == 0
-    assert w._lbl_score.text() == "得分：0"
-
-
-def test_snake_new_round_after_over_clears_score(qapp):
-    """贪吃蛇：终局后按方向键/「开始」开新局，上一局分数不得带入"""
+def test_snake_new_round_and_restart_clear_score(qapp):
+    """贪吃蛇：终局后开新局（方向键/开始）与「重开」按钮两条路径都要清零"""
+    # 终局后 start() 开新局（= 方向键/开始按钮的真实路径）
     w = SnakeWidget()
     w._board.score_changed.emit(10)
     w._board.score_changed.emit(20)
     assert w._score == 30
-
-    # 一局打完进入 over，随后 start() 开新局（= 方向键/开始按钮的真实路径）
     w._board._state = "over"
     w._board.start()
     assert w._score == 0
     assert w._lbl_score.text() == "得分：0"
 
-
-def test_snake_restart_button_clears_score(qapp):
-    """贪吃蛇：「重开」按钮路径清零"""
+    # 「重开」按钮路径
     w = SnakeWidget()
     w._board.score_changed.emit(10)
     assert w._score == 10

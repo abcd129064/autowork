@@ -18,19 +18,17 @@ _SPEC = importlib.util.spec_from_file_location(
 qs = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(qs)
 
-import pytest  # noqa: E402
 
-
-@pytest.mark.parametrize("raw, expected", [
-    ("2026-08-22 21:14:33", "08-22 21:14"),
-    ("2026-08-22 21:14", "08-22 21:14"),
-    ("2026-08-22", "2026-08-22"),
-    (" 2026-08-22 21:14:33 ", "08-22 21:14"),
-    ("", ""),
-    (None, ""),
-])
-def test_short_dt_keeps_existing_contract(raw, expected):
-    assert qs.short_dt(raw) == expected
+def test_short_dt_keeps_existing_contract():
+    for raw, expected in [
+            ("2026-08-22 21:14:33", "08-22 21:14"),
+            ("2026-08-22 21:14", "08-22 21:14"),
+            ("2026-08-22", "2026-08-22"),
+            (" 2026-08-22 21:14:33 ", "08-22 21:14"),
+            ("", ""),
+            (None, ""),
+        ]:
+        assert qs.short_dt(raw) == expected
 
 
 def test_build_filters_defaults_are_empty_strings_not_none():
@@ -64,44 +62,44 @@ def test_build_filters_keeps_real_type_and_strips_it():
     assert got["keyword"] == ""
 
 
-@pytest.mark.parametrize("total, size, expected", [
-    (0, 60, 1),
-    (1, 60, 1),
-    (60, 60, 1),
-    (61, 60, 2),
-    (120, 60, 2),
-    (121, 60, 3),
-    (5, 0, 5),     # size 非法时按 1 处理
-    (0, 0, 1),
-    (None, None, 1),
-])
-def test_pages_of_edges(total, size, expected):
-    assert qs.pages_of(total, size) == expected
+def test_pages_of_edges():
+    for total, size, expected in [
+            (0, 60, 1),
+            (1, 60, 1),
+            (60, 60, 1),
+            (61, 60, 2),
+            (120, 60, 2),
+            (121, 60, 3),
+            (5, 0, 5),     # size 非法时按 1 处理
+            (0, 0, 1),
+            (None, None, 1),
+        ]:
+        assert qs.pages_of(total, size) == expected
 
 
-@pytest.mark.parametrize("page_no, total, size, expected", [
-    (1, 65, 60, "1 / 2"),
-    (2, 65, 60, "2 / 2"),
-    (1, 0, 60, "1 / 1"),
-    (3, 5, 0, "3 / 5"),
-])
-def test_pager_text_matches_ui_copy(page_no, total, size, expected):
-    assert qs.pager_text(page_no, total, size) == expected
+def test_pager_text_matches_ui_copy():
+    for page_no, total, size, expected in [
+            (1, 65, 60, "1 / 2"),
+            (2, 65, 60, "2 / 2"),
+            (1, 0, 60, "1 / 1"),
+            (3, 5, 0, "3 / 5"),
+        ]:
+        assert qs.pager_text(page_no, total, size) == expected
 
 
 _COLS = [("creator", "填写人"), ("issue_type", "类型"), ("problem", "问题")]
 
 
-@pytest.mark.parametrize("col, expected", [
-    (1, "creator"),
-    (2, "issue_type"),
-    (3, "problem"),
-    (0, None),   # 勾选列
-    (4, None),   # 越界
-    (-1, None),
-])
-def test_col_key_maps_after_check_column(col, expected):
-    assert qs.col_key(col, _COLS, check_col=0) == expected
+def test_col_key_maps_after_check_column():
+    for col, expected in [
+            (1, "creator"),
+            (2, "issue_type"),
+            (3, "problem"),
+            (0, None),   # 勾选列
+            (4, None),   # 越界
+            (-1, None),
+        ]:
+        assert qs.col_key(col, _COLS, check_col=0) == expected
 
 
 def test_col_key_honours_custom_check_column():

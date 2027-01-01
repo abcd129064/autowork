@@ -50,28 +50,17 @@ def textwrap_getsource(func):
 
 # ---- 不变式 1：GUI 回调零同步查询 ----------------------------------------
 
-def test_table_populate_has_no_sync_db_query():
-    """球桌页 _populate 不得同步查库（旧版 get_submission_stats 即卡死根因）"""
-    calls = _body_calls_clean(tp.TablePage._populate)
-    assert not calls, f"_populate 出现同步 table_db 调用: {calls}"
-
-
-def test_table_on_query_finished_has_no_sync_db_query():
-    calls = _body_calls_clean(tp.TablePage._on_query_finished)
-    assert not calls, f"_on_query_finished 出现同步 table_db 调用: {calls}"
-
-
-def test_table_xqzg_live_done_saves_via_worker():
-    """xqzg 实时行落库必须走 Worker，不允许 GUI 线程同步 save_xqzg"""
+def test_gui_callbacks_have_no_sync_db_query_guard():
+    for label, func in (
+            ("TablePage._populate", tp.TablePage._populate),
+            ("TablePage._on_query_finished", tp.TablePage._on_query_finished),
+            ("HealthPage._refresh_display", hp.HealthPage._refresh_display)):
+        calls = _body_calls_clean(func)
+        assert not calls, f"{label} 出现同步 table_db 调用: {calls}"
+    # xqzg 实时行落库必须走 Worker，不允许 GUI 线程同步 save_xqzg
     src = textwrap_getsource(tp.TablePage._on_xqzg_live_done)
     assert "_DBQueryWorker(table_db.save_xqzg" in src, \
         "xqzg 实时行落库未走 Worker（GUI 线程同步写库会冻结界面）"
-
-
-def test_health_refresh_display_has_no_sync_db_query():
-    """健康页定时刷新不得 GUI 线程同步查库（闪断窗口内会整界面冻结）"""
-    calls = _body_calls_clean(hp.HealthPage._refresh_display)
-    assert not calls, f"_refresh_display 出现同步 table_db 调用: {calls}"
 
 
 # ---- 不变式 2：Worker 中断检查点 ------------------------------------------

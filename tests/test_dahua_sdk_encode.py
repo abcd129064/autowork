@@ -101,20 +101,20 @@ def _client(sdk):
 # ------------------------------------------------------------------ 错误翻译
 
 
-@pytest.mark.parametrize("raw,kind", [
-    ("Error occurs when verify returned data.", "rejected"),
-    ("The device does not support current operation.", "unsupported"),
-    ("The current SDK does not support this funcntion.", "unsupported"),
-    ("Protocol error it may result from network timeout", "transport"),
-    ("User parameter is illegal", "illegal"),
-    ("something nobody has seen", "other"),
-])
-def test_classify_error_categorises(raw, kind):
+def test_classify_error_categorises():
     """设备拒收 / 固件不支持 / 链路超时必须分开归类：只有第三类值得重试"""
-    hint, got = classify_error(raw)
-    assert got == kind
-    if kind != "other":
-        assert hint != raw, "认得出的错误码要翻成中文处置建议"
+    for raw, kind in [
+            ("Error occurs when verify returned data.", "rejected"),
+            ("The device does not support current operation.", "unsupported"),
+            ("The current SDK does not support this funcntion.", "unsupported"),
+            ("Protocol error it may result from network timeout", "transport"),
+            ("User parameter is illegal", "illegal"),
+            ("something nobody has seen", "other"),
+        ]:
+        hint, got = classify_error(raw)
+        assert got == kind
+        if kind != "other":
+            assert hint != raw, "认得出的错误码要翻成中文处置建议"
 
 
 def test_protocol_error_is_translated_into_actionable_text():

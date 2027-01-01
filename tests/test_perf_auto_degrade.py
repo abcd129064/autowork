@@ -64,16 +64,12 @@ def test_baseline_rate_keeps_default(qapp, monkeypatch):
     assert perf.get_effective_degrade_pixels() == 6_000_000
 
 
-def test_slow_machine_lowers_threshold(qapp, monkeypatch):
-    """慢一倍 → 阈值减半 300 万（更早降级）"""
-    _rate(monkeypatch, perf._AUTO_REF_MS_PER_MPX * 2)
-    assert perf.get_auto_degrade_pixels() == 3_000_000
-
-
-def test_fast_machine_raises_threshold(qapp, monkeypatch):
-    """快一倍 → 阈值翻倍 1200 万（少打扰）"""
-    _rate(monkeypatch, perf._AUTO_REF_MS_PER_MPX / 2)
-    assert perf.get_auto_degrade_pixels() == 12_000_000
+def test_machine_speed_pair_scales_threshold(qapp, monkeypatch):
+    """慢一倍 → 阈值减半 300 万（更早降级）；快一倍 → 阈值翻倍 1200 万（少打扰）"""
+    for factor, expected in ((2, 3_000_000), (0.5, 12_000_000)):
+        monkeypatch.setattr(perf, "_auto_limit", None)
+        _rate(monkeypatch, perf._AUTO_REF_MS_PER_MPX * factor)
+        assert perf.get_auto_degrade_pixels() == expected
 
 
 def test_ratio_clamped_both_ends(qapp, monkeypatch):

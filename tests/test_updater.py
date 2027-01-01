@@ -71,17 +71,17 @@ def _patch_get(monkeypatch, resp=None, exc=None, recorder=None):
 
 # ==================== 版本比较 ====================
 
-@pytest.mark.parametrize("v,expected", [
-    ("3.11.273", (3, 11, 273)),
-    ("3.11.273-refactor/fluent-window", (3, 11, 273)),
-    ("0.0.0", (0, 0, 0)),
-    ("v1.2.3", (1, 2, 3)),
-    ("", (0, 0, 0)),
-    ("abc", (0, 0, 0)),
-    (None, (0, 0, 0)),
-])
-def test_parse_version(v, expected):
-    assert updater.parse_version(v) == expected
+def test_parse_version():
+    for v, expected in [
+            ("3.11.273", (3, 11, 273)),
+            ("3.11.273-refactor/fluent-window", (3, 11, 273)),
+            ("0.0.0", (0, 0, 0)),
+            ("v1.2.3", (1, 2, 3)),
+            ("", (0, 0, 0)),
+            ("abc", (0, 0, 0)),
+            (None, (0, 0, 0)),
+        ]:
+        assert updater.parse_version(v) == expected
 
 
 def test_parse_version_takes_leftmost_match():
@@ -94,18 +94,18 @@ def test_parse_version_v_prefix_does_not_silently_disable_updates():
     assert updater.is_newer("v3.11.280", "3.11.273") is True
 
 
-@pytest.mark.parametrize("remote,local,expect", [
-    ("3.11.274", "3.11.273", True),
-    ("3.12.0", "3.11.999", True),
-    ("4.0.0", "3.99.99", True),
-    ("3.11.273", "3.11.273", False),          # 相等不算新
-    ("3.11.272", "3.11.273", False),
-    ("0.0.0", "3.11.273", False),             # 占位版本永不触发
-    ("3.11.274-feature/x", "3.11.273", True),  # 后缀不挡比较
-    ("3.11.273-a", "3.11.273-b", False),      # 后缀不参与比较
-])
-def test_is_newer(remote, local, expect):
-    assert updater.is_newer(remote, local) is expect
+def test_is_newer():
+    for remote, local, expect in [
+            ("3.11.274", "3.11.273", True),
+            ("3.12.0", "3.11.999", True),
+            ("4.0.0", "3.99.99", True),
+            ("3.11.273", "3.11.273", False),          # 相等不算新
+            ("3.11.272", "3.11.273", False),
+            ("0.0.0", "3.11.273", False),             # 占位版本永不触发
+            ("3.11.274-feature/x", "3.11.273", True),  # 后缀不挡比较
+            ("3.11.273-a", "3.11.273-b", False),      # 后缀不参与比较
+        ]:
+        assert updater.is_newer(remote, local) is expect
 
 
 # ==================== latest.json 解析 ====================

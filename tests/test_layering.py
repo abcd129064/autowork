@@ -12,8 +12,6 @@ import ast
 import os
 from functools import lru_cache
 
-import pytest
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 守卫覆盖的运行时包；vendor 是第三方绑定，不参与
@@ -75,20 +73,20 @@ def _violations(package, forbidden):
     return out
 
 
-@pytest.mark.parametrize("package", sorted(FORBIDDEN))
-def test_no_upward_imports(package):
+def test_no_upward_imports():
     """下层包不得 import 上层包，已知待处理的边逐条登记"""
-    found = _violations(package, FORBIDDEN[package])
-    known = {edge for edge in KNOWN_EDGES if edge[0].split("/")[0] == package}
-    assert not found - known, sorted(found - known)
-    # 已消除的边必须从 KNOWN_EDGES 删掉，否则白名单会悄悄变宽
-    assert not known - found, sorted(known - found)
+    for package in sorted(FORBIDDEN):
+        found = _violations(package, FORBIDDEN[package])
+        known = {edge for edge in KNOWN_EDGES if edge[0].split("/")[0] == package}
+        assert not found - known, sorted(found - known)
+        # 已消除的边必须从 KNOWN_EDGES 删掉，否则白名单会悄悄变宽
+        assert not known - found, sorted(known - found)
 
 
-@pytest.mark.parametrize("package", PACKAGES)
-def test_runtime_never_imports_tools(package):
+def test_runtime_never_imports_tools():
     """运行时代码不依赖开发脚本目录（AGENTS.md §3.2）"""
-    assert not _violations(package, {"tools"})
+    for package in PACKAGES:
+        assert not _violations(package, {"tools"})
 
 
 ROOT_ENTRY_FILES = (
@@ -96,10 +94,10 @@ ROOT_ENTRY_FILES = (
 )
 
 
-@pytest.mark.parametrize("rel", ROOT_ENTRY_FILES)
-def test_root_entry_modules_never_import_tools(rel):
+def test_root_entry_modules_never_import_tools():
     """PACKAGES 之外的根目录运行入口同样不得依赖 tools/。"""
-    assert not (_import_tops(rel) & {"tools"})
+    for rel in ROOT_ENTRY_FILES:
+        assert not (_import_tops(rel) & {"tools"})
 
 
 # core 属基础层，不应反向 import database；现存唯一一条历史边登记在此，新增即失败

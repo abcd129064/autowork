@@ -53,12 +53,9 @@ def settings(monkeypatch):
 
 # ==================== tcp_servers 存取 ====================
 
-def test_load_tcp_servers_filters_invalid(settings):
+def test_load_tcp_servers_filters_invalid_and_non_list(settings):
     settings["tcp_servers"] = ["a:1", "", "  ", 123, None, "b:2"]
     assert rh.load_tcp_servers() == ["a:1", "b:2"]
-
-
-def test_load_tcp_servers_non_list(settings):
     settings["tcp_servers"] = "bad"
     assert rh.load_tcp_servers() == []
 

@@ -212,23 +212,16 @@ def _func_src(text, name):
     return rest[:nxt.start()] if nxt else rest
 
 
-def test_table_page_wiring_contract():
-    text = _read("windows/management/table_page.py")
-    assert "self._skeleton = TableSkeleton(self._table)" in text
-    assert "self._skeleton.begin()" in _func_src(text, "_load_local")
-    assert "self._skeleton.end()" in _func_src(text, "_on_query_finished")
-    assert "self._skeleton.end()" in _func_src(text, "_on_query_error")
-    # 错误信号必须接到收骨架的槽，不能只弹提示
-    assert "error.connect(self._on_query_error)" in _func_src(text, "_load_local")
-
-
-def test_device_page_wiring_contract():
-    text = _read("windows/management/device_page.py")
-    assert "self._skeleton = TableSkeleton(self._table)" in text
-    assert "self._skeleton.begin()" in _func_src(text, "_load_local")
-    assert "self._skeleton.end()" in _func_src(text, "_on_query_finished")
-    assert "self._skeleton.end()" in _func_src(text, "_on_query_error")
-    assert "error.connect(self._on_query_error)" in _func_src(text, "_load_local")
+def test_table_and_device_page_wiring_contract():
+    for rel in ("windows/management/table_page.py",
+                "windows/management/device_page.py"):
+        text = _read(rel)
+        assert "self._skeleton = TableSkeleton(self._table)" in text, rel
+        assert "self._skeleton.begin()" in _func_src(text, "_load_local"), rel
+        assert "self._skeleton.end()" in _func_src(text, "_on_query_finished"), rel
+        assert "self._skeleton.end()" in _func_src(text, "_on_query_error"), rel
+        # 错误信号必须接到收骨架的槽，不能只弹提示
+        assert "error.connect(self._on_query_error)" in _func_src(text, "_load_local"), rel
 
 
 def test_records_page_loading_branch_contract():

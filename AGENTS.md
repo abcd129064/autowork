@@ -3,7 +3,7 @@
 > 适用对象：所有在本仓库工作的编码 agent（以及新加入的人类开发者）。
 > 本文件是**硬约束**，不是建议。与临时指令冲突时，先提问再动手。
 > 维护规则：目录结构 / 验证基线 / 命名规则发生变化时，**同一次提交内**更新本文件。
-> 最后更新：2026-12-31（§2.7 新增模块和改造已有模块时优先复用项目组件）
+> 最后更新：2027-01-01（§4 第 2 条测试策略：默认定向单测，全量只在公共底座改动/跨模块重构/发版前/用户要求时执行；§5.2 补测试成本说明）
 
 ---
 
@@ -11,7 +11,8 @@
 
 | 我要做什么 | 去哪里 |
 | --- | --- |
-| 跑离线单测 | `pytest tests/ -q`（只有 `tests/test_*.py` 会被收集） |
+| 跑离线单测（默认定向） | `pytest tests/test_<相关模块>.py -q`（只收集 `tests/test_*.py`；全量仅在 §4 第 2 条触发条件下执行） |
+| 跑离线单测（全量） | `pytest tests/ -q`（约 2658 条、8–10 分钟；公共底座改动、跨模块重构、发版前或用户要求时才跑） |
 | 跑真机 / GUI 冒烟 | `python tools/smoke/<name>.py`（需显式指定解释器，见 §5） |
 | 做性能对比 / 视觉回归 | `python tools/perf/<name>.py` |
 | 探线上接口、抓字段 | `python tools/probe/probe_*.py`（默认只读） |
@@ -279,8 +280,18 @@ sys.path.insert(0, ROOT)
 
 1. `python tools/check_refs.py --all` → **rc=0**（新增断链必须修；
    `KNOWN_STALE` 里的既有债务不计失败，但不要把新文件加进这个白名单）。
-2. `pytest tests/ -q`（§5.1 全依赖解释器）→ **同一解释器前后对比无新增失败**；
-   不跨解释器套用 §5.2 里 `E:\ANACONDA` 缺依赖环境的 744/49 历史基线（详见 §5.2）。
+2. **定向单测（默认，§5.1 全依赖解释器）**：`pytest tests/test_<相关模块>.py -q`，
+   覆盖改动文件对应的测试文件以及直接依赖其接口的测试；判定标准为**同一解释器下无新增失败**
+   （不跨解释器套用 §5.2 里 `E:\ANACONDA` 缺依赖环境的 744/49 历史基线，详见 §5.2）。
+   **全量 `pytest tests/ -q` 不再作为每次提交的必跑项**，只在以下情况执行：
+   - 改动公共底座：`database/schema.py`、`database/backend.py`、`database/table_db.py`、
+     `core/app_settings.py`、`core/app_paths.py`、`core/theme_qss.py`、`workers/` 基类、
+     `tests/conftest.py`、`styles/*.qss`；
+   - 跨模块重构、删除测试文件或移动公共符号；
+   - 发版 / 发布更新包前；
+   - 用户明确要求。
+   全量套件存在已知的时序/顺序敏感抖动（见 §5.2 测试成本说明），全量失败先用单文件复跑定性，
+   不要直接判为回归。
 3. `python -m compileall -q tools design tests` → rc=0（语法与缩进无破坏）。
 4. `git status --porcelain -uall` → 没有预期外的新文件；临时产物都在
    `tools/_scratch/` 内；没有 `_` 前缀文件被误加。
@@ -288,11 +299,11 @@ sys.path.insert(0, ROOT)
 6. 改动了目录结构 → `README.md`「项目结构」段已同步。
 7. 改动了 `docs/API.md` 里登记的公开接口 → 跑 `python tools/api_doc_audit.py --strict`（要求 rc=0）。
 8. 没有触碰 §3.1 的禁改文件。
-9. 改动了用户可见文案 → 跑中点自检 + 截图对比 + `pytest tests/ -q`。
+9. 改动了用户可见文案 → 跑中点自检 + 截图对比 + 定向跑对应文案/界面测试。
    `windows/aftersale/records/query_state.py` 的页脚与 tooltip 文案被单测锁定，
    改格式必须同步改测试断言。
-10. 改动了样式值 → 跑 `core.design_tokens.ui_self_check()`（返回空列表）
-    + 亮暗双主题截图对比 + `pytest tests/ -q`；
+10. 改动了样式值 → 跑 `core.design_tokens.ui_self_check()`（返回空列表）+ 亮暗双主题截图对比
+    + 定向跑对应主题/界面测试（如 `tests/test_theme_policy.py`、`tests/test_ops_link_colors.py`）；
     确认没有引入新的硬编码十六进制或像素字面量。
 
 ---
@@ -314,6 +325,12 @@ sys.path.insert(0, ROOT)
 
 ### 5.2 测试基线（区分解释器；下表为 2026-10-06 `E:\ANACONDA` 历史快照）
 
+> **测试成本（2027-01-01）**：全量收集约 2658 条、单次 8–10 分钟，精简后仍不适合每次提交都跑；
+> 默认跑定向子集，全量只在 §4 第 2 条触发条件下执行。全量套件有已知 offscreen 时序/顺序敏感项
+> （`test_status_bar::test_show_status_message_clears_after_timeout`、`test_stress_smoke` 两例
+> 在原基线即失败或受环境影响；`test_theme_switch_atomic`、`test_multicol_scroll_perf`、
+> `test_nav_transition` 在全量中偶发失败、单跑通过），全量红项先单跑复核再定性。
+>
 > **重要修订（2026-12-29）**：`tests/test_*.py` 已增至约 160 个（旧 §1.1 写 59 个、下表 784 项采集
 > 均为历史时点数据）。下表 744/49 基线来自缺依赖的 `E:\ANACONDA`，在 WorkBuddy venv 全依赖解释器下
 > **不适用**（全依赖下会真实执行 Qt/网络 worker 测试，且存在 `record_uuid` UNIQUE 等代码态失败）。
@@ -331,7 +348,6 @@ sys.path.insert(0, ROOT)
 | `tests/test_frps_phase2.py` failed | 6 | 缺 `qfluentwidgets`（`main_window/main_window.py`） |
 | `tests/test_state_sync_fixes.py` failed | 5 | 缺 `qfluentwidgets` |
 | `tests/test_todesk_column.py` failed | 5 | 缺 `paramiko`（`workers/network_workers.py`） |
-| `tests/test_mysql_sync_removed.py` failed | 1 | 缺 `qfluentwidgets`（`windows/management/common.py`） |
 | `tests/test_data_retention.py::test_table_size_bytes_sqlite_dbstat` failed | 1 | 该解释器的 SQLite 未编译 `dbstat` 虚表 |
 
 > 该数字会随他人未提交的工作漂移（本仓常有多会话并行改动）。**判定标准不变**：

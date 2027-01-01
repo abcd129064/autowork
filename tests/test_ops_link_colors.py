@@ -14,14 +14,10 @@ pytest.importorskip("PySide6")
 from core.ops_link_delegate import _link_color
 
 
-def test_ghost_is_light_gray_on_dark_theme():
-    """深色主题：ghost 链接必须用浅灰字（#c8d0dc）"""
-    assert _link_color("ghost", dark=True).name().lower() == "#c8d0dc"
-
-
-def test_ghost_is_dark_gray_on_light_theme():
-    """浅色主题：ghost 链接必须用深灰字（#333333）"""
-    assert _link_color("ghost", dark=False).name().lower() == "#333333"
+def test_ghost_colors_follow_theme_polarity():
+    """深色主题 #c8d0dc 浅灰字、浅色主题 #333333 深灰字"""
+    for dark, expected in ((True, "#c8d0dc"), (False, "#333333")):
+        assert _link_color("ghost", dark=dark).name().lower() == expected
 
 
 def test_ghost_luminance_direction_guard():

@@ -26,32 +26,23 @@ def test_scale_100_leaves_env_unset(monkeypatch):
     assert calls == []
 
 
-def test_scale_150_sets_factor_and_warns_on_150_system(monkeypatch):
-    _clean_env(monkeypatch)
-    monkeypatch.setattr(perf, "detect_system_scale_percent", lambda: 150)
-    calls = []
-    monkeypatch.setattr(perf, "set_dpi_stack_warning",
-                        lambda *a: calls.append(a))
-
-    ui_scale.apply_dpi_scale({"dpi_scale": 150})
-
+def test_scale_125_and_150_factor_and_warning(monkeypatch):
     import os
-    assert os.environ["QT_SCALE_FACTOR"] == "1.5"
-    assert calls == [(150, 150)]
-
-
-def test_scale_125_does_not_warn_below_150_system(monkeypatch):
     _clean_env(monkeypatch)
-    monkeypatch.setattr(perf, "detect_system_scale_percent", lambda: 149)
-    calls = []
-    monkeypatch.setattr(perf, "set_dpi_stack_warning",
-                        lambda *a: calls.append(a))
+    for pct, factor, sys_pct, expected_calls in (
+            (150, "1.5", 150, [(150, 150)]),
+            (125, "1.25", 149, [])):
+        monkeypatch.setattr(perf, "detect_system_scale_percent",
+                            lambda v=sys_pct: v)
+        calls = []
+        monkeypatch.setattr(perf, "set_dpi_stack_warning",
+                            lambda *a: calls.append(a))
 
-    ui_scale.apply_dpi_scale({"dpi_scale": 125})
+        ui_scale.apply_dpi_scale({"dpi_scale": pct})
 
-    import os
-    assert os.environ["QT_SCALE_FACTOR"] == "1.25"
-    assert calls == []
+        assert os.environ["QT_SCALE_FACTOR"] == factor
+        assert calls == expected_calls
+        os.environ.pop("QT_SCALE_FACTOR", None)
 
 
 def test_detect_failure_still_sets_factor(monkeypatch):
@@ -66,6 +57,7 @@ def test_detect_failure_still_sets_factor(monkeypatch):
 
     import os
     assert os.environ["QT_SCALE_FACTOR"] == "1.75"
+    os.environ.pop("QT_SCALE_FACTOR", None)
 
 
 def test_bad_settings_is_silent(monkeypatch):

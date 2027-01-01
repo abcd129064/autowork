@@ -7,8 +7,6 @@ import json
 import os
 import sys
 
-import pytest
-
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_ROOT, "web", "aftersale_api"))
 import sync_core as sc  # noqa: E402
@@ -36,15 +34,15 @@ def test_verify_device_ok():
     assert ok and reason == "ok"
 
 
-@pytest.mark.parametrize("device,token,why", [
-    ("", "secret-token", "missing credentials"),
-    ("desk-001", "", "missing credentials"),
-    ("nope", "secret-token", "unknown device"),
-    ("desk-001", "wrong", "invalid token"),
-])
-def test_verify_device_rejects(device, token, why):
-    ok, reason = sc.verify_device(device, token, _devices(), sc.READ_SCOPE)
-    assert not ok and reason == why
+def test_verify_device_rejects():
+    for device, token, why in [
+            ("", "secret-token", "missing credentials"),
+            ("desk-001", "", "missing credentials"),
+            ("nope", "secret-token", "unknown device"),
+            ("desk-001", "wrong", "invalid token"),
+        ]:
+        ok, reason = sc.verify_device(device, token, _devices(), sc.READ_SCOPE)
+        assert not ok and reason == why
 
 
 def test_verify_device_disabled_is_revocation():
@@ -79,12 +77,12 @@ def test_load_devices_filters_incomplete_records(tmp_path):
     assert set(sc.load_devices(str(p))) == {"a"}
 
 
-@pytest.mark.parametrize("raw,expected", [
-    (0, 1), (1, 1), (499, 499), (500, 500), (501, 500),
-    ("abc", sc.DEFAULT_PAGE_SIZE), (None, sc.DEFAULT_PAGE_SIZE), ("120", 120),
-])
-def test_clamp_page_size(raw, expected):
-    assert sc.clamp_page_size(raw) == expected
+def test_clamp_page_size():
+    for raw, expected in [
+            (0, 1), (1, 1), (499, 499), (500, 500), (501, 500),
+            ("abc", sc.DEFAULT_PAGE_SIZE), (None, sc.DEFAULT_PAGE_SIZE), ("120", 120),
+        ]:
+        assert sc.clamp_page_size(raw) == expected
 
 
 def test_cursor_roundtrip():
@@ -92,9 +90,9 @@ def test_cursor_roundtrip():
     assert sc.decode_cursor(c) == ("2026-11-07 12:00:00", 42)
 
 
-@pytest.mark.parametrize("bad", [None, "", "no-delimiter", "stamp|not-int", "|-1"])
-def test_decode_cursor_invalid_falls_back_to_full(bad):
-    assert sc.decode_cursor(bad) is None
+def test_decode_cursor_invalid_falls_back_to_full():
+    for bad in [None, "", "no-delimiter", "stamp|not-int", "|-1"]:
+        assert sc.decode_cursor(bad) is None
 
 
 def test_contract_declares_unsupported_write_path():
@@ -189,15 +187,15 @@ def test_effective_cols_keeps_business_id_but_drops_server_id():
         sc.effective_cols("kd_status"))
 
 
-@pytest.mark.parametrize("table", ALL_TABLES)
-def test_query_sql_is_table_specific_and_parameterized(table):
-    spec = sc.TABLE_SPECS[table]
-    sql, params = sc.build_query_sql(table, None, 7, active_only=True)
-    assert f"`{table}`" in sql
-    assert f"ORDER BY `{spec['order_col']}` ASC" in sql
-    assert params == [8]  # 多取一行判 has_more
-    assert sql.count("%s") == 1  # 表名/列名来自白名单，值不进 SQL 文本
-    assert ("deleted = 0" in sql) == spec["has_deleted"]
+def test_query_sql_is_table_specific_and_parameterized():
+    for table in ALL_TABLES:
+        spec = sc.TABLE_SPECS[table]
+        sql, params = sc.build_query_sql(table, None, 7, active_only=True)
+        assert f"`{table}`" in sql
+        assert f"ORDER BY `{spec['order_col']}` ASC" in sql
+        assert params == [8]  # 多取一行判 has_more
+        assert sql.count("%s") == 1  # 表名/列名来自白名单，值不进 SQL 文本
+        assert ("deleted = 0" in sql) == spec["has_deleted"]
 
 
 def test_numeric_cursor_tie_is_int_not_string():
@@ -213,33 +211,33 @@ def test_string_cursor_tie_keeps_text():
         "2026-11-18 10:00:00", "D1")
 
 
-@pytest.mark.parametrize("bad", ["a|b|c", "x|not-int", "x|-1", ""])
-def test_bad_numeric_cursor_falls_back_to_full(bad):
-    assert sc.decode_cursor_for("submission_log", bad) is None
+def test_bad_numeric_cursor_falls_back_to_full():
+    for bad in ["a|b|c", "x|not-int", "x|-1", ""]:
+        assert sc.decode_cursor_for("submission_log", bad) is None
 
 
-@pytest.mark.parametrize("table,verb,has_update", [
-    ("aftersale_records", "INSERT INTO", True),
-    ("ledger_records", "INSERT INTO", True),
-    ("device_mapping", "INSERT INTO", True),
-    ("health_alerts", "INSERT INTO", True),
-    ("billiard_tables", "INSERT INTO", True),
-    ("xqzg_status", "INSERT INTO", True),
-    ("submission_log", "INSERT IGNORE INTO", False),
-    ("kd_status", "INSERT INTO", True),
-])
-def test_upsert_sql_matches_strategy(table, verb, has_update):
-    sql = sc.build_upsert_sql(table)
-    assert sql["insert"].startswith(verb)
-    assert (sql["update"] is not None) == has_update
-    assert sql["cols"] == sc.effective_cols(table)
-    assert sql["update_cols"] == tuple(c for c in sql["cols"]
-                                       if c not in sql["key"])
-    assert "DELETE" not in sql["insert"] + (sql["update"] or "")
-    if sc.TABLE_SPECS[table]["strategy"] == "lww":
-        assert "SELECT updated_at" in sql["select"]
-    else:
-        assert "SELECT 1" in sql["select"]
+def test_upsert_sql_matches_strategy():
+    for table, verb, has_update in [
+            ("aftersale_records", "INSERT INTO", True),
+            ("ledger_records", "INSERT INTO", True),
+            ("device_mapping", "INSERT INTO", True),
+            ("health_alerts", "INSERT INTO", True),
+            ("billiard_tables", "INSERT INTO", True),
+            ("xqzg_status", "INSERT INTO", True),
+            ("submission_log", "INSERT IGNORE INTO", False),
+            ("kd_status", "INSERT INTO", True),
+        ]:
+        sql = sc.build_upsert_sql(table)
+        assert sql["insert"].startswith(verb)
+        assert (sql["update"] is not None) == has_update
+        assert sql["cols"] == sc.effective_cols(table)
+        assert sql["update_cols"] == tuple(c for c in sql["cols"]
+                                           if c not in sql["key"])
+        assert "DELETE" not in sql["insert"] + (sql["update"] or "")
+        if sc.TABLE_SPECS[table]["strategy"] == "lww":
+            assert "SELECT updated_at" in sql["select"]
+        else:
+            assert "SELECT 1" in sql["select"]
 
 
 def test_kd_upsert_never_touches_server_id():
@@ -260,15 +258,15 @@ def test_kd_rows_require_both_key_parts():
     assert bad == [] and "missing kd key" in errors[0]
 
 
-@pytest.mark.parametrize("table", ALL_TABLES)
-def test_normalize_rows_length_matches_effective_cols(table):
-    row = {c: "x" for c in sc.TABLE_SPECS[table]["key"]}
-    if table == "kd_status":
-        row["device_code"] = "D1"
-        row["file_path"] = "/p/a.jpg"
-    good, errors = sc.normalize_upsert_rows([row], table)
-    assert not errors
-    assert len(good[0]) == len(sc.effective_cols(table))
+def test_normalize_rows_length_matches_effective_cols():
+    for table in ALL_TABLES:
+        row = {c: "x" for c in sc.TABLE_SPECS[table]["key"]}
+        if table == "kd_status":
+            row["device_code"] = "D1"
+            row["file_path"] = "/p/a.jpg"
+        good, errors = sc.normalize_upsert_rows([row], table)
+        assert not errors
+        assert len(good[0]) == len(sc.effective_cols(table))
 
 
 # ---- 生产 schema 收窄：契约不能宣称不存在的表 ----

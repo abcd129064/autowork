@@ -134,20 +134,16 @@ def test_session_ops_links_shape(hub):
     assert _row_links(work, 2) == ["SSH", "SFTP", "删除"]
 
 
-def test_ops_link_handler_still_routes_rdp(hub):
+def test_ops_link_handler_routes_rdp_and_ssh(hub):
     work = hub.session_work
-    work._refresh_now()
-    work._on_ops_link(0, rh.OPS_COL, "rdp")
-    work._mgr.open_session.assert_called_once_with(
-        "rdp", "snk_11601", "116-01", notifier=work._win)
-
-
-def test_ops_link_handler_routes_ssh(hub):
-    work = hub.session_work
-    work._refresh_now()
-    work._on_ops_link(1, rh.OPS_COL, "ssh")
-    work._mgr.open_session.assert_called_once_with(
-        "ssh", "snk_4008", "40-08", notifier=work._win)
+    for row, proto, target in (
+            (0, "rdp", ("rdp", "snk_11601", "116-01")),
+            (1, "ssh", ("ssh", "snk_4008", "40-08"))):
+        work._refresh_now()
+        work._mgr.open_session.reset_mock()
+        work._on_ops_link(row, rh.OPS_COL, proto)
+        work._mgr.open_session.assert_called_once_with(
+            *target, notifier=work._win)
 
 
 # ---------------- 不变量 2：合并后的四页签与弹出导航一致 ----------------

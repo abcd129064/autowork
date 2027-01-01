@@ -622,60 +622,10 @@ def test_table_names_cover_all_dual_dialect_tables():
 
 # ==================== SQLite 方言逐表等价 ====================
 
-def test_sqlite_ddl_billiard_tables():
-    assert normalize(schema.to_sqlite_ddl("billiard_tables")) == normalize(
-        GOLDEN_SQLITE_DDL["billiard_tables"])
-
-
-def test_sqlite_ddl_sync_meta():
-    assert normalize(schema.to_sqlite_ddl("sync_meta")) == normalize(
-        GOLDEN_SQLITE_DDL["sync_meta"])
-
-
-def test_sqlite_ddl_xqzg_status():
-    assert normalize(schema.to_sqlite_ddl("xqzg_status")) == normalize(
-        GOLDEN_SQLITE_DDL["xqzg_status"])
-
-
-def test_sqlite_ddl_kd_status():
-    assert normalize(schema.to_sqlite_ddl("kd_status")) == normalize(
-        GOLDEN_SQLITE_DDL["kd_status"])
-
-
-def test_sqlite_ddl_submission_log():
-    assert normalize(schema.to_sqlite_ddl("submission_log")) == normalize(
-        GOLDEN_SQLITE_DDL["submission_log"])
-
-
-def test_sqlite_ddl_device_mapping():
-    assert normalize(schema.to_sqlite_ddl("device_mapping")) == normalize(
-        GOLDEN_SQLITE_DDL["device_mapping"])
-
-
-def test_sqlite_ddl_health_alerts():
-    assert normalize(schema.to_sqlite_ddl("health_alerts")) == normalize(
-        GOLDEN_SQLITE_DDL["health_alerts"])
-
-
-def test_sqlite_ddl_aftersale_records():
-    assert normalize(schema.to_sqlite_ddl("aftersale_records")) == normalize(
-        GOLDEN_SQLITE_DDL["aftersale_records"])
-
-
-def test_sqlite_ddl_ledger_records():
-    assert normalize(schema.to_sqlite_ddl("ledger_records")) == normalize(
-        GOLDEN_SQLITE_DDL["ledger_records"])
-
-
-def test_sqlite_ddl_worklog_records():
-    assert normalize(schema.to_sqlite_ddl("worklog_records")) == normalize(
-        GOLDEN_SQLITE_DDL["worklog_records"])
-
-
-def test_sqlite_ddl_worklog_members():
-    assert normalize(schema.to_sqlite_ddl("worklog_members")) == normalize(
-        GOLDEN_SQLITE_DDL["worklog_members"])
-
+def test_sqlite_ddl_matches_golden_for_every_table():
+    for table in schema.TABLE_NAMES:
+        assert normalize(schema.to_sqlite_ddl(table)) == normalize(
+            GOLDEN_SQLITE_DDL[table]), table
 
 def test_worklog_records_indexes_cover_query_paths():
     """两条索引对应记录页的两条主查询：区间+软删除、成员维度汇总"""
@@ -707,21 +657,6 @@ def test_worklog_note_has_no_mysql_default():
 
 # ==================== 企微售后群消息归档表（2026-10-06 新增） ====================
 
-def test_sqlite_ddl_chat_archive_messages():
-    assert normalize(schema.to_sqlite_ddl("chat_archive_messages")) == normalize(
-        GOLDEN_SQLITE_DDL["chat_archive_messages"])
-
-
-def test_sqlite_ddl_chat_archive_tags():
-    assert normalize(schema.to_sqlite_ddl("chat_archive_tags")) == normalize(
-        GOLDEN_SQLITE_DDL["chat_archive_tags"])
-
-
-def test_sqlite_ddl_chat_archive_cursor():
-    assert normalize(schema.to_sqlite_ddl("chat_archive_cursor")) == normalize(
-        GOLDEN_SQLITE_DDL["chat_archive_cursor"])
-
-
 def test_chat_archive_msg_id_is_primary_key():
     """msg_id 必须是双方言主键：跨批次幂等 INSERT 的去重依据"""
     sqlite = schema.to_sqlite_ddl("chat_archive_messages")
@@ -738,60 +673,10 @@ def test_chat_archive_content_has_no_mysql_default():
 
 # ==================== MySQL 方言逐表等价 ====================
 
-def test_mysql_ddl_billiard_tables():
-    assert normalize(schema.to_mysql_ddl("billiard_tables")) == normalize(
-        GOLDEN_MYSQL_DDL["billiard_tables"])
-
-
-def test_mysql_ddl_sync_meta():
-    assert normalize(schema.to_mysql_ddl("sync_meta")) == normalize(
-        GOLDEN_MYSQL_DDL["sync_meta"])
-
-
-def test_mysql_ddl_xqzg_status():
-    assert normalize(schema.to_mysql_ddl("xqzg_status")) == normalize(
-        GOLDEN_MYSQL_DDL["xqzg_status"])
-
-
-def test_mysql_ddl_kd_status():
-    assert normalize(schema.to_mysql_ddl("kd_status")) == normalize(
-        GOLDEN_MYSQL_DDL["kd_status"])
-
-
-def test_mysql_ddl_submission_log():
-    assert normalize(schema.to_mysql_ddl("submission_log")) == normalize(
-        GOLDEN_MYSQL_DDL["submission_log"])
-
-
-def test_mysql_ddl_device_mapping():
-    assert normalize(schema.to_mysql_ddl("device_mapping")) == normalize(
-        GOLDEN_MYSQL_DDL["device_mapping"])
-
-
-def test_mysql_ddl_health_alerts():
-    assert normalize(schema.to_mysql_ddl("health_alerts")) == normalize(
-        GOLDEN_MYSQL_DDL["health_alerts"])
-
-
-def test_mysql_ddl_aftersale_records():
-    assert normalize(schema.to_mysql_ddl("aftersale_records")) == normalize(
-        GOLDEN_MYSQL_DDL["aftersale_records"])
-
-
-def test_mysql_ddl_ledger_records():
-    assert normalize(schema.to_mysql_ddl("ledger_records")) == normalize(
-        GOLDEN_MYSQL_DDL["ledger_records"])
-
-
-def test_mysql_ddl_worklog_records():
-    assert normalize(schema.to_mysql_ddl("worklog_records")) == normalize(
-        GOLDEN_MYSQL_DDL["worklog_records"])
-
-
-def test_mysql_ddl_worklog_members():
-    assert normalize(schema.to_mysql_ddl("worklog_members")) == normalize(
-        GOLDEN_MYSQL_DDL["worklog_members"])
-
+def test_mysql_ddl_matches_golden_for_every_table():
+    for table in schema.TABLE_NAMES:
+        assert normalize(schema.to_mysql_ddl(table)) == normalize(
+            GOLDEN_MYSQL_DDL[table]), table
 
 def test_worklog_tables_in_backend_mysql_ddl():
     """MySQL 侧建表由 backend.MYSQL_DDL 派生自 TABLE_NAMES，漏登记就永远建不出来"""
@@ -799,21 +684,6 @@ def test_worklog_tables_in_backend_mysql_ddl():
     for table in schema.WORKLOG_TABLES:
         assert table in backend.MYSQL_DDL
         assert backend.MYSQL_DDL[table] == schema.to_mysql_ddl(table)
-
-
-def test_mysql_ddl_chat_archive_messages():
-    assert normalize(schema.to_mysql_ddl("chat_archive_messages")) == normalize(
-        GOLDEN_MYSQL_DDL["chat_archive_messages"])
-
-
-def test_mysql_ddl_chat_archive_tags():
-    assert normalize(schema.to_mysql_ddl("chat_archive_tags")) == normalize(
-        GOLDEN_MYSQL_DDL["chat_archive_tags"])
-
-
-def test_mysql_ddl_chat_archive_cursor():
-    assert normalize(schema.to_mysql_ddl("chat_archive_cursor")) == normalize(
-        GOLDEN_MYSQL_DDL["chat_archive_cursor"])
 
 
 # ==================== 漂移修复回归 ====================
@@ -829,16 +699,11 @@ def test_mysql_xqzg_status_file_path_matches_sqlite():
     assert "file_path VARCHAR(64) DEFAULT ''" in schema.to_mysql_ddl("xqzg_status")
 
 
-def test_sqlite_ddl_unknown_table_raises():
+def test_ddl_unknown_table_raises_for_both_dialects():
     import pytest
-    with pytest.raises(KeyError):
-        schema.to_sqlite_ddl("no_such_table")
-
-
-def test_mysql_ddl_unknown_table_raises():
-    import pytest
-    with pytest.raises(KeyError):
-        schema.to_mysql_ddl("no_such_table")
+    for fn in (schema.to_sqlite_ddl, schema.to_mysql_ddl):
+        with pytest.raises(KeyError):
+            fn("no_such_table")
 
 
 def test_mysql_create_index_sql_for_existing_table():

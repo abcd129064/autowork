@@ -11,8 +11,6 @@ import importlib.util
 import os
 from datetime import date
 
-import pytest
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODULE_PATH = os.path.join(ROOT, "windows", "run_video", "records",
                            "query_state.py")
@@ -60,14 +58,14 @@ def test_short_dt_keeps_short_values():
 
 # ---------- 日期区间 ----------
 
-@pytest.mark.parametrize("mode,expected", [
-    ("全部", ("", "")),
-    ("今天", ("2026-03-15", "2026-03-15")),
-    ("近7天", ("2026-03-09", "2026-03-15")),
-    ("近30天", ("2026-02-14", "2026-03-15")),
-])
-def test_date_range_quick_modes(mode, expected):
-    assert date_range(mode, date(2026, 3, 15)) == expected
+def test_date_range_quick_modes():
+    for mode, expected in [
+            ("全部", ("", "")),
+            ("今天", ("2026-03-15", "2026-03-15")),
+            ("近7天", ("2026-03-09", "2026-03-15")),
+            ("近30天", ("2026-02-14", "2026-03-15")),
+        ]:
+        assert date_range(mode, date(2026, 3, 15)) == expected
 
 
 def test_date_range_month_handles_february_and_leap_year():
@@ -115,27 +113,26 @@ def test_current_filters_strips_and_keeps_real_values():
 
 # ---------- 分页 ----------
 
-@pytest.mark.parametrize("total,page_size,expected", [
-    (0, 50, 1),     # 空结果也要有一页
-    (1, 50, 1),
-    (50, 50, 1),    # 整除不多算一页
-    (51, 50, 2),    # 余数要进位
-    (65, 50, 2),
-    (100, 50, 2),
-    (0, 0, 1),      # page_size 非法时不抛 ZeroDivisionError
-])
-def test_pages_of_at_least_one(total, page_size, expected):
-    assert pages_of(total, page_size) == expected
+def test_pages_of_at_least_one():
+    for total, page_size, expected in [
+            (0, 50, 1),     # 空结果也要有一页
+            (1, 50, 1),
+            (50, 50, 1),    # 整除不多算一页
+            (51, 50, 2),    # 余数要进位
+            (65, 50, 2),
+            (100, 50, 2),
+            (0, 0, 1),      # page_size 非法时不抛 ZeroDivisionError
+        ]:
+        assert pages_of(total, page_size) == expected
 
 
-@pytest.mark.parametrize("page_no,expected", [
-    (1, 1), (2, 2), (3, 2), (0, 1), (-5, 1),
-])
-def test_clamp_page_within_bounds(page_no, expected):
-    # total=65 / 50 → 共 2 页，越界页码夹到 [1, 2]
-    assert clamp_page(page_no, 65, 50) == expected
-    # 空结果仍停在第 1 页（页码 7 不能显示成 7/1）
-    assert clamp_page(page_no, 0, 50) == 1
+def test_clamp_page_within_bounds():
+    for page_no, expected in [
+            (1, 1), (2, 2), (3, 2), (0, 1), (-5, 1),
+        ]:
+        assert clamp_page(page_no, 65, 50) == expected
+        # 空结果仍停在第 1 页（页码 7 不能显示成 7/1）
+        assert clamp_page(page_no, 0, 50) == 1
 
 
 def test_page_footer_texts():

@@ -64,12 +64,16 @@ class TestPresets:
         missing = [k for k in need if k not in p]
         assert not missing, f"default_params 缺键: {missing}"
 
-    @pytest.mark.parametrize("name", sorted(ve.PRESETS))
-    def test_apply_preset_sets_name_and_overrides(self, name):
-        p = ve.apply_preset(ve.default_params(), name)
-        assert p["preset"] == name
-        for k, v in ve.PRESETS[name]["params"].items():
-            assert p[k] == v
+    def test_preset_fields_and_chain_match_design_table(self):
+        """每个预设：字段覆盖生效，且产出的 -vf 串与设计稿表逐字符一致"""
+        expected = TestDesignContract.EXPECTED
+        for name in sorted(ve.PRESETS):
+            p = ve.apply_preset(ve.default_params(), name)
+            assert p["preset"] == name
+            for k, v in ve.PRESETS[name]["params"].items():
+                assert p[k] == v, (name, k)
+            chain = ve.build_filter_chain(p, INFO)
+            assert chain == expected[name], name
 
     def test_apply_preset_unknown_falls_back_to_custom(self):
         p = ve.apply_preset(_p(crf=20), "不存在的预设")
@@ -109,11 +113,6 @@ class TestDesignContract:
     def test_expected_table_covers_every_preset(self):
         assert set(self.EXPECTED) == set(ve.PRESETS)
 
-    @pytest.mark.parametrize("name", sorted(EXPECTED))
-    def test_preset_chain_matches_design_table(self, name):
-        chain = ve.build_filter_chain(ve.apply_preset(ve.default_params(), name),
-                                      INFO)
-        assert chain == self.EXPECTED[name]
 
 
 # ==================== 滤镜链 ====================
@@ -138,15 +137,15 @@ class TestFilterChain:
                scale_on=False, interp_on=False), INFO)
         assert chain == "format=yuv420p"
 
-    @pytest.mark.parametrize("switch,frag", [
-        ("denoise_on", "hqdn3d"), ("sharpen_on", "cas"), ("color_on", "eq="),
-        ("scale_on", "scale="), ("interp_on", "minterpolate")])
-    def test_each_switch_removes_its_own_filter(self, switch, frag):
-        on = _p(denoise_on=True, sharpen_on=True, color_on=True, scale_on=True,
-                scale_height=1080, interp_on=True, contrast=1.1)
-        assert frag in ve.build_filter_chain(on, INFO)
-        off = dict(on, **{switch: False})
-        assert frag not in ve.build_filter_chain(off, INFO)
+    def test_each_switch_removes_its_own_filter(self):
+        for switch, frag in [
+            ("denoise_on", "hqdn3d"), ("sharpen_on", "cas"), ("color_on", "eq="),
+            ("scale_on", "scale="), ("interp_on", "minterpolate")]:
+            on = _p(denoise_on=True, sharpen_on=True, color_on=True, scale_on=True,
+                    scale_height=1080, interp_on=True, contrast=1.1)
+            assert frag in ve.build_filter_chain(on, INFO)
+            off = dict(on, **{switch: False})
+            assert frag not in ve.build_filter_chain(off, INFO)
 
     def test_pix_fmt_override_is_honoured(self):
         chain = ve.build_filter_chain(_p(denoise_on=False, sharpen_on=False,
@@ -159,13 +158,11 @@ class TestFilterChain:
                 ve.apply_preset(_p(interp_on=True, interp_fps=50), name), INFO)
             assert chain.endswith("format=yuv420p"), chain
 
-    def test_bm3d_is_rejected_because_it_needs_filter_complex(self):
+    def test_bm3d_requires_filter_complex_and_fragment_contains_split(self):
         """bm3d 要 split 成两路，-vf 单链会报 Simple filtergraph cannot have split"""
         with pytest.raises(ve.EnhanceError) as e:
             ve.build_filter_chain(_p(denoise_on=True, denoise_algo="bm3d"), INFO)
         assert "filter_complex" in str(e.value)
-
-    def test_bm3d_fragment_really_contains_split(self):
         assert "split[" in ve._denoise_filter(_p(denoise_algo="bm3d"))
 
     def test_unknown_denoise_algo_raises(self):
@@ -182,17 +179,17 @@ class TestFilterChain:
         both = ve._sharpen_filter(_p(sharpen_algo="unsharp+cas"))
         assert both.startswith("unsharp=") and both.endswith(",cas=0.8")
 
-    @pytest.mark.parametrize("amount", [1.5, 2.0, 99.0])
-    def test_cas_strength_clamped_to_ffmpeg_range(self, amount):
+    def test_cas_strength_clamped_to_ffmpeg_range(self):
         """cas 的 strength 只收 0..1，越界 ffmpeg 拒绝整条链、整批失败
 
-        旧版滑块量程到 2，用户配置里可能还存着越界值，引擎必须自己兜住。
-        """
-        assert ve._sharpen_filter(_p(sharpen_algo="cas",
-                                     sharpen_amount=amount)) == "cas=1"
-        both = ve._sharpen_filter(_p(sharpen_algo="unsharp+cas",
-                                     sharpen_amount=amount))
-        assert both.endswith(",cas=1")
+    旧版滑块量程到 2，用户配置里可能还存着越界值，引擎必须自己兜住。
+    """
+        for amount in [1.5, 2.0, 99.0]:
+            assert ve._sharpen_filter(_p(sharpen_algo="cas",
+                                         sharpen_amount=amount)) == "cas=1"
+            both = ve._sharpen_filter(_p(sharpen_algo="unsharp+cas",
+                                         sharpen_amount=amount))
+            assert both.endswith(",cas=1")
 
     def test_every_preset_cas_strength_within_ffmpeg_range(self):
         for name, spec in ve.PRESETS.items():
@@ -415,18 +412,16 @@ class TestGpuInterpolation:
         assert "-init_hw_device" not in mci
         assert "hwupload" not in mci[mci.index("-vf") + 1]
 
-    @pytest.mark.parametrize("perf", ["slow", "medium", "fast"])
-    def test_valid_perf_is_appended(self, perf):
-        chain = ve.build_filter_chain(
-            _p(interp_on=True, interp_mode="fruc", interp_perf=perf), INFO)
-        assert f"fruc_vulkan=fps=60:perf={perf}" in chain, chain
-
-    @pytest.mark.parametrize("perf", ["", "turbo", "SLOW"])
-    def test_empty_or_unknown_perf_falls_back_to_filter_default(self, perf):
-        """传了滤镜不认的档位名，ffmpeg 会拒绝整条链；空值走滤镜自带默认"""
-        chain = ve.build_filter_chain(
-            _p(interp_on=True, interp_mode="fruc", interp_perf=perf), INFO)
-        assert "perf=" not in chain, chain
+    def test_perf_appended_when_valid_and_default_when_unknown(self):
+        """合法档位追加 perf=；传了滤镜不认的档位或空值则不写 perf，走滤镜默认"""
+        for perf in ["slow", "medium", "fast"]:
+            chain = ve.build_filter_chain(
+                _p(interp_on=True, interp_mode="fruc", interp_perf=perf), INFO)
+            assert f"fruc_vulkan=fps=60:perf={perf}" in chain, chain
+        for perf in ["", "turbo", "SLOW"]:
+            chain = ve.build_filter_chain(
+                _p(interp_on=True, interp_mode="fruc", interp_perf=perf), INFO)
+            assert "perf=" not in chain, chain
 
     def test_custom_fps_flows_into_fruc(self):
         chain = ve.build_filter_chain(
@@ -599,46 +594,38 @@ class TestBitrateFormula:
         """沿用仓库根 video_ai_enhance.py 的算式：1MB=8192kbit，乘 0.98 留给容器头"""
         assert ve.target_bitrate_kbps(100, 100.0) == int(100 * 8192 * 0.98 / 100.0)
 
-    @pytest.mark.parametrize("mb,dur", [(0, 100), (100, 0), (0, 0), (-1, 100),
-                                        (100, -5)])
-    def test_invalid_inputs_yield_zero(self, mb, dur):
-        assert ve.target_bitrate_kbps(mb, dur) == 0
+    def test_invalid_inputs_yield_zero(self):
+        for mb, dur in [(0, 100), (100, 0), (0, 0), (-1, 100),
+            (100, -5)]:
+            assert ve.target_bitrate_kbps(mb, dur) == 0
 
 
 # ==================== 进度解析 ====================
 
 class TestParseProgress:
 
-    def test_out_time_us_is_microseconds(self):
+    def test_out_time_formats_parsed(self):
         assert ve.parse_progress("out_time_us=1000000", 4.0) == pytest.approx(25.0)
-
-    def test_out_time_ms_is_also_microseconds(self):
-        """这个名字是历史遗留，按毫秒算进度条会快 1000 倍直接冲满"""
+        # out_time_ms 这个名字是历史遗留，按毫秒算进度条会快 1000 倍直接冲满
         assert ve.parse_progress("out_time_ms=1000000", 4.0) == pytest.approx(25.0)
-
-    def test_out_time_hms_form(self):
         assert ve.parse_progress("out_time=00:00:02.000000", 4.0) \
             == pytest.approx(50.0)
-
-    def test_out_time_hms_with_hours(self):
         assert ve.parse_progress("out_time=01:00:00.000000", 7200.0) \
             == pytest.approx(50.0)
 
-    def test_clamped_to_100(self):
+    def test_progress_clamped_between_zero_and_100(self):
         """补帧会让输出时长超过源时长，不夹住就会显示 150%"""
         assert ve.parse_progress("out_time_us=99000000", 4.0) == 100.0
-
-    def test_never_negative(self):
         assert ve.parse_progress("out_time_us=0", 4.0) == 0.0
 
-    @pytest.mark.parametrize("line", ["frame=123", "speed=1.2x", "",
-                                      "progress=continue", "Stream #0:0"])
-    def test_non_progress_lines_return_none(self, line):
-        assert ve.parse_progress(line, 4.0) is None
+    def test_non_progress_lines_return_none(self):
+        for line in ["frame=123", "speed=1.2x", "",
+            "progress=continue", "Stream #0:0"]:
+            assert ve.parse_progress(line, 4.0) is None
 
-    @pytest.mark.parametrize("dur", [0, 0.0, None, -1])
-    def test_bad_duration_returns_none(self, dur):
-        assert ve.parse_progress("out_time_us=1000000", dur) is None
+    def test_bad_duration_returns_none(self):
+        for dur in [0, 0.0, None, -1]:
+            assert ve.parse_progress("out_time_us=1000000", dur) is None
 
     def test_speed(self):
         assert ve.parse_speed("speed=2.35x") == pytest.approx(2.35)
@@ -648,21 +635,21 @@ class TestParseProgress:
         assert ve.parse_speed("frame=100") is None
         assert ve.parse_speed("") is None
 
-    @pytest.mark.parametrize("line", [
-        "out_time=N/A", "out_time_us=N/A", "out_time_ms=N/A",
-        "out_time_us=1000000", "frame=12", "fps=25.0", "speed=0.4x",
-        "bitrate=N/A", "total_size=N/A", "progress=continue"])
-    def test_progress_noise_lines_recognized(self, line):
+    def test_progress_noise_lines_recognized(self):
         """补帧缓冲期 out_time 全是 N/A，parse_progress 返回 None，
-        终端过滤必须靠键名兜住，否则 N/A 行刷满输出区"""
-        assert ve.is_progress_line(line)
+    终端过滤必须靠键名兜住，否则 N/A 行刷满输出区"""
+        for line in [
+            "out_time=N/A", "out_time_us=N/A", "out_time_ms=N/A",
+            "out_time_us=1000000", "frame=12", "fps=25.0", "speed=0.4x",
+            "bitrate=N/A", "total_size=N/A", "progress=continue"]:
+            assert ve.is_progress_line(line)
 
-    @pytest.mark.parametrize("line", [
-        "", "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'x.mp4':",
-        "Stream #0:0[0x1](und): Video: mpeg4, yuv420p, 960x542",
-        "[libx264 @ 000001] kb/s:793.21", "完成: x_enhanced.mp4"])
-    def test_readable_lines_are_not_noise(self, line):
-        assert not ve.is_progress_line(line)
+    def test_readable_lines_are_not_noise(self):
+        for line in [
+            "", "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'x.mp4':",
+            "Stream #0:0[0x1](und): Video: mpeg4, yuv420p, 960x542",
+            "[libx264 @ 000001] kb/s:793.21", "完成: x_enhanced.mp4"]:
+            assert not ve.is_progress_line(line)
 
 
 # ==================== 输出路径 ====================
@@ -679,21 +666,21 @@ class TestOutputPath:
         got = ve.resolve_output_path(src, _p(), INFO)
         assert got == str(tmp_path / "clip_enhanced.mp4")
 
-    @pytest.mark.parametrize("tpl,expect", [
-        ("{name}_x", "clip_x.mp4"),
-        ("{name}_{wxh}", "clip_1280x720.mp4"),
-        ("{name}_{preset}", "clip_standard.mp4"),
-        ("{name}_{ext}", "clip_mp4.mp4"),
-        ("{name}_{date}", None),
-        # 没开放大时 {suffix} 是空串，算出来正好撞上源文件，被强制加了序号
-        ("{name}{suffix}", "clip_1.mp4"),
-    ])
-    def test_placeholders(self, src, tmp_path, tpl, expect):
-        got = ve.resolve_output_path(src, _p(name_tpl=tpl), INFO)
-        if expect is None:
-            import time as _t
-            expect = f"clip_{_t.strftime('%Y%m%d')}.mp4"
-        assert os.path.basename(got) == expect
+    def test_placeholders(self, src, tmp_path):
+        for tpl, expect in [
+                ("{name}_x", "clip_x.mp4"),
+                ("{name}_{wxh}", "clip_1280x720.mp4"),
+                ("{name}_{preset}", "clip_standard.mp4"),
+                ("{name}_{ext}", "clip_mp4.mp4"),
+                ("{name}_{date}", None),
+                # 没开放大时 {suffix} 是空串，算出来正好撞上源文件，被强制加了序号
+                ("{name}{suffix}", "clip_1.mp4"),
+            ]:
+            got = ve.resolve_output_path(src, _p(name_tpl=tpl), INFO)
+            if expect is None:
+                import time as _t
+                expect = f"clip_{_t.strftime('%Y%m%d')}.mp4"
+            assert os.path.basename(got) == expect
 
     def test_wxh_uses_target_height_not_source(self, src):
         got = ve.resolve_output_path(
@@ -709,12 +696,12 @@ class TestOutputPath:
         assert ve._fill_template("{name}{suffix}", src, INFO,
                                  dict(p, scale_height=720))[0] == "clip"
 
-    @pytest.mark.parametrize("policy", ["skip", "overwrite", "rename"])
-    def test_never_returns_the_source_path_itself(self, src, policy):
+    def test_never_returns_the_source_path_itself(self, src):
         """覆盖策略也不能越过这条底线：dst == src 时 ffmpeg 会一边读一边截断自己
-        的输入，源片直接毁掉，而这是用户只填了 {name} 模板就能触发的操作"""
-        got = ve.resolve_output_path(src, _p(name_tpl="{name}", on_exist=policy), INFO)
-        assert got != src and os.path.basename(got) == "clip_1.mp4"
+    的输入，源片直接毁掉，而这是用户只填了 {name} 模板就能触发的操作"""
+        for policy in ["skip", "overwrite", "rename"]:
+            got = ve.resolve_output_path(src, _p(name_tpl="{name}", on_exist=policy), INFO)
+            assert got != src and os.path.basename(got) == "clip_1.mp4"
 
     def test_empty_template_falls_back_to_default(self, src):
         assert os.path.basename(ve.resolve_output_path(src, _p(name_tpl=""), INFO)) \
@@ -906,9 +893,9 @@ class TestMetricParsing:
                                       str(tmp_path / "absent.json")) \
             == pytest.approx(70.0)
 
-    @pytest.mark.parametrize("kind", ["psnr", "ssim", "vmaf"])
-    def test_unparsable_returns_none(self, kind):
-        assert ve.parse_metric_output(kind, "ffmpeg 崩了，什么也没输出") is None
+    def test_unparsable_returns_none(self):
+        for kind in ["psnr", "ssim", "vmaf"]:
+            assert ve.parse_metric_output(kind, "ffmpeg 崩了，什么也没输出") is None
 
     def test_empty_text(self):
         assert ve.parse_metric_output("psnr", "") is None
@@ -1061,29 +1048,29 @@ class TestHistoryAndSummary:
 class TestCatalogConsistency:
     """下拉项的 value 必须都能被引擎认，否则 UI 选得出来但一跑就报错"""
 
-    @pytest.mark.parametrize("algo", [a for a, _ in ve.DENOISE_ALGOS])
-    def test_every_denoise_algo_produces_a_filter(self, algo):
-        assert ve._denoise_filter(_p(denoise_algo=algo))
+    def test_every_denoise_algo_produces_a_filter(self):
+        for algo in [a for a, _ in ve.DENOISE_ALGOS]:
+            assert ve._denoise_filter(_p(denoise_algo=algo))
 
-    @pytest.mark.parametrize("algo", [a for a, _ in ve.SHARPEN_ALGOS])
-    def test_every_sharpen_algo_produces_a_filter(self, algo):
-        assert ve._sharpen_filter(_p(sharpen_algo=algo))
+    def test_every_sharpen_algo_produces_a_filter(self):
+        for algo in [a for a, _ in ve.SHARPEN_ALGOS]:
+            assert ve._sharpen_filter(_p(sharpen_algo=algo))
 
-    @pytest.mark.parametrize("algo", [a for a, _ in ve.SCALE_ALGOS])
-    def test_every_scale_algo_is_accepted(self, algo):
-        f = ve._scale_filter(_p(scale_on=True, scale_mode="height",
-                                scale_height=1080, scale_algo=algo), INFO)
-        assert f.endswith(f"flags={algo}")
+    def test_every_scale_algo_is_accepted(self):
+        for algo in [a for a, _ in ve.SCALE_ALGOS]:
+            f = ve._scale_filter(_p(scale_on=True, scale_mode="height",
+                                    scale_height=1080, scale_algo=algo), INFO)
+            assert f.endswith(f"flags={algo}")
 
-    @pytest.mark.parametrize("name", sorted(ve.ENCODERS))
-    def test_every_encoder_spec_is_complete(self, name):
-        spec = ve.ENCODERS[name]
-        for key in ("label", "quality_flag", "presets", "two_pass", "hw",
-                    "crf_hint"):
-            assert key in spec, f"{name} 缺 {key}"
-        assert spec["quality_flag"] in ("-crf", "-cq")
-        assert isinstance(spec["presets"], list) and spec["presets"]
-        assert spec["two_pass"] is (not spec["hw"]) or name in ("libsvtav1",)
+    def test_every_encoder_spec_is_complete(self):
+        for name in sorted(ve.ENCODERS):
+            spec = ve.ENCODERS[name]
+            for key in ("label", "quality_flag", "presets", "two_pass", "hw",
+                        "crf_hint"):
+                assert key in spec, f"{name} 缺 {key}"
+            assert spec["quality_flag"] in ("-crf", "-cq")
+            assert isinstance(spec["presets"], list) and spec["presets"]
+            assert spec["two_pass"] is (not spec["hw"]) or name in ("libsvtav1",)
 
     def test_default_codec_preset_is_a_software_preset(self):
         """默认档位是 libx264/libx265 那一套；硬编的 p1..p7 与之不通用，靠下面那条
@@ -1092,15 +1079,15 @@ class TestCatalogConsistency:
         assert d in ve.ENCODERS["libx264"]["presets"]
         assert d not in ve.ENCODERS["h264_nvenc"]["presets"]
 
-    @pytest.mark.parametrize("name", sorted(ve.ENCODERS))
-    def test_invalid_codec_preset_is_dropped_not_passed_through(self, name):
+    def test_invalid_codec_preset_is_dropped_not_passed_through(self):
         """传了编码器不认的 -preset，ffmpeg 会整条命令直接报错退出"""
-        spec = ve.ENCODERS[name]
-        args = ve._video_encode_args(_p(encoder=name, codec_preset="slow"), INFO)
-        if "slow" in spec["presets"]:
-            assert args[args.index("-preset") + 1] == "slow"
-        else:
-            assert "-preset" not in args, name
+        for name in sorted(ve.ENCODERS):
+            spec = ve.ENCODERS[name]
+            args = ve._video_encode_args(_p(encoder=name, codec_preset="slow"), INFO)
+            if "slow" in spec["presets"]:
+                assert args[args.index("-preset") + 1] == "slow"
+            else:
+                assert "-preset" not in args, name
 
     def test_only_bm3d_needs_filter_complex(self):
         """其余算法都必须能进单链 -vf，这是批处理链路的前提"""

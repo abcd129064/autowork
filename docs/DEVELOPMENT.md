@@ -62,7 +62,8 @@ cd web/vue-pure-admin && pnpm dev          # v2 前端 dev
 
 | 层 | 命令 | 说明 |
 | --- | --- | --- |
-| 离线单测 | `<解释器> -m pytest tests/ -q` | 用全依赖解释器；判定是否改坏用**同一解释器前后 A/B 对比**（不套用 AGENTS.md §5.2 的 `E:\ANACONDA` 缺依赖历史基线） |
+| 离线单测（默认定向） | `<解释器> -m pytest tests/test_<相关模块>.py -q` | 用全依赖解释器；判定是否改坏用**同一解释器前后 A/B 对比**（不套用 AGENTS.md §5.2 的 `E:\ANACONDA` 缺依赖历史基线） |
+| 离线单测（全量，限条件） | `<解释器> -m pytest tests/ -q` | 约 2658 条、8–10 分钟；仅在公共底座改动、跨模块重构、发版前或用户要求时执行（见 AGENTS.md §4 第 2 条） |
 | GUI 冒烟（offscreen） | `<全依赖解释器> tools/run_with_qt.py run tools/smoke/smoke_<name>.py` | 界面骨架与集成点自证，如 `smoke_video_enhance_hub.py`、`smoke_worklog_hub.py`、`smoke_dahua_camera_ui.py`；`run_with_qt.py` 只做 Qt 内联引导，不改环境 |
 | 真机冒烟 / 等价性验证 | `python tools/smoke/<name>.py` | 需真机/真实网络/真实 frpc，人工执行 |
 | 真机端到端回归 | `python tools/smoke/regression_*.py` | 如 `regression_aftersale_ui.py` |
@@ -72,7 +73,7 @@ cd web/vue-pure-admin && pnpm dev          # v2 前端 dev
 | Web E2E | `node web/aftersale_front/tools/verify_*.mjs`、`web/vue-pure-admin/tools/verify_pure_admin.mjs` | Playwright，executablePath 指本地 Chrome；`serve_dist_v2.mjs` 本地仿真 v2 产物 |
 | 仓库自检 | `python tools/check_refs.py --all`、`python tools/api_doc_audit.py --strict` | 断链 rc=0；API 文档声明符号严格核对 rc=0（不带 `--strict` 时只出报告恒 rc=0） |
 
-交付标准（团队约定）：真实代码修复 + 视觉截图 + smoke 断言 + 全量 pytest 回归四件套；
+交付标准（团队约定）：真实代码修复 + 视觉截图 + smoke 断言 + 定向 pytest 回归（公共底座改动/发版前改跑全量）；
 性能类另附 cProfile 前/后证据。标准链路 = 本地 mock 自测 → Linux 真机回归 → 生产端到端。
 
 ## 4. 提交前检查清单
@@ -80,7 +81,7 @@ cd web/vue-pure-admin && pnpm dev          # v2 前端 dev
 按顺序执行，任一项不过不提交（与 AGENTS.md §4 同步）：
 
 1. `python tools/check_refs.py --all` → rc=0（新断链必须修，不许加白名单）。
-2. `pytest tests/ -q`（全依赖解释器）→ 同解释器下无新增失败；跑前跑后比对 `config/*.json` 与 `database/*.db` 内容哈希无测试写入（注意本机常驻 `main.py` 可能自写配置，须用内容哈希与来源甄别）。
+2. 定向 `pytest tests/test_<相关模块>.py -q`（全依赖解释器）→ 同解释器下无新增失败；只有公共底座改动、跨模块重构、发版前或用户要求时才跑全量 `pytest tests/ -q`（条件同 AGENTS.md §4 第 2 条）。跑测试前后比对 `config/*.json` 与 `database/*.db` 内容哈希无测试写入（注意本机常驻 `main.py` 可能自写配置，须用内容哈希与来源甄别）。
 3. `python -m compileall -q tools design tests` → rc=0。
 4. `git status --porcelain -uall` → 无预期外新文件；临时产物都在 `tools/_scratch/`。
 5. 新增文档已挂 `docs/README.md`；新增脚本符合前缀与目录判据。
