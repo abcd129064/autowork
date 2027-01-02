@@ -17,6 +17,7 @@ from core.payment_ledger import CUTOVER, export_xlsx, money_text, text
 from core.payment_roster import row_label
 from windows.record_widgets import RecordTable
 from windows.payment.common import SIZE, SPACE, selectable_text
+from windows.payment.contract_review import ContractReviewPage
 from windows.payment.reconciliation import DifferencePage
 
 
@@ -109,9 +110,9 @@ def _plain(label):
 
 
 class ConflictDialog(FluentWidget):
-    """同一账期复用核对窗口，账单页只读，设备差异页独立处理原表多录。"""
+    """同一账期复用核对窗口，账单和合同只读，设备差异页独立处理原表多录。"""
 
-    def __init__(self, page, month, *, bill_id=None):
+    def __init__(self, page, month, *, bill_id=None, contracts=False):
         super().__init__(page)
         self.setWindowFlag(Qt.WindowType.Window, True)
         if hasattr(self, "updateFrameless"):
@@ -138,14 +139,16 @@ class ConflictDialog(FluentWidget):
         self.bill_page = QWidget(self.stack)
         self.stack.addWidget(self.bill_page)
         self.pivot.addItem("bills", "账单核对", icon=FluentIcon.DOCUMENT)
-        self.difference_page = None
+        self.contract_page = None
         if month >= CUTOVER:
-            self.difference_page = DifferencePage(self.stack, self.session, month)
-            self.stack.addWidget(self.difference_page)
-            self.pivot.addItem("devices", "设备差异", icon=FluentIcon.LIBRARY)
-            self.difference_page.open_bill.connect(self.locate)
-        else:
-            self.pivot.hide()
+            self.contract_page = ContractReviewPage(self.stack, self.session, month)
+            self.stack.addWidget(self.contract_page)
+            self.pivot.addItem("contracts", "合同核对", icon=FluentIcon.CERTIFICATE)
+            self.contract_page.open_bill.connect(self.locate)
+        self.difference_page = DifferencePage(self.stack, self.session, month)
+        self.stack.addWidget(self.difference_page)
+        self.pivot.addItem("devices", "设备差异", icon=FluentIcon.LIBRARY)
+        self.difference_page.open_bill.connect(self.locate)
         self.pivot.currentItemChanged.connect(self._switch_page)
         self._update_counts()
         self.pivot.setCurrentItem("bills")
@@ -180,18 +183,28 @@ class ConflictDialog(FluentWidget):
         self._reload()
         if bill_id:
             self.locate(bill_id)
+        elif contracts:
+            self.show_contracts()
+
+    def show_contracts(self, table_no=""):
+        if self.contract_page:
+            self.pivot.setCurrentItem("contracts")
+            if table_no:
+                self.contract_page.locate(table_no)
 
     def _switch_page(self, key):
-        devices = key == "devices" and self.difference_page is not None
-        self.stack.setCurrentWidget(self.difference_page if devices else self.bill_page)
-        title = "设备差异" if devices else "账单核对"
+        page, title = {"bills": (self.bill_page, "账单核对"), "contracts": (self.contract_page, "合同核对"),
+                       "devices": (self.difference_page, "设备差异")}[key]
+        self.stack.setCurrentWidget(page)
         self.setWindowTitle(f"设备收款    {self.month} {title}")
 
     def _update_counts(self):
         model = self.session.model
         self.pivot.setItemText("bills", f"账单核对 ({len(model.unmatched.get(self.month, ()))})")
-        if self.difference_page is not None:
-            self.pivot.setItemText("devices", f"设备差异 ({len(model.differences)})")
+        if self.contract_page:
+            count = len(self.contract_page.issues) if self.contract_page.audited else "待同步"
+            self.pivot.setItemText("contracts", f"合同核对 ({count})")
+        self.pivot.setItemText("devices", f"设备差异 ({len(model.differences)})")
 
     def _setup_queue(self):
         pane, layout = _panel(self.splitter, SIZE["field_mid"] + SIZE["button_min_w"])
@@ -440,8 +453,7 @@ class ConflictDialog(FluentWidget):
         self.next_btn.setEnabled(0 <= row < len(self.bills) - 1)
         self.copy_contract.setText("复制合同号")
         self.copy_contract.setVisible(bool(bill and bill.contract))
-        self.message.setText("账单只读。请在后台网页核对合同绑定、收费台数和设备类型（含免赠），更正后重新同步账单。"
-                             if self.month >= CUTOVER else "历史补缴只读。后台核对合同和设备类型后，需在付款月份重新同步账单。")
+        self.message.setText("账单只读。请在后台网页核对合同绑定、收费台数和设备类型（含免赠），更正后重新同步账单。")
         self.compare.setVisible(bill is not None)
         self.reason.setVisible(bill is not None)
         self.count_bar.setVisible(bill is not None)
@@ -491,7 +503,6 @@ class ConflictDialog(FluentWidget):
         summary = "接口绑定桌号　" + ("、".join(self.bound) or missing)
         self.binding_label.setText(summary)
         self.binding_label.setToolTip(summary)
-        self.binding_label.setVisible(self.month >= CUTOVER)
         self.related_rows = {n for (n, month), bills in model.conflicts.items()
                              if month == self.month and bill in bills}
         # 疑似转正只调整核对顺序，默认仍展示同球房的其他桌台供对照。
@@ -519,7 +530,7 @@ class ConflictDialog(FluentWidget):
         model = self.session.model
         ledger_rows = model.rows_for(self.month)
         # 已退单的手动版仍可在原人工记录中查看。
-        replaced = model.roster.replaced if self.month >= CUTOVER else {}
+        replaced = model.roster.replaced
         linked = self.session.ledger.manual_links.get(bill.id, ())
         pool = [r for r in ledger_rows if r.row in linked or
                 (r.row not in replaced and self.month >= model.billing_start(r))]
@@ -534,7 +545,7 @@ class ConflictDialog(FluentWidget):
         only_club = all(r.club == bill.club for r in pool)
         if term:
             pool = [r for r in pool if any(term in s.casefold() for s in (r.no, r.club, r.venue, r.code))
-                    or (self.month >= CUTOVER and term in str(model.device(r).get("id", "")))]
+                    or term in str(model.device(r).get("id", ""))]
         state_rank = {"未付": 0, "无合同": 1, "待核对": 2, "已付": 3}
         pool.sort(key=lambda r: (r.row not in focus, r.no.upper() not in self.bound,
                                  r.club != bill.club, r.state != "生效中",
@@ -563,7 +574,7 @@ class ConflictDialog(FluentWidget):
                     source = f"免赠　{source}".rstrip()
 
                 # 列表不能勾选。显示设备 ID 和版本，便于在后台判断同号换版。
-                device = model.device(r) if self.month >= CUTOVER else {}
+                device = model.device(r)
                 version = {"1": "自动版", "2": "手动版"}.get(str(device.get("tableType")), "")
                 identity = f"设备 ID {device['id']}" if device.get("id") else row_label(r.row)
                 place = f"{r.club or '未填球房'}　场地 {r.venue or '—'}"

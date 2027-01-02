@@ -201,6 +201,9 @@ class PaymentPage(QWidget):
             self.differences.clicked.connect(self._show_differences)
             actions.addWidget(self.refresh_devices)
             actions.addWidget(self.differences)
+        self.contracts = PushButton("合同核对", self)
+        self.contracts.clicked.connect(self._show_contracts)
+        actions.addWidget(self.contracts)
         self.pending = PushButton("冲突核对", self)
         self.pending.clicked.connect(self._show_pending)
         actions.addWidget(self.pending)
@@ -407,6 +410,7 @@ class PaymentPage(QWidget):
         self.period_mode.setEnabled(not running)
         self.import_btn.setEnabled(not running and not self.session.needs_reload)
         self.account.setEnabled(not running)
+        self.contracts.setEnabled(not running)
         if self.view == TABLES:
             self.refresh_devices.setEnabled(not running and not self.session.needs_reload)
             self.differences.setEnabled(not running)
@@ -815,6 +819,19 @@ class PaymentPage(QWidget):
                 scope = f"同步 {window[0]} 至 {window[-1]} 的账单"
         self.sync.setToolTip(scope)
         self.sync.setEnabled(not self.task and (self.session.needs_reload or live and bool(self.model.current)))
+        # 合同可能尚未出账，核对入口不能依赖待核账单的数量。
+        reviews = [issue for m in periods for issue in self.model.contract_issues.get(m, ())]
+        snapshots = [m for m in periods if m >= CUTOVER and m in self.ledger.snapshots]
+        missing_sources = [m for m in snapshots if m not in self.model.contract_issues]
+        self.contracts.setVisible(bool(reviews) or self.view == TABLES and bool(snapshots))
+        self.contracts.setEnabled(not self.task)
+        count_label = "待同步" if missing_sources and not reviews else len(reviews)
+        self.contracts.setText(f"合同核对 ({count_label})")
+        severe = sum(issue.level == "严重" for issue in reviews)
+        hint = f"严重异常 {severe} 项，涉及的桌台暂停当期催款。" if severe else "核对合同台数、设备绑定和出账情况。"
+        if missing_sources:
+            hint += f"\n请重新同步 {'、'.join(missing_sources)} 的账单以补齐合同资料。"
+        self.contracts.setToolTip(hint)
         unmatched_count = sum(len(self.model.unmatched.get(m, ())) for m in periods)
         has_manual = any(self.model.manual_records.get(m) for m in periods)
         self.pending.setVisible(bool(unmatched_count) or has_manual)
@@ -885,6 +902,10 @@ class PaymentPage(QWidget):
                 message += f"　当期已关联 {sum((r.row, month) in self.model.matches for r in rows)} 条"
         if unmatched_count:
             message += f"　{unmatched_count} 笔账单待核"
+        if severe:
+            message += f"　{severe} 项严重合同异常"
+        if missing_sources:
+            message += "　部分账期缺少合同资料，请重新同步"
         if live and self.ledger.table_meta.get("warning"):
             message += "　退单日期获取不完整"
         if live and self.ledger.table_meta.get("roster_warning"):
@@ -997,6 +1018,16 @@ class PaymentPage(QWidget):
                             item.setToolTip(f"{period} 试用，疑似转正，账单待核")
                         elif label in ("待同步", "无合同", "/"):
                             item.setForeground(QColor(ui_color("secondary", isDarkTheme())))
+                        alerts = self.model.contract_alerts.get((row.row, period), ())
+                        held = label == "未付" and (row.row, period) in self.model.reminder_blocks
+                        if alerts or held:
+                            role = "danger" if held or any(a.level == "严重" for a in alerts) else "warning"
+                            item.setIcon(FluentIcon.INFO.icon(color=QColor(text_color(role, isDarkTheme()))))
+                            lines = [item.toolTip()]
+                            if held:
+                                lines.append("本月暂停催款")
+                            lines.extend(dict.fromkeys(a.reason for a in alerts))
+                            item.setToolTip("\n".join(lines))
                         if not self.annual and self.month_columns[col] == self.month.currentText():
                             shade = themeColor()
                             shade.setAlpha(28)
@@ -1048,7 +1079,16 @@ class PaymentPage(QWidget):
             return self._month_menu(self.pending, months, self._open_conflict)
         self._open_conflict(self.month.currentText())
 
-    def _open_conflict(self, month, bill_id=None, *, differences=False):
+    def _show_contracts(self):
+        def open_month(month):
+            self._open_conflict(month, contracts=True)
+
+        if self.annual:
+            months = [m for m in self.annual.months if m >= CUTOVER and m in self.ledger.snapshots]
+            return self._month_menu(self.contracts, months, open_month)
+        open_month(self.month.currentText())
+
+    def _open_conflict(self, month, bill_id=None, *, differences=False, contracts=False, table_no=""):
         if month < CUTOVER or not self.session.check_access():
             return
         # 同一账期只开一扇核对窗口，保留分栏宽度和当前账单。
@@ -1057,11 +1097,12 @@ class PaymentPage(QWidget):
         if dialog is None:
             dialog = ConflictDialog(self, month, bill_id=bill_id)
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-            dialog.pivot.setCurrentItem("devices" if differences else "bills")
             dialog.show()
         elif bill_id:
             dialog.locate(bill_id)
-        else:
+        if contracts:
+            dialog.show_contracts(table_no)
+        elif not bill_id:
             dialog.pivot.setCurrentItem("devices" if differences else "bills")
         if dialog.isMinimized():
             dialog.setWindowState(dialog.windowState() & ~Qt.WindowState.WindowMinimized)

@@ -350,6 +350,37 @@ def test_candidate_mouse_and_keyboard_never_assign_or_save(page, monkeypatch):
     assert not page.ledger.manual_links and not page.model.manual_matched
 
 
+def test_unpaid_desk_has_direct_link_to_contract_blocking_reminders(page, formal_meta):
+    from windows.payment.assignment import ConflictDialog
+    from windows.payment.details import MonthDetailDialog
+
+    row = replace(page.ledger.bindings[0], code="B1")
+    bill = replace(page.ledger.snapshots[CUTOVER][0], state="0", pay_count=1)
+    meta = formal_meta(bill, roster=[dict(id="11", name=row.no, roomName=row.club, roomCode=row.venue,
+                                         feeStatus="0", status="0")],
+                       equipments=[dict(tableNo=row.no, clubName=row.club, contractNo=row.code)])
+    meta["contracts"][row.code].update(equipmentNum="3", payNum="3")
+    assert page.session.apply_local(Ledger([row]).synced(CUTOVER, [bill], meta))
+    cell = page.table.item(0, page.headers.index(CUTOVER))
+    assert cell.text() == "未付" and not cell.icon().isNull()
+    assert "暂停催款" in cell.toolTip() and "合同约定 3 台" in cell.toolTip()
+    assert page.contracts.text() == "合同核对 (1)" and page.pending.isHidden()
+
+    # 账单可以精确定位到桌，但合同约定台数有误。跳转时仍需定位合同页。
+    page._open_month(row, CUTOVER)
+    QApplication.processEvents()
+    detail = page.window().findChild(MonthDetailDialog)
+    next(b for b in detail.summary.findChildren(QAbstractButton) if b.text() == "查看合同核对").click()
+    QApplication.processEvents()
+    dialog = page.findChild(ConflictDialog)
+    assert dialog.isVisible() and dialog.stack.currentWidget() is dialog.contract_page
+    assert dialog.contract_page.search.text() == row.no
+    assert [i.contract for i in dialog.contract_page.filtered_rows] == [bill.contract]
+    dialog.close()
+    page.set_period(HISTORY[-1])
+    assert page.contracts.isHidden()
+
+
 def test_conflict_window_resizes_and_copies_only_current_contract(page, monkeypatch):
     source = page.ledger.snapshots[CUTOVER][0]
     other = replace(source, id="102", contract="B2")

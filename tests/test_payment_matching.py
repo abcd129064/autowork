@@ -275,6 +275,50 @@ def _bound_to(target, rows=(DESK, OTHER)):
     ]}
 
 
+def test_contract_audit_survives_storage_and_only_blocks_affected_period(tmp_path, formal_meta, monkeypatch):
+    from core.payment_year import PaymentYear
+    from database import backend, payment_codec
+
+    monkeypatch.setattr(backend, "is_mysql_test_mode", lambda: False)
+    first = formal_meta(DUE, **_bound_to(DESK, (DESK,)))
+    first["contracts"]["A"].update(equipmentNum="3", payNum="3")
+    clean = formal_meta(DUE, **_bound_to(DESK, (DESK,)))
+    clean["contracts"]["A"].update(equipmentNum="1", payNum="1")
+    dec = Ledger([DESK]).synced(CUTOVER, [DUE], first)
+    later = dec.synced("2027-01", [replace(DUE, id="3")], clean)
+    path = tmp_path / "ledger.json"
+    later.save(path)
+
+    # 两种存储都要保留原账期的台数差异，年度催款和月度催款按同一范围暂停。
+    meta = json.loads(json.dumps(payment_codec.pack_meta(later)))
+    for saved in (Ledger.load(path), payment_codec.decode(meta, payment_codec.encode(later))):
+        view = CollectionView(saved)
+        assert view.payment(DESK, CUTOVER) == "未付" and not view.eligible(DESK, CUTOVER)
+        assert view.contract_alerts[DESK.row, CUTOVER][0].equipment_count == 3
+        assert not PaymentYear(view, "2026").due_months(DESK)
+        assert PaymentYear(view, "2027").due_months(DESK) == ["2027-01"]
+        fixed = saved.synced(CUTOVER, [DUE], clean)
+        assert CollectionView(fixed).eligible(DESK, CUTOVER)
+        assert len(fixed.table_meta["contract_sources"]) == 1
+
+
+def test_legacy_monthly_roster_is_preserved_on_refresh(formal_meta):
+    old = formal_meta(DUE, **_bound_to(DESK, (DESK,)))
+    old["contracts"]["A"].update(equipmentNum="1", payNum="1")
+    ledger = Ledger([DESK]).synced(CUTOVER, [DUE], old)
+    ledger.table_meta.pop("contract_sources")
+    changed = ledger.with_roster([dict(old["roster"][0], feeStatus=50)])
+    assert not CollectionView(changed).contract_issues[CUTOVER]
+    assert changed.contract_sources()[CUTOVER]["roster"][0]["feeStatus"] == 40
+
+    # 旧缓存有多个月份时，最近一份资料不能代替每个月的合同快照。
+    legacy = ledger.synced("2027-01", [replace(DUE, id="3")], old)
+    legacy.table_meta.pop("contract_sources")
+    assert not CollectionView(legacy).contract_issues
+    renewed = legacy.synced("2027-01", [replace(DUE, id="3")], old)
+    assert set(CollectionView(renewed).contract_issues) == {"2027-01"}
+
+
 @pytest.mark.parametrize("state", ["0", "1"])
 def test_verified_rebinding_overrides_current_manual_link_but_keeps_historical_payment(state, tmp_path, formal_meta):
     bill = replace(DUE, state=state)

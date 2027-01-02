@@ -300,7 +300,7 @@ def _contract_tables(meta):
 
 def _formal_start(info):
     """只采用能核实的正式合同生效日期。"""
-    if not info or text(info.get("contractState")) not in ("", "EFFECTIVE"):
+    if not info or text(info.get("delFlag")) == "2" or text(info.get("contractState")) not in ("", "EFFECTIVE"):
         return ""
     try:
         return date.fromisoformat(text(info.get("startTime"))[:10]).isoformat()
@@ -608,14 +608,41 @@ class Ledger:
         bills.update((bill.id, bill) for bill in self.related_bills.get(month, ()))
         return list(bills.values())
 
+    def contract_sources(self):
+        """返回有同期合同依据的完整账期。旧版多月缓存无法确定合同属于哪次同步。"""
+        groups = self.table_meta.get("contract_sources")
+        if groups is None and len(self.snapshots) == 1:
+            month = next(iter(self.snapshots))
+            return {month: self._contract_source(self.table_meta)}
+        return {month: group["source"] for group in groups or () for month in group["months"]
+                if month in self.snapshots and month >= CUTOVER}
+
+    @staticmethod
+    def _contract_source(meta):
+        return {k: meta[k] for k in ("contracts", "trial_contracts", "equipments", "roster", "roster_warning")
+                if k in meta}
+
+    def _updated_contract_sources(self, period, meta):
+        # 同次获取的三个月共用一份资料。只替换重新同步的月份，后续换桌不能改写旧账期。
+        sources = self.contract_sources()
+        sources[period] = self._contract_source(meta)
+        groups = []
+        for month, source in sorted(sources.items()):
+            if groups and source == groups[-1]["source"]:
+                groups[-1]["months"].append(month)
+            else:
+                groups.append({"months": [month], "source": source})
+        return groups
+
     def contract_review(self, month, bill):
-        """按最新合同档案核对设备数，绑定桌号只取所选账期。"""
+        """设备数和绑定桌号优先取同一账期的资料。"""
         code = bill.contract
         if not code:
             return _ContractReview()
 
         # 合同号重名时用球房区分档案。设备数缺失不影响判断是否查到合同。
-        contracts = self.table_meta.get("contracts") or {}
+        source = self.contract_sources().get(month, self.table_meta)
+        contracts = source.get("contracts") or {}
         records = [c for c in contracts.values() if isinstance(c, dict) and text(c.get("contractNo")) == code]
         matches = [c for c in records if not bill.club or text(c.get("clubName")) in ("", bill.club)]
         found = len(matches) == 1
@@ -857,6 +884,9 @@ class Ledger:
             raise ValueError("球桌清单为空，保留原数据。")
         meta = {**self.table_meta, "roster": devices, "roster_updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "cancel_dates": [r for r in devices if r.get("cancelOrderDate")], "warning": "", "roster_warning": False}
+        # 旧版单月缓存只有一份清单，先保留同步时的资料再把新清单交给逐桌明细。
+        if "contract_sources" not in meta and len(self.snapshots) == 1:
+            meta["contract_sources"] = self._updated_contract_sources(next(iter(self.snapshots)), self.table_meta)
         if self.snapshots and "retired_by_month" not in meta:
             meta["retired_by_month"] = self._retired_periods()
         if not self.table_meta.get("roster") and meta.get("trial_contracts"):
@@ -924,6 +954,8 @@ class Ledger:
         if not meta.get("roster") and self.table_meta.get("roster"):
             meta = {**meta, "roster": self.table_meta["roster"],
                     "roster_updated": self.table_meta.get("roster_updated", self.table_meta.get("updated", ""))}
+        if table_meta is not None:
+            meta["contract_sources"] = self._updated_contract_sources(period, meta)
         if table_meta is not None and (meta.get("trial_contracts") or self.table_meta.get("trial_bindings")):
             meta["trial_bindings"] = _trial_bindings(meta, self.table_meta.get("trial_bindings", ()))
         # 首次收到预付月明细时也要核对设备绑定。已核对过的月份保留当时的资料。
@@ -1248,6 +1280,10 @@ class CollectionView:
         self.unmatched = defaultdict(list)
         self.reasons = {}
         self.conflicts = defaultdict(list)
+        self.contract_issues = {}
+        self.contract_alerts = defaultdict(list)
+        self.reminder_blocks = set()
+        self._missing_bills = set()
         # 疑似转正只供核对，不进入 conflicts，避免把试用桌改成待核对或转入催款。
         self.trial_reviews = defaultdict(list)
         self.manual_matched = set()
@@ -1286,6 +1322,8 @@ class CollectionView:
         self._trials = self._trial_index()
         shared_periods = ledger._shared_periods()
         retired_periods = ledger._retired_periods()
+        self.shared_periods = shared_periods
+        self.retired_periods = retired_periods
         self.table_fields_cache, unbound = self._build_table_fields(ledger.table_meta, shared_periods)
         self.history_repeats = Counter(r.no.upper() for r in ledger.bindings)
         self.rooms = defaultdict(set)
@@ -1374,6 +1412,13 @@ class CollectionView:
                     self.reasons[bill.id] = reason
                     # 台账与设备接口可能指向不同的桌。额外候选不能盖掉其他账单的明确归属。
                     affected = {r.row for r in rows}
+                    # 一笔账单占用了桌台时，另一笔冲突账单可能没有候选行。保留已匹配的记录，
+                    # 但在查清这笔收费前，指定桌号及明确绑定的同一桌台不能继续催款。
+                    claimed = (bill.no.upper(),) if bill.no else numbers
+                    for no in claimed:
+                        for candidate in index.by_no.get(no, ()):
+                            if not bill.club or candidate.club == bill.club:
+                                self.reminder_blocks.add((candidate.row, month))
                     if kind == "contract":
                         affected.update(r.row for no in numbers for r in index.by_no.get(no, ())
                                         if not claims[r.row])
@@ -1423,6 +1468,7 @@ class CollectionView:
                               for m in self._history_edits.get(self._history_keys.get(r.row), {})
                               if self.can_edit_history(r, m)}
         self._without_contract = self._unbound_installations(unbound)
+        self._audit_contracts()
         self._carry_end = {}
         for keys in (self.matches, self.ambiguous, self.gifts):
             for number, period in keys:
@@ -1439,6 +1485,32 @@ class CollectionView:
                         and self.payment(row, month) in ("已付", "试用")):
                     paid.append(month)
             self.paid[row.row] = paid
+
+    def _audit_contracts(self):
+        from core.payment_contracts import audit_contracts
+
+        # 合同没有出账也要核对。只读同期资料，不拿当前合同数量推算其他账期。
+        by_bill = defaultdict(set)
+        for (number, month), bill in self.matches.items():
+            by_bill[month, bill.id].add(number)
+        for month, source in self.ledger.contract_sources().items():
+            if month < CUTOVER or not source:
+                continue
+            issues = audit_contracts(self, month, source)
+            if not issues and not any(k in source for k in ("contracts", "trial_contracts", "equipments")):
+                continue
+            self.contract_issues[month] = issues
+            for issue in issues:
+                numbers = set(issue.row_numbers)
+                for bid in issue.bill_ids:
+                    numbers.update(by_bill[month, bid])
+                for number in numbers:
+                    key = number, month
+                    self.contract_alerts[key].append(issue)
+                    if issue.level == "严重":
+                        self.reminder_blocks.add(key)
+                    if issue.missing_bill and number in issue.row_numbers:
+                        self._missing_bills.add(key)
 
     def rows_for(self, month):
         return self.current if month >= CUTOVER else self.ledger.bindings
@@ -1968,6 +2040,8 @@ class CollectionView:
         synced_trial = row.row in self._trials and month in self.ledger.snapshots
         if synced_trial and self._trial_removed(row, month):
             return "退单"
+        if (row.row, month) in self._missing_bills:
+            return "未出账"
         if synced_trial and any(e["until"] and e["until"] <= month for e in self._trials[row.row]):
             return "待核对"
         if row.is_new_or_renumbered and month in self.ledger.snapshots:
@@ -2012,7 +2086,7 @@ class CollectionView:
         return flag[0] + " 账单" if flag else "表格收费模式"
 
     def eligible(self, row, month):
-        if self.payment(row, month) != "未付":
+        if (row.row, month) in self.reminder_blocks or self.payment(row, month) != "未付":
             return False
 
         # 按该账期的编号核实正式合同，不能拿桌台后来换签的合同替代。

@@ -1,4 +1,4 @@
-"""离屏核对设备差异与账单共用窗口，并验证多录标记能跨收款会话同步。"""
+"""离屏核对账单、合同和设备差异共用窗口，并验证多录标记能跨收款会话同步。"""
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -140,6 +140,7 @@ def test_marking_extra_history_row_preserves_current_bill(page):
 def test_historical_period_has_no_review_and_annual_review_only_includes_api_months(page, monkeypatch):
     page.month.setCurrentText(HISTORY[-1])
     assert not page.differences.isVisible() and not page.pending.isVisible()
+    assert not page.contracts.isVisible() and page._open_conflict(HISTORY[-1], contracts=True) is None
     assert page._open_conflict(HISTORY[-1], "103") is None
     assert page.origin.text() == "表格预填" and "账单待核" not in page.info.text()
     assert page.pay_state.findText("待核对") < 0 and not page.cards[3].detail.text()
@@ -158,6 +159,114 @@ def test_historical_period_has_no_review_and_annual_review_only_includes_api_mon
     page.set_period(CUTOVER)
     assert page.pending.isVisible() and page.differences.isVisible()
     assert page._open_conflict(CUTOVER, "102").current_bill().id == "102"
+
+
+def test_contract_review_opens_without_bills_and_keeps_trial_and_formal_separate(page, monkeypatch):
+    from windows.payment.assignment import ConflictDialog
+
+    row = page.ledger.bindings[0]
+    meta = dict(roster=page.ledger.table_meta["roster"][:1],
+                equipments=[dict(tableNo=row.no, clubName=row.club, contractNo="TRY", trialContractId="1")],
+                contracts={"1": dict(contractNo="REG", clubName=row.club, equipmentNum=3, payNum=3,
+                                     startTime="2026-12-01", contractState="EFFECTIVE")},
+                trial_contracts={"1": dict(contractNo="TRY", clubName=row.club, equipmentNum=2,
+                                           startTime="2026-11-01", contractState="EFFECTIVE")})
+    assert page.session.apply_local(Ledger([row]).synced(CUTOVER, [], meta))
+    assert not page.pending.isVisible() and page.contracts.isVisible()
+    assert page.contracts.text() == "合同核对 (2)"
+    page.contracts.click()
+    dialog = page.findChild(ConflictDialog)
+    review = dialog.contract_page
+    assert dialog.stack.currentWidget() is review and "合同核对" in dialog.windowTitle()
+    assert {i.contract: (i.equipment_count, i.bound_count) for i in review.filtered_rows} == {
+        "REG": (3, 0), "TRY": (2, 1)}
+    review.search.setText("reg")
+    assert review.table.item(0, 6).text() == "0" and review.table.item(0, 7).text() == "—"
+    assert "未绑定" in review.details.toPlainText()
+    assert not review.bill_btn.isVisible() and not review.copy_tables.isVisible()
+    assert page._open_conflict(CUTOVER, contracts=True, table_no=row.no) is dialog
+    assert review.search.text() == row.no and [i.contract for i in review.filtered_rows] == ["TRY"]
+    assert page.model.payment(row, CUTOVER) == "试用" and not page.ledger.manual_links
+
+    # 年度菜单只提供已核对合同的接口账期，历史预填月份不参与。
+    page.set_period("2026")
+    months = []
+    monkeypatch.setattr(page, "_month_menu", lambda button, values, callback: months.extend(values))
+    page._show_contracts()
+    assert months == [CUTOVER]
+
+
+def test_contract_review_can_filter_copy_jump_and_export_original_selection(page, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+    from core.payment_contracts import ContractIssue
+    from windows.payment import contract_review
+    from windows.payment.assignment import ConflictDialog
+
+    issue = ContractIssue(CUTOVER, "甲球房", "B1", "正式", "严重", "账单合同与设备绑定不一致。",
+                          3, 2, 0, 1, 1, bill_ids=("101",))
+    other = replace(issue, level="提醒", contract="B2", club="乙球房", tables=("0010",), bill_ids=())
+    check = replace(issue, level="核对", contract="T3", kind="试用", tables=("002",), bill_ids=())
+    page.model.contract_issues[CUTOVER] = [other, check, issue]
+    page.model.contract_alerts[2, CUTOVER] = [issue]
+    before = page.session.cache.read_bytes()
+    dialog = ConflictDialog(page, CUTOVER, contracts=True)
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    dialog.resize(dialog.minimumSize())
+    dialog.show()
+    QApplication.processEvents()
+    review = dialog.contract_page
+    table = review.table
+    assert review.filtered_rows == [issue, check, other] and not table.horizontalScrollBar().maximum()
+    for control in (review.scope, review.search, review.details, review.bill_btn, review.copy_contract,
+                    review.copy_tables, review.export_btn, review.close_btn):
+        assert control.isVisible() and review.rect().contains(control.geometry())
+    table.horizontalHeader().sectionClicked.emit(0)
+    assert review.filtered_rows == [other, check, issue] and issue.reason in review.details.toPlainText()
+    table.setColumnWidth(1, 225)
+    review.scope.setCurrentItem("提醒")
+    assert review.filtered_rows == [other] and not review.bill_btn.isVisible()
+    review.search.setText("甲")
+    assert review.empty.isVisible() and not review.export_btn.isEnabled()
+
+    # 只关联到旧台账桌号的账单也能从详情定位，不能误选前缀相同的桌号。
+    dialog.show_contracts("001")
+    assert review.filtered_rows == [issue] and table.columnWidth(1) == 225
+    assert review.scope.currentRouteKey() == "all" and "001" in review.details.toPlainText()
+    review.copy_tables.click()
+    assert QApplication.clipboard().text() == "001"
+    review.copy_contract.click()
+    assert QApplication.clipboard().text() == "B1"
+    review.bill_btn.click()
+    assert dialog.stack.currentWidget() is dialog.bill_page and dialog.current_bill().id == "101"
+    dialog.show_contracts()
+    assert review.filtered_rows == [issue] and page.session.cache.read_bytes() == before
+
+    path = tmp_path / "contracts.xlsx"
+
+    def refresh_while_choosing_path(*_):
+        assert page.session.apply_local(_ledger())
+        return str(path), ""
+
+    monkeypatch.setattr(contract_review.QFileDialog, "getSaveFileName", refresh_while_choosing_path)
+    review.export_btn.click()
+    book = load_workbook(path)
+    try:
+        header, row = book.active.values
+        result = dict(zip(header, row, strict=True))
+        assert result["级别"] == "严重" and result["合同编号"] == "B1"
+        assert result["核对原因"] == issue.reason and result["关联桌号"] == "001"
+        assert result["实际绑定数"] == "0" and result["账单 ID"] == "101"
+    finally:
+        book.close()
+
+    # 缺少同期资料的旧缓存不能显示成已核对且零异常。
+    page.model.contract_issues.pop(CUTOVER, None)
+    page.session.changed.emit(page.ledger, page.model)
+    assert page.contracts.isVisible() and page.contracts.text() == "合同核对 (待同步)"
+    assert CUTOVER in page.contracts.toolTip()
+    assert "待同步" in dialog.pivot.widget("contracts").text()
+    assert review.empty.isVisible() and "重新同步" in review.empty.text()
+    assert not review.copy_tables.isVisible() and not review.export_btn.isEnabled()
 
 
 def test_contract_bill_and_binding_counts_follow_bill_not_filter(page, monkeypatch, tmp_path):
@@ -284,6 +393,7 @@ def test_unknown_counts_and_month_specific_bindings():
     ledger = _ledger()
     bill = ledger.snapshots[CUTOVER][0]
     # 旧账期只有空映射，后续月份传回的设备清单不能证明该月为零。
+    ledger.table_meta.pop("contract_sources", None)
     ledger.table_meta.update(contracts=None, equipments=[dict(contractNo="B2", tableNo="003")])
     assert _review_counts(ledger, CUTOVER, bill) == ((None, 1, None), ())
     contract = dict(contractNo=bill.contract, clubName=bill.club, equipmentNum="2")
@@ -294,6 +404,13 @@ def test_unknown_counts_and_month_specific_bindings():
     assert _review_counts(ledger, CUTOVER, replace(bill, contract="")) == ((None, 1, None), ())
     ledger.table_meta["contracts"]["2"] = dict(contract, equipmentNum="3")
     assert _review_counts(ledger, CUTOVER, bill) == ((None, 1, None), ())
+
+    # 新版快照按月取同期合同台数。后来扩充设备不会增加十二月的合同设备数。
+    old = _ledger().synced(CUTOVER, [bill], {"contracts": {"1": contract}})
+    latest = old.synced("2027-01", [replace(bill, id="201")], {
+        "contracts": {"1": dict(contract, equipmentNum="3")}})
+    assert _review_counts(latest, CUTOVER, bill)[0][0] == 2
+    assert _review_counts(latest, "2027-01", latest.snapshots["2027-01"][0])[0][0] == 3
 
 
 def test_shared_resolution_reaches_other_session_without_changing_bills(app, server, tmp_path, monkeypatch):

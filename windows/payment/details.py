@@ -70,6 +70,11 @@ class MonthDetailDialog(PaymentDialog):
         self.accept()
         self.on_conflict(self.month, bill_id)
 
+    def _review_contract(self):
+        # 合同核对可以没有账单，不能触发原有的待核账单跳转。
+        self.reject()
+        self.on_conflict(self.month, contracts=True, table_no=self.row.no)
+
     def validate(self):
         if self.pending and self.on_conflict:
             return True
@@ -127,6 +132,7 @@ class MonthDetailDialog(PaymentDialog):
         self.titleLabel.setText(self.windowTitle())
         self.bill = self.model.matches.get((self.row.row, month))
         self.pending = self.model.conflicts.get((self.row.row, month), ())
+        self.contract_alerts = self.model.contract_alerts.get((self.row.row, month), ())
         self.state = self.model.payment(self.row, month)
         self.trial = self.model.trial_contract(self.row, month) if self.state == "试用" else None
         self.contract = self.trial["code"] if self.trial else self.bill.contract if self.bill else ""
@@ -317,6 +323,20 @@ class MonthDetailDialog(PaymentDialog):
         pair.addWidget(right, 1)
         layout.addLayout(pair)
 
+        # 试用和实付记录保留各自的状态，核对原因单独显示，避免把合同疑点当成未付。
+        held = self.state == "未付" and (row.row, self.month) in self.model.reminder_blocks
+        if self.contract_alerts or held:
+            warning = DetailPanel(box, "本月暂停催款" if held else "合同核对")
+            for reason in dict.fromkeys(issue.reason for issue in self.contract_alerts):
+                warning.content.addWidget(DetailValue(reason, warning))
+            if not self.contract_alerts:
+                warning.content.addWidget(DetailValue("本桌另有待核账单，请先核实收费归属。", warning))
+            elif self.on_conflict:
+                link = detail_link("查看合同核对", warning)
+                link.clicked.connect(self._review_contract)
+                warning.content.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
+            layout.addWidget(warning)
+
         # 首笔候选与冲突核对入口对应，其余候选各自保留原因和付款依据。
         for candidate in self.pending[1:]:
             details = QWidget(box)
@@ -476,6 +496,7 @@ class MonthDetailDialog(PaymentDialog):
             # 有冲突账单时上方已列出候选。这里说明桌号和合同的核实结果，避免引导用户查找不存在的账单。
             why = {
                 "待同步": "该账期尚未同步接口账单。",
+                "未出账": "本桌已绑定生效合同，本月尚未查到账单。",
                 "待核对": "本月没有匹配到该桌的账单，请在后台核实桌号和合同绑定。",
                 "无合同": (f"桌号已由 {row.previous_no} 改为 {row.no}，本月未绑定合同。"
                         if row.previous_no else "当月未匹配到合同账单。"),
