@@ -78,6 +78,90 @@ def test_main_and_order_disagreement_cannot_trigger_collection(client, change, l
     assert not model.groups(CUTOVER)[2]
 
 
+@pytest.mark.parametrize("change, label", [
+    ({"contractId": 9}, "合同 ID"), ({"contractNo": "B"}, "合同号"),
+    ({"clubName": "乙球房"}, "球房"), ({"tableNo": "01-B"}, "桌号"),
+])
+def test_monthly_bill_identity_disagreement_blocks_reminders(client, change, label, formal_meta):
+    # 第一笔订单缺失归属字段，第二笔与主表明确矛盾。金额、支付状态和数量都相同。
+    item = bill(contractId=3, tableNo="01-A")
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "contract/list": page({"id": 3, "contractNo": "A"}),
+        "leaseOrder/list": page({"id": 7}, {"id": 8}),
+        "leaseOrder/contractInfoList/7": data(dict(item, **{key: None for key in change})),
+        "leaseOrder/contractInfoList/8": data(dict(item, **change)),
+    })
+    result, = fetch(client)
+    assert "主表" in result.issue and "订单 8" in result.issue and label in result.issue
+    row = Binding(1, "甲球房", "01", "01-A", "A", "", "月收", "生效中", "", dict.fromkeys(HISTORY, ""))
+    model = CollectionView(Ledger([row]).synced(CUTOVER, [result], formal_meta(row)))
+    assert model.unmatched[CUTOVER] == [result] and not model.eligible(row, CUTOVER)
+
+
+def test_matching_identity_accepts_blank_fields_and_table_number_case(client):
+    item = bill(contractId=3, tableNo="01-A")
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "contract/list": page({"id": 3, "contractNo": "A"}),
+        "leaseOrder/list": page({"id": 7}, {"id": 8}),
+        "leaseOrder/contractInfoList/7": data(dict(item, contractId="3", tableNo="01-a")),
+        "leaseOrder/contractInfoList/8": data(dict(item, contractId=None, tableNo="", clubName=None)),
+    })
+    assert not fetch(client)[0].issue
+
+
+def test_main_contract_id_resolves_contract_before_order_enrichment(client):
+    client.session.routes.update({
+        "contractInfo/list": page(bill(contractId=3, contractNo=None)),
+        "contract/list": page({"id": 3, "contractNo": "A"}),
+        "leaseOrder/contractInfoList/7": data(bill(contractNo="B")),
+    })
+    result, = fetch(client)
+    assert result.contract == "A" and "合同号 A / B" in result.issue
+
+
+@pytest.mark.parametrize("state, order_state, expected", [
+    (0, "PAY_SUCCESS", "账单未付"), (1, "WAIT_PAY", "账单已付"),
+    (0, "WAIT_PAY", ""), (1, None, ""), (1, "REFUNDED", ""),
+])
+def test_bill_payment_must_agree_with_known_order_state(client, state, order_state, expected):
+    item = bill(paymentState=state)
+    client.session.routes.update({
+        "contractInfo/list": page(item),
+        "leaseOrder/list": page({"id": 7, "paymentState": order_state}),
+        "leaseOrder/contractInfoList/7": data(item),
+    })
+    result, = fetch(client)
+    if expected:
+        assert expected in result.issue and "订单 7" in result.issue
+    else:
+        assert not result.issue
+    assert result.refund == (order_state == "REFUNDED")
+
+
+@pytest.mark.parametrize("state, deleted, duplicate", [
+    ("PAY_SUCCESS", 0, True), ("PAY_SUCCESS", 2, False),
+    ("WAIT_PAY", 0, False), ("PAY_FAIL", 0, False),
+])
+def test_repeated_payments_count_only_distinct_successful_orders(client, state, deleted, duplicate):
+    paid = bill(paymentState=1)
+    previous = dict(paid, paymentState=int(state == "PAY_SUCCESS"))
+    client.session.routes.update({
+        "contractInfo/list": page(paid),
+        "leaseOrder/list": page({"id": 8, "paymentState": state, "delFlag": deleted},
+                                 {"id": 7, "paymentState": "PAY_SUCCESS"}),
+        "leaseOrder/contractInfoList/7": data(paid, paid),
+        "leaseOrder/contractInfoList/8": data(previous),
+        "leaseOrder/paymentRecords/8": data(),
+    })
+    result, = fetch(client)
+    if duplicate:
+        assert "7" in result.issue and "8" in result.issue and "重复收款" in result.issue
+    else:
+        assert not result.issue
+
+
 @pytest.mark.parametrize("main, detail, expected", [
     ({"discountAmount": 50, "payableAmount": 300}, {"payableAmount": "300.00"}, ("350", "50", "300.00", "300.00")),
     ({"price": 0, "discountAmount": 0, "payableAmount": 0}, {"payableAmount": None}, ("0", "0", "0", "0")),
@@ -119,6 +203,37 @@ def test_expired_contract_after_removal_preserves_valid_payment(client, state, d
     assert view.payment(row, "2027-01") == "退单"
     assert view.paid[row.row] == ([CUTOVER] if expected == "已付" else [])
     assert not view.groups(CUTOVER)[2] and not view.groups("2027-01")[2]
+
+
+@pytest.mark.parametrize("covered", [(9, 10, 11, 12), (9, 11, 12)])
+def test_december_order_settles_only_confirmed_sheet_months(client, covered, formal_meta):
+    from core.payment_year import PaymentYear
+
+    row = Binding(2, "甲球房", "01", "001", "A", "销售", "月收", "生效中", "",
+                  {m: "未付" if m >= "2026-09" else "/" for m in HISTORY})
+    ledger = Ledger([row]).synced(CUTOVER, fetch(client), formal_meta(row))
+    periods = [*HISTORY[-3:], CUTOVER]
+    assert PaymentYear(CollectionView(ledger), "2026").unpaid_months(row) == periods
+
+    # 订单覆盖九至十二月，只有逐月明细确认的款项才能抵扣欠款。
+    items = [bill(id=n if n != 12 else 101, month=n, paymentState=1, payableAmount=350) for n in covered]
+    client.session.routes.update({
+        "contractInfo/list": page(items[-1]),
+        "leaseOrder/list": page({"id": 7, "months": ",".join(periods), "paymentState": "PAY_SUCCESS",
+                                 "orderNo": "O7", "price": len(items) * 350}),
+        "leaseOrder/contractInfoList/7": data(*items),
+    })
+    bills = fetch(client)
+    updated = ledger.synced_window({CUTOVER: bills}, formal_meta(row, related_bills=client.related_bills))
+    view = CollectionView(updated)
+    year = PaymentYear(view, "2026")
+    paid = [f"2026-{n:02}" for n in covered]
+    due = [m for m in periods if m not in paid]
+    assert year.paid_months(row) == view.paid[row.row] == paid
+    assert year.unpaid_months(row) == year.due_months(row) == due
+    assert all(not view.groups(m)[2] for m in paid)
+    assert not view.unmatched and not view.conflicts
+    assert all(updated.bindings[0].history[m] == "未付" for m in HISTORY[-3:])
 
 
 def test_january_settlement_updates_covered_months_without_rewriting_excel(client):
@@ -244,6 +359,22 @@ def test_cross_month_prefers_success_order_but_keeps_conflicts(client):
     fetch(client)
     old, = client.related_bills[HISTORY[-1]]
     assert "减免后金额" in old.issue
+
+
+def test_duplicate_success_review_does_not_undo_confirmed_sheet_month(client):
+    paid = bill(paymentState=1, payableAmount=350)
+    past = dict(paid, id=100, month=11)
+    client.session.routes.update({
+        "contractInfo/list": page(paid),
+        "leaseOrder/list": page({"id": 7, "paymentState": "PAY_SUCCESS"}, {"id": 8, "paymentState": "PAY_SUCCESS"}),
+        "leaseOrder/contractInfoList/7": data(paid, past),
+        "leaseOrder/contractInfoList/8": data(paid, past),
+        "leaseOrder/paymentRecords/8": data(),
+    })
+    result, = fetch(client)
+    assert "重复收款" in result.issue
+    history, = client.related_bills[HISTORY[-1]]
+    assert history.payment == "已付" and not history.issue
 
 
 def test_window_fetch_shares_lookups_and_keeps_outside_settlements(client, monkeypatch):
@@ -455,6 +586,23 @@ def listext(count, *rows):
     return {"code": 200, "data": {"count": count, "lists": list(rows)}}
 
 
+def test_contract_review_fields_preserve_zero_counts_and_omit_missing_metadata(client):
+    client.session.routes.update({
+        "contract/list": page(dict(id=1, contractNo="A", endTime="2027-02-03", delFlag=2),
+                              dict(id=2, contractNo="B", endTime=" ", delFlag=None)),
+        "trialContract/list": page(dict(id=1, contractNo="T", equipmentNum=2, payNum=0, contractState="EXPIRED",
+                                       endTime="2027-01-01"), dict(id=2, contractNo="T2", equipmentNum=None)),
+        "listext": listext(0),
+    })
+    meta = client.table_meta()
+    assert meta["contracts"]["1"]["endTime"] == "2027-02-03" and meta["contracts"]["1"]["delFlag"] == "2"
+    assert not {"endTime", "delFlag"}.intersection(meta["contracts"]["2"])
+    assert meta["trial_contracts"]["1"] == {
+        "contractNo": "T", "clubName": "", "startTime": "", "contractState": "EXPIRED",
+        "equipmentNum": "2", "payNum": "0", "endTime": "2027-01-01"}
+    assert meta["trial_contracts"]["2"] == {"contractNo": "T2", "clubName": "", "startTime": ""}
+
+
 def test_expired_trial_contracts_are_paged_separately_from_formal_contracts(client):
     # 正式合同有相同的数字 ID，不能把另一家球房的合同编号带到这两桌上。
     trial = dict(id=77, contractNo="20261117002", clubName="甲球房", contractState="EXPIRED",
@@ -511,6 +659,21 @@ def test_partial_cancel_data_degrades_with_warning_and_keeps_equipment(client, s
     assert not meta["cancel_dates"] and meta["warning"]
     assert not meta["roster"]
     assert meta["equipments"][0]["tableNo"] == "01"
+
+
+def test_roster_detects_reused_device_without_retaining_codes(client):
+    # 两页各有一个真实设备编码相同的在用桌。已退、测试和占位记录不参与分组。
+    rows = [dict(id=n, name=f"01-{n}", roomName="甲球房", roomCode="01", status=0, code=code)
+            for n, code in enumerate(("SN101", "TUIDANSHEBEI", "退单", "SN102", "SN103",
+                                      " SN101 ", "TUIDANSHEBEI", "退单", "SN102", "SN103"), 1)]
+    rows[-2]["status"] = 2
+    rows[-1]["roomName"] = "公司测试"
+    pages = [listext(10, *rows[:5]), listext(10, *rows[5:])]
+    client.session.routes["listext"] = lambda params: pages[params["pageNo"] - 1]
+    meta = client.table_meta()
+    assert {r["id"]: r["duplicate_group"] for r in meta["roster"] if "duplicate_group" in r} == {
+        "1": "1", "6": "1"}
+    assert "SN101" not in str(meta) and all("code" not in r for r in meta["roster"])
 
 
 def test_same_listext_pages_supply_roster_and_cancel_dates(client, monkeypatch):

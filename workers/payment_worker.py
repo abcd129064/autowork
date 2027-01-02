@@ -80,6 +80,7 @@ def _listext_rows(get, cancelled):
             if not isinstance(item, dict):
                 raise ValueError("球桌记录格式不正确。")
             row = {k: text(item.get(k)) for k in _ROSTER_FIELDS}
+            row["code"] = text(item.get("code"))
             if text(item.get("feeStatus")):
                 row["feeStatus"] = text(item["feeStatus"])
             key = row["id"] or (row["roomCode"], row["roomName"], row["name"])
@@ -96,6 +97,7 @@ def _listext_rows(get, cancelled):
 
 def _validated_roster(rows):
     """沿用球桌管理的编号校验与测试球房名单，保留手动版本和退单设备。"""
+    from database.device_keys import device_uid_for
     from database.table_db import TEST_ROOM_NAMES, validate_table_snapshot
 
     # 先校验全量，不能让排除测试球房掩盖重复或缺失的设备编号。
@@ -103,6 +105,14 @@ def _validated_roster(rows):
     roster = [row for row in rows if row["roomName"] not in TEST_ROOM_NAMES]
     if not roster:
         raise ValueError("球桌清单没有可用记录，保留原数据。")
+    # 两个不同的桌号也可能共用同一台设备。只保存重复组的首个清单 ID，设备编码不写入收款台账。
+    first = {}
+    for row in roster:
+        uid = device_uid_for(row.pop("code", None))
+        if uid and row["status"] == "0":
+            original = first.setdefault(uid, row)
+            if original is not row:
+                original["duplicate_group"] = row["duplicate_group"] = original["id"]
     return roster
 
 
@@ -361,12 +371,26 @@ class LeaseClient:
                     out[cid] = data
         return out
 
+    @staticmethod
+    def _contract_fields(record, *, trial=False):
+        # 保留旧快照的固定列。新增字段只保存明确的值，收费数为零也要保留。
+        fixed = ("contractNo", "clubName", "startTime")
+        counts = ("contractState", "equipmentNum", "payNum")
+        optional = ("endTime", "delFlag")
+        if trial:
+            optional += counts
+        else:
+            fixed += counts
+        fields = {key: text(record.get(key)) for key in fixed}
+        fields.update({key: value for key in optional if (value := text(record.get(key)))})
+        return fields
+
     def table_meta(self):
         """同步租赁设备、正式和试用合同，以及球桌清单和退单日期。"""
         eq_rows = [e for e in self._paged(self.api_base + "equipment/list", "设备")
                    if text(e.get("delFlag")) != "2"]
         # 试用合同到期后仍要核对绑定。两个列表的 ID 分开保存，避免同号覆盖正式合同。
-        trials = {text(c["id"]): {k: text(c.get(k)) for k in ("contractNo", "clubName", "startTime")}
+        trials = {text(c["id"]): self._contract_fields(c, trial=True)
                   for c in self._paged(self.api_base + "trialContract/list", "试用合同")
                   if text(c.get("delFlag")) != "2" and text(c.get("contractNo"))}
         cmap = dict(self._cmap_cache or self._contract_map([]))
@@ -382,8 +406,7 @@ class LeaseClient:
         for cid, c in cmap.items():
             if not isinstance(c, dict):
                 continue
-            contracts[str(cid)] = {field: text(c.get(field)) for field in (
-                "contractNo", "startTime", "clubName", "contractState", "equipmentNum", "payNum")}
+            contracts[str(cid)] = self._contract_fields(c)
 
         try:
             rows = _listext_rows(self.session.get, self.cancelled)
@@ -420,7 +443,7 @@ class LeaseClient:
         return {"true": True, "false": False, "0": False, "1": True}.get(text(raw).lower())
 
     @classmethod
-    def _bill_issue(cls, main, sources):
+    def _bill_issue(cls, main, sources, *, check_identity=True, attempts=()):
         """核对主表和各笔订单中的同一账单，保留冲突字段和来源。"""
         if not sources:
             return ""
@@ -435,29 +458,56 @@ class LeaseClient:
                         amount = number
                 except InvalidOperation:
                     pass
-            return (text(item.get("equipmentNum")), text(item.get("paymentState")),
-                    cls._trial_flag(item.get("isTrial")), amount, text(item.get("payNum")))
+            values = {"设备数": text(item.get("equipmentNum")), "支付状态": text(item.get("paymentState")),
+                      "试用标记": cls._trial_flag(item.get("isTrial")), "减免后金额": amount,
+                      "收费设备数": text(item.get("payNum"))}
+            if check_identity:
+                values.update({"合同 ID": text(item.get("contractId")), "合同号": text(item.get("contractNo")),
+                               "球房": text(item.get("clubName")), "桌号": text(item.get("tableNo")).upper()})
+            return values
 
-        def display(value):
-            return "空" if value is None or value == "" else str(value)
+        # 明细逐字段保留首个明确值。主表不完整时，后续订单之间仍要核对。
+        known, notes = {}, {}
+        monthly = facts(main)
+        for item, oid in sources:
+            for label, value in facts(item).items():
+                if label == "支付状态" and oid in attempts:
+                    continue
+                # 跨月补缴和退款沿用原校验，订单之间连缺值也须一致。
+                if check_identity and value in (None, ""):
+                    continue
+                if label not in known:
+                    known[label] = value, oid
+                    prior = monthly[label]
+                    if prior in (None, "") or value in (None, ""):
+                        continue
+                    origin = f"月度账单主表与订单 {oid}"
+                else:
+                    prior, first = known[label]
+                    origin = f"订单 {first} 与 {oid}"
+                if prior != value:
+                    left = "空" if prior in (None, "") else prior
+                    right = "空" if value in (None, "") else value
+                    notes.setdefault(origin, []).append(f"{label} {left} / {right}")
+        return "；".join(f"{origin} 返回值不一致（{'；'.join(diffs)}）" for origin, diffs in notes.items())
 
-        notes = []
-
-        def compare(origin, left, right, *, skip_missing=False):
-            labels = ("设备数", "支付状态", "试用标记", "减免后金额", "收费设备数")
-            diffs = [f"{label} {display(a)} / {display(b)}"
-                     for label, a, b in zip(labels, left, right)
-                     if a != b and (not skip_missing or (a not in (None, "") and b not in (None, "")))]
-            if diffs:
-                notes.append(f"{origin} 返回值不一致（{'；'.join(diffs)}）")
-
-        # 主表常缺减免后金额，只核对两边明确提供的值。订单之间继续按完整字段比对。
-        first, first_oid = sources[0]
-        base = facts(first)
-        compare(f"月度账单主表与订单 {first_oid}", facts(main), base, skip_missing=True)
-        for item, oid in sources[1:]:
-            compare(f"订单 {first_oid} 与 {oid}", base, facts(item))
-        return "；".join(notes)
+    @classmethod
+    def _monthly_issue(cls, main, sources, orders, state, channel):
+        # 同一账单可以多次发起支付。按非删除订单的 ID 判重，支付渠道和流水条数不能代替订单状态。
+        states = {oid: text(order.get("paymentState")) for oid, order in orders.items()
+                  if text(order.get("delFlag")) != "2"}
+        successes = [oid for oid, value in states.items() if value == "PAY_SUCCESS"]
+        attempts = {oid for oid, value in states.items() if value in ("WAIT_PAY", "PAY_FAIL", "PAY_FAILED")}
+        active = [(item, oid) for item, oid in sources if oid in states]
+        issue = cls._bill_issue(main, active, attempts=attempts if successes else ())
+        payment = ""
+        if len(successes) > 1:
+            payment = f"同一账单关联多笔支付成功的订单 {'、'.join(successes)}，请核对是否重复收款"
+        elif state == "0" and successes:
+            payment = f"账单未付，关联订单 {successes[0]} 已支付"
+        elif state == "1" and attempts and len(attempts) == len(states) and not channel:
+            payment = f"账单已付，关联订单 {'、'.join(states)} 均未支付成功"
+        return "；".join(filter(None, (issue, payment)))
 
     def fetch(self, month, progress):
         self.related_bills = {}
@@ -584,6 +634,12 @@ class LeaseClient:
             first_oid = oids[0] if oids else ""
             order0 = omap.get(first_oid, {})
 
+            refund = any(omap.get(oid, {}).get(field) in ("REFUNDING", "REFUNDED")
+                         for oid in oids for field in ("paymentState", "orderState"))
+            # 主表只给合同 ID 时先按档案补合同号，避免用同一笔订单同时补号和验证归属。
+            if not (related or refund) and not text(item0.get("contractNo")) and text(cinfo.get("contractNo")):
+                item0 = {**item0, "contractNo": cinfo["contractNo"]}
+
             def bill_field(field):
                 return text(item0.get(field)) or next(
                     (text(it.get(field)) for it, _ in sources if text(it.get(field))), "")
@@ -629,9 +685,11 @@ class LeaseClient:
                                  if text(it.get("payableAmount"))), text(item0.get("payableAmount")))
             payable = bill_payable or text(item0.get("price"))
 
-            refund = any(omap.get(oid, {}).get(field) in ("REFUNDING", "REFUNDED")
-                         for oid in oids for field in ("paymentState", "orderState"))
-            issue = self._bill_issue(item0, sources)
+            channel = methods_for(oids, cached_only=related) if state == "1" else ""
+            if related or refund:
+                issue = self._bill_issue(item0, sources, check_identity=False)
+            else:
+                issue = self._monthly_issue(item0, sources, {oid: omap.get(oid, {}) for oid in oids}, state, channel)
             if related:
                 refund = refund or state in ("REFUNDING", "REFUNDED")
                 if not refund and state not in ("0", "1"):
@@ -645,7 +703,6 @@ class LeaseClient:
                         issue = "跨月账单缺少合同和球房"
                     elif all(text(omap[oid].get("paymentState")) not in ("", "PAY_SUCCESS") for oid in oids):
                         issue = "跨月账单与订单支付状态不一致"
-            channel = methods_for(oids, cached_only=related) if state == "1" else ""
             order_no = text(order0.get("orderNo")) or text(detail.get("orderNo"))
             return Bill(
                 key, contract, club, no, count, state, trial, payable, first_oid,

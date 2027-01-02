@@ -1220,6 +1220,7 @@ ffmpeg 画质提升后端：设计稿：design/video_enhance_tool.html。
 | `LeaseGrant(token, expires_at)` | 到期时间为 Unix 秒。登录响应的 `expires_in` 或 `expiresIn` 按秒计，`expireTime`、`expiresAt`、`expires_at`、`exp` 按 Unix 秒或毫秒计。与登录返回的 JWT 里可读取的 `exp` 取最早期限。未提供可用期限时，客户端默认 10 分钟。 |
 | `LeaseExpiredError(message)` | 账单接口 HTTP 状态或业务码为 401 时抛出，表示可重新登录。403 按无权限处理，不发起重登。 |
 | `fetch_bills(auth, month, cancelled, progress, *, with_meta=False)` | 2026-12 之前拒绝请求。以 `GET /system/contractInfo/list?year=…&month=…` 为主表，按总数核对分页，保留尚未生成订单的账单。由 `contract/list` 和 `contract/{contractId}` 补齐合同、球房。单查成功但详情为空、缺失或返回其他合同 ID 时，跳过这份详情，继续用账单和订单核对归属。有详情但未回传 ID 时按请求 ID 归档。租赁接口拒绝访问或合同补查请求失败时中止同步，保留旧快照。返回账单列表，`with_meta=True` 时返回 `(bills, table_meta)`。 |
+| `fetch_bill_window(token, month, cancelled, progress)` | 返回中心月及相邻接口月份各自的账单和同批设备档案。合同核对按账期保留本批的正式、试用合同台数与绑定清单。 |
 | `fetch_roster(cancelled)` | 只读查询 `listext`，不使用租赁登录凭据。按分页总数和球桌管理的设备 ID 规则校验全量后，排除 `TEST_ROOM_NAMES` 中的公司测试球房。失败或空清单不覆盖上次结果。 |
 | `LeaseClient.table_meta()` | 通过 `system/equipment/list` 和合同档案获取桌号、球房、合同号、安装与合同开始时间。按 `pageNum` 分页读取 `system/trialContract/list` 到 `trial_contracts`，排除已删除记录，保留到期记录。试用合同缺页或请求失败时不覆盖原快照。最多 12 个线程补查正式子合同。缺档或错号的详情不并入合同表，其余设备和合同照常处理。球桌清单 `listext` 按 `pageNo` 翻页，以全部返回行数校验 `count` 后生成 `roster`，并提取非空 `cancelOrderDate`。重复、缺页、总数变化或请求失败时返回 `warning`。清单校验失败时 `Ledger.synced` 沿用上次完整名单，页面提示清单未更新。 |
 | `Ledger.table_meta` | 存入共享库的 `payment_ledger_state.table_meta`，本地模式存入 `device_payments.json`。除清单及合同档案外，`fee_by_month` 按账期保存收费标记和绑定依据，`shared_by_month` 按账期和合同号保留多店合同的签约球房、合同 ID、设备数和收费设备数，`retired_by_month` 按账期、合同号和桌号保存已解绑退单桌的设备 ID 和退单日期，`invalid_manual` 保留失效人工归属原行号、桌号和设备 ID 供查阅。 |
@@ -1233,6 +1234,7 @@ ffmpeg 画质提升后端：设计稿：design/video_enhance_tool.html。
 
 - `LeaseClient.fetch` 仍返回所选月份的账单。主表不为空时，通过当月账单引用、覆盖月份或有效当月明细识别相关订单。跨月仅采用有独立账单 ID 和明确 `year`、`month` 的订单明细，复用已请求的合同、订单详情和渠道信息。结果由 `fetch_bills(..., with_meta=True)` 随 `table_meta["related_bills"]` 交给 `Ledger.synced`。本次未查询到的订单不会更新其他账期。
 - 对照月度主表和订单明细均已提供的设备数、支付状态、试用标记、减免后金额和收费设备数。跨订单也核对这些字段。金额按数值比较，差异记入 `Bill.issue` 并隔离待核。订单退款中或已退款时显示“退款待核”。
+- 当月普通账单还要核对合同 ID、合同号、球房和桌号。剔除已删除订单后，同一账单多次支付成功、账单未付而订单已成功，或账单已付但只有待付或失败订单且缺少付款渠道凭据，均进入账单核对。支付失败后重试成功，不因早先失败订单的支付状态单独报错。
 - `Bill.bill_price`、`discount_amount`、`bill_payable` 分别保存月账单的 `price`（本期实际应收）、`discountAmount`（本期优惠）、`payableAmount`（本期实际付款，账单字段）。缺值留空，零元保留。旧快照需重新同步才有原始字段。账单金额不能单独证明收款成功。订单可跨月、跨桌，订单实付金额不能整笔分给每桌。
 - `Bill.payable` 用于本期应付参考和既有付款条件，优先取订单明细侧 `payableAmount`，再取主表同名字段和 `price`。账单 `rent`、`totalRent` 可由同月同账单明细补齐。订单级编号、金额跟随主订单 ID。订单详情仅用于补缺，非权限类请求失败时保留已有字段。
 - 仅已付账单查询 `paymentRecords/{leaseOrder.id}`，按订单缓存成功流水的渠道并去重。流水缺失或非权限类错误时，只有订单成功或状态缺失才回退到该订单的 `paymentMethod`。
