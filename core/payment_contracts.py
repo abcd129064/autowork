@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 
-from core.payment_ledger import CUTOVER, is_test_text, text
+from core.payment_ledger import CUTOVER, confirmed_contracts, is_test_text, text
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,7 @@ class ContractIssue:
     bill_ids: tuple[str, ...] = ()
     row_numbers: tuple[int, ...] = ()
     missing_bill: bool = False
+    name_only: bool = False
 
 
 def _count(raw):
@@ -47,6 +48,7 @@ class _Contract:
     claimed: set = field(default_factory=set)
     bills: list = field(default_factory=list)
     reasons: dict = field(default_factory=dict)
+    name_desks: set = field(default_factory=set)
 
     def __post_init__(self):
         self.start = _month(self.info.get("startTime"))
@@ -286,7 +288,39 @@ class _Audit:
                 group.note(f"{no} 在 {cancelled} 退单，本月仍有绑定或账单", "严重" if group.bills else "核对")
             if (group.code not in self.shared and group.club and text(device.get("roomName"))
                     and text(device["roomName"]) != group.club):
+                group.name_desks.add(no)
                 group.note(f"{no} 清单球房为{device['roomName']}，合同球房为{group.club}")
+
+    def _same_history_desk(self, row):
+        # 只认原表的唯一桌号，不能用改号或接口补齐后的记录证明归属。
+        no = row.no.upper()
+        if (row.is_new_or_renumbered or self.model.history_repeats[no] != 1 or not row.venue
+                or no in self.unavailable or len(self.devices[no]) != 1):
+            return False
+        device = self.devices[no][0]
+        return (text(device.get("status")) == "0" and text(device.get("roomName")) == row.club
+                and text(device.get("roomCode")) == row.venue)
+
+    def _verified_name_differences(self):
+        # 整份合同只能对应一家球房。跨店重号或只有部分桌名称不同，仍按原级别核对。
+        codes = Counter(g.code for g in self.groups.values())
+        candidates = {g.code: g for g in self.groups.values() if g.name_desks and g.name_desks == g.bound
+                      and codes[g.code] == 1 and g.effective(self.month)}
+        if not candidates:
+            return
+        history = defaultdict(list)
+        for row in self.model.ledger.bindings:
+            if row.code in candidates:
+                history[row.code].append(row)
+
+        # 租赁记录、合同档案和原表的桌号集合必须完全一致，不能只比台数。
+        for kind in ("正式", "试用"):
+            tables = {code: g.bound for code, g in candidates.items() if g.kind == kind}
+            for code, _, _, _ in confirmed_contracts(self.meta, self.month, tables, trial=kind == "试用"):
+                rows = history[code]
+                if ({r.no.upper() for r in rows} == tables[code] and len({(r.club, r.venue) for r in rows}) == 1
+                        and all(self._same_history_desk(r) for r in rows)):
+                    yield candidates[code]
 
     def _rows(self, group, numbers):
         for no in sorted(numbers):
@@ -406,13 +440,21 @@ class _Audit:
         if not group.reasons:
             return None
         level = min(group.reasons.values(), key=("严重", "核对", "提醒").index)
+        # 收费、重复绑定等检查全部完成后才调整级别，保留原始原因和催款限制。
+        bill_matches = (not trial and bill is not None and not bill.issue and bill.count == count
+                        and group.claimed == group.bound)
+        name_only = (group in self.verified_names and len(group.reasons) == len(group.name_desks)
+                     and (bill_matches or (trial and not bills)))
+        if name_only:
+            level = "核对"
         return ContractIssue(self.month, club, code, group.kind, level, "。".join(group.reasons) + "。",
                              count, pay, bound, bill.count if bill else None, bill.pay_count if bill else None,
                              tuple(sorted(tables)), tuple(sorted(b.id for b in bills)),
-                             tuple(r.row for r in rows), missing)
+                             tuple(r.row for r in rows), missing, name_only)
 
     def results(self):
         self.collect()
+        self.verified_names = set(self._verified_name_differences())
         self.trial_clubs = {g.club for g in self.groups.values() if g.kind == "试用" and g.bound}
         # 分店统一结算的合同不计入单店容量。超出总量只提示少绑的合同，其他已核实账单正常催收。
         self.totals = Counter()

@@ -285,6 +285,72 @@ def test_same_contract_code_in_different_rooms_mentions_both_names():
     assert any("甲球房" in i.reason and "乙球房" in i.reason and "账单球房" in i.reason for i in issues)
 
 
+def test_name_difference_alone_keeps_bill_and_reminder_hold_on_all_desks():
+    rows = [history(n, club="甲球馆") for n in (1, 2, 3)]
+    meta = source(roster=[device(n, roomName="甲球馆") for n in (1, 2, 3)],
+                  equipments=[rental(n) for n in (1, 2, 3)], contracts={"1": contract(total=3, charged=3)})
+    bill = replace(DUE, count=3, pay_count=3)
+    view, issues = check(meta, [bill], rows)
+    issue, = issues
+    assert issue.level == "核对" and issue.name_only
+    assert issue.tables == ("01-1", "01-2", "01-3") and issue.reason.count("清单球房为甲球馆，合同球房为甲球房") == 3
+    assert view.matches == {(r.row, CUTOVER): bill for r in rows}
+    assert view.reminder_blocks == set(view.matches)
+    assert all(view.payment(r, CUTOVER) == "未付" and not view.eligible(r, CUTOVER) for r in rows)
+
+
+def test_mirrored_trial_name_difference_does_not_assign_a_bill():
+    meta = mirrored_trial() | {"roster": [device(roomName="甲球馆", feeStatus="40")]}
+    view, issues = check(meta, [], [history(club="甲球馆", mode="试用")])
+    issue, = issues
+    assert (issue.kind, issue.level, issue.name_only) == ("试用", "核对", True)
+    assert not issue.missing_bill and not view.matches and not view.reminder_blocks
+    assert not view.eligible(view.current[0], CUTOVER)
+
+
+@pytest.mark.parametrize("trial_id,level", [("1", "核对"), ("2", "严重")])
+def test_name_difference_checks_explicit_trial_binding(trial_id, level):
+    meta = source(contracts={}, trial_contracts={"1": contract(charged=0)},
+                  roster=[device(roomName="甲球馆", feeStatus="40")],
+                  equipments=[rental(contractId="", contractNo="", trialContractId=trial_id, trialContractNo="F")])
+    _, issues = check(meta, [], [history(club="甲球馆", mode="试用")])
+    issue, = issues
+    assert issue.kind == "试用" and issue.level == level
+
+
+@pytest.mark.parametrize("changes", [
+    {"code": ""}, {"code": "G"}, {"venue": "02"}, {"no": "01-2"}, {"previous_no": "01-9"},
+])
+def test_name_difference_requires_independent_desk_and_contract_evidence(changes):
+    meta = source(roster=[device(roomName="甲球馆")])
+    _, issues = check(meta, rows=[history(club="甲球馆", **changes)])
+    issue, = issues
+    assert issue.level == "严重" and not issue.name_only
+
+
+@pytest.mark.parametrize("extra", [history(2, club="甲球馆"), history(2, club="甲球馆", no="01-1", code="G")])
+def test_name_difference_rejects_extra_or_duplicate_historical_desks(extra):
+    meta = source(roster=[device(roomName="甲球馆")])
+    _, issues = check(meta, rows=[history(club="甲球馆"), extra])
+    issue, = issues
+    assert issue.level == "严重" and not issue.name_only
+
+
+@pytest.mark.parametrize("change,bill", [
+    ({"contracts": {"1": contract(total=2)}}, DUE),
+    ({"equipments": [rental(contractId="2")]}, DUE),
+    ({"equipments": [rental(), rental(id=2)]}, DUE),
+    ({}, replace(DUE, count=2)),
+    ({}, replace(DUE, pay_count=0)),
+    ({}, replace(DUE, issue="订单金额待核")),
+])
+def test_name_difference_never_downgrades_other_discrepancies(change, bill):
+    meta = source(roster=[device(roomName="甲球馆")], **change)
+    _, issues = check(meta, [bill], [history(club="甲球馆")])
+    issue, = issues
+    assert issue.level == "严重" and not issue.name_only
+
+
 def test_no_stale_unbound_trial_after_formal_conversion():
     meta = source(trial_contracts={"1": contract("T", 2, 0)})
     _, issues = check(meta)

@@ -453,7 +453,7 @@ def _period_fees(meta, period):
     return result
 
 
-def _confirmed_contracts(meta, period, groups):
+def confirmed_contracts(meta, period, groups, *, trial=False):
     """逐一核实生效合同、设备数量和租赁设备上的合同 ID。"""
     if not groups:
         return
@@ -461,7 +461,8 @@ def _confirmed_contracts(meta, period, groups):
     # 绑定表会合并相同桌号，另查租赁原始记录，防止重复设备或合同重号被掩盖。
     contracts = defaultdict(list)
     rentals = defaultdict(list)
-    for cid, info in (meta.get("contracts") or {}).items():
+    records = meta.get("trial_contracts" if trial else "contracts") or {}
+    for cid, info in records.items():
         if isinstance(info, dict):
             contracts[text(info.get("contractNo"))].append((text(cid), info))
     for eq in meta.get("equipments") or ():
@@ -478,12 +479,16 @@ def _confirmed_contracts(meta, period, groups):
                 or not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", start[:7]) or start[:7] > period
                 or text(info.get("equipmentNum")) != str(len(nos))):
             continue
-        equipment = [rentals[n][0] for n in nos]
-        if any(text(e.get("contractId")) != cid or text(e.get("contractNo")) != code
-               or text(e.get("clubName")) != owner or text(e.get("installTime"))[:7] > period
-               for e in equipment):
-            continue
-        yield code, cid, info, rentals
+        # 试用绑定有独立字段，也可能沿用普通合同字段。编号和 ID 必须来自同一组字段。
+        for no in nos:
+            eq = rentals[no][0]
+            explicit = trial and (text(eq.get("trialContractId")) or text(eq.get("trialContractNo")))
+            prefix = "trialContract" if explicit else "contract"
+            if (text(eq.get(prefix + "Id")) != cid or text(eq.get(prefix + "No")) != code
+                    or text(eq.get("clubName")) != owner or text(eq.get("installTime"))[:7] > period):
+                break
+        else:
+            yield code, cid, info, rentals
 
 
 def _shared_contracts(meta, period, tables, fees):
@@ -496,7 +501,7 @@ def _shared_contracts(meta, period, tables, fees):
     groups = {code: nos for code, nos in tables.items()
               if len({d["venue"] for no in nos for d in desks[no]}) > 1}
     result = {}
-    for code, cid, info, _ in _confirmed_contracts(meta, period, groups):
+    for code, cid, info, _ in confirmed_contracts(meta, period, groups):
         nos = groups[code]
         if any(len(desks[n]) != 1 for n in nos):
             continue
@@ -537,7 +542,7 @@ def _retired_tables(meta, period, tables, fees, bills, history):
     bound = {no for numbers in tables.values() for no in numbers}
 
     result = {}
-    for code, _, info, rentals in _confirmed_contracts(meta, period, groups):
+    for code, _, info, rentals in confirmed_contracts(meta, period, groups):
         bill = pending[code]
         rows = prior[code]
         numbers = {r.no.upper() for r in rows}
@@ -1507,7 +1512,7 @@ class CollectionView:
                 for number in numbers:
                     key = number, month
                     self.contract_alerts[key].append(issue)
-                    if issue.level == "严重":
+                    if issue.level == "严重" or issue.name_only:
                         self.reminder_blocks.add(key)
                     if issue.missing_bill and number in issue.row_numbers:
                         self._missing_bills.add(key)
