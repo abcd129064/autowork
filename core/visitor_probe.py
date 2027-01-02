@@ -7,14 +7,16 @@ import socket
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future
 
 from PySide6.QtCore import QObject, Signal
 
 _RING_POINTS = 120
-_DEFAULT_TIMEOUT_MS = 800
+_DEFAULT_TIMEOUT_MS = 1500
 _DEFAULT_INTERVAL_SEC = 30
 _DEFAULT_FAIL_BAD = 3
-_COLD_FIRST_TIMEOUT_MS = 3000
+_COLD_FIRST_TIMEOUT_MS = 8000
+_OPEN_DELAYS = (0, 2, 5)
 _SSH_VERSION = re.compile(rb"SSH-(?:2\.0|1\.99)-[!-~]+(?: [^\x00\r\n]*)?\r?\n")
 
 
@@ -97,6 +99,7 @@ class VisitorProber(QObject):
     sample = Signal(str, object)
     changed = Signal()
     verdict_changed = Signal(str)
+    retrying = Signal(str, object, int)
 
     def __init__(self, targets_provider=None, parent=None):
         super().__init__(parent)
@@ -105,6 +108,12 @@ class VisitorProber(QObject):
         self._run_lock = threading.Lock()
         self._data = {}
         self._targets = {}
+        self._active = None
+        self._recent = {}
+        self._checked = {}
+        self._failures = {}
+        self._foreground = set()
+        self._inflight = {}
         self._thread = None
         self._stop = threading.Event()
         self._interval = _DEFAULT_INTERVAL_SEC
@@ -151,9 +160,106 @@ class VisitorProber(QObject):
         """管理器在主线程发布可探目标，变更时立即丢弃旧样本。"""
         with self._lock:
             self._targets = dict(targets)
+            current = set(targets.values())
+            for cache in (self._checked, self._failures):
+                for key in cache.keys() - current:
+                    del cache[key]
             for snk in list(self._data):
                 if self._data[snk]["target"] != targets.get(snk):
                     del self._data[snk]
+
+    def set_activity(self, active, recent):
+        """只让会话中和最近使用过的目标参加自动探测，手动探测不受限。"""
+        with self._lock:
+            self._active = set(active)
+            self._recent = dict(recent)
+            self._scheduled_count = len(self._active | self._recent.keys())
+
+    def _due(self, snk, target, now):
+        if self._active is None:
+            return True
+        active = snk in self._active
+        if not active and self._recent.get(snk, 0) <= now:
+            return False
+
+        # 常用设备每分钟保活，连续失败时限制后台请求。手动连接不消耗这个额度。
+        failures = self._failures.get(target)
+        if failures:
+            while failures and failures[0] <= now - 3600:
+                failures.popleft()
+            if len(failures) >= 12 or (failures and now - failures[-1] < 60):
+                return False
+        last = self._checked.get(target)
+        return last is None or now - last[0] >= (self._interval if active else 60)
+
+    def warm_targets(self):
+        """启动时只预热仍在保活期的目标。"""
+        with self._lock:
+            now = time.monotonic()
+            return {snk: target for snk, target in self._targets.items()
+                    if self._due(snk, target, now)}
+
+    def reserve(self, target, enabled):
+        """前台请求在退避等待期间仍占用目标，后台轮询不插队。"""
+        with self._lock:
+            if enabled:
+                self._foreground.add(target)
+            else:
+                self._foreground.discard(target)
+
+    def _measure(self, snk, target, timeout, *, user=False, auto=False):
+        """同一访客同一时刻只连接一次，前台可直接等待已在进行的检查。"""
+        with self._lock:
+            now = time.monotonic()
+            cached = self._checked.get(target)
+            if not user and (self._targets.get(snk) != target or target in self._foreground):
+                return False, None
+            if auto and not self._due(snk, target, now):
+                return False, None
+            if user and cached and cached[1] is not None and now - cached[0] < 3:
+                return False, cached[1]
+            flight = self._inflight.get(target)
+            owner = flight is None
+            if owner:
+                flight = self._inflight[target] = Future()
+        if not owner:
+            return False, flight.result() if user else None
+
+        ms = None
+        try:
+            ms = ssh_response_ms("127.0.0.1", target[0], timeout)
+            return True, ms
+        finally:
+            with self._lock:
+                if self._targets.get(snk) == target:
+                    self._checked[target] = (time.monotonic(), ms)
+                    if auto and ms is None:
+                        self._failures.setdefault(target, deque(maxlen=12)).append(time.monotonic())
+                self._inflight.pop(target, None)
+            flight.set_result(ms)
+
+    def prewarm(self, snk, target):
+        return self._measure(snk, target, _COLD_FIRST_TIMEOUT_MS, auto=True)[1]
+
+    def prepare_ssh(self, snk, target, cancel):
+        """仅重试等待 SSH 版本行的阶段，不提交凭据或重复认证。"""
+        for index, delay in enumerate(_OPEN_DELAYS):
+            if index and not cancel.is_set():
+                self.retrying.emit(snk, target, index)
+            if cancel.wait(delay):
+                return None
+            with self._lock:
+                entry = self._recent_entry(snk)
+                hot = entry and entry["target"] == target and entry["rtts"] and entry["rtts"][-1] is not None
+            timeout = self._timeout_ms if hot and not index else _COLD_FIRST_TIMEOUT_MS
+            measured, ms = self._measure(snk, target, timeout, user=True)
+            if cancel.is_set():
+                return None
+            if measured:
+                self._record(snk, target, ms, entry is None)
+            if ms is not None:
+                return ms
+        return None
 
     def _sync_provider(self):
         if self._targets_provider is not None:
@@ -171,7 +277,8 @@ class VisitorProber(QObject):
             return None
 
         # 大量目标都超时时，串行一轮可能超过 90 秒，不能把每轮都当成首次探测。
-        budget = len(self._targets) * max(_COLD_FIRST_TIMEOUT_MS, self._timeout_ms) / 1000
+        count = len(self._targets) if self._active is None else self._scheduled_count
+        budget = count * _COLD_FIRST_TIMEOUT_MS / 1000
         ttl = max(90, 3 * self._interval, budget + 2 * self._interval)
         if time.monotonic() - ent["updated"] > ttl:
             del self._data[snk]
@@ -184,16 +291,21 @@ class VisitorProber(QObject):
         try:
             self._sync_provider()
             with self._lock:
-                targets = self._targets
-            for snk, target in targets.items():
+                active = self._active or set()
+                targets = sorted(self._targets.items(), key=lambda pair: pair[0] not in active)
+            for snk, target in targets:
                 if stop and stop.is_set():
                     return
                 with self._lock:
                     if self._targets.get(snk) != target:
                         continue
-                    cold = self._recent_entry(snk) is None
-                timeout = max(self._timeout_ms, _COLD_FIRST_TIMEOUT_MS) if cold else self._timeout_ms
-                ms = ssh_response_ms("127.0.0.1", target[0], timeout)
+                    entry = self._recent_entry(snk)
+                    cold = entry is None
+                    retry = bool(entry and (entry["cold_timeout"] or entry["bad_streak"]))
+                timeout = _COLD_FIRST_TIMEOUT_MS if cold or retry else self._timeout_ms
+                measured, ms = self._measure(snk, target, timeout, auto=stop is not None)
+                if not measured:
+                    continue
                 if stop and stop.is_set():
                     return
                 self._sync_provider()
@@ -233,6 +345,8 @@ class VisitorProber(QObject):
             values = list(ent["rtts"]) if ent else []
             verdict = ent["verdict"] if ent else "unknown"
             cold_timeout = bool(ent and ent["cold_timeout"])
+            idle = (self._active is not None and snk not in self._active
+                    and self._recent.get(snk, 0) <= time.monotonic())
 
         good = sorted(v for v in values if v is not None)
         n = len(values)
@@ -255,7 +369,7 @@ class VisitorProber(QObject):
                 grade = "poor"
         return {"verdict": verdict, "grade": grade, "avg_ms": avg,
                 "p95_ms": p95, "samples": n, "ok": len(good),
-                "recent": values[-20:], "cold_timeout": cold_timeout}
+                "recent": values[-20:], "cold_timeout": cold_timeout, "idle": idle}
 
     def verdict(self, snk: str) -> str:
         return self.stats(snk)["verdict"]

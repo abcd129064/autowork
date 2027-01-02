@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """远程会话标签容器窗口：使用 qfluentwidgets TabWidget 承载多个 SFTPPanel / SSHTerminalPanel / RDPPanel 面板，实现类似远控软件/浏览器的标签页切换体验。"""
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QVBoxLayout
 from qfluentwidgets import MessageBox, TabWidget
 from qfluentwidgets.window.fluent_window import FluentTitleBar
@@ -10,6 +10,8 @@ from qframelesswindow import FramelessWindow
 
 class RemoteSessionWindow(FramelessWindow):
     """远程会话标签容器窗口：每个标签页对应一个 visitor 的会话面板。"""
+
+    sessions_changed = Signal()
 
     def __init__(self, parent=None):
         # 这组调用配合完成一段连贯处理，结果留给后面接着用
@@ -88,6 +90,7 @@ class RemoteSessionWindow(FramelessWindow):
                 return
         # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
         self._panels.append(panel)
+        self.sessions_changed.emit()
         idx = self._tab_widget.addTab(panel, title, icon)
         self._tab_widget.setCurrentIndex(idx)
         # 新会话添加后延迟一帧置顶：标签页插入/重绘完成后窗口回到最前。覆盖异步打开等时序下窗口被主窗口压住的场景
@@ -177,6 +180,7 @@ class RemoteSessionWindow(FramelessWindow):
             except RuntimeError:
                 pass
         self._panels.clear()
+        self.sessions_changed.emit()
 
     def set_terminal_immersive(self, enabled: bool) -> None:
         """切换终端沉浸模式。隐藏标签栏时不动标签数量，退出后所有会话标签原样保留；切到全屏前记录最大化状态，退出时恢复原窗口形态而不是一律退回小窗。"""
@@ -262,6 +266,7 @@ class RemoteSessionWindow(FramelessWindow):
             self._shutdown_panel(widget)
             if widget in self._panels:
                 self._panels.remove(widget)
+                self.sessions_changed.emit()
             try:
                 widget.deleteLater()
             except RuntimeError:

@@ -493,7 +493,7 @@ def test_probe_cold_first_shot_long_timeout_success(monkeypatch):
     st = pr.stats("snk_cold")
     assert st["samples"] == 1 and st["verdict"] == "ok"
     pr.run_once()
-    assert calls[1] == 800                  # 后续沿用普通超时
+    assert calls[1] == 1500                  # 后续沿用普通超时
 
 
 def test_probe_recovers_after_bad(monkeypatch):
@@ -621,7 +621,7 @@ def test_ensure_visitor_self_heals_dead_port(mgr, monkeypatch):
         "tableId": "", "source": fr.SOURCE_MANUAL, "lastUsed": ""}
     applies = []
     mgr.apply = lambda: applies.append(1)
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": False)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": False)
     port, cold = mgr.ensure_visitor("snk_x")
     assert applies == [1] and port == 17569 and cold is False
     assert any("未监听" in s for s in mgr._logs)
@@ -635,7 +635,7 @@ def test_ensure_visitor_reuses_live_port(mgr, monkeypatch):
         "tableId": "", "source": fr.SOURCE_MANUAL, "lastUsed": ""}
     applies = []
     mgr.apply = lambda: applies.append(1)
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": True)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": True)
     port, cold = mgr.ensure_visitor("snk_y")
     assert applies == [] and port == 40001 and cold is False
 
@@ -789,7 +789,7 @@ def _preflight_env(mgr, monkeypatch, fake):
         notices.append((title, error))
     ensured = []
     mgr.ensure_visitor_async = _fake_ensure_async(ensured)
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": False)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": False)
     timer = _FakeModuleTimer()
     monkeypatch.setattr(fr, "QTimer", timer)
     return notices, ensured, timer
@@ -868,7 +868,7 @@ def test_preflight_exception_fail_open(mgr, monkeypatch):
     mgr._notify = lambda *a, **k: None
     ensured = []
     mgr.ensure_visitor_async = _fake_ensure_async(ensured)
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": False)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": False)
     import core.frp_remote as _f
     monkeypatch.setattr(_f.QTimer, "singleShot",
                         staticmethod(lambda ms, fn: None))

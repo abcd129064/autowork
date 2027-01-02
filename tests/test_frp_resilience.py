@@ -247,7 +247,7 @@ def test_autostart_retry_exhausted_gives_up(mgr, monkeypatch):
 
 def test_wait_ports_ready_immediate_when_listening(mgr, monkeypatch):
     fired = []
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": True)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": True)
     mgr.wait_ports_ready([40001, 40002], lambda: fired.append(True))
     assert fired == [True]           # 首轮全就绪 → 同步回调，零等待
 
@@ -255,7 +255,7 @@ def test_wait_ports_ready_immediate_when_listening(mgr, monkeypatch):
 def test_wait_ports_ready_deadline_fallback(mgr, monkeypatch):
     timer = _FakeTimer()
     monkeypatch.setattr(fr, "QTimer", timer)
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": False)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": False)
     monkeypatch.setattr(fr, "_PORT_READY_DEADLINE_MS", 0)   # 立即到限
     fired, timed_out = [], []
     mgr.wait_ports_ready([40001], lambda: fired.append(True),

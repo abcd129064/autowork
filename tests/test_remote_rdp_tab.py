@@ -420,3 +420,51 @@ def test_rdp_explanation_and_session_window_entry(hub):
     assert len(btns) == 1
     btns[0].click()
     work._mgr.ensure_session_window.assert_called_once()
+
+
+def test_punch_stats_are_optional_and_independent_of_quality(hub):
+    work = hub.session_work
+    work._mgr.punch_stats.return_value = dict(
+        attempts=4, success=3, first=1, requests=3, connected=2, avg_ms=501, p95_ms=902)
+    assert work.lbl_punch.isHidden()
+    work.btn_punch.click()
+    assert not work.lbl_punch.isHidden()
+    text = work.lbl_punch.text()
+    assert "3/4" in text and "1/3" in text and "2/3" in text
+    assert "501 ms" in text and "902 ms" in text
+    work.btn_punch.click()
+    assert work.lbl_punch.isHidden()
+
+
+def test_stun_invalid_input_does_not_save_or_start(hub, monkeypatch):
+    page = hub.tunnel_conf_work
+    save = MagicMock()
+    monkeypatch.setattr(page._win, "_save_settings", save)
+    proc = MagicMock()
+    monkeypatch.setattr(rh, "QProcess", proc)
+    page.edit_stun.setText("bad:123456")
+    page.btn_stun.click()
+    page._on_save()
+    proc.assert_not_called()
+    save.assert_not_called()
+    assert page._win.bars[-1][1] == "warning"
+
+
+def test_stun_check_does_not_change_settings_or_interrupt_frpc(hub, monkeypatch):
+    page = hub.tunnel_conf_work
+    save = MagicMock()
+    monkeypatch.setattr(page._win, "_save_settings", save)
+    proc = MagicMock()
+    monkeypatch.setattr(rh, "QProcess", proc)
+    page.edit_stun.setText("stun.example.org:3478")
+    page.btn_stun.click()
+    runner = proc.return_value
+    assert runner.start.call_args.args[1] == [
+        "nathole", "discover", "--nat_hole_stun_server", "stun.example.org:3478"]
+    assert not page.btn_stun.isEnabled()
+    page._stun_timeout()
+    runner.kill.assert_called_once()
+    assert page.btn_stun.isEnabled()
+    save.assert_not_called()
+    page._mgr.stop_frpc.assert_not_called()
+    page._mgr.apply.assert_not_called()

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """远程面板的四个子页和容器都在这个文件里，总览页顺带把连接质量和 RDP 说明收了进来。"""
+import os
 from statistics import median
 
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import QProcess, Qt, QTimer, Slot
 # 状态颜色都用 QColor 对象，后面直接 setForeground 或拼进样式串
 from PySide6.QtGui import QColor
 # Widgets 里这几个是布局和表格用的基础类，搭界面全指望它们，Qt 和 qfw 库引完以后，下面引项目里各层的模块
@@ -28,6 +29,8 @@ from core.frp_remote import (get_session_manager, SOURCE_MANUAL,
                              SOURCE_SNK, _FRPC_SERVER_DEFAULTS)
 # frps 管理接口客户端也是单例，感知名单和在线状态都问它要
 from core.frps_admin import get_frps_client
+from core.app_paths import get_app_dir
+from core.frp_p2p import stun_endpoint, stun_result
 from core.visitor_probe import get_prober
 # 表格操作列不自建按钮控件，走文字链接委托省子控件开销
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
@@ -535,21 +538,27 @@ class SessionWork(QWidget):
         thead = QHBoxLayout()
         # 跟上面刚处理完的那步连着，接着把结果摆出来
         thead.setSpacing(8)
-        # 左边写探测跑没跑，右边放两个操作按钮
         self.lbl_probe = CaptionLabel("探测未启动", card)
         # 探测状态小字放表头左边第一个位置
         thead.addWidget(self.lbl_probe)
-        # 状态字后面加弹簧，把右边两个探测按钮推到表头最右
-        thead.addStretch(1)
-        # 立即探测按钮放右边第一个，手动点一下马上测一轮
+        self.btn_punch = _btn(thead, card, "打洞统计", FluentIcon.HISTORY,
+                              "仅统计 frpc 有明确结果的打洞，复用隧道不计入", self._toggle_punch)
         _btn(thead, card, "立即探测一轮", FluentIcon.PLAY, "等待远端 SSH 版本行",
              self._on_probe_once)
         # 开关按钮存成 self.btn_probe_toggle，后面切换时要改它的文字
         self.btn_probe_toggle = _btn(
             thead, card, "暂停质量探测", FluentIcon.CANCEL, "等待远端 SSH 版本行",
             self._on_toggle_probe)
-        # 把表头横排布局塞进表格卡的最上方，表格排在它下面
+        # 小窗口也能直接操作探测，留白放到按钮右侧。
+        thead.addStretch(1)
         cl.addLayout(thead)
+        self.lbl_punch = CaptionLabel("", card)
+        self.lbl_punch.setWordWrap(True)
+        self.lbl_punch.setToolTip(
+            "本次运行最近 500 次打洞。首次、含重试和耗时只统计触发打洞的手动连接请求。")
+        self.lbl_punch.hide()
+        cl.addWidget(self.lbl_punch)
+        self._mgr.punch_changed.connect(self._update_punch)
 
         self.table = TableWidget(card)
         # 第 5 列已经把均值、评级和走势塞一起了，趋势不用再单列，表头前两列是状态和 frps 在线，第三列 serverName 给弹性
@@ -659,6 +668,34 @@ class SessionWork(QWidget):
         self._win._show_info_bar(
             _channel_text(state) + extra, bar_kind, duration=4000)
 
+    def _toggle_punch(self):
+        self.lbl_punch.setVisible(self.lbl_punch.isHidden())
+        self._update_punch()
+
+    def _update_punch(self):
+        if self.lbl_punch.isHidden():
+            return
+        stats = self._mgr.punch_stats()
+        if not stats["attempts"]:
+            self.lbl_punch.setText("本次运行暂无打洞记录")
+            return
+
+        def rate(ok, total):
+            return f"{ok}/{total}（{ok / total:.1%}）" if total else "—"
+
+        def elapsed(ms):
+            return f"{ms:.0f} ms" if ms is not None else "—"
+
+        # 连接复用不触发打洞，单独列出有明确打洞结果的前台请求。
+        parts = [
+            "打洞成功 " + rate(stats["success"], stats["attempts"]),
+            "首次成功 " + rate(stats["first"], stats["requests"]),
+            "含重试成功 " + rate(stats["connected"], stats["requests"]),
+            "平均耗时 " + elapsed(stats["avg_ms"]),
+            "P95 " + elapsed(stats["p95_ms"]),
+        ]
+        self.lbl_punch.setText("　".join(parts))
+
     def _on_probe_once(self):
         """手动探测一轮，放守护线程里跑 run_once。"""
         # 本地 import threading 就行，不用模块顶部多挂一个依赖
@@ -699,7 +736,7 @@ class SessionWork(QWidget):
             label = "等待 frpc 启动"
         else:
             interval = getattr(self._prober, "interval_sec", 30)
-            label = f"SSH 响应探测（间隔 {interval} 秒）"
+            label = f"活跃会话每 {interval} 秒探测，关闭后保活 15 分钟"
         self.lbl_probe.setText(label)
         # frpc 没跑时就算探测线程开着也亮灰字，绿字会让人以为链路正常
         color = _C_SUCCESS if q_on and running else _C_MUTED
@@ -998,6 +1035,8 @@ class SessionWork(QWidget):
             status, color = "可连接", _C_SUCCESS
         elif rec.get("prewarmedAt"):
             status, color = "已预热", _C_INFO
+        elif st.get("idle"):
+            status, color = "按需连接", _C_MUTED
         else:
             status, color = "待探测", _C_MUTED
         tip = f"SSH 响应于 {rec['prewarmedAt']}" if status == "已预热" else None
@@ -2363,6 +2402,19 @@ class TunnelConfWork(QWidget):
         grid.addWidget(self.combo_auth, 1, 1, Qt.AlignLeft)
         grid.addWidget(BodyLabel("auth.token:", card), 1, 2)
         grid.addWidget(self.edit_token, 1, 3)
+
+        self.edit_stun = _edit(card, text=str(frpc.get("natHoleStunServer") or ""),
+                               placeholder="留空使用 frpc 默认地址", width=None)
+        self.edit_stun.setToolTip("主机名或 IP 加端口，例如 stun.example.org:3478")
+        grid.addWidget(BodyLabel("STUN 地址", card), 2, 0)
+        grid.addWidget(self.edit_stun, 2, 1, 1, 2)
+        self.btn_stun = PushButton(FluentIcon.SYNC, "检测 STUN", card)
+        self.btn_stun.clicked.connect(self._test_stun)
+        grid.addWidget(self.btn_stun, 2, 3, Qt.AlignLeft)
+        self._stun_process = None
+        self._stun_timer = QTimer(self)
+        self._stun_timer.setSingleShot(True)
+        self._stun_timer.timeout.connect(self._stun_timeout)
         # token 输入框摆好以后把第 4 列设为弹性列，表单不拉伸
         grid.setColumnStretch(4, 1)
         cl.addLayout(grid)
@@ -2540,8 +2592,61 @@ class TunnelConfWork(QWidget):
         # 不管传进来的是字符串还是别的对象都先转 str，非文本不会把控件弄崩
         self.log_view.append(str(msg).rstrip())
 
+    def _test_stun(self):
+        """用本机 frpc 单独检测 STUN，未保存的地址也可以测试。"""
+        if self._stun_process is not None:
+            return
+        try:
+            endpoint = stun_endpoint(self.edit_stun.text())
+        except ValueError as exc:
+            self._win._show_info_bar(str(exc), "warning")
+            return
+
+        args = ["nathole", "discover"]
+        if endpoint:
+            args.extend(["--nat_hole_stun_server", endpoint])
+        proc = self._stun_process = QProcess(self)
+        proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        proc.finished.connect(self._stun_finished)
+        proc.errorOccurred.connect(self._stun_error)
+        self.btn_stun.setEnabled(False)
+        self.btn_stun.setText("检测中")
+        self._stun_timer.start(12000)
+        proc.start(os.path.join(get_app_dir(), "frpc.exe"), args)
+
+    def _stun_error(self, error):
+        if self.sender() is self._stun_process and error == QProcess.ProcessError.FailedToStart:
+            self._end_stun(False, "无法启动本机 frpc")
+
+    def _stun_finished(self, code, status):
+        proc = self._stun_process
+        if proc is None or self.sender() is not proc:
+            return
+        output = proc.readAllStandardOutput().data().decode("utf-8", errors="replace")
+        if code or status != QProcess.ExitStatus.NormalExit:
+            self._end_stun(False, "本机 STUN 检测进程异常退出")
+        else:
+            self._end_stun(*stun_result(output))
+
+    def _stun_timeout(self):
+        proc = self._stun_process
+        if proc is not None:
+            proc.kill()
+            self._end_stun(False, "本机 STUN 检测超时")
+
+    def _end_stun(self, ok, text):
+        proc = self._stun_process
+        if proc is None:
+            return
+        self._stun_process = None
+        self._stun_timer.stop()
+        proc.deleteLater()
+        self.btn_stun.setEnabled(True)
+        self.btn_stun.setText("检测 STUN")
+        self._win._show_info_bar(text, "success" if ok else "warning", duration=6000)
+
     def _collect_frpc(self):
-        """把表单四个字段合进现有的 frpc_server 字典里。"""
+        """保留未在表单展示的 frpc 配置。"""
         # 保留字典里其它没在界面上的键，比如日志文件设置
         merged = dict(self._win._load_settings().get("frpc_server", {}) or {})
         # update 只覆盖这四个键，原来的其他键不动
@@ -2554,6 +2659,7 @@ class TunnelConfWork(QWidget):
             "auth_method": self.combo_auth.currentText(),
             # token 不 strip，密码类字符串首尾空格有可能是故意设的
             "auth_token": self.edit_token.text(),
+            "natHoleStunServer": stun_endpoint(self.edit_stun.text()),
         })
         # 合并好的 frpc_server 字典返回给保存逻辑写回配置
         return merged
@@ -2565,7 +2671,12 @@ class TunnelConfWork(QWidget):
             self._win._show_info_bar("serverAddr 不能为空", "warning")
             return
         # 包一层 frpc_server 键写回宿主配置，跟设置页读写格式保持一致
-        self._win._save_settings({"frpc_server": self._collect_frpc()})
+        try:
+            settings = self._collect_frpc()
+        except ValueError as exc:
+            self._win._show_info_bar(str(exc), "warning")
+            return
+        self._win._save_settings({"frpc_server": settings})
         # 保存成功往日志写一行配置已保存，后面重启也有迹可循
         self._win._append_log("[远程] frpc 服务器配置已保存")
         # 重启条件两个都满足，frpc 在跑并且注册表里还有隧道
@@ -2755,7 +2866,6 @@ class RemoteHub(PivotPage):
 
         # 单例 start 有幂等保护，反复进出远程页也只起一份后台任务
         get_frps_client().start()
-        get_prober().start()
 
     def _apply_table_smooth_all(self):
         """跟随设置页平滑滚动开关，把本页三张表一起刷新。"""

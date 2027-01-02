@@ -536,7 +536,7 @@ bindPort = 47511
 
 **新增模块**：
 - `core/frps_admin.py`——`FrpsAdminClient`（单例，只读 GET `/api/proxy/xtcp`）：四态 `online/offline/unregistered/None`（None=感知不可用，调用方必须回退一期行为绝不阻塞）；熔断 3 败静默 60s（不清缓存）；缓存 TTL 90s 超期 `online()` 返回 None（**绝不拿旧数据误判在线**）；`request_refresh()` 后台线程化——周期/联动/按钮全部走它，GUI 线程零同步 GET。配置走 `frps_admin`（credentials 域，DPAPI，口令在 `NESTED_SENSITIVE_PATHS`）。
-- `core/visitor_probe.py` 使用 `ssh_response_ms` 等待 SSH 版本行。仅连上本地 bindPort 只能说明本机有程序监听。默认每轮结束后等 30 秒，连续 3 次有效探测失败判异常，每条隧道最多保留 120 个样本。评级结合耗时和成功率，详见 `docs/API.md`。
+- `core/visitor_probe.py` 使用 `ssh_response_ms` 等待 SSH 版本行。仅连上本地 bindPort 只能说明本机有程序监听。活跃会话默认每轮结束后等 30 秒，最近使用过的设备保活 15 分钟，其他设备按需连接。连续 3 次有效探测失败判异常，每条隧道最多保留 120 个样本。评级结合耗时和成功率，详见 `docs/API.md`。
 - `frp_remote`：`_stop_frpc` 两段式优雅停止（POST `/api/stop` → quit → 2.5s QTimer 回检兜底 kill，全异步不阻塞）；公开 `admin_port` / `ping_admin()` / `stop_frpc()`；`open_session` P0 预检——**仅 offline 拦截秒提示**，unregistered（visitor 先注册是正常时序）/None 一律放行，缓存过期但已配置时当场刷一次再判定。
 - ⚠️ **环境坑（教训级）**：开发机 `HTTP(S)_PROXY` 调试代理会让 urllib 对本机回环 admin API 返回 502「假可达」→ `_request_admin_api`/`_http_get` 全部 `ProxyHandler({})` 强制直连。打本机或自建服务端的一切 HTTP 代码都要防这手（生产端到端也实证了代理对 7400 不可达）。
 
@@ -581,9 +581,13 @@ UI（`windows/remote_session/remote_hub.py` SessionWork）：状态行与统计�
 
 **链路**：MainWindow 初始化（remote_mixin._init_p2p_panel）通过 `schedule_autostart` 安排 6 秒后预连，手动停止会取消回调 → 配置键 `frp_autostart`（misc 域，默认开）→ `mgr.autostart()`（is_running/active_count==0 即跳过；apply 拉起仅启用隧道，disabled 的绝不复活；失败**有界重试** 60s/120s 各一次——2026-09-23 P1-2）→ 成功后 `mgr.prewarm_when_ready()`（P2-4：轮询 bindPort 监听就绪 200ms 间隔/8s 上限，就绪即预热，替代旧固定 3s）。
 
-**监听与预热** 启动 frpc 后先等本地端口监听，再通过访客端口读取 SSH 版本行。后台线程按目标串行等待，每条限时 3 秒。成功后主线程复核端口与目标标识，再更新内存中的 `prewarmedAt`。进程停止、更换目标、停用、设备离线或未注册时清除此标记。
+**监听与预热** 启动 frpc 后只检查活跃或最近使用访客的本地端口绑定，避免连接端口的动作额外触发打洞。后台线程串行读取 SSH 版本行，每条限时 8 秒。成功后主线程复核端口与目标标识，再更新内存中的 `prewarmedAt`。进程停止、更换目标、停用、设备离线或未注册时清除此标记。
 
-**抽样规则** 预热不计入周期统计。质量探测的首次等待至少 3 秒，收到版本行就计入样本，首次失败显示待复测。后续默认等待 800 毫秒。SSH 响应耗时包括打洞和服务响应，不能作为纯网络 RTT 或登录成功的证据。
+**保活与重试** AutoWork 按当前会话和最近使用时间安排保活。FRP v0.66.0 的 [访客管理器](https://github.com/fatedier/frp/blob/v0.66.0/client/visitor/visitor_manager.go) 会在配置变化时关闭原访客，因此不在切换保活等级时改写 `keepTunnelOpen`。同一目标的前台连接、预热、自动和手动检查共用正在进行的探测。前台失败后间隔 2 秒、5 秒各重试一次，期间不重复认证。后台失败至少间隔 60 秒，每个目标每小时最多 12 次后台失败。手动断开、明确离线和未注册时不安排后台探测。
+
+**STUN 与统计** 隧道配置页的检测只调用本机 [frpc 的 NAT 发现命令](https://github.com/fatedier/frp/blob/v0.66.0/cmd/frpc/sub/nathole.go)，限时 12 秒，地址留空时采用 frpc 默认值。检测不保存配置或停止工作进程。保存并重连会把自定义地址写入本机 frpc 的 `natHoleStunServer`。会话总览根据 [XTCP 访客日志](https://github.com/fatedier/frp/blob/v0.66.0/client/visitor/xtcp.go) 单独统计打洞，只记录能识别的结果，详见 `docs/API.md`。
+
+**抽样规则** 预热不计入周期统计。首次或失败后的探测等待 8 秒，收到版本行就计入样本，首次失败显示待复测。常规探测默认等待 1500 毫秒。SSH 响应耗时包括打洞和服务响应，不能作为纯网络 RTT 或登录成功的证据。
 
 **可靠性三件套（2026-09-23 P1/P2）**：
 - **P1-1 意外退出自愈**：`_on_frpc_finished` 发现注册表仍有启用隧道 → 5s/30s/2min 退避自动重启（`_schedule_recover`/`_recover_frpc`）；上次进程健康运行 ≥60s 清零计数，三档用尽放弃到手动路径；恢复成功自动补预热。
@@ -594,4 +598,4 @@ UI（`windows/remote_session/remote_hub.py` SessionWork）：状态行与统计�
 
 **已知边界**：① 静默预连会在后台常驻 frpc 进程与 frps 控制连接（开关可关，tooltip 已注明）；② 现场无网/frps 不可达时启动 6s 后有一次静默失败，60s/120s 后各自动补一枪（P1-2），无用户感知；③ 全部隧道「已断开（disabled）」时不预连（尊重断开语义），点 SSH 行即重连并顺带拉起 frpc。
 
-验证：tests/test_frp_hot_reload.py +4 例（autostart 四态矩阵 / 失败吞异常进日志 / active_count 口径 / 预热只探启用隧道+串行+3s 超时，emit 为 queued 信号故断言走 hits 共享列表）+ tests/test_frp_resilience.py 12 例（P1-1 退避/健康清零/用尽放弃/无隧道不恢复、P1-2 有界重试、P2-4 就绪即回调/超时兜底、P2-6 prewarmedAt 内存态、P2-5 上报去重）；P1-3 冷首拍测试并入 test_frps_phase2.py（连败判 bad 改 4 轮口径）；全量 **523 passed**（2026-09-24 复核）；tunnel_notice offscreen 冒烟（显示/复用/撤除）通过；check_refs --all PASS。
+历史验证：tests/test_frp_hot_reload.py +4 例（autostart 四态矩阵 / 失败吞异常进日志 / active_count 口径 / 预热只探启用隧道+串行+3s 超时，emit 为 queued 信号故断言走 hits 共享列表）+ tests/test_frp_resilience.py 12 例（P1-1 退避/健康清零/用尽放弃/无隧道不恢复、P1-2 有界重试、P2-4 就绪即回调/超时兜底、P2-6 prewarmedAt 内存态、P2-5 上报去重）；P1-3 冷首拍测试并入 test_frps_phase2.py（连败判 bad 改 4 轮口径）；全量 **523 passed**（2026-09-24 复核）；tunnel_notice offscreen 冒烟（显示/复用/撤除）通过；check_refs --all PASS。

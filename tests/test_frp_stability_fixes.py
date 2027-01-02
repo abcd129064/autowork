@@ -419,7 +419,7 @@ def preflight_mgr(mgr, monkeypatch):
     ensured = []
     mgr.ensure_visitor_async = lambda snk, **kw: ensured.append(snk)
     mgr._do_open = MagicMock()   # 防止端口轮询开面板
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": False)
+    monkeypatch.setattr(fr, "port_bound", lambda port: False)
     monkeypatch.setattr(fr, "_PORT_READY_DEADLINE_MS", 8000)
     return mgr, ensured
 
@@ -583,7 +583,7 @@ def test_port_timeout_retries_once_then_reports_diagnosis(mgr, monkeypatch):
                         lambda snk, **kw: (ensured_calls.append(snk), kw["on_ready"](40001, False)))
     mgr._do_open = lambda *a, **kw: opened.append(a)
     mgr._notify = lambda title, msg, error=False, notifier=None, key=None: bars.append((title, msg, error))
-    monkeypatch.setattr("p2p.is_port_in_use", lambda p, host="127.0.0.1": False)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda p, host="127.0.0.1": False)
     monkeypatch.setattr(fr, "_PORT_READY_DEADLINE_MS", 0)
     monkeypatch.setattr(fr, "QTimer", type("_T", (), {
         "singleShot": staticmethod(lambda ms, fn: fn())}))
@@ -721,7 +721,7 @@ def test_manual_stop_cancels_preflight_and_port_wait(preflight_mgr, monkeypatch)
     ready = MagicMock()
     mgr.wait_ports_ready([40001], ready)
     mgr.stop_frpc()
-    monkeypatch.setattr("p2p.is_port_in_use", lambda port: True)
+    monkeypatch.setattr("core.frp_remote.port_bound", lambda port: True)
     fake.refresh_finished.emit("ok")
     for _, callback in timer.scheduled:
         callback()
@@ -760,3 +760,122 @@ def test_disconnect_all_failure_rolls_back_and_never_reports_success(mgr, monkey
     assert mgr._visitors["off"]["disabled"]
     notices.assert_called_once()
     assert notices.call_args.args[1] == "error"
+
+
+def _pump_until(app, condition):
+    deadline = time.monotonic() + 2
+    while not condition() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(.005)
+    assert condition()
+
+
+def test_one_tunnel_for_both_protocols_and_no_duplicate_opens(mgr, quality, qapp, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(*args):
+        started.set()
+        release.wait(2)
+        return 18
+
+    response = MagicMock(side_effect=slow)
+    monkeypatch.setattr(vp, "ssh_response_ms", response)
+    opened = []
+    mgr.prepare_tunnel("snk_1", 40001, "ssh", lambda: opened.append("ssh"))
+    assert started.wait(1)
+    try:
+        mgr.prepare_tunnel("snk_1", 40001, "sftp", lambda: opened.append("sftp"))
+        mgr.prepare_tunnel("snk_1", 40001, "ssh", lambda: opened.append("duplicate"))
+        quality.run_once()
+        mgr._punch.feed("out", b"[visitor/xtcp.go:340] [snk_1] establishing nat hole connection successful\n",
+                        mgr._visitors)
+        assert not opened
+    finally:
+        release.set()
+    _pump_until(qapp, lambda: not mgr._opening)
+    assert opened == ["ssh", "sftp"]
+    assert response.call_count == 1
+    assert mgr.punch_stats()["first"] == 1
+    assert quality.stats("snk_1")["samples"] == 1
+
+
+@pytest.mark.parametrize("action", ["stop", "disable", "offline", "unregistered", "change", "delete"])
+def test_pending_preparation_cancelled(mgr, client, quality, qapp, monkeypatch, action):
+    started = threading.Event()
+    finished = threading.Event()
+    ready = MagicMock()
+
+    def wait(snk, target, cancel):
+        started.set()
+        cancel.wait(2)
+        finished.set()
+        return 12
+
+    monkeypatch.setattr(quality, "prepare_ssh", wait)
+    mgr.prepare_tunnel("snk_1", 40001, "ssh", ready)
+    assert started.wait(1)
+    if action == "stop":
+        mgr.stop_frpc()
+    elif action == "disable":
+        mgr._visitors["snk_1"]["disabled"] = True
+        mgr.visitors_changed.emit()
+    elif action == "offline":
+        body = '{"proxies":[{"name":"snk_1","status":"offline"}]}'
+        monkeypatch.setattr(fa, "_http_get", lambda *args: (200, body))
+        client.refresh()
+    elif action == "unregistered":
+        monkeypatch.setattr(fa, "_http_get", lambda *args: (200, '{"proxies":[]}'))
+        client.refresh()
+    elif action == "change":
+        mgr.register_visitor("snk_1", bind_port=40002)
+    else:
+        mgr.remove_visitor("snk_1")
+    assert finished.wait(1)
+    qapp.processEvents()
+    assert not mgr._opening and not quality._foreground
+    ready.assert_not_called()
+
+
+def test_retries_exhausted_never_attempts_authentication(mgr, quality, qapp, monkeypatch):
+    monkeypatch.setattr(vp, "_OPEN_DELAYS", (0, 0, 0))
+    response = MagicMock(return_value=None)
+    monkeypatch.setattr(vp, "ssh_response_ms", response)
+    mgr._notify = MagicMock()
+    ready = MagicMock()
+    mgr.prepare_tunnel("snk_1", 40001, "ssh", ready)
+    _pump_until(qapp, lambda: not mgr._opening)
+    assert response.call_count == 3
+    ready.assert_not_called()
+    assert mgr._notify.call_args.kwargs["error"]
+    assert mgr.punch_stats()["attempts"] == 0
+
+
+def test_activity_follows_session_lifetime(mgr, quality, monkeypatch):
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    assert not quality.warm_targets()
+    monkeypatch.setattr(mgr, "sessions_on_port", lambda port: [object()])
+    mgr._sync_quality()
+    now += 3600
+    assert "snk_1" in quality.warm_targets()
+    monkeypatch.setattr(mgr, "sessions_on_port", lambda port: [])
+    mgr._sync_quality()
+    now += 899
+    assert "snk_1" in quality.warm_targets()
+    now += 2
+    assert not quality.warm_targets()
+
+
+def test_stun_applies_only_to_client_and_changes_restart_signature(mgr, monkeypatch):
+    import tomllib
+
+    cfg = {"frpc_server": dict(SETTINGS["frpc_server"])}
+    monkeypatch.setattr(fr, "_load_settings", lambda: cfg)
+    original = "".join(mgr._common_config_lines())
+    assert "natHoleStunServer" not in original
+    cfg["frpc_server"]["natHoleStunServer"] = "stun.example.org:3478"
+    current = "".join(mgr._common_config_lines())
+    assert original != current
+    assert tomllib.loads(current)["natHoleStunServer"] == "stun.example.org:3478"
+    assert "fallbackTo" not in mgr._visitor_blocks_text()

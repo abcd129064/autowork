@@ -1294,6 +1294,21 @@ class RemoteMixin:
         local = resolve_sftp_local_dir(server_name, settings.get("videos_dir"))
         return remote, local
 
+    def _open_selected(self, kind, target, **paths):
+        """旧入口与远程总览共用隧道准备逻辑，TCP 直连保持原路径。"""
+        host, port, name, username, password = target
+        mgr = self._session_mgr_or_default()
+        direct = self.ui.p2p_mode_combo.currentText() == "TCP"
+
+        def open_panel():
+            mgr.open_panel_session(kind, host, port, username, password, server_name=name,
+                                   notifier=self, direct=direct, **paths)
+
+        if direct:
+            open_panel()
+        else:
+            mgr.prepare_tunnel(name, port, kind, open_panel, self)
+
     def _on_sftp_btn_clicked(self):
         """打开 SFTP 文件管理标签页。"""
         if not PARAMIKO_AVAILABLE:
@@ -1307,12 +1322,8 @@ class RemoteMixin:
         self._save_ssh_credentials()
         default_path, local_dir = self._sftp_default_paths(server_name)
         self._append_log(f"[SFTP] 打开文件管理: {server_name or host}:{port}")
-        # 面板构造与「终端⇄SFTP」双向跳转统一由会话中心完成
-        self._session_mgr_or_default().open_panel_session(
-            "sftp", host, port, username, password,
-            server_name=server_name, default_remote_path=default_path,
-            default_local_path=local_dir, notifier=self,
-            direct=self.ui.p2p_mode_combo.currentText() == "TCP")
+        self._open_selected("sftp", target, default_remote_path=default_path,
+                            default_local_path=local_dir)
 
     def _open_terminal_at(self, target, start_dir=''):
         """在指定目标打开 SSH 终端标签并定位起始目录。"""
@@ -1356,10 +1367,7 @@ class RemoteMixin:
         host, port, server_name, username, password = target
         self._save_ssh_credentials()
         self._append_log(f"[SSH] 打开终端: {server_name or host}:{port}")
-        self._session_mgr_or_default().open_panel_session(
-            "ssh", host, port, username, password,
-            server_name=server_name, notifier=self,
-            direct=self.ui.p2p_mode_combo.currentText() == "TCP")
+        self._open_selected("ssh", target)
 
     def _on_rdp_btn_clicked(self):
         """打开远程桌面标签页。mstsc.exe 只存在于 Windows，非 win32 直接拒绝，比让面板构造到一半再失败更清楚。RDP 面板没有目录概念，因此不接反向跳转。"""
