@@ -547,7 +547,7 @@ frps admin API 感知客户端（frps 0.65 v1 端点，**只读**，二期 P0）
 
 frps 感知客户端（进程级单例，主线程 QTimer 周期刷新；感知 HTTP 一律在后台线程执行，绝不阻塞 GUI）。
 
-**信号**：`proxies_changed` dict（xtcp 名单刷新成功）、`serverinfo_changed` object（概览，失败发 None）、`all_proxies_changed` dict（全类型清单）、`channel_state_changed` str（ok/unreachable/unauthorized/error/unconfigured）、`refresh_finished` str（request_refresh 完成回执，queued 投递主线程供 UI 一次性反馈）。
+**信号**：`proxies_changed` dict（xtcp 名单更新，失效时发空字典。用 `online` 区分未注册与无法感知）、`serverinfo_changed` object（概览，失败发 None）、`all_proxies_changed` dict（全类型清单）、`channel_state_changed` str（ok/unreachable/unauthorized/error/unconfigured）、`refresh_finished` str（request_refresh 完成回执，queued 投递主线程供 UI 一次性反馈）。
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
@@ -556,8 +556,8 @@ frps 感知客户端（进程级单例，主线程 QTimer 周期刷新；感知 
 | `restart_timer()` | `()` | 配置面板改 URL/凭据/间隔后热生效（清缓存重读配置并立即感知一次） |
 | `request_refresh()` | `()` | 后台线程执行 refresh（定时器周期与「立即感知/测试连接」统一入口；完成经 refresh_finished 回执） |
 | `refresh()` | `() -> str` | 同步拉取 xtcp 名单并返回通道状态（熔断静默期内直接返回当前状态不发请求） |
-| `online(snk)` | `(str) -> str?` | 感知 snk 在线态 online/offline/unregistered；不可用返回 None |
-| `info(snk)` | `(str) -> dict?` | proxy 明细（curConns/lastStartTime/流量），未感知到返回 None |
+| `online(snk)` | `(str) -> str?` | 优先匹配全名，再匹配唯一的 `.snk` 后缀。有效名单返回 online、offline 或 unregistered。通道异常、缓存超过 90 秒、同名歧义或状态不明时返回 None |
+| `info(snk)` | `(str) -> dict?` | 按相同的匹配规则返回当前代理的连接数、上线时间与流量，无唯一匹配时返回 None |
 | `serverinfo()` | `() -> dict?` | frps 概览（version/bindPort/curConns/clientCounts/流量/proxyTypeCounts） |
 | `all_proxies()` | `() -> dict` | 全类型代理清单 {type: [proxy,…]}（proxy 字段含 name/user/clientID/status/conf 等）；过期返回空 dict |
 | `client_version(client_id)` | `(str) -> str` | proxy.clientID → frpc 版本（网页面板 ClientVersion 列同源） |
@@ -570,28 +570,35 @@ frps 感知客户端（进程级单例，主线程 QTimer 周期刷新；感知 
 
 ### core.visitor_probe
 
-XTCP visitor 连接质量探测（二期 P1）：向 visitor 本地 bindPort 发起 TCP connect 计时，直连场景下该 RTT 就是 SSH 建连体感的忠实指标（frps 对 visitor 侧流量不可见）。后台守护线程串行轮询（默认 30s 一轮 / 单次 connect 超时 800ms，`frp_quality` 配置可调）；连续 N 次超时（默认 3）判「bad」（在线但不可达，区分于 frps 离线）；**冷洞首拍例外**（2026-09-23 P1-3）：无样本隧道首轮用 3s 长超时给首次打洞留时间，其结果不进样本、不计连续失败（`warmed` 标记保证只此一次）；环形缓冲每隧道 120 点（约 1 小时），仅内存不落库。评级阈值：≤60ms 优 / ≤150ms 良 / ≤300ms 一般。
+XTCP 访客从本地建连开始计时，到收到完整的 SSH 服务端版本行为止。这个耗时包含打洞、转发和目标服务响应。探测不发送登录凭据，也不验证主机身份或登录权限。
+
+默认串行探测，每轮结束后等 30 秒，单次限时 800 毫秒。首次至少等 3 秒，成功计入样本，首次失败只提示待复测。其后默认连续 3 次失败判为异常，收到新响应后解除。每个目标保留最近 120 次有效尝试。过期后清空窗口。有效期取 90 秒、三个探测间隔、全量目标串行超时预算加两个间隔中的最大值，避免长轮询反复触发首次探测。
+
+均值与 P95 只统计成功耗时，P95 取升序第 `ceil(0.95 × 成功数)` 项。成功率分母包含失败。优要求均值 ≤60 毫秒且成功率 >95%，良要求 ≤150 毫秒且 ≥90%，一般要求 ≤300 毫秒且 ≥80%，其余有响应的目标为差。连续失败达到阈值后隐藏均值与 P95，保留窗口成功率。
 
 | 函数 | 签名 | 说明 |
 |------|------|------|
-| `tcp_connect_rtt_ms(host, port, timeout_ms)` | `(str, int, int) -> float?` | TCP connect 计时 ms；失败/超时返回 None（模块级：单测 monkeypatch 注入，不碰真实网络） |
+| `tcp_connect_rtt_ms(host, port, timeout_ms)` | `(str, int, int) -> float?` | 仅作 TCP 监听诊断，不纳入隧道质量 |
+| `ssh_response_ms(host, port, timeout_ms)` | `(str, int, int) -> float?` | 返回收到 SSH 版本行的耗时，单位毫秒。超时、错误协议或提前断开时返回 None |
 
 #### 类 `VisitorProber`
 
-visitor RTT 探测调度器（进程级单例）。targets provider 约定：可调用 → {snk: bindPort}（默认接 `RemoteSessionManager`：仅 frpc 运行中且已注册未禁用的 visitor）。
+管理器在主线程发布当前可探测的目标。frpc 停止、访客停用、frps 明确离线或未注册时移除目标。管理通道不可用时，允许通过 SSH 响应独立验证。测试可注入返回 `{snk: bindPort}` 的 `targets_provider`。
 
-**信号**：`sample` (snk, rtt_ms 或 None=超时)、`changed`（一轮探测完成，UI 刷新触发）、`verdict_changed` snk（判定翻转 ok↔bad 时告警刷新）。
+**信号**：`sample` (snk, response_ms，失败为 None)、`changed`（一轮探测完成，UI 刷新触发）、`verdict_changed` snk（判定翻转 ok↔bad 时告警刷新）。
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `start()` / `stop()` | `()` | 启停后台探测线程（stop join 最多 2s） |
-| `run_once()` | `()` | 串行探完一轮（探测线程定时调用；UI「立即探测」可直接调，与调度线程启停无关；隧道消失自动清理其样本） |
-| `stats(snk)` | `(str) -> dict` | 单隧道质量快照：verdict/grade/avg_ms/p95_ms/samples/ok/recent |
+| `start()` / `stop()` | `()` | 启停后台探测，停止后丢弃未完成的自动探测结果 |
+| `run_once()` | `()` | 串行探测一轮。手动与自动探测共用互斥锁，已有任务时跳过重复请求 |
+| `set_targets(targets)` | `(dict)` | 更新 `{snk: (bindPort, 标识)}`，移除旧目标的样本并拒收其迟到结果 |
+| `interval_sec` | `int` | 当前轮询间隔，单位秒 |
+| `stats(snk)` | `(str) -> dict` | 返回 verdict、grade、avg_ms、p95_ms、samples、ok、recent 和 cold_timeout |
 | `verdict(snk)` | `(str) -> str` | 当前判定 ok/bad/unknown |
 
 **模块级单例**：`get_prober()`。
 
-> 坑：探测调度线程只 emit Qt 信号（queued 到主线程），不触碰任何控件；prewarm（开机预热打洞）**不复用**本模块 `run_once`——探测 800ms 超时是 RTT 口径，首洞 1~3s 会整轮误记超时污染质量页。
+预热和质量探测共用 `ssh_response_ms`。预热成功只记录本次运行的预热状态，独立于质量样本。
 
 ---
 
@@ -744,9 +751,9 @@ frpc 管理 + 统一远程会话中心（XTCP 隧道 / SSH / SFTP / RDP 会话�
 |------|------|
 | `open_session(kind, snk, table_id, notifier=None, source="")` | 建立远程会话（kind: ssh/sftp/rdp），自动确保 frpc 运行与隧道就绪；受理即 InfoBar 反馈，就绪等待为**端口监听轮询**（P2-4：200ms 间隔、8s 上限）；预检 frps 缓存过期时**挂起 + `request_refresh` 后台感知，回执后经 `_on_refresh_finished_resume` 续接**（P0-1，2026-09-24，不再同步阻塞 GUI） |
 | `open_direct_session(kind, host, port, name="", notifier=None, username=None, password=None)` | **TCP 直连会话**（2026-09-24，不经 frpc）：对任意 host:port 开 SSH/SFTP 面板（远程页「连接」TCP 模式与 frps 代理 tcp 页签「直连」用）；**凭据显式传入优先，`None` 才回退 `settings.ssh_user/ssh_pass`（2026-10-04）**——远程页 TCP 卡传 `tcp_ssh_user/tcp_ssh_pass` 的主机凭据，frps 代理页不传即沿用设备凭据；进全局会话窗口；host/port 校验失败与 paramiko 缺失走 `_notify` 拒绝 |
-| `open_panel_session(kind, host, port, username=None, password=None, *, server_name="", start_dir="", default_remote_path=None, default_local_path=None, notifier=None)` | 不经隧道编排直接按目标建面板进全局唯一会话窗口（`RemoteMixin` 各按钮/会话恢复共用）：经 `_build_session_panel` 走 `SessionUi` 构造并自动接好 SFTP⇄终端双向跳转，返回面板或 None |
+| `open_panel_session(kind, host, port, username=None, password=None, *, server_name="", start_dir="", default_remote_path=None, default_local_path=None, notifier=None, direct=False)` | `direct` 标记直连来源，会话保存、恢复和互跳时保留该标记。按目标建面板进全局唯一会话窗口（`RemoteMixin` 各按钮/会话恢复共用）：经 `_build_session_panel` 走 `SessionUi` 构造并自动接好 SFTP⇄终端双向跳转，返回面板或 None |
 | `resolve_sftp_local_dir(server_name, videos_dir=None)` / `table_id_from_server_name(server_name)` | 模块级纯函数：从会话别名（`球桌号（snk）` / `球桌号(...)`）提取球桌号并映射 `videos_dir/{球桌号}`（目录不存在返回 None），供 `_do_open` 与 `RemoteMixin` 共用 |
-| `_do_open(kind, snk, table_id, port, notifier=None, host="127.0.0.1", username=None, password=None)` | 会话面板的实际创建点（内部）：`username/password` 为 `None` 时回退 `settings.ssh_user/ssh_pass`；隧道路径（`open_session`）不传即设备凭据；面板构造委托注入的 UI 工厂（B2） |
+| `_do_open(kind, snk, table_id, port, notifier=None, host=None, username=None, password=None)` | 会话面板的实际创建点（内部）：`username/password` 为 `None` 时回退 `settings.ssh_user/ssh_pass`；省略 host 表示本机隧道，显式 host 表示直连，即使目标是本机也单独管理；面板构造委托注入的 UI 工厂（B2） |
 | `set_session_ui(ui)` | 注入会话面板/窗口工厂（B2）：main_window 启动时注入 `SessionUi`；core 只按鸭子类型调 `create_*`，不再 import windows |
 | `_require_session_ui()` | 取已注入的工厂；未注入时抛 `RuntimeError`，由 `_do_open`/`_open_terminal_from_sftp` 接住转成 InfoBar 提示（内部） |
 | `frps_server_addr()` | frps 服务器地址（`frpc_server.serverAddr`，缺省回退默认值）——frps 代理视图 tcp 页签直连的目标主机 |
@@ -757,13 +764,15 @@ frpc 管理 + 统一远程会话中心（XTCP 隧道 / SSH / SFTP / RDP 会话�
 | `disconnect_visitor_async(server_name, on_done)` / `delete_visitor_async(server_name, on_done)` | 断开/删除的异步包装（P0-2）：门控与置标记仍在 GUI 线程毫秒级完成，apply 移后台；on_done(result) 在 GUI 线程收到与同步版相同的结果码；apply 失败自动回滚 disabled 标记 |
 | `active_count()` | 启用中（非 disabled）隧道数——静默预连必要性判定 |
 | `autostart()` | 开机静默预连：自动拉起 frpc 恢复启用隧道（返回 started/restarted/reloaded/skipped_running/skipped_no_tunnel/failed），绝不弹窗抛错；失败自动**有界重试**（P1-2：60s/120s 各一次，成功清零并补预热）；配置键 `frp_autostart`（misc 域，默认开） |
-| `prewarm_async()` | 预热打洞：daemon 线程对全部启用隧道 bindPort 串行 TCP connect（3s 长超时，与 RTT 探测 800ms 口径分离，不污染质量样本）；成功经 `prewarmed` 信号回主线程标记 `prewarmedAt`（仅内存，frpc 重启即失效）；XTCP 下 connect=打洞+握手完成，首条真实 SSH 不再承担打洞延时 |
-| `prewarm_when_ready()` | frpc 启动后用：轮询全部 bindPort 监听就绪（200ms 间隔、8s 上限）后立即预热，替代固定 3s 等待 |
+| `schedule_autostart(callback)` | 延迟 6 秒执行启动回调，期间手动停止或退出会取消该次预连 |
+| `stop_frpc()` | 停止进程并作废挂起的预检、监听等待、自动重试与重载回调，保留注册表 |
+| `prewarm_async()` | 对当前可探测目标串行等待 SSH 版本行，限时 3 秒。仅当前目标的成功结果可标记 `prewarmedAt`，不持久化 |
+| `prewarm_when_ready()` | frpc 启动后用：轮询可探测目标的 bindPort 监听就绪（200ms 间隔、8s 上限）后立即预热，替代固定 3s 等待 |
 | `wait_ports_ready(ports, on_ready, on_deadline=None)` | 轮询本地端口监听就绪：全部就绪立即回调，超上限走 `on_deadline`（缺省落 on_ready） |
-| `report_tunnel_issue(snk, lost)` | 感知端（remote_hub 总览刷新）上报失联/恢复，状态翻转才发 `tunnel_issue_changed` |
+| `report_tunnel_issue(snk, lost)` | 管理器处理进程意外退出、明确离线和连续探测失败，状态变化才发 `tunnel_issue_changed`。仅凭管理通道不可用或名单恢复在线不能解除告警 |
 | `notify_tunnel_issue(snk, state)` | 只发 `tunnel_notice_requested` 信号；UI 层 `tunnel_notice.install` 负责查端口和给面板加/撤提示条（B2：core 不再 import windows） |
-| `sessions_on_port(port)` / `is_transferring_on_port(port)` | 查指定本地端口上的会话面板 / 是否有 SFTP 传输进行中 |
-| `close_sessions_on_port(port, reason)` / `close_all_sessions(reason)` | 优雅关闭指定端口/全部会话面板（panel.shutdown()），返回关闭数量 |
+| `sessions_on_port(port)` / `is_transferring_on_port(port)` | 仅匹配本机隧道的会话及 SFTP 传输，排除同端口直连 |
+| `close_sessions_on_port(port, reason)` / `close_tunnel_sessions(reason)` / `close_all_sessions(reason)` | 分别关闭指定隧道、所有隧道或全部会话，返回关闭数量。停止 frpc 时保留直连 |
 | `shutdown()` | 停止 frpc 并关闭全局会话窗口（主窗口 closeEvent 调用） |
 
 **P1-1 意外退出自愈**：frpc 崩溃/被回收且注册表仍有启用隧道时，按 5s→30s→2min 退避自动重启（`_on_frpc_finished` → `_schedule_recover` → `_recover_frpc`）；上次进程健康运行 ≥60s 即清零失败计数（长跑偶崩仍秒级首档恢复），三档用尽放弃到手动路径。恢复成功自动补预热。
@@ -3711,7 +3720,12 @@ busy 守卫共享 `_single_video_worker/_newlog_worker/_newlog_upload_worker`（
 
 #### 类 `RemoteHub`
 
-`RemoteHub(PivotPage)`：Pivot 多视图（**六视图**，2026-10-04）——工作区类 `SessionWork(QWidget)`（会话总览：统计卡 + 6 列隧道表，操作列为委托自绘文字链接（SSH/SFTP/断开/删除，`install_ops_links` + `LINKS_ROLE`；**2026-10-04 起移除 RDP 链接**——visitor 的 bindPort 只映射远端 22，3389 专用隧道未实现，点 RDP 必然连到 SSH 端口），refresh 合帧门控（同一事件循环内多次触发只重建一次，且只排到下一轮事件循环 → 断言前须跑事件循环）、SFTP 传输中二次确认）、`VisitorWork(QWidget)`（**连接**（2026-09-24 双模化，原「P2P 访客」）：顶部 XTCP│TCP Segmented 切换 + 模式记忆（`remote_conn_mode`）；XTCP 模式 = 访客注册卡（注册只 persist 不拉 frpc，球桌号搜索联动带出 serverName；**2026-10-04 起卡内新增「SSH 账号/SSH 密码」= 设备凭据 `ssh_user/ssh_pass`**，添加并注册/添加并连接 SSH 时非空回填写入）+ 注册表；TCP 模式 = 直连表单（host/port + **主机凭据预填 `tcp_ssh_user/tcp_ssh_pass`**）→ `open_direct_session(..., username=..., password=...)` + 保存服务器表（`settings.tcp_servers` 与主面板远程菜单同键同源））、`QualityWork(QWidget)`（连接质量：visitor RTT 探测样本）、`FrpsProxiesWork(QWidget)`（frps 代理清单：全类型代理表 9 列；xtcp 页签「本地」列联动注册表三态（已注册/已断开/未注册）+ 操作列委托自绘文字链接（SSH/SFTP、重连/删注册、＋注册并连）；tcp 页签 SSH/SFTP 直连（目标 frps serverAddr:remotePort）+ 存服务器；搜索 300ms 防抖）、`TunnelConfWork(QWidget)`（隧道配置：frpc 服务器 + 进程控制 + 实时日志）、`RdpWork(QWidget)`（**RDP**（2026-10-04 新增，预留页）：三张卡=`_stat_card`（注册隧道数 / RDP 可用隧道 / RDP 隧道状态）+ 3 张说明卡（操作列为何移除 RDP、当前可用路径、3389 隧道落地后的接入清单）+「打开会话中心」按钮；`_rdp_capable(records)` 静态检测位（命中 `remotePort == "3389"` 或 `serverName` 前缀 `rdp_`），当前注册表无远端映射字段故恒为空）。后端零改动复用 `core.frp_remote.get_session_manager()` 单例与 `core.frps_admin` 感知客户端；**构造不得拉起 frpc**；手动停 frpc 保注册表（close_all_sessions → records 暂存 → 全 remove → apply() 空表即停进程 → 重新 register → persist()）。连接诊断不属本页（设置-工具行开 `ConnDiagPanel` 独立弹窗）。
+`RemoteHub(PivotPage)` 复用 `core.frp_remote.get_session_manager()` 和 `core.frps_admin`。构造页面时不启动 frpc。主窗口和独立面板共用以下四页。
+
+- `SessionWork` 会话总览含 frps 概览、七张统计卡和十一列隧道表。多次刷新合并到下一轮事件循环。SSH 响应中位数按当前可用隧道的平均响应计算。未注册、设备离线、已断开和进程未启动时，质量三列显示空值。只有明确离线才拦截手动连接。SSH 和 SFTP 复用 22 端口映射，未提供 RDP 映射。断开或删除前检查传输任务。
+- `VisitorWork` 连接页记忆 `remote_conn_mode`。XTCP 注册或连接使用设备凭据 `ssh_user/ssh_pass`，注册只持久化。TCP 直连使用 `tcp_ssh_user/tcp_ssh_pass` 和 `settings.tcp_servers`。
+- `FrpsProxiesWork` 显示各类代理，支持搜索、XTCP 本地注册及连接、TCP 直连和保存服务器。
+- `TunnelConfWork` 管理 frpc 服务器、管理通道、进程与日志。停止 frpc 保留本地注册和直连会话。连接诊断通过设置页打开 `ConnDiagPanel`。
 
 ⚠️ 新增视图必须同步 `main_window/main_window.py` 的 `nav_icons["remoteHub"]`：`HubPopoutWindow` 以 `len(entries) == len(meta)` 判定能否切成左侧子导航，缺任一键就静默退回内嵌 Pivot 形态（回归 `tests/test_remote_rdp_tab.py::test_popout_nav_icons_cover_all_tabs`）。
 

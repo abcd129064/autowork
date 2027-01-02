@@ -195,7 +195,7 @@ class FrpsAdminClient(QObject):
     """frps xtcp proxy 名单感知客户端。"""
 
     # 这段连续算出几个关键变量备用，后面几步直接引用结果
-    proxies_changed = Signal(dict)       # {name: info} 刷新成功
+    proxies_changed = Signal(dict)       # 名单刷新或失效，状态由 online 判定
     serverinfo_changed = Signal(object)  # dict|None 概览
     all_proxies_changed = Signal(dict)   # {type: [proxy,…]} 全类型清单
     channel_state_changed = Signal(str)  # ok|unreachable|unauthorized|error|unconfigured
@@ -218,6 +218,13 @@ class FrpsAdminClient(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(_load_quality()["interval_sec"] * 1000)
         self._timer.timeout.connect(self.request_refresh)
+
+        # 感知间隔可能长于缓存寿命。到期通知所有使用名单的页面和探测器。
+        self._expiry = QTimer(self)
+        self._expiry.setSingleShot(True)
+        self._expiry.timeout.connect(self._expire_proxies)
+        self.proxies_changed.connect(self._arm_expiry)
+        self._awaiting_list = False
         self._running = False
         self._bg_busy = False           # 后台感知线程占用标记
         # 配置代次：restart_timer 改配置时递增，后台旧配置请求回来后比对不一致就丢弃，防污染新配置
@@ -252,12 +259,26 @@ class FrpsAdminClient(QObject):
         self._running = False
         self._timer.stop()
 
+    def _arm_expiry(self):
+        self._expiry.stop()
+        if self._state == "ok" and self._fresh():
+            remaining = _CACHE_TTL_SEC - (time.monotonic() - self._fetched_at)
+            self._expiry.start(max(1, int(remaining * 1000)))
+
+    def _expire_proxies(self):
+        if self._state != "ok":
+            return
+        if self._fresh():
+            self._arm_expiry()
+        else:
+            self.proxies_changed.emit({})
+
     def restart_timer(self):
         """配置面板改 URL/凭据/间隔后热生效。"""
         self._timer.stop()
         self._running = False
-        self._gen += 1
         with self._lock:
+            self._gen += 1
             self._proxies = {}
             self._serverinfo = None
             self._all_proxies = {}
@@ -265,6 +286,7 @@ class FrpsAdminClient(QObject):
             self._fetched_at = 0.0
         self._fails = 0
         self._circuit_until = 0.0
+        self._set_state("unconfigured")
         if self._bg_busy:
             # 旧配置的后台请求还没回来，start 触发的 request_refresh 会被去重跳过；挂个补刷标记让它收尾后立刻拉新配置
             self._refresh_again = True
@@ -281,22 +303,27 @@ class FrpsAdminClient(QObject):
         """后台线程执行 refresh：定时器周期、UI「立即感知/测试连接」统一入口。周期感知绝不能在 GUI 线程同步 GET；完成/失败状态经 refresh_finished 信号 queued 回主线程，UI 据此给一次性回执。"""
         # 定时器与「立即感知」按钮可能撞在一起：同一时刻只允许一个后台线程，否则并发 GET 会让熔断计数与状态机互相覆盖
         if self._bg_busy:
-            # 不能静默 return：RemoteSessionManager 会把打开请求挂到 refresh_finished 上等续接，丢回执会让它永久挂起
-            # 用当前状态立即回一次，等待方按「感知不可用」fail-open 放行；正在跑的 job 结束时仍会照常发出它自己那次回执
-            self.refresh_finished.emit(self._state)
+            # 正在拉名单时共用即将到达的回执。只剩附加请求时可直接使用本轮结果。
+            if not self._awaiting_list:
+                self.refresh_finished.emit(self._state)
             return
         self._bg_busy = True
+        self._awaiting_list = True
 
         def _job():
             state = self._state
             try:
                 # 先只拉权威 xtcp 名单并立刻发回执，把 serverinfo 和其余七个类型清单挪到回执之后补拉，避免预检被无关端点超时拖死
                 state, cfg, parsed = self._refresh_authoritative()
+                self._awaiting_list = False
                 self.refresh_finished.emit(state)
                 if state == "ok" and parsed is not None:
                     self._refresh_extras(cfg, parsed)
             except Exception:
-                self.refresh_finished.emit(self._state)
+                if self._awaiting_list:
+                    self._awaiting_list = False
+                    self._on_fail("名单获取失败", state="error")
+                    self.refresh_finished.emit(self._state)
             finally:
                 self._bg_busy = False
                 if self._refresh_again:
@@ -350,6 +377,8 @@ class FrpsAdminClient(QObject):
                 self._on_fail("响应结构异常")
                 return self._state, cfg, None
             with self._lock:
+                if gen != self._gen:
+                    return self._state, cfg, None
                 self._proxies = parsed
                 self._fetched_at = time.monotonic()
             self._fails = 0
@@ -443,9 +472,11 @@ class FrpsAdminClient(QObject):
     def _set_state(self, state: str):
         """状态去重后再发信号。周期感知每 30 秒跑一次，若每次成功都无条件发 channel_state_changed，UI 会被同值信号反复唤醒重绘，等于凭空制造卡顿。"""
         if state != self._state:
-            # 把传入的状态标记保存到成员属性里，后续方法不用再问外面要
+            was_valid = self._state == "ok"
             self._state = state
             self.channel_state_changed.emit(state)
+            if was_valid:
+                self.proxies_changed.emit({})
 
     def _fresh(self) -> bool:
         """缓存是否仍在可信期内。超期即当「感知不可用」返回 None，而不是拿旧数据继续判在线——设备刚掉线时旧快照仍写 online，误放行比不显示更糟。"""
@@ -456,47 +487,35 @@ class FrpsAdminClient(QObject):
 
     # 查询
 
-    def _lookup(self, snk: str) -> dict | None:
-        """按 snk 查 proxy：精确名 → user 前缀名兜底。"""
+    def _resolve(self, snk: str) -> tuple:
+        """精确名优先，只有唯一的带用户前缀名称可以代替裸名。"""
         snk = str(snk or "").strip()
-        if not snk:
-            return None
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
         with self._lock:
+            if (not snk or self._state != "ok" or not self._fetched_at
+                    or time.monotonic() - self._fetched_at >= _CACHE_TTL_SEC):
+                return None, None
             proxies = self._proxies
-        # frps 的 proxy 名允许带 user 前缀，调用方拿到的往往是裸 snk；精确匹配落空后按后缀兜底，避免误判成「查不到 = unregistered」
+
         info = proxies.get(snk)
         if info is None:
             suffix = "." + snk
-            for name, it in proxies.items():
+            for name, candidate in proxies.items():
                 if name.endswith(suffix):
-                    info = it
-                    break
-        return info
+                    if info is not None:
+                        return None, None
+                    info = candidate
+        if info is None:
+            return "unregistered", None
+        state = info.get("status")
+        return (state if state in ("online", "offline") else None), info
 
     def online(self, snk: str) -> str | None:
-        """感知 snk 在线态：online/offline/unregistered；感知不可用返回 None。"""
-        if not str(snk or "").strip():
-            return None
-        # 通道非 ok 或缓存过期都按「未知」处理：调用方必须回退一期纯本地行为，不能因为感知缺失就拒绝连接
-        if self._state != "ok" or not self._fresh():
-            return None
-        info = self._lookup(snk)
-        if info is None:
-            return "unregistered"
-        st = info["status"]
-        if st == "online":
-            return "online"
-        if st == "offline":
-            return "offline"
-        # 除 online/offline 外的中间态或缺失状态按未知放行，不误报离线拦截连接
-        return None
+        """返回在线、离线或未注册，无法确认时返回 None。"""
+        return self._resolve(snk)[0]
 
     def info(self, snk: str) -> dict | None:
-        """proxy 明细，未感知到返回 None。"""
-        if self._state != "ok" or not self._fresh():
-            return None
-        return self._lookup(snk)
+        """名称不唯一时不展示其他设备的流量。"""
+        return self._resolve(snk)[1]
 
     def serverinfo(self) -> dict | None:
         """frps 概览；未拉到/缓存过期返回 None。"""

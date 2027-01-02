@@ -129,6 +129,10 @@ def test_session_ops_links_have_no_rdp(hub):
 
 def test_session_ops_links_shape(hub):
     work = hub.session_work
+    work._mgr.is_running.return_value = False
+    work._refresh_now()
+    assert _row_links(work, 0) == ["SSH", "SFTP", "删除"]
+    work._mgr.is_running.return_value = True
     work._refresh_now()
     assert _row_links(work, 0) == ["SSH", "SFTP", "断开", "删除"]
     assert _row_links(work, 2) == ["SSH", "SFTP", "删除"]
@@ -234,13 +238,13 @@ def _fake_stats(sn):
 def test_quality_columns_and_cards_merged(hub, monkeypatch):
     work = hub.session_work
     monkeypatch.setattr(work._prober, "stats", _fake_stats)
-    monkeypatch.setattr(work._prober, "verdict", lambda _sn: "ok")
+    work._mgr.is_running.return_value = True
     work._refresh_now()
 
     headers = [work.table.horizontalHeaderItem(i).text()
                for i in range(work.table.columnCount())]
     assert headers == ["状态", "frps 在线", "serverName", "关联球桌", "本地端口",
-                       "RTT / 质量", "P95", "成功率", "今日流量", "来源", "操作"]
+                       "SSH 响应", "P95", "成功率", "今日流量", "来源", "操作"]
     assert work.table.item(0, 5).text().startswith("40ms 优")
     assert work.table.item(0, 6).text() == "80ms"
     assert work.table.item(0, 7).text() == "100%"
@@ -252,7 +256,51 @@ def test_quality_columns_and_cards_merged(hub, monkeypatch):
     assert work.num_good.text() == "1"
     assert work.num_bad.text() == "1"
     assert work.num_rtt.text() == "40ms"
-    assert work.lbl_frpc.text() == "frpc 未启动　2 条启用　1 条已断开"
+    assert work.lbl_frpc.text() == "frpc 运行中　2 条启用　1 条已断开"
+    assert work.table.item(1, 0).text() == "隧道异常"
+
+
+@pytest.mark.parametrize("state,running,label", [
+    ("unregistered", True, "未注册"), ("offline", True, "设备离线"),
+    ("online", False, "未启动"),
+])
+def test_stale_quality_hidden_for_ineligible_rows(hub, monkeypatch, state, running, label):
+    work = hub.session_work
+    work._mgr.is_running.return_value = running
+    work._frps.online.return_value = state
+    monkeypatch.setattr(work._prober, "stats", _fake_stats)
+    work._refresh_now()
+    for row in range(3):
+        expected = label if row < 2 else "已断开"
+        assert work.table.item(row, 0).text() == expected
+        assert [work.table.item(row, i).text() for i in (5, 6, 7)] == ["—"] * 3
+    assert work.num_good.text() == work.num_bad.text() == "0"
+    assert work.num_rtt.text() == "—"
+
+
+def test_even_median_and_unknown_frps_with_verified_ssh(hub, monkeypatch):
+    work = hub.session_work
+    work._mgr.is_running.return_value = True
+    work._frps.online.return_value = None
+    values = {"snk_11601": 12, "snk_4008": 81}
+    monkeypatch.setattr(work._prober, "stats",
+                        lambda sn: dict(_fake_stats("snk_11601"), avg_ms=values[sn]))
+    work._refresh_now()
+    assert work.num_rtt.text() == "46.5ms"
+    assert work.table.item(0, 0).text() == "可连接"
+    assert work.table.item(1, 0).text() == "可连接"
+    assert work.table.item(2, 5).text() == "—"
+    assert work.num_good.text() == "2"
+
+
+def test_no_ssh_response_is_not_connected(hub):
+    work = hub.session_work
+    work._mgr.is_running.return_value = True
+    work._frps.online.return_value = "online"
+    work._refresh_now()
+    assert work.table.item(0, 0).text() == "待探测"
+    assert work.table.item(1, 0).text() == "已预热"
+    assert work.table.item(2, 0).text() == "已断开"
 
 
 def test_last_used_kept_in_servername_tooltip(hub):

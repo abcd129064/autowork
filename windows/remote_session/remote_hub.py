@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """远程面板的四个子页和容器都在这个文件里，总览页顺带把连接质量和 RDP 说明收了进来。"""
-# Qt 常量和对齐标志在这用，QTimer 管防抖合帧和延迟触发
+from statistics import median
+
 from PySide6.QtCore import Qt, QTimer, Slot
 # 状态颜色都用 QColor 对象，后面直接 setForeground 或拼进样式串
 from PySide6.QtGui import QColor
@@ -27,7 +28,6 @@ from core.frp_remote import (get_session_manager, SOURCE_MANUAL,
                              SOURCE_SNK, _FRPC_SERVER_DEFAULTS)
 # frps 管理接口客户端也是单例，感知名单和在线状态都问它要
 from core.frps_admin import get_frps_client
-# RTT 探测器单例入口，延迟均值、P95 和评级都从它的统计里拿
 from core.visitor_probe import get_prober
 # 表格操作列不自建按钮控件，走文字链接委托省子控件开销
 from core.ops_link_delegate import LINKS_ROLE, install_ops_links
@@ -513,7 +513,7 @@ class SessionWork(QWidget):
         self.card_online, self.num_online, self.lbl_online = _stat_card(body, _C_SUCCESS)
         # 第四张放本地开着的会话标签数，用暖黄色提示这是动态占用
         self.card_sess, self.num_sess, self.lbl_sess = _stat_card(body, _C_WARNING)
-        # 第五张放 RTT 中位数，蓝色系跟质量指标搭
+        # 第五张放 SSH 响应中位数，蓝色系跟质量指标搭
         self.card_rtt, self.num_rtt, self.lbl_rtt = _stat_card(body, _C_INFO)
         # 后两张是原质量页挪过来的良好数和超时数
         self.card_good, self.num_good, self.lbl_good = _stat_card(body, _C_SUCCESS)
@@ -542,11 +542,11 @@ class SessionWork(QWidget):
         # 状态字后面加弹簧，把右边两个探测按钮推到表头最右
         thead.addStretch(1)
         # 立即探测按钮放右边第一个，手动点一下马上测一轮
-        _btn(thead, card, "立即探测一轮", FluentIcon.PLAY, "对全部隧道串行做一轮 RTT 探测",
+        _btn(thead, card, "立即探测一轮", FluentIcon.PLAY, "等待远端 SSH 版本行",
              self._on_probe_once)
         # 开关按钮存成 self.btn_probe_toggle，后面切换时要改它的文字
         self.btn_probe_toggle = _btn(
-            thead, card, "暂停质量探测", FluentIcon.CANCEL, "开启或暂停后台 RTT 探测",
+            thead, card, "暂停质量探测", FluentIcon.CANCEL, "等待远端 SSH 版本行",
             self._on_toggle_probe)
         # 把表头横排布局塞进表格卡的最上方，表格排在它下面
         cl.addLayout(thead)
@@ -556,12 +556,17 @@ class SessionWork(QWidget):
         _init_table(
             self.table,
             ["状态", "frps 在线", "serverName", "关联球桌", "本地端口",
-             "RTT / 质量", "P95", "成功率", "今日流量", "来源", "操作"],
+             "SSH 响应", "P95", "成功率", "今日流量", "来源", "操作"],
             {0: 92, 1: 92, 3: 90, 4: 76, 5: 165, 6: 72, 7: 76, 8: 136, 9: 80,
              # 列宽字典按列号配宽度，没列出的第 2 列走 Stretch 不在这设死值
              OPS_COL: 230},
             stretch_col=2)
-        # 表格最小高度给 260，矮窗口里也至少能露出四五条隧道
+
+        # 收窄时让外层滚动，给伸缩列留出默认宽度，避免它沿用全屏时的列宽。
+        fixed_width = sum(self.table.columnWidth(i) for i in range(self.table.columnCount()) if i != 2)
+        self.table.setMinimumWidth(
+            fixed_width + self.table.horizontalHeader().defaultSectionSize()
+            + self.table.verticalScrollBar().sizeHint().width() + 2 * self.table.frameWidth())
         self.table.setMinimumHeight(260)
         # 双击信号传行和列两个参数进来，_on_row_activated 签名刚好接得住
         self.table.cellDoubleClicked.connect(self._on_row_activated)
@@ -662,7 +667,7 @@ class SessionWork(QWidget):
         threading.Thread(target=self._prober.run_once, daemon=True,
                          name="visitor-probe-manual").start()
         # daemon=True 保证关程序时就算还没测完也能直接退出，不会卡住进程
-        self._win._show_info_bar("已发起一轮 RTT 探测", "info", duration=3000)
+        self._win._show_info_bar("已发起 SSH 响应探测", "info", duration=3000)
 
     def _on_toggle_probe(self):
         """暂停或启动周期探测，切完把按钮字和状态字刷一遍。"""
@@ -670,14 +675,15 @@ class SessionWork(QWidget):
             # 正在跑就停掉周期定时器
             self._prober.stop()
             # 停完探测器马上弹黄色提示，告诉用户后台周期任务已经停了
-            self._win._show_info_bar("RTT 质量探测已暂停", "warning")
+            self._win._show_info_bar("质量探测已暂停", "warning")
         # 没在跑就走启动分支，把探测器重新拉起来
         else:
             # 没在跑就启动，start 内部有幂等判断
             self._prober.start()
-            # 启动成功给绿色提示，跟暂停的黄色区分开
-            self._win._show_info_bar("RTT 质量探测已启动", "success")
-        # 没意外就顺着这条走，出错才去异常分支
+            if self._prober.running:
+                self._win._show_info_bar("质量探测已启动", "success")
+            else:
+                self._win._show_info_bar("配置已禁用质量探测", "warning")
         self._update_probe_labels()
 
     def _update_probe_labels(self):
@@ -687,8 +693,14 @@ class SessionWork(QWidget):
         self.btn_probe_toggle.setText("暂停质量探测" if q_on else "启动质量探测")
         # 按钮字改完再去查 frpc 运行状态，下面好决定状态小字给什么颜色
         running = self._mgr.is_running()
-        # 写明 30 秒一轮，用户心里有数
-        self.lbl_probe.setText("RTT 探测运行中（30s/轮）" if q_on else "RTT 探测未启动")
+        if not q_on:
+            label = "自动探测已暂停"
+        elif not running:
+            label = "等待 frpc 启动"
+        else:
+            interval = getattr(self._prober, "interval_sec", 30)
+            label = f"SSH 响应探测（间隔 {interval} 秒）"
+        self.lbl_probe.setText(label)
         # frpc 没跑时就算探测线程开着也亮灰字，绿字会让人以为链路正常
         color = _C_SUCCESS if q_on and running else _C_MUTED
         # 两个主题色参数一起传，深浅主题切换后字色不会丢
@@ -697,18 +709,12 @@ class SessionWork(QWidget):
     def _on_frp_toggle(self):
         """启停 frpc 总开关，停要确认，启动前先看有没有注册隧道。"""
         if self._mgr.is_running():
-            # 停止会断所有会话，把后果写明白让用户拍板，文案第二行说明走优雅收尾不会硬杀，端口释放得干净；最后一句问确定停止吗，确认按钮文字就是传进去的停止二字
-            ok = _ask(self, "停止 frp",
-                      "停止后所有隧道失效，已打开的 SSH/SFTP/RDP 会话将断开。\n"
-                      "经 /api/stop 优雅收尾（端口干净释放），注册表保留。\n"
-                      "确定停止吗？", "停止")
-            # 用户点了取消就直接返回，啥也不动
+            ok = _ask(self, "停止 frp", "将关闭隧道会话，保留注册和直连会话。", "停止")
             if not ok:
                 # 这两句是一前一后配合的，顺序别打乱
                 return
             # 先关会话窗口里的标签再停 frpc，顺序反了终端会卡半死连接
-            self._mgr.close_all_sessions("总开关停止 frpc")
-            # close_all_sessions 把会话中心里相关的标签页全关掉并记原因
+            self._mgr.close_tunnel_sessions("总开关停止 frpc")
             self._mgr.stop_frpc()
             # 往主窗口日志记一笔是谁停的，后面查日志能对上
             self._win._append_log("[远程] 总开关停止 frpc")
@@ -896,49 +902,21 @@ class SessionWork(QWidget):
         # 概览卡刷完接着刷探测小标签，两个都只占一小块不涉及表格
         self._update_probe_labels()
 
-        # 一遍循环把会话数、在线数、延迟列表、质量好坏数都攒齐
+        # 表格和概览共用同一份样本，失效隧道不参与质量统计。
         sess_total = online_total = good_n = bad_n = 0
-        # 四个计数变量先清零，rtts 列表收各隧道均值准备算中位数
-        rtts = []
-        # frps_states 存每个 serverName 的在线结果，建表格行时直接取
-        frps_states = {}
-        # stats_map 存每个隧道的延迟统计字典，省得 _add_row 里重复查
-        stats_map = {}
+        responses = []
+        rows = []
         for rec in records:
-            # 循环每条注册记录，先拿它的隧道名 sn
-            sn = rec.get("serverName", "")
-            # 再拿本地监听端口 port，查会话数要用它
-            port = rec.get("bindPort", 0)
-            # 会话数按这个本地端口上挂着的标签页个数累加
-            sess_total += len(mgr.sessions_on_port(port))
-            # frps 在线结果缓存到字典里，下面传给 _add_row 用
-            frps_state = self._frps.online(sn)
-            frps_states[sn] = frps_state
-            # frps 状态是 online 才把在线计数加一
-            if frps_state == "online":
-                online_total += 1
-
-            # 延迟统计也缓存一份，不然 _add_row 里再查一遍多一倍开销
-            st = self._prober.stats(sn)
-            # 从探测器拿这条隧道的统计结果 st，字典键有 avg_ms、p95_ms、grade 这些
-            stats_map[sn] = st
+            sn = rec["serverName"]
+            state = self._frps.online(sn)
+            st = self._visible_stats(rec, running, state)
+            rows.append((rec, state, st))
+            sess_total += len(mgr.sessions_on_port(rec["bindPort"]))
+            online_total += state == "online"
             if st["avg_ms"] is not None:
-                # 有平均延迟值才放进 rtts 列表，超时的 None 不算进中位数
-                rtts.append(st["avg_ms"])
-            # 评级在优良一般里就算良好，bad 才算连续超时异常
-            if st["grade"] in ("good", "nice", "fair"):
-                # 命中优良一般就把良好计数加一
-                good_n += 1
-            elif st["grade"] == "bad":
-                # bad 评级的隧道计入连续超时数
-                bad_n += 1
-
-            # 手动断开的行不报失联，用户主动断的不该被自动拉回来，lost 判断先看隧道没断开，再看 frpc 运行、frps 离线和探测超时三个条件
-            lost = (not rec.get("disabled") and (
-                    not running or frps_state == "offline"
-                    or self._prober.verdict(sn) == "bad"))
-            # 把算出来的失联布尔值报给管理器，让自愈逻辑决定动不动手
-            mgr.report_tunnel_issue(sn, lost)
+                responses.append(st["avg_ms"])
+            good_n += st["grade"] in ("good", "nice")
+            bad_n += st["grade"] == "bad"
 
         # 第一张卡放 frpc 进程状态，字写运行中或未启动，字号 20 比其他卡稍小一点塞得下，进程状态卡跑完，下面更新已注册隧道总数那张卡
         _set_num(self.num_run, "运行中" if running else "未启动",
@@ -952,51 +930,36 @@ class SessionWork(QWidget):
         if snap["state"] == "ok" and snap["fresh"]:
             # 只有通道在线而且快照没过新鲜期，在线卡才写真实数字
             _set_num(self.num_online, str(online_total), _C_SUCCESS)
-            # 说明文字里写清 frps 权威，告诉用户这个数是以服务端上报为准
-            self.lbl_online.setText(f"设备在线 / {len(records)} 隧道（frps 权威）")
         else:
             _set_num(self.num_online, "—", _C_MUTED)
-            self.lbl_online.setText("设备在线（感知未启用）")
-
-        # 第四张卡放当前打开的会话总数
+        self.lbl_online.setText("frps 在线")
         self.num_sess.setText(str(sess_total))
-        # 会话标签下方说明写全三种会话类型名
-        self.lbl_sess.setText("打开的会话（SSH/SFTP/RDP）")
-        # 中位数取排序后中间那个值，个别隧道尖刺拉不动它
-        if rtts:
-            # 有 RTT 样本先排序，排好序取中间下标就是中位数
-            rtts.sort()
-            # 下标取 len//2，偶数个时取偏右那个也能看，没必要再平均两个
-            _set_num(self.num_rtt, f"{int(rtts[len(rtts) // 2])}ms", _C_INFO)
-            # 说明里带上参与统计的隧道条数，让用户知道基数多大
-            self.lbl_rtt.setText(f"RTT 中位数（{len(rtts)} 隧道有样本）")
-        else:
-            _set_num(self.num_rtt, "—", _C_MUTED)
-            # 样本还没积累起来时说明改成探测积累中，别写 0 条样本
-            self.lbl_rtt.setText("RTT 中位数（探测积累中）")
+        self.lbl_sess.setText("隧道会话")
 
-        # 最后两张卡填良好数和超时数
+        # 每条隧道按成功响应均值参与一次，偶数条取中间两个值的平均数。
+        middle = f"{round(median(responses), 1):g}ms" if responses else "—"
+        _set_num(self.num_rtt, middle, _C_INFO if responses else _C_MUTED)
+        self.lbl_rtt.setText("SSH 响应中位数")
         self.num_good.setText(str(good_n))
-        # 良好卡的标题写清包含哪三档，省得用户猜 fair 算不算
-        self.lbl_good.setText("质量良好（优/良/一般）")
+        self.lbl_good.setText("质量优良")
         self.num_bad.setText(str(bad_n))
-        self.lbl_bad.setText("连续超时（在线但不可达）")
+        self.lbl_bad.setText("连续失败")
 
-        # 整表重建配上行号映射清空，保证点哪行就是哪条记录
         self.table.setRowCount(0)
-        # 映射清空再重填，旧行号一定不能留着
         self._row_recs.clear()
-        # 循环调 _add_row，把刚才缓存好的在线状态和延迟统计一并传进去
-        for rec in records:
-            sn = str(rec.get("serverName", ""))
-            # 逐个记录调 _add_row，把预先查好的在线状态和延迟统计传进去
-            self._add_row(rec, running, frps_states.get(sn), stats_map.get(sn))
+        for rec, state, st in rows:
+            self._add_row(rec, running, state, st)
 
         if not records:
             # 一条隧道都没有就提示暂无隧道
             self.lbl_hint.setText("暂无隧道")
         else:
             self.lbl_hint.setText("当前隧道仅映射 22 端口，不支持 RDP")
+
+    def _visible_stats(self, rec, running, state):
+        if running and not rec.get("disabled") and state not in ("offline", "unregistered"):
+            return self._prober.stats(rec["serverName"])
+        return dict(grade="unknown", avg_ms=None, p95_ms=None, samples=0, ok=0, recent=[])
 
     def _add_row(self, rec, running, frps_state=None, st=None):
         """把一条注册记录填成一行，11 列按序号摆好。"""
@@ -1008,7 +971,7 @@ class SessionWork(QWidget):
         sessions = mgr.sessions_on_port(port)
         # 支持单独传 rec 调进来测单行，st 没给就自己查
         if st is None:
-            st = self._prober.stats(sn)
+            st = self._visible_stats(rec, running, frps_state)
         # st 兜底查完以后把 self.table 取到局部变量，下面少敲点字
         table = self.table
         # 新行插在当前最后一行，行号就是现在的 rowCount
@@ -1016,28 +979,29 @@ class SessionWork(QWidget):
         # insertRow 在 r 位置插一个空行，等下按列号往里填格子
         table.insertRow(r)
 
-        # 状态先后有讲究，已断开优先于未启动，未启动优先于会话中
+        # 服务端明确的否定结果优先于旧会话和预热记录。
         if rec.get("disabled"):
-            # 第一个条件查 disabled 标志，手动点过断开的行最优先显示已断开
             status, color = "已断开", _C_WARNING
         elif not running:
-            # frpc 没跑时就算有残留会话记录也按未启动显示
             status, color = "未启动", _C_MUTED
+        elif frps_state == "offline":
+            status, color = "设备离线", _C_DANGER
+        elif frps_state == "unregistered":
+            status, color = "未注册", _C_WARNING
+        elif st["grade"] == "bad":
+            status, color = "隧道异常", _C_DANGER
+        elif st.get("cold_timeout") or (st["recent"] and st["recent"][-1] is None):
+            status, color = "待复测", _C_WARNING
         elif sessions:
-            # 有会话挂在端口上就显示会话中，绿色比较醒目
             status, color = "会话中", _C_SUCCESS
+        elif st["avg_ms"] is not None:
+            status, color = "可连接", _C_SUCCESS
         elif rec.get("prewarmedAt"):
-            # 有预热时间且当前没开会话，说明打洞提前做好了，prewarmedAt 有值进已预热分支，没值落到最后的 else 已连接
             status, color = "已预热", _C_INFO
         else:
-            # 兜底状态，隧道在跑端口也开着就叫已连接
-            status, color = "已连接", _C_ACCENT
-        # 只有预热且没开会话的行才挂预热提示
-        tip = ""
-        if rec.get("prewarmedAt") and not sessions:
-            # 把预热完成的具体时间写进提示里，用户知道是什么时候预热的
-            tip = f"预热打洞完成于 {rec.get('prewarmedAt')}，点击连接免打洞等待"
-        table.setItem(r, 0, _cell(status, color, tip or None))
+            status, color = "待探测", _C_MUTED
+        tip = f"SSH 响应于 {rec['prewarmedAt']}" if status == "已预热" else None
+        table.setItem(r, 0, _cell(status, color, tip))
 
         # 第 1 列 frps 在线四态直接查映射表，不在表里的键兜底成无感知
         frps_text, frps_color = _FRPS_CELL.get(frps_state, _FRPS_CELL[None])
@@ -1064,26 +1028,17 @@ class SessionWork(QWidget):
         table.setItem(r, 4, _cell(port, tip=str(port)))
         table.setItem(r, 9, _cell(src, tip=src))
 
-        # 第 5 列 RTT 加评级加趋势小图，样本满 4 个才画趋势
-        g_text, g_color = _GRADE_CELL.get(st["grade"], _GRADE_CELL["unknown"])
-        # 先查等级对应的中文和颜色，再拿平均延迟均值
+        # 连续失败后保留窗口成功率，旧响应时间不再代表当前连接。
+        grade, tone = _GRADE_CELL.get(st["grade"], _GRADE_CELL["unknown"])
         avg = st["avg_ms"]
-        # 没均值时写横线加评级字，有均值就四舍五入成整数毫秒
-        rtt_text = f"{avg:.0f}ms {g_text}" if avg is not None else f"— {g_text}"
-        # 趋势字符串只有样本够 4 个才生成，不够就空串
-        spark = _spark(st["recent"]) if st["samples"] >= 4 else ""
-        # 样本数和成功次数放悬浮里，格子里只留好看的走势
-        rtt_tip = f"样本 {st['samples']}，成功 {st['ok']}"
+        response = f"{avg:.0f}ms {grade}" if avg is not None else "—"
+        if avg is not None and st["samples"] >= 4:
+            response += " " + _spark(st["recent"])
+        tip = f"样本 {st['samples']}，成功 {st['ok']}" if st["samples"] else None
         if st.get("cold_timeout"):
-            # 冷洞首拍超时没算进失败样本，在悬浮里单独说明免得用户以为没探测
-            rtt_tip += "\n最近一次冷启动打洞超时，未计入质量评级"
-        # rstrip 去掉 spark 为空时后面多出来的那个空格
-        table.setItem(r, 5, _cell(f"{rtt_text} {spark}".rstrip(),
-                                  g_color if avg is not None else _C_MUTED, rtt_tip))
-
-        # 第 6 列 P95，数据没算出来就灰字横线
+            tip = "首次未收到 SSH 响应，等待复测"
+        table.setItem(r, 5, _cell(response, tone if avg is not None else _C_MUTED, tip))
         p95 = st["p95_ms"]
-        # p95 是 None 时传灰色给 _cell，否则颜色传 None 用默认色
         table.setItem(r, 6, _cell(f"{p95:.0f}ms" if p95 is not None else "—",
                                   None if p95 is not None else _C_MUTED))
 
@@ -1109,8 +1064,7 @@ class SessionWork(QWidget):
         table.setItem(r, 8, _cell(traffic, tr_color))
 
         # 离线行不给连接入口，断开行不给断开入口
-        confirmed_offline = frps_state == "offline" and not rec.get("disabled")
-        # confirmed_offline 专门判断服务端明确报离线且本地没断开的情况
+        confirmed_offline = frps_state == "offline"
         disabled_row = bool(rec.get("disabled"))
         # 记录存进映射表供点击回调反查
         self._row_recs[r] = rec
@@ -1121,7 +1075,7 @@ class SessionWork(QWidget):
             # 在线或状态未知且没断开时，把 SSH 和 SFTP 两个主色链接放最前面
             links += [("SSH", "primary", "ssh"), ("SFTP", "primary", "sftp")]
         # 接着判断这行是不是已断开状态，决定要不要放断开链接
-        if not disabled_row:
+        if running and not disabled_row:
             # 非断开状态追加灰色断开链接，动作键叫 disconnect
             links.append(("断开", "ghost", "disconnect"))
         # 删除放最后并配 danger 红色，跟普通操作区分开
@@ -2645,15 +2599,11 @@ class TunnelConfWork(QWidget):
     def _on_stop(self):
         """配置页的优雅停止按钮，先确认再断会话停进程。"""
         # 第二行说明先调 /api/stop 让 frpc 自己收尾端口；最后问句加确认按钮字停止一起传给 _ask
-        ok = _ask(self, "优雅停止 frpc",
-                  "停止后所有隧道失效，已打开的 SSH/SFTP/RDP 会话将断开。\n"
-                  "先经 /api/stop 让 frpc 自行收尾（端口干净释放），"
-                  "2.5s 未退出才强杀。\n注册表保留，下次连接或重启 frpc 可恢复。"
-                  "确定停止吗？", "停止")
+        ok = _ask(self, "优雅停止 frpc", "将关闭隧道会话，保留注册和直连会话。", "停止")
         if not ok:
             return
         # 确认后先关会话管理器里所有远程会话标签
-        self._mgr.close_all_sessions("手动停止 frpc")
+        self._mgr.close_tunnel_sessions("手动停止 frpc")
         self._mgr.stop_frpc()
         # 停完立刻刷按钮状态，不等 frpc_state_changed 信号绕一圈
         self._update_state()
@@ -2681,7 +2631,7 @@ class TunnelConfWork(QWidget):
         if result in ("started", "restarted", "reloaded"):
             # 端口就绪后再预热打洞，比死等固定秒数靠谱
             self._mgr.prewarm_when_ready()
-            self._win._show_info_bar("已立即执行一次静默预连并预热打洞", "success")
+            self._win._show_info_bar("已启动预连，正在等待 SSH 响应", "success")
         elif result == "skipped_running":
             self._win._show_info_bar("已开启；frpc 正在运行，无需重复启动", "info")
         else:

@@ -45,7 +45,7 @@ _FRPC_SERVER_DEFAULTS = {
     "auth_token": "",
 }
 
-# 预热打洞 connect 超时：首次 XTCP 打洞普遍 1~3s，RTT 探测口径会把它误记为超时；预热只图打通，用长超时
+# 首次打洞和 SSH 服务响应共用这段等待时间。
 _PREWARM_TIMEOUT_MS = 3000
 
 # 隧道本地端口就绪轮询：frpc 冷启动/热重载后 bindPort 何时开始监听取决于登录 frps + visitor 注册速度，固定 2.5s 延时慢网赌输、快网白等
@@ -247,12 +247,15 @@ class RemoteSessionManager(QObject):
     visitor_removed = Signal(str)      # visitor 被「删除 snk」彻底移除
     tunnel_issue_changed = Signal(str, str)  # (snk, "lost"/"ok") 隧道失联/恢复
     tunnel_notice_requested = Signal(str, str)  # UI 层监听：给会话面板加/撤提示条
+    _prewarm_results = Signal(list)
     prewarmed = Signal(list)           # 预热成功的 snk 列表
     async_done = Signal(int, object)   # 后台任务完成（(序号, ("ok", 结果)|("err", 异常))）
 
     def __init__(self):
         # 这一段连着处理业务方法调用和实例字段赋值，前后顺序接起来看更清楚
         super().__init__()
+        # 延迟重试沿用创建管理器时的目录，避免注册表读写和进程启动分属不同目录。
+        self._app_dir = os.path.abspath(get_app_dir())
         self._frpc_process: QProcess | None = None
         # serverName -> {"serverName", "bindPort", "secretKey","tableId", "source", "lastUsed"}
         self._visitors: dict = {}
@@ -271,6 +274,9 @@ class RemoteSessionManager(QObject):
         self._frpc_started_at = 0.0
         # 隧道失联告警中的 snk 集合
         self._tunnel_issues: set = set()
+        self._frps = self._prober = None
+        self._quality_targets = {}
+        self._prewarm_results.connect(self._accept_prewarm)
         # 静默预连有界重试：autostart 瞬态失败的已重试次数
         self._autostart_retries = 0
         # 关窗标志：60/120s 的 QTimer.singleShot 没有句柄可取消，回调落地时靠它直接返回，避免关窗清理完成后又去重建 QProcess 抢 _frpc_process
@@ -316,7 +322,7 @@ class RemoteSessionManager(QObject):
     def _load_registry(self):
         """启动恢复 visitor 注册表。"""
         # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-        app_dir = get_app_dir()
+        app_dir = self._app_dir
         panel_path = os.path.join(app_dir, _PANEL_TOML_NAME)
         if os.path.exists(panel_path):
             for v in _parse_visitors_toml(panel_path):
@@ -329,6 +335,7 @@ class RemoteSessionManager(QObject):
                     data = json.load(f)
                 for v in (data or []):
                     if isinstance(v, dict) and v.get("serverName"):
+                        v.pop("prewarmedAt", None)
                         self._visitors[v["serverName"]] = v
             except (OSError, ValueError):
                 pass  # 侧车损坏：丢断开态注册可接受，绝不阻塞启动恢复
@@ -372,9 +379,10 @@ class RemoteSessionManager(QObject):
     def _persist_registry(self):
         """落盘持久化文件。"""
         # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-        app_dir = get_app_dir()
+        app_dir = self._app_dir
         self._write_toml(os.path.join(app_dir, _PANEL_TOML_NAME))
-        disabled = [v for v in self._visitors.values() if v.get("disabled")]
+        disabled = [{k: val for k, val in v.items() if k != "prewarmedAt"}
+                    for v in self._visitors.values() if v.get("disabled")]
         sidecar = os.path.join(app_dir, _DISABLED_NAME)
         try:
             if disabled:
@@ -456,6 +464,8 @@ class RemoteSessionManager(QObject):
                 changed = True
         # changed 标志：仅注册表有实质变化时才发信号，让 UI 避免无谓刷新
         if changed:
+            self._quality_targets.pop(server_name, None)
+            self._visitors[server_name].pop("prewarmedAt", None)
             self.visitors_changed.emit()
         return self._visitors[server_name]["bindPort"], changed
 
@@ -506,6 +516,8 @@ class RemoteSessionManager(QObject):
                 f"[远程会话] {snk} 端口 {info['bindPort']} 未监听，热重载补齐")
 
             def _reloaded(_result):
+                if self._visitors.get(snk) is not info or info.get("disabled"):
+                    return
                 self.mark_used(snk, table_id)
                 if on_ready is not None:
                     on_ready(self._visitors[snk]["bindPort"], False)
@@ -520,7 +532,11 @@ class RemoteSessionManager(QObject):
                 on_error(e)
             return
 
+        registered = self._visitors[snk]
+
         def _applied(result):
+            if self._visitors.get(snk) is not registered or registered.get("disabled"):
+                return
             self.mark_used(snk, table_id)
             if on_ready is not None:
                 on_ready(self._visitors[snk]["bindPort"],
@@ -723,9 +739,15 @@ class RemoteSessionManager(QObject):
         return self._request_admin_api(path)
 
     def stop_frpc(self):
-        """停止 frpc 进程——二期 P1 优雅停止入口。内部走 _stop_frpc 两段式：POST /api/stop 让 frpc 自行收尾，。2.5s 未退出才兜底强杀；区别于旧「清空注册表→apply→还原」绕行。"""
-        # 用户主动停止：作废旧自愈和预连重试定时器，防停掉后过几十秒又被自动拉起来
+        """作废所有未完成的打开和重载请求，再停止 frpc。"""
         self._lifecycle_gen += 1
+        self._pending_seq += 1
+        self._pending_items.clear()
+        self._pending_open = None
+        self._preflight_round_before = None
+        self._disconnect_preflight_signal()
+        self._bg_queue.clear()
+        self._bg_cbs.clear()
         self._stop_frpc()
 
     def active_count(self) -> int:
@@ -737,6 +759,16 @@ class RemoteSessionManager(QObject):
         frpc_server = _load_settings().get("frpc_server") or {}
         return str(frpc_server.get("serverAddr")
                    or _FRPC_SERVER_DEFAULTS["serverAddr"])
+
+    def schedule_autostart(self, callback):
+        """开机延迟期间若用户已停止 frpc，取消本次预连。"""
+        generation = self._lifecycle_gen
+
+        def start_if_current():
+            if not self._shutting_down and self._lifecycle_gen == generation:
+                callback()
+
+        QTimer.singleShot(6000, start_if_current)
 
     def autostart(self) -> str:
         """开机静默预连：后台自动拉起 frpc 并恢复启用中的全部隧道，让「点 SSH/SFTP 秒连」。"""
@@ -786,46 +818,102 @@ class RemoteSessionManager(QObject):
         if result in ("started", "reloaded", "restarted"):
             self.prewarm_async()  # 重试成功也补预热打洞
 
+    def _bind_quality(self, frps, prober):
+        """在主线程同步目标和告警，远程页隐藏时也处理失联。"""
+        self._frps = frps
+        self._prober = prober
+        self.visitors_changed.connect(self._sync_quality)
+        self.frpc_state_changed.connect(self._sync_quality)
+        frps.proxies_changed.connect(self._sync_quality)
+        frps.channel_state_changed.connect(self._sync_quality)
+        prober.sample.connect(self._check_quality)
+        self._sync_quality()
+
+    def _sync_quality(self):
+        """只探测启用的 SSH 访客，管理通道不可用时允许独立验证。"""
+        targets = {}
+        running = self.is_running() and not self._shutting_down
+        self._tunnel_issues.intersection_update(self._visitors)
+        for snk, rec in self._visitors.items():
+            port = rec.get("bindPort")
+            state = self._frps.online(snk) if self._frps is not None else None
+            if rec.get("disabled") or not port or not running or state in ("offline", "unregistered"):
+                rec.pop("prewarmedAt", None)
+                if rec.get("disabled"):
+                    self._tunnel_issues.discard(snk)
+                elif running and state == "offline":
+                    self.report_tunnel_issue(snk, True)
+                continue
+
+            # 失效后重建同名同端口隧道也要换标识，防止旧探测和预热回写。
+            old = self._quality_targets.get(snk)
+            targets[snk] = old if old and old[0] == port else (port, object())
+        self._quality_targets = targets
+        if self._prober is not None:
+            self._prober.set_targets(targets)
+
+    def _report_process_loss(self):
+        for snk, rec in self._visitors.items():
+            if not rec.get("disabled"):
+                self.report_tunnel_issue(snk, True)
+
+    def _check_quality(self, snk, _ms):
+        """用当前目标的最新样本更新告警，忽略已换端口的排队信号。"""
+        if snk not in self._quality_targets:
+            return
+        st = self._prober.stats(snk)
+        if not st["recent"] and not st["cold_timeout"]:
+            return
+        self._visitors[snk].pop("prewarmedAt", None)
+        if st["verdict"] == "bad":
+            self.report_tunnel_issue(snk, True)
+        elif st["recent"] and st["recent"][-1] is not None:
+            self.report_tunnel_issue(snk, False)
+
     def prewarm_async(self):
-        """预热打洞：后台线程对全部启用隧道的本地 bindPort 串行发起一次 TCP connect。"""
-        import threading
+        """后台等待 SSH 版本行，预热不计入周期质量统计。"""
+        from core.visitor_probe import ssh_response_ms
+
+        self._sync_quality()
+        targets = self._quality_targets.copy()
+        if not targets:
+            return
 
         def _run():
-            from core.visitor_probe import tcp_connect_rtt_ms
-            recs = [r for r in self.records()
-                    if not r.get("disabled") and r.get("bindPort")]
-            if not recs:
-                return
-            ok = 0
-            ok_snks = []
-            for r in recs:
-                try:
-                    if tcp_connect_rtt_ms("127.0.0.1", int(r["bindPort"]),
-                                          _PREWARM_TIMEOUT_MS) is not None:
-                        # 把数值累计和业务方法调用放在一起做，处理完的结果直接给后面用
-                        ok += 1
-                        ok_snks.append(r.get("serverName", ""))
-                except Exception:
-                    pass  # 单条失败不影响其余隧道预热
-            self.log_message.emit(
-                f"[远程会话] 预热打洞完成：{ok}/{len(recs)} 条隧道已可秒连")
-            if ok_snks:
-                self.prewarmed.emit(ok_snks)  # queued 回主线程标记
-        if self.active_count() == 0:
+            for snk, target in targets.items():
+                if self._quality_targets.get(snk) != target:
+                    continue
+                if ssh_response_ms("127.0.0.1", target[0], _PREWARM_TIMEOUT_MS) is not None:
+                    self._prewarm_results.emit([(snk, target)])
+
+        threading.Thread(target=_run, daemon=True, name="frp-prewarm").start()
+
+    def _accept_prewarm(self, results):
+        if self._shutting_down or not self.is_running():
             return
-        threading.Thread(target=_run, daemon=True,
-                         name="frp-prewarm").start()
+        names = []
+        for snk, target in results:
+            if self._quality_targets.get(snk) != target:
+                continue
+            # 预热和定时探测可能交错，迟到的预热结果不能覆盖最近一次失败。
+            if self._prober is not None:
+                st = self._prober.stats(snk)
+                if st["cold_timeout"] or (st["recent"] and st["recent"][-1] is None):
+                    continue
+            names.append(snk)
+        if names:
+            self.log_message.emit(f"[远程会话] {names[0]} 收到 SSH 响应")
+            self.prewarmed.emit(names)
 
     def _mark_prewarmed(self, snks: list):
-        """预热成功标记进注册表。"""
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-        changed = False
+        """记录本次 SSH 预热完成时间。"""
         now = time.strftime("%H:%M")
+        changed = False
         for snk in snks:
             v = self._visitors.get(snk)
-            if v is not None and v.get("prewarmedAt") != now:
-                # 这几行连续准备后续要用的数据，中间变量都在这里算好
+            if v is not None and not v.get("disabled"):
                 v["prewarmedAt"] = now
+                self.report_tunnel_issue(snk, False)
                 changed = True
         if changed:
             self.visitors_changed.emit()
@@ -857,9 +945,12 @@ class RemoteSessionManager(QObject):
         if not ports:
             on_ready()
             return
+        generation = self._lifecycle_gen
         deadline = time.monotonic() + _PORT_READY_DEADLINE_MS / 1000.0
 
         def _poll():
+            if self._shutting_down or generation != self._lifecycle_gen:
+                return
             try:
                 ready = all(is_port_in_use(p) for p in ports)
             except Exception:
@@ -875,10 +966,9 @@ class RemoteSessionManager(QObject):
         _poll()
 
     def prewarm_when_ready(self):
-        """frpc 启动后用：等全部启用隧道 bindPort 监听就绪再预热打洞，超时照常预热。"""
-        # 先把中间变量计算准备好，再接着处理业务方法调用，几步连着做完
-        ports = [r.get("bindPort") for r in self.records()
-                 if not r.get("disabled") and r.get("bindPort")]
+        """等待可探测目标的本地端口就绪，超时后仍尝试预热。"""
+        self._sync_quality()
+        ports = [target[0] for target in self._quality_targets.values()]
         self.wait_ports_ready(ports, self.prewarm_async)
 
     def _pick_admin_port(self) -> int:
@@ -924,8 +1014,7 @@ class RemoteSessionManager(QObject):
         was_running = self.is_running()
         if not any(not v.get("disabled") for v in self._visitors.values()):
             # 没有启用中的隧道：停掉 frpc 并作废挂起的自愈/重试，disabled 注册保留，重连时再拉起
-            self._lifecycle_gen += 1
-            self._stop_frpc()
+            self.stop_frpc()
             return "stopped"
         # 与 _persist_registry 写入 TOML 的公共段同源；warn=False 避免重复弹警告
         signature = "".join(self._common_config_lines(warn=False))
@@ -995,13 +1084,21 @@ class RemoteSessionManager(QObject):
         self._persist_registry()
         was_running = self.is_running()
         if not any(not v.get("disabled") for v in self._visitors.values()):
-            self._lifecycle_gen += 1
-            self._stop_frpc()
+            self.stop_frpc()
             on_done("stopped")
             return
         signature = "".join(self._common_config_lines(warn=False))
         if was_running and signature == self._applied_signature:
+            generation = self._lifecycle_gen
+            process = self._frpc_process
+
+            def _current():
+                return (not self._shutting_down and self._lifecycle_gen == generation
+                        and self._frpc_process is process)
+
             def _fin(status_body):
+                if not _current():
+                    return
                 status, body = status_body
                 if status == 200:
                     # 这一段连着处理结果通知和业务方法调用，前后顺序接起来看更清楚
@@ -1020,8 +1117,13 @@ class RemoteSessionManager(QObject):
                                           f"（HTTP {status or 'unreachable'}），重启 frpc 应用配置")
                     self._restart_frpc(signature)
                     on_done("restarted" if was_running else "started")
-            self._run_bg(self._reload_with_retry, on_done=_fin,
-                         on_error=on_error)
+
+            def _reload():
+                if _current():
+                    return self._reload_with_retry()
+                return None
+
+            self._run_bg(_reload, on_done=_fin, on_error=on_error)
             return
         # 这组调用配合完成一段连贯处理，结果留给后面接着用
         self._restart_frpc(signature)
@@ -1029,18 +1131,21 @@ class RemoteSessionManager(QObject):
 
     def _reload_with_retry(self) -> tuple:
         """GET /api/reload，不可达时做有界重试。冷启动刚完成的短窗口内 webServer 可能还没监听；连接被拒是瞬态，重试 2 次仍失败才判定为 admin 通道不可用。4xx 为确定性结果，不重试。"""
+        process = self._frpc_process
         status, body = self._request_admin_api("/api/reload")
         for _ in range(2):
-            if status != 0:
+            if status != 0 or not self.is_running():
                 break
             # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
             time.sleep(0.5)
+            if self._frpc_process is not process:
+                break
             status, body = self._request_admin_api("/api/reload")
         return status, body
 
     def _restart_frpc(self, signature: str):
         """停旧起新：先等旧进程真正退出释放端口，再启动新进程，避免新旧 frpc 互抢 bindPort。"""
-        app_dir = get_app_dir()
+        app_dir = self._app_dir
         frpc_exe = os.path.join(app_dir, "frpc.exe")
         if not os.path.exists(frpc_exe):
             conn_logger.error("FRPC", "启动失败，找不到 frpc.exe", error_type="FileNotFoundError")
@@ -1177,6 +1282,7 @@ class RemoteSessionManager(QObject):
             return
         proc = self._frpc_process
         self._frpc_process = None
+        self._report_process_loss()
         self._applied_signature = None  # 进程已亡，热重载对比基线随之失效
         self._recover_watch += 1
         if proc is not None:
@@ -1219,6 +1325,7 @@ class RemoteSessionManager(QObject):
             pass
         proc.deleteLater()
         self._frpc_process = None
+        self._report_process_loss()
         self._applied_signature = None
         self._recover_watch += 1
         self.frpc_state_changed.emit(False)
@@ -1455,7 +1562,7 @@ class RemoteSessionManager(QObject):
             if (round_now is not None
                     and self._preflight_round_before is not None
                     and round_now == self._preflight_round_before
-                    and getattr(frps, "_bg_busy", False)):
+                    and getattr(frps, "_awaiting_list", getattr(frps, "_bg_busy", False))):
                 self.log_message.emit(
                     "[远程会话] 预检忽略后台忙期空回执，继续等待在跑感知结果")
                 return
@@ -1495,9 +1602,6 @@ class RemoteSessionManager(QObject):
                               source: str, notifier=None, _port_retry: bool = False):
         """预检放行后续接：ensure visitor→ 轮询端口就绪→ 开面板；端口超时会自动重试一次并给诊断原因。"""
         bar_key = _session_bar_key(kind, snk, notifier)
-
-        def _open_panel(port):
-            self._do_open(kind, snk, table_id, port, notifier)
 
         def _on_deadline(port):
             """端口未监听超时：首轮自动再修一次隧道，二轮仍不通给具体诊断不再盲目开死面板。"""
@@ -1539,10 +1643,17 @@ class RemoteSessionManager(QObject):
                 if videos_dir and os.path.isdir(videos_dir):
                     msg += f"，本地目录 videos{os.sep}{table_id}"
             self._notify("正在建立远程连接", msg, notifier=notifier, key=bar_key)
+            # 等待本地监听期间可能已切换端口、断开或删除目标。
+            record = self._visitors.get(snk)
+
+            def current():
+                return (self._visitors.get(snk) is record and
+                        (record is None or (not record.get("disabled") and record["bindPort"] == port)))
+
             self.wait_ports_ready(
                 [port],
-                lambda: _open_panel(port),
-                on_deadline=lambda: _on_deadline(port))
+                lambda: current() and self._do_open(kind, snk, table_id, port, notifier),
+                on_deadline=lambda: current() and _on_deadline(port))
 
         self.ensure_visitor_async(
             snk, table_id=table_id, source=source,
@@ -1565,6 +1676,8 @@ class RemoteSessionManager(QObject):
             return
         try:
             port = int(port)
+            if not 1 <= port <= 65535:
+                raise ValueError
         except (TypeError, ValueError):
             self._notify("无法连接", f"端口非法: {port}", error=True,
                          notifier=notifier)
@@ -1578,7 +1691,7 @@ class RemoteSessionManager(QObject):
                       username=username, password=password)
 
     def _build_session_panel(self, kind: str, host, port, username, password, *,
-                             server_name="", start_dir="",
+                             server_name="", start_dir="", direct=False,
                              default_remote_path=None, default_local_path=None):
         """经注入的 UI 工厂构造面板并接好双向跳转，不直接托管进标签页。双向跳转只在这一处接线，从 RemoteHub、球桌管理、TCP 直连、远程页按钮或会话恢复进来的面板都天然具备完整的互跳能力；面板无对应信号时静默跳过。"""
         ui = self._require_session_ui()
@@ -1604,7 +1717,9 @@ class RemoteSessionManager(QObject):
                 log_callback=self.log_message.emit,
             )
 
-        target = (host, port, username, password, server_name)
+        # 直连也能使用回环地址，终端与文件面板互跳时保留连接来源。
+        panel._frp_direct = direct
+        target = (host, port, username, password, server_name, direct)
         if kind == "sftp":
             sig = getattr(panel, 'open_terminal_here', None)
             if sig is not None and hasattr(sig, 'connect'):
@@ -1617,8 +1732,8 @@ class RemoteSessionManager(QObject):
 
     def open_panel_session(self, kind: str, host, port, username=None, password=None, *,
                            server_name="", start_dir="", default_remote_path=None,
-                           default_local_path=None, notifier=None):
-        """按指定目标直接开面板进全局会话窗口。"""
+                           default_local_path=None, notifier=None, direct=False):
+        """按指定目标打开面板，保留直连来源供会话恢复与互跳使用。"""
         settings = _load_settings()
         if username is None:
             username = settings.get("ssh_user", "")
@@ -1627,7 +1742,7 @@ class RemoteSessionManager(QObject):
         try:
             panel = self._build_session_panel(
                 kind, host, port, username, password,
-                server_name=server_name, start_dir=start_dir,
+                server_name=server_name, start_dir=start_dir, direct=direct,
                 default_remote_path=default_remote_path,
                 default_local_path=default_local_path)
         except Exception as e:
@@ -1637,7 +1752,7 @@ class RemoteSessionManager(QObject):
         return panel
 
     def _do_open(self, kind: str, snk: str, table_id: str, port: int,
-                 notifier=None, host: str = "127.0.0.1",
+                 notifier=None, host: str | None = None,
                  username: str = None, password: str = None):
         """隧道就绪后实际打开会话面板。凭据：显式传入优先，未传则取 settings ssh_user/ssh_pass。"""
         settings = _load_settings()
@@ -1646,6 +1761,7 @@ class RemoteSessionManager(QObject):
         if password is None:
             password = settings.get("ssh_pass", "")
         # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
+        direct = host is not None
         host = str(host or "").strip() or "127.0.0.1"
         title_snk = f"{table_id}（{snk}）" if table_id else snk
         default_remote_path = (settings.get("sftp_default_remote_path") or None
@@ -1655,7 +1771,7 @@ class RemoteSessionManager(QObject):
         try:
             panel = self._build_session_panel(
                 kind, host, port, username, password,
-                server_name=title_snk,
+                server_name=title_snk, direct=direct,
                 default_remote_path=default_remote_path,
                 default_local_path=local_dir)
         except Exception as e:
@@ -1665,11 +1781,12 @@ class RemoteSessionManager(QObject):
 
     def _open_terminal_from_sftp(self, target, start_dir=''):
         """SFTP「终端」按钮的接收侧：同目标开 SSH 终端标签。"""
-        host, port, username, password, server_name = target
+        host, port, username, password, server_name = target[:5]
+        direct = len(target) > 5 and target[5]
         try:
             panel = self._build_session_panel(
                 "ssh", host, port, username, password,
-                server_name=server_name, start_dir=start_dir)
+                server_name=server_name, start_dir=start_dir, direct=direct)
         except Exception as e:
             self._notify("打开终端失败", str(e), error=True)
             return
@@ -1683,14 +1800,15 @@ class RemoteSessionManager(QObject):
     def _open_sftp_from_terminal(self, target, start_dir=''):
         """终端「在 SFTP 中打开」按钮的接收侧：同目标开定位到该目录的 SFTP 标签。"""
         # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-        host, port, username, password, server_name = target
+        host, port, username, password, server_name = target[:5]
+        direct = len(target) > 5 and target[5]
         settings = _load_settings()
         default_path = start_dir or settings.get("sftp_default_remote_path") or None
         local_dir = resolve_sftp_local_dir(server_name, settings.get("videos_dir"))
         try:
             panel = self._build_session_panel(
                 "sftp", host, port, username, password,
-                server_name=server_name, default_remote_path=default_path,
+                server_name=server_name, default_remote_path=default_path, direct=direct,
                 default_local_path=local_dir)
         except Exception as e:
             self._notify("打开 SFTP 失败", str(e), error=True)
@@ -1748,7 +1866,9 @@ class RemoteSessionManager(QObject):
         panels = []
         for p in list(getattr(win, "_panels", [])):
             try:
-                if int(getattr(p, "_port", 0) or 0) == port:
+                if (getattr(p, "_frp_direct", False) is not True
+                        and getattr(p, "_host", "") in ("127.0.0.1", "localhost", "::1")
+                        and int(getattr(p, "_port", 0) or 0) == port):
                     panels.append(p)
             except (TypeError, ValueError):
                 continue
@@ -1807,6 +1927,10 @@ class RemoteSessionManager(QObject):
                 f"同步关闭 {closed} 个相关会话（{' / '.join(kinds)}）")
         return closed
 
+    def close_tunnel_sessions(self, reason: str = "") -> int:
+        """停止 frpc 时只关闭注册端口上的隧道会话。"""
+        return sum(self.close_sessions_on_port(port, reason) for port in self.used_ports())
+
     def close_all_sessions(self, reason: str = "") -> int:
         """关闭全局会话窗口中的全部会话面板，返回关闭数量。"""
         win = self._live_session_window()
@@ -1852,16 +1976,8 @@ class RemoteSessionManager(QObject):
     def shutdown(self):
         """停止 frpc、作废延迟回调并关闭全局会话窗口。"""
         self._shutting_down = True
-        self._pending_open = None
-        self._pending_seq += 1
-        self._lifecycle_gen += 1
         self._recover_watch += 1
-        self._preflight_round_before = None
-        items = getattr(self, "_pending_items", None)
-        if isinstance(items, dict):
-            items.clear()
-        self._disconnect_preflight_signal()
-        self._stop_frpc()
+        self.stop_frpc()
         win = self._session_window
         self._session_window = None
         if win is not None:
@@ -1900,7 +2016,10 @@ def get_session_manager() -> RemoteSessionManager:
     """获取统一远程会话中心单例。"""
     global _session_manager
     if _session_manager is None:
+        from core.frps_admin import get_frps_client
+        from core.visitor_probe import get_prober
         _session_manager = RemoteSessionManager()
+        _session_manager._bind_quality(get_frps_client(), get_prober())
     return _session_manager
 
 

@@ -220,7 +220,7 @@ class RemoteMixin:
         self._init_p2p_search_shortcuts()
         # 开机静默预连：延迟 6s 自动拉起 frpc 恢复启用隧道，成功后后台预热打洞——点 SSH/SFTP 从"冷启动等 2.5s+打洞"变为秒连
         # 延迟让位启动关键路径；frp_autostart=False 或无启用隧道时 autostart 内部自静默跳过
-        QTimer.singleShot(6000, self._frp_autostart)
+        self._session_mgr.schedule_autostart(self._frp_autostart)
         # 「当前隧道」入口：挂在远程面板标题下方，展示全局活跃隧道
         self._tunnel_panel_window = None
         self._p2p_tunnels_btn = FluentPushButton(
@@ -1311,7 +1311,8 @@ class RemoteMixin:
         self._session_mgr_or_default().open_panel_session(
             "sftp", host, port, username, password,
             server_name=server_name, default_remote_path=default_path,
-            default_local_path=local_dir, notifier=self)
+            default_local_path=local_dir, notifier=self,
+            direct=self.ui.p2p_mode_combo.currentText() == "TCP")
 
     def _open_terminal_at(self, target, start_dir=''):
         """在指定目标打开 SSH 终端标签并定位起始目录。"""
@@ -1357,7 +1358,8 @@ class RemoteMixin:
         self._append_log(f"[SSH] 打开终端: {server_name or host}:{port}")
         self._session_mgr_or_default().open_panel_session(
             "ssh", host, port, username, password,
-            server_name=server_name, notifier=self)
+            server_name=server_name, notifier=self,
+            direct=self.ui.p2p_mode_combo.currentText() == "TCP")
 
     def _on_rdp_btn_clicked(self):
         """打开远程桌面标签页。mstsc.exe 只存在于 Windows，非 win32 直接拒绝，比让面板构造到一半再失败更清楚。RDP 面板没有目录概念，因此不接反向跳转。"""
@@ -1377,6 +1379,7 @@ class RemoteMixin:
             server_name=server_name,
             log_callback=lambda msg: self._append_log(msg),
         )
+        panel._frp_direct = self.ui.p2p_mode_combo.currentText() == "TCP"
         self._ensure_session_window().add_session(
             panel, icon=self._session_icon("rdp"))
 
@@ -1400,6 +1403,7 @@ class RemoteMixin:
                 for panel in win._panels:
                     info = self._extract_session_info(panel)
                     if info:
+                        info["direct"] = getattr(panel, "_frp_direct", False) is True
                         sessions.append(info)
             except (RuntimeError, AttributeError):
                 pass
@@ -1483,24 +1487,26 @@ class RemoteMixin:
                 # 缺关键字段的旧档跳过：没有 host/port 无论如何也连不上
                 if not host or not port:
                     continue
+                # 旧存档没有连接来源，沿用本地隧道和外部主机的地址判断。
+                direct = s.get("direct", host not in ("127.0.0.1", "localhost", "::1"))
                 panel = None
                 if stype == 'sftp':
                     panel = mgr.open_panel_session(
-                        'sftp', host, port, username, password,
+                        'sftp', host, port, username, password, direct=direct,
                         server_name=server_name,
                         default_remote_path=s.get('remote_path', ''),
                         default_local_path=(s.get('local_path', '') or None),
                         notifier=self)
                 elif stype == 'ssh':
                     panel = mgr.open_panel_session(
-                        'ssh', host, port, username, password,
+                        'ssh', host, port, username, password, direct=direct,
                         server_name=server_name,
                         start_dir=(s.get('remote_path', '') or ''),
                         notifier=self)
                 # RDP 只在 Windows 恢复：其它平台即使有存档也打不开
                 elif stype == 'rdp' and sys.platform == 'win32':
                     panel = mgr.open_panel_session(
-                        'rdp', host, port, username, password,
+                        'rdp', host, port, username, password, direct=direct,
                         server_name=server_name, notifier=self)
                 if panel is not None:
                     # 这一段连着处理数值累计和业务方法调用，前后顺序接起来看更清楚

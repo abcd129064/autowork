@@ -45,8 +45,7 @@ def show(panel, snk: str):
         lay.insertWidget(0, bar)
         panel._tunnel_notice = bar
     # 统一更新这组控件的显示文案，用户看到的内容都在这里改
-    text = (f"⚠ 隧道可能已失联（{snk}）：frps 显示设备离线或连接探测"
-            f"连续超时，本会话可能已卡死；可回远程页重新连接。")
+    text = f"隧道可能已失联（{snk}），尚未收到新的 SSH 响应"
     bar._lbl.setText(text)
     bar.setToolTip(f"snk: {snk}")
     # 复用的提示条可能正处于隐藏态，不 show 时新文案看不见

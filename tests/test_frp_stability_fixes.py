@@ -566,7 +566,7 @@ def test_prober_run_once_no_reentrant_concurrent_rounds(monkeypatch):
         return 25.0
 
     prober = vp.VisitorProber(targets_provider=lambda: {"snk_1": 40001, "snk_2": 40002})
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms", fake_probe)
+    monkeypatch.setattr(vp, "ssh_response_ms", fake_probe)
     prober.run_once()
     # 只跑了外层一轮两条隧道，没有因重入多跑一轮
     assert calls == [40001, 40002]
@@ -598,3 +598,165 @@ def test_port_timeout_retries_once_then_reports_diagnosis(mgr, monkeypatch):
     assert len(ensured_calls) == 2, "应当先自动重试一次隧道应用"
     assert bars and bars[-1][0] == "隧道未就绪" and bars[-1][2] is True
     assert "未监听本地端口" in bars[-1][1]
+
+
+@pytest.fixture
+def quality(mgr, client, monkeypatch):
+    """真实信号串起 frps、管理器和探测器，所有 I/O 使用替身。"""
+    monkeypatch.setattr(fr, "conn_logger", MagicMock())
+    mgr._frpc_process = MagicMock()
+    mgr._request_admin_api = MagicMock(return_value=(0, ""))
+    _add_visitor(mgr)
+    prober = vp.VisitorProber()
+    mgr._bind_quality(client, prober)
+    return prober
+
+
+def test_disappearance_drops_quality_and_unknown_does_not_recover(
+        mgr, client, quality, monkeypatch):
+    events = []
+    mgr.tunnel_issue_changed.connect(lambda name, state: events.append(state))
+    ssh = MagicMock(return_value=5)
+    monkeypatch.setattr(vp, "ssh_response_ms", ssh)
+
+    def refresh(status):
+        body = '{"proxies":[{"name":"snk_1","status":"' + status + '"}]}'
+        reply = (200, body) if status else (0, "")
+        monkeypatch.setattr(fa, "_http_get", lambda *args: reply)
+        client.refresh()
+
+    refresh("online")
+    quality.run_once()
+    assert quality.stats("snk_1")["avg_ms"] == 5
+    mgr._mark_prewarmed(["snk_1"])
+    refresh("offline")
+    assert "prewarmedAt" not in mgr.records()[0]
+    assert quality.stats("snk_1")["samples"] == 0
+    quality.run_once()
+    assert ssh.call_count == 1
+    refresh("")
+    assert events == ["lost"]
+    ssh.return_value = None
+    quality.run_once()
+    assert events == ["lost"]
+    ssh.return_value = 17
+    quality.run_once()
+    assert events == ["lost", "ok"]
+    assert quality.stats("snk_1")["avg_ms"] == 17
+
+
+def test_unregistered_visitor_skips_probe_and_prewarm(mgr, client, quality, monkeypatch):
+    monkeypatch.setattr(fa, "_http_get", lambda *args: (200, '{"proxies":[]}'))
+    client.refresh()
+    ssh = MagicMock(return_value=1)
+    monkeypatch.setattr(vp, "ssh_response_ms", ssh)
+    mgr.prewarm_async()
+    quality.run_once()
+    ssh.assert_not_called()
+    assert "prewarmedAt" not in mgr.records()[0]
+    assert quality.stats("snk_1")["samples"] == 0
+
+
+def test_quality_invalidated_by_rebind_and_same_port_restart(mgr, quality, monkeypatch):
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda *args: 3)
+    quality.run_once()
+    old = mgr._quality_targets["snk_1"]
+    mgr.register_visitor("snk_1", 40555)
+    mgr._accept_prewarm([("snk_1", old)])
+    assert "prewarmedAt" not in mgr.records()[0]
+    assert quality.stats("snk_1")["samples"] == 0
+    quality.run_once()
+    target = mgr._quality_targets["snk_1"]
+    mgr._accept_prewarm([("snk_1", target)])
+    assert mgr.records()[0]["prewarmedAt"]
+    assert quality.stats("snk_1")["samples"] == 1
+
+    mgr.stop_frpc()
+    mgr._frpc_process = MagicMock()
+    mgr.frpc_state_changed.emit(True)
+    mgr._accept_prewarm([("snk_1", target)])
+    assert "prewarmedAt" not in mgr.records()[0]
+    assert quality.stats("snk_1")["samples"] == 0
+
+
+def test_probe_marks_bad_without_overview_and_requires_new_success(mgr, quality, monkeypatch):
+    responses = iter([20, None, None, None, 9])
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda *args: next(responses))
+    for _ in range(4):
+        quality.run_once()
+    assert mgr._tunnel_issues == {"snk_1"}
+    assert quality.stats("snk_1")["grade"] == "bad"
+    mgr._accept_prewarm([("snk_1", mgr._quality_targets["snk_1"])])
+    assert "prewarmedAt" not in mgr.records()[0]
+    assert mgr._tunnel_issues == {"snk_1"}
+    quality.run_once()
+    assert not mgr._tunnel_issues
+
+
+@pytest.mark.parametrize("status", [0, 200, 500])
+def test_late_reload_cannot_undo_manual_stop(mgr, monkeypatch, status):
+    _add_visitor(mgr)
+    mgr._frpc_process = MagicMock()
+    mgr._applied_signature = "".join(mgr._common_config_lines(warn=False))
+    callbacks = []
+    mgr._run_bg = lambda job, on_done, on_error: callbacks.append(on_done)
+    mgr._request_admin_api = MagicMock(return_value=(0, ""))
+    mgr._restart_frpc = MagicMock()
+    done = MagicMock()
+    mgr.apply_async(done)
+    mgr.stop_frpc()
+    callbacks[0]((status, ""))
+    mgr._restart_frpc.assert_not_called()
+    done.assert_not_called()
+    assert not mgr.is_running()
+
+
+def test_manual_stop_cancels_preflight_and_port_wait(preflight_mgr, monkeypatch):
+    mgr, ensured = preflight_mgr
+    fake = PreflightFrps({"snk_A": None})
+    monkeypatch.setattr(fa, "get_frps_client", lambda: fake)
+    timer = FakeTimer()
+    monkeypatch.setattr(fr, "QTimer", timer)
+    mgr.open_session("ssh", "snk_A", "")
+    ready = MagicMock()
+    mgr.wait_ports_ready([40001], ready)
+    mgr.stop_frpc()
+    monkeypatch.setattr("p2p.is_port_in_use", lambda port: True)
+    fake.refresh_finished.emit("ok")
+    for _, callback in timer.scheduled:
+        callback()
+    assert not ensured and not mgr._pending_items
+    ready.assert_not_called()
+
+
+def test_direct_session_with_same_port_survives_tunnel_close(mgr):
+    from types import SimpleNamespace
+    _add_visitor(mgr)
+    tunnel = SimpleNamespace(_host="127.0.0.1", _port=40001)
+    other = SimpleNamespace(_host="host.invalid", _port=40001, busy_state=lambda: (True, ""))
+    direct = SimpleNamespace(_host="127.0.0.1", _port=40001, _frp_direct=True)
+    panels = [tunnel, other, direct]
+    mgr._session_window = SimpleNamespace(_panels=panels, isVisible=lambda: True,
+                                          remove_session=panels.remove)
+    assert mgr.sessions_on_port(40001) == [tunnel]
+    assert not mgr.is_busy_on_port(40001)
+    assert mgr.close_tunnel_sessions() == 1
+    assert panels == [other, direct]
+
+
+def test_disconnect_all_failure_rolls_back_and_never_reports_success(mgr, monkeypatch):
+    from windows.remote_session import window
+
+    _add_visitor(mgr)
+    _add_visitor(mgr, name="off", port=40002, disabled=True)
+    mgr._frpc_process = MagicMock()
+    mgr.apply = MagicMock(side_effect=OSError("write failed"))
+    mgr.close_tunnel_sessions = MagicMock()
+    notices = MagicMock()
+    monkeypatch.setattr(window, "get_session_manager", lambda: mgr)
+    monkeypatch.setattr(window, "show_info_bar", notices)
+    window.TunnelPanelWindow._on_stop_all(MagicMock())
+    assert not mgr._visitors["snk_1"]["disabled"]
+    assert mgr._visitors["off"]["disabled"]
+    notices.assert_called_once()
+    assert notices.call_args.args[1] == "error"

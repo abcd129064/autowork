@@ -536,11 +536,11 @@ bindPort = 47511
 
 **新增模块**：
 - `core/frps_admin.py`——`FrpsAdminClient`（单例，只读 GET `/api/proxy/xtcp`）：四态 `online/offline/unregistered/None`（None=感知不可用，调用方必须回退一期行为绝不阻塞）；熔断 3 败静默 60s（不清缓存）；缓存 TTL 90s 超期 `online()` 返回 None（**绝不拿旧数据误判在线**）；`request_refresh()` 后台线程化——周期/联动/按钮全部走它，GUI 线程零同步 GET。配置走 `frps_admin`（credentials 域，DPAPI，口令在 `NESTED_SENSITIVE_PATHS`）。
-- `core/visitor_probe.py`——`VisitorProber`：本地 bindPort TCP connect 计时（XTCP 直连下 ≈ 用户 SSH 回连体感；frps admin 对 visitor 侧流量不可见，任何版本都拿不到，本地探测是唯一正解）。30s 串行轮 / 800ms 超时 / 连 3 超时判 bad / 环形 120 点 / 隧道消失清样本。评级 good≤60 / nice≤150 / fair≤300 / poor / bad。配置走 `frp_quality`（misc 域）。
+- `core/visitor_probe.py` 使用 `ssh_response_ms` 等待 SSH 版本行。仅连上本地 bindPort 只能说明本机有程序监听。默认每轮结束后等 30 秒，连续 3 次有效探测失败判异常，每条隧道最多保留 120 个样本。评级结合耗时和成功率，详见 `docs/API.md`。
 - `frp_remote`：`_stop_frpc` 两段式优雅停止（POST `/api/stop` → quit → 2.5s QTimer 回检兜底 kill，全异步不阻塞）；公开 `admin_port` / `ping_admin()` / `stop_frpc()`；`open_session` P0 预检——**仅 offline 拦截秒提示**，unregistered（visitor 先注册是正常时序）/None 一律放行，缓存过期但已配置时当场刷一次再判定。
 - ⚠️ **环境坑（教训级）**：开发机 `HTTP(S)_PROXY` 调试代理会让 urllib 对本机回环 admin API 返回 502「假可达」→ `_request_admin_api`/`_http_get` 全部 `ProxyHandler({})` 强制直连。打本机或自建服务端的一切 HTTP 代码都要防这手（生产端到端也实证了代理对 7400 不可达）。
 
-**UI（RemoteHub 3→4 视图）**：会话总览 9 列+5 统计卡（新增 frps 在线、RTT/质量、今日流量列；offline 行禁用 SSH/SFTP/RDP；「立即感知」按钮）；新「连接质量」视图（4 卡+8 列 sparkline 明细+立即探测+双击开 SSH）；隧道配置新增「管理通道」卡（感知 URL/凭据编辑、测试连接、frpc 通道自检 healthz+/api/status、探测暂停、优雅停止按钮——废除旧「清注册表→apply→还原」绕行）；球桌管理页 TABLE_COLUMNS 末位 +`frps在线`（第 11 列，派生列不落库不进 CSV 导出，proxies_changed 仅重绘该列不重查库）。
+**当前界面** 将连接质量放在会话总览，表格展示 frps 在线状态、SSH 响应、P95、成功率和今日流量。明确离线或未注册时暂停探测并清空对应质量数据。隧道配置页提供管理通道、自检和停止操作。球桌管理页的 frps 在线列为实时派生列，名单更新或失效时重绘。
 
 > 2026-10-04 更新：RemoteHub 已扩为**六视图**（+「frps 代理」、+「RDP」）；会话总览操作列**不再含 RDP 链接**（visitor 的 bindPort 只映射远端 22，3389 专用隧道属后续功能），原因与接入清单见新「RDP」视图，详见 [CHANGELOG.md](CHANGELOG.md) 3.13「远程页操作列移除 RDP + 新增「RDP」视图」条。
 
@@ -579,16 +579,16 @@ UI（`windows/remote_session/remote_hub.py` SessionWork）：状态行与统计�
 
 需求：开启程序后 frp 静默恢复列表中的隧道，点 SSH/SFTP 直接秒连。
 
-**链路**：MainWindow 初始化（remote_mixin._init_p2p_panel）挂 `QTimer.singleShot(6000, _frp_autostart)` → 配置键 `frp_autostart`（misc 域，默认开）→ `mgr.autostart()`（is_running/active_count==0 即跳过；apply 拉起仅启用隧道，disabled 的绝不复活；失败**有界重试** 60s/120s 各一次——2026-09-23 P1-2）→ 成功后 `mgr.prewarm_when_ready()`（P2-4：轮询 bindPort 监听就绪 200ms 间隔/8s 上限，就绪即预热，替代旧固定 3s）。
+**链路**：MainWindow 初始化（remote_mixin._init_p2p_panel）通过 `schedule_autostart` 安排 6 秒后预连，手动停止会取消回调 → 配置键 `frp_autostart`（misc 域，默认开）→ `mgr.autostart()`（is_running/active_count==0 即跳过；apply 拉起仅启用隧道，disabled 的绝不复活；失败**有界重试** 60s/120s 各一次——2026-09-23 P1-2）→ 成功后 `mgr.prewarm_when_ready()`（P2-4：轮询 bindPort 监听就绪 200ms 间隔/8s 上限，就绪即预热，替代旧固定 3s）。
 
-**为什么两级**：apply 成功仅代表本地 bindPort 监听就绪；XTCP 打洞在**首个本地 connect** 才触发（frpc 0.65 visitor 语义）。冷路径下这 1~3s 打洞延时全由用户首击承担。prewarm_async 用 daemon 线程对启用隧道**串行** connect（`_PREWARM_TIMEOUT_MS=3000`），把洞提前打穿——打洞路由成果由 frpc 保留，真实 SSH 走复用路径；成功 snk 经 `prewarmed` 信号回主线程标记 `prewarmedAt`（**仅内存**：洞随 frpc 重启失效，落盘会展示假「已预热」，2026-09-23 P2-6；总览状态列显示「已预热」）。
+**监听与预热** 启动 frpc 后先等本地端口监听，再通过访客端口读取 SSH 版本行。后台线程按目标串行等待，每条限时 3 秒。成功后主线程复核端口与目标标识，再更新内存中的 `prewarmedAt`。进程停止、更换目标、停用、设备离线或未注册时清除此标记。
 
-**为什么不复用 VisitorProber.run_once**：探测器 800ms 超时是 RTT 测量口径，首洞 1~3s 会被整轮记成超时样本污染质量页（连 3 败即判「异常」）；预热只图打通，独立 connect、不发 sample 信号。串行防并发互抢 UDP 通道。探测器侧对应兜底（2026-09-23 P1-3）：无样本隧道**冷洞首拍**用 3s 长超时且结果不进样本、不计连续失败（`warmed` 标记只此一次）。
+**抽样规则** 预热不计入周期统计。质量探测的首次等待至少 3 秒，收到版本行就计入样本，首次失败显示待复测。后续默认等待 800 毫秒。SSH 响应耗时包括打洞和服务响应，不能作为纯网络 RTT 或登录成功的证据。
 
 **可靠性三件套（2026-09-23 P1/P2）**：
 - **P1-1 意外退出自愈**：`_on_frpc_finished` 发现注册表仍有启用隧道 → 5s/30s/2min 退避自动重启（`_schedule_recover`/`_recover_frpc`）；上次进程健康运行 ≥60s 清零计数，三档用尽放弃到手动路径；恢复成功自动补预热。
 - **P2-4 就绪轮询替代固定延时**：`open_session` 的 2.5s 固定等待改 `wait_ports_ready(ports, on_ready)`（200ms 间隔、8s 上限、超时兜底回调）——快网早开、慢网不赌输。
-- **P2-5 失联会话提示**：总览刷新时按「frpc 未运行 / frps offline / 探测判 bad」上报 `report_tunnel_issue`（翻转去重），`notify_tunnel_issue` 对该端口已打开的 SSH/SFTP/RDP 面板顶部插/撤提示条（`windows/remote_session/tunnel_notice.py`，懒创建不强制关会话——SFTP 传输中不能杀）。
+- **失联会话提示** 管理器在进程意外退出、frps 明确离线或探测连续失败时通知对应隧道的会话。收到新的 SSH 响应后撤下提示。管理通道失效时保留已有告警，同端口直连会话不受影响。
 
 **UI**：隧道配置页 frpc 服务器卡新增 CheckBox「开启时静默预连」——勾选即写配置并当场执行一次 autostart+prewarm（InfoBar 回执四态），取消只影响下次启动（不主动停正在跑的 frpc，停止有专属按钮）。
 

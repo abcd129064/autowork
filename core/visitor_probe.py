@@ -1,7 +1,8 @@
-# -*- coding: utf-8 -*-
-"""XTCP visitor 连接质量探测——本地 bindPort TCP connect RTT。"""
+"""测量 XTCP 访客收到远端 SSH 版本行的耗时。"""
 from __future__ import annotations
 
+import math
+import re
 import socket
 import threading
 import time
@@ -9,22 +10,16 @@ from collections import deque
 
 from PySide6.QtCore import QObject, Signal
 
-# 评级阈值与探测参数默认值；frp_quality 配置可覆盖 timeout/interval/fail_bad
-_GOOD_MS = 60        # ≤60ms 且丢失<5% → 优
-_NICE_MS = 150       # ≤150ms → 良
-_FAIR_MS = 300       # ≤300ms → 一般
 _RING_POINTS = 120
 _DEFAULT_TIMEOUT_MS = 800
 _DEFAULT_INTERVAL_SEC = 30
 _DEFAULT_FAIL_BAD = 3
-_MAX_INTERVAL_SEC = 600
-# 冷洞首拍长超时：从未连过的隧道首个 connect 要承担 1~3s XTCP 打洞，套 800ms 口径必然判超时；给足 3s 顺带把洞打穿，结果不进质量样本
 _COLD_FIRST_TIMEOUT_MS = 3000
+_SSH_VERSION = re.compile(rb"SSH-(?:2\.0|1\.99)-[!-~]+(?: [^\x00\r\n]*)?\r?\n")
 
 
 def _load_quality() -> dict:
-    """读取 frp_quality 配置并夹逼到安全区间，坏配置一律回落默认值。探测是旁路功能，任何一项配错都不该影响被观测的隧道本身，因此这里吞掉异常、逐项夹逼，而不是校验失败就抛给调用方。"""
-    # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
+    """限制探测频率和超时，忽略损坏的配置项。"""
     try:
         from core import app_settings
         q = app_settings.get("frp_quality") or {}
@@ -32,254 +27,245 @@ def _load_quality() -> dict:
         q = {}
     if not isinstance(q, dict):
         q = {}
-    # 夹逼而非只做类型转换：手改配置可能写出 0 或 99999，前者让探测空转，后者会把每一轮都拖成分钟级
-    def _int(key, default, lo, hi):
+
+    def bounded(key, default, lo, hi):
         try:
-            v = int(q.get(key) or default)
+            value = int(q.get(key) or default)
         except (TypeError, ValueError):
-            v = default
-        return max(lo, min(hi, v))
+            value = default
+        return max(lo, min(hi, value))
+
     return {
         "enabled": bool(q.get("enabled", True)),
-        "interval_sec": _int("interval_sec", _DEFAULT_INTERVAL_SEC, 5,
-                             _MAX_INTERVAL_SEC),
-        "timeout_ms": _int("timeout_ms", _DEFAULT_TIMEOUT_MS, 100, 5000),
-        "fail_bad": _int("fail_bad", _DEFAULT_FAIL_BAD, 2, 10),
+        "interval_sec": bounded("interval_sec", _DEFAULT_INTERVAL_SEC, 5, 600),
+        "timeout_ms": bounded("timeout_ms", _DEFAULT_TIMEOUT_MS, 100, 5000),
+        "fail_bad": bounded("fail_bad", _DEFAULT_FAIL_BAD, 2, 10),
     }
 
 
 def tcp_connect_rtt_ms(host: str, port: int, timeout_ms: int) -> float | None:
-    """测一次到目标端口的 TCP connect 耗时，失败或超时返回 None。"""
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-    deadline = timeout_ms / 1000.0
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    # 关掉 Nagle：握手只有一两个往返，等凑包只会虚增 RTT 读数
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    sock.settimeout(deadline)
-    start = time.perf_counter()
-    # 这几步读写本地文件，包一层 try 防止磁盘或权限报错中断流程
+    """仅测 TCP 建连，保留给本地监听诊断。"""
     try:
-        sock.connect((host, int(port)))
-        return (time.perf_counter() - start) * 1000.0
-    except OSError:
+        with socket.socket() as sock:
+            sock.settimeout(timeout_ms / 1000)
+            start = time.perf_counter()
+            sock.connect((host, int(port)))
+            return (time.perf_counter() - start) * 1000
+    except (OSError, ValueError, OverflowError):
         return None
-    finally:
-        try:
-            sock.close()
-        except OSError:
-            pass
+
+
+def ssh_response_ms(host: str, port: int, timeout_ms: int) -> float | None:
+    """从连接访客端口计时到收到完整 SSH 版本行，不发送凭据。"""
+    try:
+        with socket.socket() as sock:
+            # frpc 接受本地连接后才开始打洞，读版本行和建连共用截止时间。
+            sock.settimeout(timeout_ms / 1000)
+            start = time.perf_counter()
+            deadline = start + timeout_ms / 1000
+            sock.connect((host, int(port)))
+
+            # SSH 允许版本行之前有提示文字，限制总读取量，兼容分包和粘包。
+            pending = b""
+            budget = 4096
+            while budget:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    return None
+                sock.settimeout(remaining)
+                chunk = sock.recv(min(512, budget))
+                if not chunk:
+                    return None
+                budget -= len(chunk)
+                pending += chunk
+                while b"\n" in pending:
+                    line, _, pending = pending.partition(b"\n")
+                    if line.startswith(b"SSH-"):
+                        end = time.perf_counter()
+                        if (end <= deadline and len(line) < 255
+                                and _SSH_VERSION.fullmatch(line + b"\n")):
+                            return (end - start) * 1000
+                        return None
+    except (OSError, ValueError, OverflowError):
+        return None
+    return None
 
 
 class VisitorProber(QObject):
-    """visitor RTT 探测调度器，进程级唯一实例，由 get_prober() 持有。"""
+    """按访客和端口保存最近 120 次 SSH 响应结果。"""
 
-    # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-    sample = Signal(str, object)   # (snk, rtt_ms 或 None=超时)
-    changed = Signal()             # 一轮探测完成
-    verdict_changed = Signal(str)  # snk 判定翻转时告警刷新
+    sample = Signal(str, object)
+    changed = Signal()
+    verdict_changed = Signal(str)
 
     def __init__(self, targets_provider=None, parent=None):
-        # 连续完成业务方法调用以及实例字段赋值，每一步都在为下一句做铺垫
         super().__init__(parent)
-        self._targets_provider = targets_provider or self._default_targets
-        # 探测线程写、UI 线程读，deque 本身不保证跨线程安全，必须配锁
+        self._targets_provider = targets_provider
         self._lock = threading.Lock()
-        # 整轮互斥锁：防止手动「立即探测一轮」和 30s 周期轮并发打同一批 bindPort 互相抢洞
         self._run_lock = threading.Lock()
-        # snk -> {"rtts": deque[float|None], "bad_streak": int, "verdict": str}
-        self._data: dict = {}
+        self._data = {}
+        self._targets = {}
+        self._thread = None
         self._stop = threading.Event()
-        self._stop.set()
-        self._thread: threading.Thread | None = None
+        self._interval = _DEFAULT_INTERVAL_SEC
         self._timeout_ms = _DEFAULT_TIMEOUT_MS
         self._fail_bad = _DEFAULT_FAIL_BAD
 
-    # 生命周期
-
     def start(self):
         q = _load_quality()
-        # 未启用或已在运行就直接返回：重复 start 不能起出第二个线程
-        if not q["enabled"] or self._thread is not None:
+        if not q["enabled"] or self.running:
             return
-        # 构造时把超时与重试和运行字段存到 self 上，整个对象生命周期都能用
         self._timeout_ms = q["timeout_ms"]
         self._fail_bad = q["fail_bad"]
-        # 先清停止标志再起线程，否则新线程第一轮 wait 立刻返回就直接退出
-        self._stop.clear()
         self._interval = q["interval_sec"]
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name="visitor-probe")
+
+        # 每次启动独享停止标记，快速暂停再启动时旧线程不能继续下一轮。
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(self._stop,),
+                                        daemon=True, name="visitor-probe")
         self._thread.start()
 
     def stop(self):
         self._stop.set()
-        # join 必须带超时：探测可能正卡在一次 connect 上，无限等待会拖住退出流程
-        th, self._thread = self._thread, None
-        if th is not None and th.is_alive():
-            th.join(timeout=2.0)
+        self._thread = None
 
     @property
     def running(self) -> bool:
         return self._thread is not None
 
-    def _run(self):
-        # 启动只短等 2s 就探首轮：等满 interval 会让刚打开的页面空转半分钟，frpc 通常已在运行，秒级就能出样本；targets 为空时 run_once 自然 no-op
-        if self._stop.wait(2.0):
-            return
-        while not self._stop.is_set():
+    @property
+    def interval_sec(self) -> int:
+        return self._interval
+
+    def _run(self, stop):
+        delay = 2.0
+        while not stop.wait(delay):
             try:
-                self.run_once()
+                self._run_round(stop)
             except Exception:
-                pass  # 调度线程永不因单轮异常而死
-            if self._stop.wait(self._interval):
-                break
+                # 目标提供方临时不可用时保留下一轮调度。
+                pass
+            delay = self._interval
 
-    # 探测
+    def set_targets(self, targets: dict):
+        """管理器在主线程发布可探目标，变更时立即丢弃旧样本。"""
+        with self._lock:
+            self._targets = dict(targets)
+            for snk in list(self._data):
+                if self._data[snk]["target"] != targets.get(snk):
+                    del self._data[snk]
 
-    def _default_targets(self) -> dict:
-        """返回 {snk: bindPort}，只含 frpc 运行中且已注册的 visitor。任一环取不到都返回空字典，让 run_once 退化成 no-op；探测失败不该反过来影响会话管理。"""
-        # 这段外部调用包在 try 里，出错时有专门的异常处理分支接住
-        try:
-            from core.frp_remote import get_session_manager
-            m = get_session_manager()
-            if not m.is_running():
-                return {}
-            # 跳过 disabled：隧道已摘除、端口未监听，探测只会制造无意义的超时样本
-            return {r["serverName"]: int(r.get("bindPort") or 0)
-                    for r in m.records()
-                    if r.get("bindPort") and not r.get("disabled")}
-        except Exception:
-            return {}
+    def _sync_provider(self):
+        if self._targets_provider is not None:
+            self.set_targets({snk: (port, None) for snk, port in
+                              (self._targets_provider() or {}).items()})
 
     def run_once(self):
-        """串行探完一轮。connect 走注入的 tcp_connect_rtt_ms。语义 = 完整一轮，与调度线程启停无关。"""
-        # 上一轮还在跑就直接跳过本轮，不对同一端口并发 connect 干扰打洞
+        """手动探测一轮，和周期探测互斥。"""
+        self._run_round(None)
+
+    def _recent_entry(self, snk):
+        """持锁清理过期窗口，避免恢复探测后把旧样本算回来。"""
+        ent = self._data.get(snk)
+        if not ent:
+            return None
+
+        # 大量目标都超时时，串行一轮可能超过 90 秒，不能把每轮都当成首次探测。
+        budget = len(self._targets) * max(_COLD_FIRST_TIMEOUT_MS, self._timeout_ms) / 1000
+        ttl = max(90, 3 * self._interval, budget + 2 * self._interval)
+        if time.monotonic() - ent["updated"] > ttl:
+            del self._data[snk]
+            return None
+        return ent
+
+    def _run_round(self, stop):
         if not self._run_lock.acquire(blocking=False):
             return
         try:
-            self._run_once_locked()
+            self._sync_provider()
+            with self._lock:
+                targets = self._targets
+            for snk, target in targets.items():
+                if stop and stop.is_set():
+                    return
+                with self._lock:
+                    if self._targets.get(snk) != target:
+                        continue
+                    cold = self._recent_entry(snk) is None
+                timeout = max(self._timeout_ms, _COLD_FIRST_TIMEOUT_MS) if cold else self._timeout_ms
+                ms = ssh_response_ms("127.0.0.1", target[0], timeout)
+                if stop and stop.is_set():
+                    return
+                self._sync_provider()
+                self._record(snk, target, ms, cold)
+            self.changed.emit()
         finally:
             self._run_lock.release()
 
-    def _run_once_locked(self):
-        # 先拷一份：provider 可能返回共享字典，探测期间被改会在迭代时抛异常
-        targets = dict(self._targets_provider() or {})
-        # 模块级名延迟解析：单测 monkeypatch visitor_probe.tcp_connect_rtt_ms 注入假结果
-        probe = globals()["tcp_connect_rtt_ms"]
-        seen_stale = False
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+    def _record(self, snk, target, ms, cold):
+        # 探测期间可能已经停机、换端口或删除后重建了同名访客。
         with self._lock:
-            stale = [k for k in self._data if k not in targets]
-            for k in stale:
-                # 连续完成业务方法调用以及中间变量计算，每一步都在为下一句做铺垫
-                self._data.pop(k, None)  # 隧道消失：样本随之清理
-                seen_stale = True
-        # 本轮没有可探隧道：只有清理过样本时才通知 UI，否则会刷出大量空刷新
-        if not targets:
-            if seen_stale:
-                self.changed.emit()
-            return
-        for snk, port in targets.items():
-            # 冷洞首拍判定：该 snk 从未探测过 → 用长超时 connect，给首次 XTCP 打洞留足时间
-            with self._lock:
-                # 这段连续算出几个关键变量备用，后面几步直接引用结果
-                ent = self._data.get(snk)
-                cold = ent is None or not ent.get("warmed")
-            timeout_ms = (max(self._timeout_ms, _COLD_FIRST_TIMEOUT_MS)
-                          if cold else self._timeout_ms)
-            try:
-                # 固定连本地回环：visitor 的 bindPort 只监听 127.0.0.1，连远端地址测到的是链路质量而不是打洞质量
-                rtt = probe("127.0.0.1", port, timeout_ms)
-            except Exception:
-                rtt = None
-            # 这一段连着处理业务方法调用和结果通知，前后顺序接起来看更清楚
-            self._record(snk, rtt, cold=cold)
-            self.sample.emit(snk, rtt)
-        self.changed.emit()
-
-    def _record(self, snk: str, rtt, cold: bool = False):
-        """把一次探测结果并入样本，并在判定翻转时通知界面。判定是有状态的：连续 fail_bad 次超时才置 bad，任意一次成功立刻回 ok；中间的超时样本保留为 None 用来算丢失率，因此不能直接丢弃。"""
-        flip = None
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
-        with self._lock:
+            if self._targets.get(snk) != target:
+                return
             ent = self._data.setdefault(snk, {
-                "rtts": deque(maxlen=_RING_POINTS),
+                "target": target, "rtts": deque(maxlen=_RING_POINTS),
                 "bad_streak": 0, "verdict": "unknown"})
-            if cold:
-                # 无论成败，本轮起视为「已暖」：冷首拍只此一次，后续轮次回归正常 800ms 口径
-                ent["warmed"] = True
-                if rtt is None:
-                    # 冷洞首拍超时：打洞未完成≠隧道异常，不进样本、不计连续失败；记个标志供界面悬浮诊断
-                    ent["cold_timeout"] = True
-                    return
-            ent["cold_timeout"] = False
-            ent["rtts"].append(rtt)
-            if rtt is None:
-                ent["bad_streak"] += 1
-            else:
-                ent["bad_streak"] = 0
-            bad = ent["bad_streak"] >= self._fail_bad
-            # 未达阈值时的超时不改写判定：一次抖动不该把「良」直接打成「异常」
-            new_v = "bad" if bad else ("ok" if rtt is not None
-                                       else ent["verdict"])
-            if new_v != ent["verdict"]:
-                # 这几行连续准备后续要用的数据，中间变量都在这里算好
-                ent["verdict"] = new_v
-                flip = snk
-        if flip:
-            self.verdict_changed.emit(flip)
-
-    # 查询主线程 UI 侧
+            ent["updated"] = time.monotonic()
+            ent["cold_timeout"] = cold and ms is None
+            old = ent["verdict"]
+            # 首轮打洞失败留给下轮复核，之后每次失败都计入成功率。
+            if not ent["cold_timeout"]:
+                ent["rtts"].append(ms)
+                ent["bad_streak"] = ent["bad_streak"] + 1 if ms is None else 0
+                if ent["bad_streak"] >= self._fail_bad:
+                    ent["verdict"] = "bad"
+                elif ms is not None:
+                    ent["verdict"] = "ok"
+            flipped = old != ent["verdict"]
+        if flipped:
+            self.verdict_changed.emit(snk)
+        self.sample.emit(snk, ms)
 
     def stats(self, snk: str) -> dict:
-        """返回单隧道质量快照，grade 由平均 RTT 与丢失率共同决定。p95 取排序后的近似秩位，样本少于 20 条时只是参考值；verdict 为 bad 时直接压过 RTT 分级，不再用平均值粉饰成「良」。"""
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
+        """均值与 P95 只计成功响应，成功率使用整个窗口。"""
         with self._lock:
-            # 把后面判断要用的数值和参数先算出来，避免下面重复写表达式
-            ent = self._data.get(snk)
-            rtts = list(ent["rtts"]) if ent else []
+            ent = self._recent_entry(snk)
+            values = list(ent["rtts"]) if ent else []
             verdict = ent["verdict"] if ent else "unknown"
-        # 先把后面要用的几个中间值算好存成局部变量，下面读起来清爽
-        good = [r for r in rtts if r is not None]
-        n = len(rtts)
-        avg = sum(good) / len(good) if good else None
-        p95 = None
-        if good:
-            # 近似秩位而不是插值：样本量小时插值会显得比实测更平滑
-            srt = sorted(good)
-            p95 = srt[min(len(srt) - 1, int(round(0.95 * (len(srt) - 1))))]
+            cold_timeout = bool(ent and ent["cold_timeout"])
+
+        good = sorted(v for v in values if v is not None)
+        n = len(values)
+        avg = p95 = None
         grade = "unknown"
-        # 判过异常就直接压到最差档：连不上不该因为历史均值漂亮而显示为良
         if verdict == "bad":
             grade = "bad"
-        elif avg is not None and n:
-            loss = (n - len(good)) / n
-            if grade != "bad" and avg <= _GOOD_MS and loss < 0.05:
+        elif good:
+            avg = sum(good) / len(good)
+            p95 = good[math.ceil(len(good) * 0.95) - 1]
+            # 两项都达标才进入该档，频繁失败的快速响应不能评为良好。
+            rate = len(good) / n
+            if avg <= 60 and rate > 0.95:
                 grade = "good"
-            elif avg <= _NICE_MS:
+            elif avg <= 150 and rate >= 0.90:
                 grade = "nice"
-            elif avg <= _FAIR_MS:
+            elif avg <= 300 and rate >= 0.80:
                 grade = "fair"
             else:
                 grade = "poor"
-        cold_timeout = bool(ent.get("cold_timeout")) if ent else False
         return {"verdict": verdict, "grade": grade, "avg_ms": avg,
                 "p95_ms": p95, "samples": n, "ok": len(good),
-                "recent": rtts[-20:], "cold_timeout": cold_timeout}
+                "recent": values[-20:], "cold_timeout": cold_timeout}
 
     def verdict(self, snk: str) -> str:
-        """读当前判定，从未探测过的隧道返回 unknown。调用方据此显示「未测」，与「已测且正常」区分开，否则新建隧道会被误报成绿色。"""
-        # 加锁保护这段临界区，避免多个线程同时改这份共享数据
-        with self._lock:
-            ent = self._data.get(snk)
-            return ent["verdict"] if ent else "unknown"
+        return self.stats(snk)["verdict"]
 
 
 _prober: VisitorProber | None = None
 
 
 def get_prober() -> VisitorProber:
-    """取进程级探测单例，首次调用时创建。单例是刻意的：探测线程会向所有窗口发信号，多实例会重复打洞并互相覆盖样本，还会让每个页面各自维护一条停不掉的线程。"""
+    """主窗口与弹出面板共用一份探测结果。"""
     global _prober
     if _prober is None:
         _prober = VisitorProber()

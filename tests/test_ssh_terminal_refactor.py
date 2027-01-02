@@ -602,6 +602,27 @@ class TestUnifiedSessionWindow:
             assert isinstance(saved, list) and len(saved) == len(panels_now)
             kinds = {s['type'] for s in saved}
             assert 'ssh' in kinds and 'sftp' in kinds
+
+            # 同地址、同端口、同别名的直连不能复用隧道面板，跨面板和恢复后也保留来源。
+            direct = mgr.open_panel_session(
+                'ssh', '127.0.0.1', 23333, 'u', 'p', server_name='T1（snk_1）', direct=True)
+            assert direct in w2._panels
+            direct.open_sftp_here.emit('/var/log')
+            qapp.processEvents()
+            assert mgr.sessions_on_port(23333) == panels_now
+            host._save_remote_sessions()
+            direct_records = [s for s in store['remote_sessions'] if s['direct']]
+            assert {s['type'] for s in direct_records} == {'ssh', 'sftp'}
+            for p in list(w2._panels):
+                if p._frp_direct:
+                    w2.remove_session(p)
+            # 测试不排入真实的五秒体检回调，避免它在夹具退出后访问已关闭的面板。
+            with monkeypatch.context() as patch:
+                from PySide6.QtCore import QTimer
+                patch.setattr(QTimer, 'singleShot', lambda *args: None)
+                host._do_restore_sessions(direct_records, 'p')
+            assert sum(p._frp_direct for p in w2._panels) == 2
+            assert mgr.sessions_on_port(23333) == panels_now
         finally:
             mgr.shutdown()
             _pump(qapp, 50)

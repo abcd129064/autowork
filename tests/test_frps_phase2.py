@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""二期 P0/P1 回归：frps 在线感知、RTT 质量探测、优雅停止、连接预检
+"""二期 P0/P1 回归：frps 在线感知、SSH 响应探测、优雅停止、连接预检
 
 覆盖模块：
 - core/frps_admin.py  —— /api/proxy/xtcp 解析、四态口径、熔断、后台刷新
-- core/visitor_probe.py —— TCP RTT 探测、评级、连续超时判 bad、样本清理
+- core/visitor_probe.py —— SSH 响应探测、评级、连续超时判 bad、样本清理
 - core/frp_remote.py  —— /api/stop 两段式优雅停止 + 管理通道公开 API
 - open_session P0 预检 —— 仅确认 offline 拦截，None/unregistered 放行
 - remote_hub 纯函数 —— 流量格式化 / sparkline / 四态单元格
 
-隔离方式：全部 monkeypatch 模块级函数（_http_get / tcp_connect_rtt_ms /
+隔离方式：全部 monkeypatch 模块级函数（_http_get / ssh_response_ms /
 _load_config），不发真实外网请求、不起真实 frpc。
 """
 import threading
@@ -90,6 +90,22 @@ def test_lookup_supports_user_prefixed_name(client, monkeypatch):
     assert client.online("snk_9") == "online"
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_lookup_never_selects_ambiguous_proxy(client, monkeypatch, reverse):
+    import json
+    proxies = [dict(name="A.snk_9", status="offline"), dict(name="B.snk_9", status="online")]
+    if reverse:
+        proxies.reverse()
+    monkeypatch.setattr(fa, "_http_get", lambda *args: (200, json.dumps({"proxies": proxies})))
+    client.refresh()
+    assert client.online("snk_9") is None
+    assert client.info("snk_9") is None
+    assert client.online("A.snk_9") == "offline"
+    proxies.append(dict(name="snk_9", status="online"))
+    client.refresh()
+    assert client.online("snk_9") == "online"
+
+
 def test_stale_cache_degrades_to_none(client, monkeypatch):
     monkeypatch.setattr(fa, "_http_get",
                         lambda *a, **k: (200, '{"proxies":[{"name":"a","status":"online"}]}'))
@@ -104,6 +120,20 @@ def test_bad_body_200_counted_as_fail(client, monkeypatch):
     monkeypatch.setattr(fa, "_http_get", lambda *a, **k: (200, "<html>.."))
     assert client.refresh() == "unreachable"
     assert client.online("any") is None
+
+
+def test_expiry_and_channel_loss_invalidate_observers(client, monkeypatch):
+    result = (200, '{"proxies":[{"name":"snk_1","status":"online"}]}')
+    monkeypatch.setattr(fa, "_http_get", lambda *args: result)
+    observed = []
+    client.proxies_changed.connect(lambda _: observed.append(client.online("snk_1")))
+    client.refresh()
+    client._fetched_at -= fa._CACHE_TTL_SEC + 1
+    client._expire_proxies()
+    client.refresh()
+    result = (0, "")
+    client.refresh()
+    assert observed == ["online", None, "online", None]
 
 
 def test_unconfigured_state(client, monkeypatch):
@@ -369,9 +399,52 @@ def test_tcp_probe_real_listener_and_refused():
     assert tcp_connect_rtt_ms("127.0.0.1", port, 800) is None  # 已关→拒连
 
 
+@pytest.mark.parametrize("chunks,valid", [
+    ([b""], False), ([b"HTTP/1.1 200 OK\r\n", b""], False),
+    ([b"SSH-2.0-missing_newline", b""], False),
+    ([b"SSH-2.0-\r\n"], False), ([b"SSH-1.5-old\r\n"], False),
+    ([b"SSH-2.0-" + b"x" * 246 + b"\r\n"], False),
+    ([b"SSH-2.0-test\x00bad\r\n"], False),
+    ([b"notice\r\nSS", b"H-2.0-OpenSSH_9.8 comment\r", b"\nextra"], True),
+    ([b"SSH-1.99-test\n"], True),
+])
+def test_ssh_response_requires_complete_version(monkeypatch, chunks, valid):
+    from unittest.mock import MagicMock
+
+    sock = MagicMock()
+    sock.__enter__.return_value = sock
+    sock.recv.side_effect = chunks
+    monkeypatch.setattr(vp.socket, "socket", lambda: sock)
+    elapsed = vp.ssh_response_ms("127.0.0.1", 40001, 800)
+    assert (elapsed is not None) is valid
+    sock.sendall.assert_not_called()
+
+
+def test_ssh_response_uses_one_deadline(monkeypatch):
+    from unittest.mock import MagicMock
+
+    sock = MagicMock()
+    sock.__enter__.return_value = sock
+    sock.recv.side_effect = [b"notice\n", b"SSH-2.0-late\r\n"]
+    monkeypatch.setattr(vp.socket, "socket", lambda: sock)
+    monkeypatch.setattr(vp.time, "perf_counter", iter([1, 1.4, 1.81]).__next__)
+    assert vp.ssh_response_ms("127.0.0.1", 40001, 800) is None
+    assert sock.recv.call_count == 1
+    assert sock.settimeout.call_args.args[0] == pytest.approx(0.4)
+
+
+def test_listener_without_ssh_never_counts_as_success():
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        assert vp.ssh_response_ms(*listener.getsockname(), 150) is None
+
+
 def test_probe_grades_and_p95(monkeypatch):
     vals = iter([40.0, 50.0, 200.0])
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms",
+    monkeypatch.setattr(vp, "ssh_response_ms",
                         lambda h, p, t: next(vals))
     pr = VisitorProber(targets_provider=lambda: {"snk_a": 40001})
     pr.run_once()
@@ -389,7 +462,7 @@ def test_probe_grades_and_p95(monkeypatch):
 
 def test_probe_consecutive_timeouts_flip_bad(monkeypatch):
     calls = []
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms",
+    monkeypatch.setattr(vp, "ssh_response_ms",
                         lambda h, p, t: calls.append(t) or None)
     pr = VisitorProber(targets_provider=lambda: {"snk_b": 40002})
     flips = []
@@ -410,9 +483,9 @@ def test_probe_consecutive_timeouts_flip_bad(monkeypatch):
 
 
 def test_probe_cold_first_shot_long_timeout_success(monkeypatch):
-    """冷洞首拍成功：用长超时且样本正常入环（打洞完成后的真实 RTT）"""
+    """首次收到 SSH 版本行后记录耗时。"""
     calls = []
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms",
+    monkeypatch.setattr(vp, "ssh_response_ms",
                         lambda h, p, t: calls.append(t) or 120.0)
     pr = VisitorProber(targets_provider=lambda: {"snk_cold": 40005})
     pr.run_once()
@@ -420,12 +493,12 @@ def test_probe_cold_first_shot_long_timeout_success(monkeypatch):
     st = pr.stats("snk_cold")
     assert st["samples"] == 1 and st["verdict"] == "ok"
     pr.run_once()
-    assert calls[1] == 800                  # 第二轮回归正常 RTT 口径
+    assert calls[1] == 800                  # 后续沿用普通超时
 
 
 def test_probe_recovers_after_bad(monkeypatch):
     seq = iter([None, None, None, None, 30.0])  # 首个 None=冷首拍（不计失败）
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms",
+    monkeypatch.setattr(vp, "ssh_response_ms",
                         lambda h, p, t: next(seq))
     pr = VisitorProber(targets_provider=lambda: {"snk_c": 40003})
     for _ in range(5):
@@ -434,7 +507,7 @@ def test_probe_recovers_after_bad(monkeypatch):
 
 
 def test_probe_stale_targets_cleaned(monkeypatch):
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms", lambda h, p, t: 10.0)
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda h, p, t: 10.0)
     targets = {"snk_d": 40004}
     pr = VisitorProber(targets_provider=lambda: dict(targets))
     pr.run_once()
@@ -445,8 +518,74 @@ def test_probe_stale_targets_cleaned(monkeypatch):
     assert pr.stats("snk_d")["verdict"] == "unknown"
 
 
+def test_low_success_rate_and_streak_override_latency(monkeypatch):
+    values = iter([8, None] * 20 + [None, None])
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda *args: next(values))
+    pr = VisitorProber(lambda: {"x": 40001})
+    for _ in range(40):
+        pr.run_once()
+    st = pr.stats("x")
+    assert st["grade"] == "poor" and st["ok"] == 20 and st["samples"] == 40
+    pr.run_once()
+    pr.run_once()
+    st = pr.stats("x")
+    assert st["grade"] == "bad" and st["avg_ms"] is None and st["p95_ms"] is None
+
+
+@pytest.mark.parametrize("read_before_resume", [True, False])
+def test_expired_samples_do_not_return_when_probing_resumes(monkeypatch, read_before_resume):
+    now = 10
+    values = iter([30, 90])
+    monkeypatch.setattr(vp.time, "monotonic", lambda: now)
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda *args: next(values))
+    pr = VisitorProber(lambda: {"x": 40001})
+    pr.run_once()
+    now += 100
+    if read_before_resume:
+        assert pr.stats("x")["samples"] == 0
+    pr.run_once()
+    assert pr.stats("x")["recent"] == [90]
+
+
+def test_slow_serial_round_still_counts_consecutive_failures(monkeypatch):
+    targets = {str(i): 40000 + i for i in range(40)}
+    now = 0
+
+    def timeout(host, port, ms):
+        nonlocal now
+        now += ms / 1000
+        return None
+
+    monkeypatch.setattr(vp.time, "monotonic", lambda: now)
+    monkeypatch.setattr(vp, "ssh_response_ms", timeout)
+    pr = VisitorProber(lambda: targets)
+    for _ in range(4):
+        pr.run_once()
+        now += pr.interval_sec
+    assert all(pr.verdict(name) == "bad" for name in targets)
+
+
+def test_changed_port_discards_samples_and_inflight_result(monkeypatch):
+    targets = {"x": 40001}
+    pr = VisitorProber(lambda: targets)
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda *args: 10)
+    pr.run_once()
+    assert pr.stats("x")["avg_ms"] == 10
+
+    def change_port(*args):
+        targets["x"] += 1
+        return 80
+
+    monkeypatch.setattr(vp, "ssh_response_ms", change_port)
+    pr.run_once()
+    assert pr.stats("x")["samples"] == 0
+    monkeypatch.setattr(vp, "ssh_response_ms", lambda *args: 100)
+    pr.run_once()
+    assert pr.stats("x")["avg_ms"] == 100
+
+
 def test_probe_first_round_fast(monkeypatch):
-    """start 后首轮 ≈2s 出样本（旧实现先等满 interval，开页 30s RTT 恒空）"""
+    """启动两秒后开始首轮探测，无需等到常规间隔结束。"""
     import socket
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
@@ -455,6 +594,12 @@ def test_probe_first_round_fast(monkeypatch):
     monkeypatch.setattr(vp, "_load_quality", lambda: {
         "enabled": True, "interval_sec": 600,
         "timeout_ms": 800, "fail_bad": 3})
+    def reply():
+        conn, _ = srv.accept()
+        with conn:
+            conn.sendall(b"SSH-2.0-offline_fixture\r\n")
+
+    threading.Thread(target=reply, daemon=True).start()
     pr = VisitorProber(targets_provider=lambda: {"snk_f": port})
     try:
         pr.start()
@@ -784,11 +929,10 @@ def test_frps_cell_mapping(monkeypatch):
         assert rh._frps_cell("snk_1")[0] == text
 
 
-# ==================== 表结构：frps在线 末位列 ====================
+# ==================== 表结构：frps在线与备注 ====================
 
-def test_table_columns_frps_online_last():
+def test_table_columns_frps_online_before_remark():
     from windows.management.common import TABLE_COLUMNS
-    assert TABLE_COLUMNS[-1][0] == "frps_online"
-    assert TABLE_COLUMNS[-1][1] == "frps在线"
-    # 默认隐藏集合不覆盖新列（插列不改隐藏口径）
+    assert [(key, title) for key, title, _ in TABLE_COLUMNS[-2:]] == [
+        ("frps_online", "frps在线"), ("remark", "备注")]
     assert len(TABLE_COLUMNS) == 11

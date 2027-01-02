@@ -128,7 +128,7 @@ class TunnelPanelWindow(FramelessWindow):
         running = mgr.is_running()
         self._status_label.setText(
             f"frpc {'运行中' if running else '未启动'}　{len(records)} 条隧道")
-        self._stop_all_btn.setEnabled(bool(records))
+        self._stop_all_btn.setEnabled(running and any(not r.get("disabled") for r in records))
         self._hint.setVisible(not records)
 
         # 重建前清空表格并同步清映射：旧行号对应的记录已经作废
@@ -162,7 +162,7 @@ class TunnelPanelWindow(FramelessWindow):
                 self._table.setItem(row, col, item)
             # 「操作」列：委托自绘文字链接；已断开行幂等无意义 → 省略「断开」链接
             links = []
-            if not disabled:
+            if running and not disabled:
                 links.append(("断开", "ghost", "disconnect"))
             # 下面几步连续调用方法把这段流程走完，顺序有先后
             links.append(("删除", "danger", "delete"))
@@ -300,7 +300,7 @@ class TunnelPanelWindow(FramelessWindow):
         mgr.delete_visitor_async(server_name, _done)
 
     def _on_stop_all(self):
-        """全部断开：关闭全部会话、全部隧道置「已断开」并停止 frpc。与单条断开同口径：注册与持久化保留，下次启动仍恢复、重新连接即恢复启用；要彻底移除请用行内「删除」。仅在 frpc 运行中生效。"""
+        """关闭隧道会话并停用全部访客，保留注册和直连会话。"""
         mgr = get_session_manager()
         # 只统计未断开的记录：已断开的没有会话可关，也不该挡掉「无活跃隧道」的提示
         records = [r for r in mgr.records() if not r.get("disabled")]
@@ -314,24 +314,21 @@ class TunnelPanelWindow(FramelessWindow):
                for r in records) \
                 and not self._confirm_interrupt_transfer("全部隧道"):
             return
-        # 顺序固定：先趁端口还活着关掉全部会话，再整体置 disabled 并一次 apply；注册表保留，disabled 记录落 TOML 之外的侧车。apply 失败回滚标记，避免「列表全显示已断开但 frpc 仍在跑」裂脑
-        mgr.close_all_sessions("全部隧道")
-        # 记下本次实际置位的记录，apply 失败时按这份名单回滚，而不是整表重扫
-        marked = []
-        for rec in records:
-            info = mgr._visitors.get(str(rec.get("serverName", "")))
-            if info is not None and not info.get("disabled"):
-                # 这一段连着处理中间变量计算和业务方法调用，前后顺序接起来看更清楚
-                info["disabled"] = True
-                marked.append(info)
+        # 只回滚这次停用的记录，原来已断开的隧道保持原样。
+        mgr.close_tunnel_sessions("全部隧道")
+        marked = [v for v in mgr._visitors.values() if not v.get("disabled")]
+        for info in marked:
+            info["disabled"] = True
         try:
             mgr.apply()
-        # 只回滚本次改过的记录：并发的其它改动不能被顺手抹掉
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError) as exc:
             for info in marked:
                 info["disabled"] = False
-        # 连续完成业务方法调用以及日志和用户提示，每一步都在为下一句做铺垫
-        self.refresh()  # 显式即时刷新兜底
+            mgr.visitors_changed.emit()
+            show_info_bar(str(exc), "error", title="断开失败", parent=self, duration=3500)
+            return
+
+        mgr.visitors_changed.emit()
         show_info_bar("已断开全部隧道（注册保留，可重新连接）", "success",
                       title="全部断开", parent=self, duration=3000)
 

@@ -118,12 +118,13 @@ class RemoteSessionWindow(FramelessWindow):
 
     @staticmethod
     def _session_key(panel):
-        """返回去重用的会话身份键：面板类型 + host + port + server_name。"""
+        """返回去重用的会话身份键：面板类型、连接来源、主机、端口和名称。"""
         try:
             port = int(getattr(panel, '_port', 0) or 0)
         except (TypeError, ValueError):
             port = 0
         return (type(panel).__name__,
+                getattr(panel, '_frp_direct', False) is True,
                 str(getattr(panel, '_host', '') or ''),
                 port,
                 str(getattr(panel, '_server_name', '') or ''))

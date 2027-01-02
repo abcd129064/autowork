@@ -37,6 +37,7 @@ SETTINGS = {
 def mgr(monkeypatch, tmp_path):
     monkeypatch.setattr(fr, "get_app_dir", lambda: str(tmp_path))
     monkeypatch.setattr(fr, "_load_settings", lambda: dict(SETTINGS))
+    monkeypatch.setattr(fr, "conn_logger", MagicMock())
     # 造一个假的 frpc.exe 满足存在性检查
     (tmp_path / "frpc.exe").write_text("", encoding="utf-8")
     m = fr.RemoteSessionManager()
@@ -61,7 +62,9 @@ def mgr(monkeypatch, tmp_path):
         return m._reload_result
     m._request_admin_api = fake_request
     m._reload_result = (0, "")
-    return m
+    # 退出夹具前作废延迟任务，避免后续 Qt 用例处理残留回调。
+    yield m
+    m.shutdown()
 
 
 def _add_visitor(m, name="snk_1", port=40001):
@@ -199,13 +202,48 @@ def test_autostart_skips_when_running_or_no_active(mgr):
     assert mgr.autostart() == "skipped_running"     # 再调幂等跳过
 
 
-def test_autostart_swallows_errors_and_logs(mgr, tmp_path):
+def test_manual_stop_cancels_initial_startup_timer(mgr, monkeypatch):
+    timer = MagicMock()
+    monkeypatch.setattr(fr, "QTimer", timer)
+    start = MagicMock()
+    mgr.schedule_autostart(start)
+    delay, callback = timer.singleShot.call_args.args
+    assert delay == 6000
+    mgr.stop_frpc()
+    callback()
+    start.assert_not_called()
+
+
+def test_autostart_swallows_errors_and_logs(mgr, tmp_path, monkeypatch):
+    # 只收集重试请求，长时间运行的测试进程不能留下真实定时器。
+    timer = MagicMock()
+    monkeypatch.setattr(fr, "QTimer", timer)
     (tmp_path / "frpc.exe").unlink()   # frpc 缺失 → apply 抛 OSError
     _add_visitor(mgr, "snk_1")
     del mgr._restart_frpc              # 还原真实重启实现暴露失败
     assert mgr.autostart() == "failed"  # 绝不抛错（静默纪律）
     assert any("静默预连失败" in m for m in mgr._logs)
     assert not mgr.is_running()
+    delay, retry = timer.singleShot.call_args.args
+    assert delay == fr._AUTOSTART_RETRY_DELAYS_MS[0]
+
+    # 模拟测试结束后路径还原，迟到的回调不能再应用配置。
+    mgr.shutdown()
+    monkeypatch.setattr(mgr, "apply", MagicMock())
+    retry()
+    mgr.apply.assert_not_called()
+
+
+def test_delayed_retry_keeps_original_directory(mgr, tmp_path, monkeypatch):
+    _add_visitor(mgr)
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setattr(fr, "get_app_dir", lambda: str(other))
+    monkeypatch.setattr(mgr, "prewarm_async", MagicMock())
+    mgr._autostart_retry(mgr._lifecycle_gen)
+    assert mgr.is_running()
+    assert (tmp_path / fr._PANEL_TOML_NAME).is_file()
+    assert not list(other.iterdir())
 
 
 def test_active_count_only_counts_enabled(mgr):
@@ -219,11 +257,7 @@ def test_active_count_only_counts_enabled(mgr):
 
 
 def test_prewarm_serial_connects_enabled_only(mgr, monkeypatch):
-    """预热只对启用隧道 connect（disabled 跳过），串行、超时 3s 口径
-
-    断言走 hits（子线程直接 append 的共享列表）而非 mgr._logs：
-    log_message 是跨线程 queued 信号，pytest 主线程无事件循环不会投递。
-    """
+    """预热串行检查已启用隧道的 SSH 响应。"""
     import core.visitor_probe as vp
     _add_visitor(mgr, "snk_on", 40001)
     _add_visitor(mgr, "snk_off", 40002)
@@ -233,7 +267,7 @@ def test_prewarm_serial_connects_enabled_only(mgr, monkeypatch):
     def fake_connect(host, port, timeout_ms):
         hits.append((host, port, timeout_ms))
         return 12.3
-    monkeypatch.setattr(vp, "tcp_connect_rtt_ms", fake_connect)
+    monkeypatch.setattr(vp, "ssh_response_ms", fake_connect)
     mgr.apply()                        # snk_on 启用 → frpc「运行中」
     mgr.prewarm_async()
     t0 = time.time()
