@@ -579,7 +579,7 @@ def test_quantity_conflict_stays_pending_until_verified_binding_is_synced(page, 
     detail.deleteLater()
 
 
-def test_historical_settlement_keeps_excel_value_and_opens_conflict(page):
+def test_historical_settlement_keeps_excel_value_without_opening_conflict(page):
     from windows.payment.details import MonthDetailDialog
 
     # 一月的订单含十一月补缴，订单总额不能当成十一月实付。
@@ -605,18 +605,18 @@ def test_historical_settlement_keeps_excel_value_and_opens_conflict(page):
     assert detail.value_of("付款渠道") == "微信" and detail.value_of("归属方式")
     _finish(detail, detail.cancelButton.click, QDialog.DialogCode.Rejected)
 
-    # 同一合同多出一桌后保留原值，冲突核对定位到旧账期的那一笔。
+    # 同一合同多出一桌后无法确定补缴归属，详情回到原表，不再提供核对入口。
     other = replace(row, row=3, no="002")
     assert page.session.apply_local(Ledger([row, other]).synced("2027-01", [january], meta))
     opened = Mock()
     conflict = MonthDetailDialog(page, page.model, row, month, on_conflict=opened)
     _show(conflict, page.window(), month)
-    assert conflict.value_of("支付状态") == "待核对" and conflict.value_of("待核原因")
-    assert conflict.value_of("Excel 原值") == "未付"
-    assert conflict.value_of("候选订单号") == "DD001"
-    assert conflict.yesButton.text() == "冲突核对"
-    _finish(conflict, conflict.yesButton.click, QDialog.DialogCode.Accepted)
-    opened.assert_called_once_with(month, paid.id)
+    assert conflict.value_of("支付状态") == conflict.value_of("Excel 原值") == "未付"
+    assert "预填历史" in conflict.value_of("来源")
+    assert not conflict.value_of("待核原因") and not conflict.value_of("候选订单号")
+    assert conflict.yesButton.text() != "冲突核对"
+    _finish(conflict, conflict.cancelButton.click, QDialog.DialogCode.Rejected)
+    opened.assert_not_called()
 
 
 def test_standalone_detail_releases_temporary_host(page):
@@ -686,7 +686,8 @@ def test_table_selects_cells_for_copy_and_keeps_row_copy_on_menu(page, monkeypat
     menus = []
     monkeypatch.setattr(RoundMenu, "exec", lambda menu, pos: menus.append(menu.menuActions()))
     table.customContextMenuRequested.emit(club)
-    cells, rows = menus[-1]
+    cells, rows, edit = menus[-1]
+    assert edit.text() == "编辑备注"
     cells.trigger()
     assert clipboard.text() == "甲球房\t001"
     rows.trigger()
@@ -695,6 +696,101 @@ def test_table_selects_cells_for_copy_and_keeps_row_copy_on_menu(page, monkeypat
     table.customContextMenuRequested.emit(number)
     menus[-1][0].trigger()
     assert clipboard.text() == "001"
+
+
+def test_edit_remark_from_table_and_detail(page):
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.dialogs import DeskEditDialog
+
+    host = page.window()
+    column = page.headers.index("备注")
+    page.table.cellDoubleClicked.emit(0, column)
+    editor = host.findChild(DeskEditDialog)
+    assert editor.isVisible() and not editor.edit.toPlainText()
+    editor.edit.setPlainText("已核对\n下月跟进")
+    _finish(editor, editor.yesButton.click, QDialog.DialogCode.Accepted)
+    assert page.table.item(0, column).text() == "已核对　下月跟进"
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    detail = MonthDetailDialog(page, page.model, page.group_rows[0], CUTOVER)
+    _show(detail, host, CUTOVER)
+    assert detail.archive_values["备注"].raw == "已核对\n下月跟进"
+    detail.edit_remark.click()
+    editor = host.findChild(DeskEditDialog)
+    assert editor.edit.toPlainText() == detail.value_of("备注")
+    editor.edit.clear()
+    _finish(editor, editor.yesButton.click, QDialog.DialogCode.Accepted)
+    assert not detail.value_of("备注") and detail.archive_values["备注"].raw == "—"
+    assert page.table.item(0, column).text() == "—"
+    detail.reject()
+
+
+def test_history_edit_menu_targets_clicked_month_and_detail_can_restore(page, monkeypatch):
+    from qfluentwidgets import RoundMenu
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.dialogs import DeskEditDialog
+
+    page.setGeometry(page.window().rect())
+    QApplication.processEvents()
+    menus = []
+    monkeypatch.setattr(RoundMenu, "exec", lambda menu, pos: menus.append(menu.menuActions()))
+    month = HISTORY[-1]
+    table = page.table
+    for period in (CUTOVER, month):
+        item = table.item(0, page.headers.index(period))
+        table.customContextMenuRequested.emit(table.visualItemRect(item).center())
+    assert len(menus[0]) == 3
+    assert menus[1][2].text() == f"修改 {month} 支付状态"
+    menus[1][2].trigger()
+    host = page.window()
+    editor = host.findChild(DeskEditDialog)
+    assert editor.month == month and editor.edit.currentText() == "未付"
+    editor.edit.setCurrentIndex(editor.edit.findText("已付"))
+    _finish(editor, editor.yesButton.click, QDialog.DialogCode.Accepted)
+    assert table.item(0, page.headers.index(month)).text() == "已付"
+    assert page.month.currentText() == CUTOVER
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    detail = MonthDetailDialog(page, page.model, page.group_rows[0], CUTOVER)
+    _show(detail, host, CUTOVER)
+    assert not any(b.text() == "修改支付状态" for b in detail.summary.findChildren(PushButton))
+    detail._select_month(month)
+    assert detail.value_of("来源") == "人工修正" and detail.value_of("Excel 原值") == "未付"
+    next(b for b in detail.summary.findChildren(PushButton) if b.text() == "修改支付状态").click()
+    editor = host.findChild(DeskEditDialog)
+    editor.edit.setCurrentIndex(editor.edit.findText("恢复表格原值"))
+    _finish(editor, editor.yesButton.click, QDialog.DialogCode.Accepted)
+    assert detail.state == "未付" and detail.table.item(detail.month_order.index(month), 4).text() == "未付"
+    assert month not in detail.paid and not page.model.edited_months
+    detail.reject()
+
+
+def test_history_editor_cannot_overwrite_settlement_synced_in_another_window(page):
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.dialogs import DeskEditDialog
+
+    month = HISTORY[-1]
+    paid = page.ledger.snapshots[CUTOVER][0]
+    row = replace(page.ledger.bindings[0], code=paid.contract)
+    assert page.session.apply_local(Ledger([row]))
+    page.set_period(month)
+    page._edit_desk(page.model, row, month)
+    editor = page.window().findChild(DeskEditDialog)
+    editor.edit.setCurrentText("未付")
+
+    # 另一个面板同步了整笔补缴，旧弹窗里的输入不能覆盖新快照。
+    ledger = page.ledger.synced(CUTOVER, [replace(paid, id="12")], {"related_bills": {month: [paid]}})
+    assert page.session.apply_local(ledger)
+    editor.yesButton.click()
+    assert editor.isVisible() and "已更新" in editor.message.text()
+    assert page.ledger is ledger and page.table.item(0, page.headers.index(month)).text() == "已付"
+    _finish(editor, editor.cancelButton.click, QDialog.DialogCode.Rejected)
+
+    detail = MonthDetailDialog(page, page.model, row, month)
+    _show(detail, page.window(), month)
+    assert detail.value_of("来源") == "接口补缴"
+    assert not any(b.text() == "修改支付状态" for b in detail.summary.findChildren(PushButton))
+    detail.reject()
 
 
 def test_month_detail_one_payment_state_and_copyable_fields(page):
@@ -807,6 +903,26 @@ def test_trial_details_keep_latest_flag_and_scope_payments_to_year(page):
     dialog.copy_table.click()
     assert dialog.isVisible() and QApplication.clipboard().text() == row.no
     _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
+def test_renumbered_detail_distinguishes_missing_archive_from_no_contract(page):
+    from windows.payment.details import MonthDetailDialog
+
+    old = replace(page.ledger.bindings[0], no="293-11", mode="试用")
+    device = dict(id=12, name="293-12", roomName=old.club, roomCode=old.venue, status=0)
+    rental = dict(tableNo=device["name"], clubName=old.club, installTime="2026-08-06")
+    ledger = Ledger([old]).with_roster([device]).renumbered(old.row, device["id"])
+    for records, state, message in [
+        ([], "待核对", "本月没有匹配到该桌的账单"),
+        ([rental], "无合同", "桌号已由 293-11 改为 293-12，本月未绑定合同。"),
+    ]:
+        assert page.session.apply_local(ledger.synced(CUTOVER, [], {"equipments": records}))
+        row, = page.model.current
+        dialog = MonthDetailDialog(page, page.model, row, CUTOVER, on_conflict=Mock())
+        assert dialog.state == state and message in dialog.value_of("说明")
+        assert not dialog.pending and dialog.yesButton.text() != "冲突核对"
+        assert not page.pending.isVisible()
+        dialog.deleteLater()
 
 
 def test_renamed_room_keeps_device_identity_in_selected_month(page):

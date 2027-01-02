@@ -7,7 +7,7 @@ def coverage(year):
     """跨月付款只补齐部分账单，不能把整月算作已同步。"""
     ledger = year.model.ledger
     full = {m for m in year.months if (m < CUTOVER and ledger.bindings) or m in ledger.snapshots}
-    partial = [m for m in year.months if m not in full and ledger.related_bills.get(m)]
+    partial = [m for m in year.months if m not in full and year.model.supplements.get(m)]
     label = f"完整账期 {len(full)}/12"
     if partial:
         label += f"　部分账单 {len(partial)} 个月"
@@ -129,7 +129,7 @@ def annual_export(year, view, data, headers):
         cells.insert(1, row.venue)
         if view != TRIALS:
             if "备注" in headers:
-                cells.append(row.remark)
+                cells.append(year.model.remark(row))
             cells.extend([row.state, row.code, year.model.device(row).get("id", "")])
         rows.append(cells)
     return titles, rows

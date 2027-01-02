@@ -74,6 +74,63 @@ def test_reversed_settlement_restores_original_history(change, formal_meta):
     assert view.groups(HISTORY[-1])[2] == [[row]]
 
 
+def test_history_edit_keeps_source_and_verified_settlement_wins(tmp_path, formal_meta):
+    from core.payment_year import PaymentYear
+    from database.payment_codec import decode, encode, pack_meta
+
+    row = replace(OTHER, history=dict.fromkeys(HISTORY, "未付"))
+    sep, oct_, nov = HISTORY[-3:]
+    initial = Ledger([row]).synced(CUTOVER, [replace(DUE, contract=row.code)], formal_meta(row))
+    view = CollectionView(initial)
+    assert view.groups(sep)[2] == [[row]]
+    ledger = view.with_history_edit(row, sep, "已付")
+    ledger = CollectionView(ledger).with_history_edit(row, oct_, "免赠")
+    ledger = CollectionView(ledger).with_history_edit(row, nov, "买断")
+    view = CollectionView(ledger)
+    assert view.paid[row.row] == [sep] and not view.groups(sep)[2]
+    assert view.payment(row, CUTOVER) == "未付"
+    assert row.history[sep] == row.history[oct_] == row.history[nov] == "未付"
+    assert view.groups(oct_, pay_state="免赠")[0] == [row]
+    assert PaymentYear(view, "2026").paid_months(row) == [sep]
+    for invalid in (CUTOVER, "2027-01", "2025-12"):
+        with pytest.raises(ValueError):
+            view.with_history_edit(row, invalid, "已付")
+    with pytest.raises(ValueError):
+        view.with_history_edit(row, nov, "待同步")
+
+    # 换行号后修正仍对应同一桌。归属不清的补缴不覆盖人工记录。
+    new = replace(row, row=12)
+    ledger = ledger.imported([new]).synced(CUTOVER, [PAID], {
+        "related_bills": {oct_: [replace(PAID, id="10", issue="订单有疑义")]}})
+    ledger.save(tmp_path / "history.json")
+    stored = Ledger.load(tmp_path / "history.json")
+    view = CollectionView(decode(pack_meta(stored), encode(stored)))
+    assert view.payment(new, oct_) == "免赠" and not view.unmatched.get(oct_)
+    assert view.can_edit_history(new, oct_)
+    assert CollectionView(view.with_history_edit(new, oct_, None)).payment(new, oct_) == "未付"
+
+    # 后续整单支付九至十二月，统计、催款和年度状态均取确认结果。
+    related = {m: [replace(PAID, id=m)] for m in (sep, oct_, nov)}
+    paid = CollectionView(stored.synced(CUTOVER, [PAID], {"related_bills": related}))
+    assert paid.paid[new.row] == [sep, oct_, nov, CUTOVER]
+    assert PaymentYear(paid, "2026").paid_months(new) == paid.paid[new.row]
+    for month in related:
+        assert paid.payment(new, month) == "已付" and not paid.groups(month)[1]
+        with pytest.raises(ValueError):
+            paid.with_history_edit(new, month, "未付")
+    assert paid.history_edit(new, oct_) == "免赠"
+
+
+def test_history_edit_cannot_transfer_to_different_or_ambiguous_records():
+    month = HISTORY[-1]
+    ledger = CollectionView(Ledger([DESK])).with_history_edit(DESK, month, "已付")
+    for rows in ([replace(DESK, code="新合同")], [DESK, replace(DESK, row=9)]):
+        view = CollectionView(ledger.imported(rows))
+        assert all(view.payment(r, month) == "/" for r in rows)
+    with pytest.raises(ValueError):
+        view.with_history_edit(DESK, month, "试用")
+
+
 def test_historical_manual_links_follow_sheet_even_if_devices_have_moved(tmp_path):
     first = replace(DESK, code="B", history=dict.fromkeys(HISTORY, "未付"))
     old_month = HISTORY[-1]
@@ -81,14 +138,15 @@ def test_historical_manual_links_follow_sheet_even_if_devices_have_moved(tmp_pat
             "roster": [{"id": "9", "name": "NEW", "roomName": "乙", "roomCode": "02"}]}
     ledger = Ledger([first, OTHER]).synced(CUTOVER, [DUE], meta)
     view = CollectionView(ledger)
-    assert view.unmatched[old_month] == [PAID]
-    assert view.payment(first, old_month) == "待核对"
+    assert not view.unmatched.get(old_month)
+    assert view.payment(first, old_month) == "未付"
     with pytest.raises(ValueError):
         ledger.with_manual_link(PAID.id, [-9])
     resolved = ledger.with_manual_link(PAID.id, [2]).imported([replace(first, row=8), OTHER])
     resolved.save(tmp_path / "cache.json")
     saved = CollectionView(Ledger.load(tmp_path / "cache.json"))
     assert saved.manual_matched == {(8, old_month)}
+    assert saved.supplements[old_month] == [PAID] and not saved.manual_records.get(old_month)
     assert saved.paid[8] == [old_month] and not saved.paid[-9]
     assert saved.payment(OTHER, old_month) == "/"
 
@@ -120,8 +178,33 @@ def test_historical_settlement_rejects_contradictory_desk_and_contract():
     month = HISTORY[-1]
     meta = {"related_bills": {month: [paid]}}
     view = CollectionView(Ledger([DESK, OTHER]).synced(CUTOVER, [DUE], meta))
-    assert view.unmatched[month] == [paid]
-    assert view.payment(DESK, month) == view.payment(OTHER, month) == "待核对"
+    assert not view.unmatched.get(month) and not view.supplements.get(month)
+    assert view.payment(DESK, month) == view.payment(OTHER, month) == "/"
+
+
+def test_uncertain_history_keeps_sheet_until_verified_and_never_enters_review(tmp_path):
+    month = HISTORY[-1]
+    row = replace(OTHER, history=dict.fromkeys(HISTORY, "未付"))
+    issue = "跨月账单与订单支付状态不一致"
+    disputed = replace(PAID, issue=issue)
+    current = replace(disputed, id="12")
+    ledger = Ledger([row]).synced(CUTOVER, [current], {"related_bills": {month: [disputed]}})
+    ledger.save(tmp_path / "payment.json")
+
+    # 同样的异常，十一月保留原值，十二月仍进入冲突核对。
+    saved = Ledger.load(tmp_path / "payment.json")
+    view = CollectionView(saved)
+    assert saved.bills_for(month) == [disputed] and not view.supplements
+    assert view.unmatched == {CUTOVER: [current]} and view.reasons == {current.id: issue}
+    assert view.conflicts == {(row.row, CUTOVER): [current]}
+    assert view.payment(row, month) == "未付" and view.payment(row, CUTOVER) == "待核对"
+    assert not view.groups(month, pay_state="待核对")[0]
+
+    # 相同 ID 的明细后来得到确认，可以修正历史结果，原表不动。
+    corrected = saved.synced(CUTOVER, [current], {"related_bills": {month: [PAID]}})
+    view = CollectionView(corrected)
+    assert view.payment(row, month) == "已付" and view.supplements[month] == [PAID]
+    assert view.unmatched == {CUTOVER: [current]} and row.history[month] == "未付"
 
 
 def test_ledger_code_does_not_fill_missing_device_contract():

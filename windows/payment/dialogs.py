@@ -1,9 +1,11 @@
 """设备收款共用的 Fluent 弹窗、跳页与催款明细。"""
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
-from qfluentwidgets import BodyLabel, CaptionLabel, LineEdit, MessageBoxBase, SubtitleLabel, TextEdit
+from qfluentwidgets import (BodyLabel, CaptionLabel, ComboBox, LineEdit, MessageBoxBase, PlainTextEdit,
+                            SubtitleLabel, TextEdit)
 
 from core.design_tokens import DIALOG_SIZE, SEMANTIC
+from core.payment_ledger import HISTORY_STATES
 from windows.payment.common import SIZE, SPACE
 
 
@@ -103,6 +105,91 @@ class PaymentDialog(MessageBoxBase):
         super().resizeEvent(event)
         if hasattr(self, "_target_width"):
             self._fit_content()
+
+
+class DeskEditDialog(PaymentDialog):
+    """编辑整桌备注或单月支付状态，共享台账等服务器确认后再关闭。"""
+
+    def __init__(self, parent, model, row, month=None):
+        title = f"修改 {month} 支付状态" if month else "编辑备注"
+        super().__init__(parent, title, "保存", cancel="取消")
+        self.session = parent.session
+        self.model = model
+        self.row = row
+        self.month = month
+        self._pending = None
+        identity = BodyLabel(self.widget)
+        identity.setTextFormat(Qt.TextFormat.PlainText)
+        identity.setWordWrap(True)
+        identity.setText(f"{row.no}　{row.club}")
+        self.viewLayout.addWidget(identity)
+        if month:
+            self.edit = ComboBox(self.widget)
+            self.edit.setAccessibleName("支付状态")
+            self.edit.addItems([*HISTORY_STATES, "恢复表格原值"])
+            current = model.payment(row, month)
+            self.edit.setCurrentIndex(HISTORY_STATES.index(current) if current in HISTORY_STATES else len(HISTORY_STATES))
+            original = row.history.get(month) or "未填"
+            hint = f"表格原值为“{original}”。只修改本月，后续以接口确认的补缴为准。"
+        else:
+            self.edit = PlainTextEdit(self.widget)
+            self.edit.setAccessibleName("桌台备注")
+            self.edit.setPlaceholderText("输入备注")
+            self.edit.setFixedHeight(2 * SIZE["textarea"])
+            self.edit.setPlainText(model.remark(row))
+            self.edit.selectAll()
+            hint = "各账期共用这条备注，清空后保存即可删除。"
+        self.viewLayout.addWidget(self.edit)
+        self.message = CaptionLabel(hint, self.widget)
+        self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.message.setWordWrap(True)
+        self.viewLayout.addWidget(self.message)
+        self.session.assignment_finished.connect(self._stored)
+        self.edit.setFocus()
+
+    def validate(self):
+        if self._pending is not None or not self.session.check_access():
+            return False
+        if self.session.model is not self.model:
+            self.message.setText("收款数据已更新，请重新打开编辑。")
+            return False
+        try:
+            if self.month:
+                value = self.edit.currentText() if self.edit.currentIndex() < len(HISTORY_STATES) else None
+                ledger = self.model.with_history_edit(self.row, self.month, value)
+            else:
+                ledger = self.model.with_remark(self.row, self.edit.toPlainText())
+        except ValueError as error:
+            self.message.setText(str(error))
+            return False
+        if ledger is self.session.ledger:
+            return True
+
+        # 先记录待写入的快照，避免共享保存的回调先于按钮状态变化。
+        if self.session.shared:
+            self._pending = ledger
+            self._set_saving(True, "正在保存")
+        if not self.session.apply_local(ledger, "支付状态已保存。" if self.month else "备注已保存。"):
+            self._pending = None
+            self._set_saving(False, self.session.message)
+            return False
+        return not self.session.shared
+
+    def _set_saving(self, saving, message):
+        self.message.setText(message)
+        for widget in (self.edit, self.yesButton, self.cancelButton):
+            widget.setEnabled(not saving)
+        if not saving:
+            self.edit.setFocus()
+
+    def _stored(self, message):
+        if self._pending is None or self._finished:
+            return
+        if self.session.ledger is self._pending:
+            self.accept()
+            return
+        self._pending = None
+        self._set_saving(False, message)
 
 
 class JumpDialog(PaymentDialog):

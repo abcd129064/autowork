@@ -331,6 +331,42 @@ def test_explicit_import_roster_and_bills_write_only_after_success(store, monkey
     assert not client.cache.exists()
 
 
+@pytest.mark.parametrize("month", [None, HISTORY[-1]])
+def test_desk_edit_retries_shared_save_without_losing_input(store, month):
+    from windows.payment.dialogs import DeskEditDialog
+
+    host = QWidget()
+    host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    host.session = client = store.open()
+    original = store.ledger
+    row = original.bindings[0]
+    dialog = DeskEditDialog(host, client.model, row, month)
+    try:
+        if month:
+            dialog.edit.setCurrentText("已付")
+        else:
+            dialog.edit.setPlainText("已确认桌号")
+        store.error = "服务器连接失败"
+        dialog.yesButton.click()
+        assert not dialog.yesButton.isEnabled() and client.saving
+        client.task.run()
+        assert dialog.message.text() == store.error and dialog.edit.isEnabled()
+        assert client.ledger is store.ledger is original and not client.cache.exists()
+        store.error = ""
+        dialog.yesButton.click()
+        client.task.run()
+        assert client.ledger is store.ledger and store.writes == [4, 4]
+        other = store.open().model
+        if month:
+            assert other.payment(row, month) == "已付" and row.history[month] == "未付"
+        else:
+            assert other.remark(row) == "已确认桌号"
+    finally:
+        dialog.close()
+        host.deleteLater()
+        store.app.sendPostedEvents(host, QEvent.Type.DeferredDelete)
+
+
 def test_difference_resolution_failure_preserves_note_and_can_retry(store, difference):
     from windows.payment.assignment import ConflictDialog
 

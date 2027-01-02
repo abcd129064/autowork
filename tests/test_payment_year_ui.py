@@ -381,6 +381,65 @@ def test_last_room_expands_inside_the_viewport(hub, formal_meta):
         assert table.viewport().rect().contains(table.visualItemRect(table.item(i, 0)))
 
 
+def test_desk_edit_updates_annual_and_monthly_exports_and_reminders(hub, monkeypatch, tmp_path):
+    from windows.payment.page import QFileDialog
+
+    session = hub.session
+    page, rooms, _ = hub.pages()
+    row = session.ledger.bindings[0]
+    month = HISTORY[-1]
+    assert session.apply_local(session.model.with_history_edit(row, month, "已付"))
+    assert session.apply_local(session.model.with_remark(row, "收款已确认"))
+    assert page.annual.paid_months(row) == [month] and rooms.annual.due_months(row) == []
+    assert [card.number.text() for card in page.cards] == ["2", "2", "1", "0"]
+
+    monkeypatch.setattr("core.utils.show_info_bar", lambda *args, **kwargs: None)
+    for period in ("2026", month):
+        page.set_period(period)
+        path = tmp_path / f"{period}.xlsx"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+        page._export()
+        book = load_workbook(path)
+        header, *data = book.active.values
+        book.close()
+        result = next(dict(zip(header, values, strict=True)) for values in data if values[header.index("桌号")] == row.no)
+        assert result["备注"] == "收款已确认" and result[month] == "已付"
+        if period == month:
+            assert result["Excel 原值"] == "未付" and result["来源"] == "人工修正"
+            assert "人工修正" in page.origin.text()
+
+
+def test_sheet_month_only_uses_confirmed_settlements_for_channels_and_export(hub, monkeypatch, tmp_path):
+    from windows.payment.page import QFileDialog
+
+    # 同一历史月，一桌有已核实的补缴，另一桌的明细与订单矛盾。
+    month = HISTORY[-1]
+    base = hub.session.ledger
+    paid = replace(base.snapshots[CUTOVER][0], id="11", channel="WX_PAY", order_no="O11")
+    disputed = replace(paid, id="12", contract="C3", channel="ALI_PAY", issue="跨月账单与订单支付状态不一致")
+    ledger = replace(base, related_bills={month: [paid, disputed]})
+    hub.session.changed.emit(ledger, CollectionView(ledger))
+    page = hub.tables_page
+    page.set_period(month)
+    assert page.origin.text() == "表格预填、接口补缴"
+    assert page.channel.count() == 2 and page.channel.itemText(1) == "微信"
+    assert page.pending.isHidden() and [card.number.text() for card in page.cards] == ["2", "1", "1", "0"]
+    assert page.model.groups(month)[2] == [[base.bindings[0]]]
+
+    path = tmp_path / "history.xlsx"
+    monkeypatch.setattr("core.utils.show_info_bar", lambda *args, **kwargs: None)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    page._export()
+    book = load_workbook(path)
+    header, *data = book.active.values
+    book.close()
+    assert "待核原因" not in header
+    first, second = [dict(zip(header, values, strict=True)) for values in data]
+    assert first[month] == "已付" and first["来源"] == "接口补缴" and first["订单号"] == "O11"
+    assert second[month] == "未付" and second["来源"] == "表格预填" and not second["订单号"]
+    assert first["Excel 原值"] == second["Excel 原值"] == "未付"
+
+
 def test_year_has_distinct_full_partial_and_missing_months(hub):
     session = hub.session
     bill = Bill("D2", "C2", "甲球房", "", 1, "1", False, "350", "", pay_count=1)

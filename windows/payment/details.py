@@ -13,7 +13,7 @@ from windows.record_widgets import RecordTable
 from windows.payment.common import SPACE, SIZE, TRIALS, _match_kind, _missing_money, available_months, selectable_text
 from windows.payment.detail_widgets import (DetailPanel, DetailScrollArea, DetailValue, Disclosure,
                                             PaymentBadge, detail_link, field_grid)
-from windows.payment.dialogs import PaymentDialog
+from windows.payment.dialogs import DeskEditDialog, PaymentDialog
 
 
 class MonthDetailDialog(PaymentDialog):
@@ -22,15 +22,38 @@ class MonthDetailDialog(PaymentDialog):
     def __init__(self, parent, model, row, month, *, on_conflict=None):
         super().__init__(parent, f"{row.no}　{month} 详情", "复制合同编号", width=DIALOG_SIZE["M"][0])
         self.model = model
+        self.session = getattr(parent, "session", None)
         self.row = row
         self.on_conflict = on_conflict
         self.copy_table = PushButton("复制桌号", self.buttonGroup)
         self.copy_table.setMinimumWidth(SIZE["button_min_w"])
         self.copy_table.clicked.connect(self._copy_table)
         self.buttonLayout.insertWidget(0, self.copy_table)
+        if self.session:
+            self.edit_remark = PushButton("编辑备注", self.buttonGroup)
+            self.edit_remark.clicked.connect(lambda: self._edit())
+            self.buttonLayout.insertWidget(1, self.edit_remark)
         self._setup_body(parent, month)
         if on_conflict:
             self.accepted.connect(self._resolve_conflict)
+
+    def _edit(self, month=None):
+        if not self.session.check_access():
+            return
+        dialog = DeskEditDialog(self, self.model, self.row, month)
+        dialog.accepted.connect(self._refresh_edit)
+        dialog.present()
+
+    def _refresh_edit(self):
+        if self._finished or self.model is self.session.model:
+            return
+        # 保存后沿用打开的账期和折叠状态，更新档案、付款月份和原表说明。
+        self.model = self.session.model
+        self.paid = [m for m in self.model.paid.get(self.row.row, ()) if m in self.month_order]
+        self.archive_values["已付月份"].set_value("　".join(self.paid) or "暂无")
+        self.archive_values["备注"].set_value(self.model.remark(self.row))
+        self._fill_history(self.table)
+        self._select_month(self.month)
 
     def _copy_table(self):
         QApplication.clipboard().setText(self.row.no)
@@ -108,8 +131,9 @@ class MonthDetailDialog(PaymentDialog):
         self.trial = self.model.trial_contract(self.row, month) if self.state == "试用" else None
         self.contract = self.trial["code"] if self.trial else self.bill.contract if self.bill else ""
         self.pairs = self._build_pairs()
-        if self.row.remark:
-            self.pairs.append(("备注", self.row.remark))
+        remark = self.model.remark(self.row)
+        if remark:
+            self.pairs.append(("备注", remark))
         can_review = bool(self.pending and self.on_conflict)
         self.copy_table.setText("复制桌号")
         self.yesButton.setText("冲突核对" if can_review else "复制合同编号")
@@ -136,7 +160,7 @@ class MonthDetailDialog(PaymentDialog):
         latest = self.model.trial_flags.get(row.row)
         if latest:
             fields.append(("试用标记", f"{latest[0]}　{'是' if latest[1] else '否'}"))
-        for name, value in (("原桌号", row.previous_no), ("退单日期", meta["cancel_date"])):
+        for name, value in (("原桌号", row.previous_no or row.moved_from), ("退单日期", meta["cancel_date"])):
             if value:
                 fields.append((name, value))
 
@@ -161,12 +185,13 @@ class MonthDetailDialog(PaymentDialog):
         layout.setContentsMargins(SPACE["sm"], 0, SPACE["sm"], SPACE["sm"])
         layout.setSpacing(SPACE["sm"])
         layout.addLayout(field_grid(archive, fields))
-        for name, text in (("已付月份", "　".join(self.paid) or "暂无"), ("备注", row.remark)):
-            if text:
-                layout.addWidget(CaptionLabel(name, archive))
-                value = DetailValue(text, archive)
-                value.setAccessibleName(name)
-                layout.addWidget(value)
+        self.archive_values = {}
+        for name, text in (("已付月份", "　".join(self.paid) or "暂无"), ("备注", self.model.remark(row))):
+            layout.addWidget(CaptionLabel(name, archive))
+            value = DetailValue(text, archive)
+            value.setAccessibleName(name)
+            layout.addWidget(value)
+            self.archive_values[name] = value
         return archive
 
     def _history_table(self):
@@ -177,6 +202,11 @@ class MonthDetailDialog(PaymentDialog):
         table.setRowCount(len(self.month_order))
         table.setFixedHeight(table.horizontalHeader().sizeHint().height()
                              + SIZE["table_row"] * min(6, table.rowCount()) + 2 * table.frameWidth())
+        self._fill_history(table)
+        table.cellActivated.connect(lambda r, _: self._select_month(self.month_order[r]))
+        return table
+
+    def _fill_history(self, table):
         digits = getFont(UI_V2["type"]["body"]["size"])
         if hasattr(QFont, "Tag"):
             digits.setFeature(QFont.Tag.fromString("tnum"), 1)
@@ -209,8 +239,6 @@ class MonthDetailDialog(PaymentDialog):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(PaymentBadge(state, cell))
             table.setCellWidget(i, 4, cell)
-        table.cellActivated.connect(lambda r, _: self._select_month(self.month_order[r]))
-        return table
 
     def _summary(self):
         row, bill = self.row, self.bill
@@ -246,6 +274,11 @@ class MonthDetailDialog(PaymentDialog):
         pair.addWidget(left, 1)
 
         right = DetailPanel(box, "本期账单", self.state)
+        if self.month < CUTOVER and bill:
+            right.content.addWidget(DetailValue("接口已确认补缴，支付状态以接口为准。", right))
+            if self.value_of("人工修正"):
+                right.content.addLayout(field_grid(right, [("表格原值", self.value_of("Excel 原值")),
+                                                           ("此前人工修正", self.value_of("人工修正"))]))
         if self.pending:
             right.content.addWidget(DetailValue(self.value_of("待核原因"), right))
             right.content.addLayout(field_grid(right, self._candidate_fields(self.pending[0])))
@@ -260,7 +293,13 @@ class MonthDetailDialog(PaymentDialog):
             ]))
         else:
             reason = self.value_of("说明") or self.value_of("来源") or "本月没有关联账单。"
+            if self.value_of("人工修正"):
+                reason = f"已人工修正，表格原值为“{self.value_of('Excel 原值')}”。"
             right.content.addWidget(DetailValue(reason, right))
+            if self.session and self.model.can_edit_history(row, self.month):
+                link = detail_link("修改支付状态", right)
+                link.clicked.connect(lambda: self._edit(self.month))
+                right.content.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft)
             extra = [(k, v) for k, v in self.pairs if k in
                      ("起收月", "设备 ID", "设备差异", "退单日期", "合同编号", "合同开始时间", "接口匹配情况")]
             if extra:
@@ -365,11 +404,9 @@ class MonthDetailDialog(PaymentDialog):
         if month < CUTOVER:
             if row.row < 0:
                 return [("支付状态", "/"), ("来源", "历史台账没有可唯一对应的记录。")]
-            source = "《设备支付状态.xlsx》支付情况表（预填历史）"
-            if self.pending:
-                source = "接口补缴待核对"
-            elif bill:
-                source = "接口补缴"
+            source = model.history_source(row, month)
+            if source == "表格预填":
+                source = "《设备支付状态.xlsx》支付情况表（预填历史）"
             pairs = [
                 ("支付状态", self.state),
                 ("Excel 原值", row.history.get(month) or "未填"),
@@ -377,11 +414,12 @@ class MonthDetailDialog(PaymentDialog):
                 ("台账行号", str(row.row)),
                 ("台账编号 / 收费模式", f"{row.code or '未填'} / {row.mode or '未填'}"),
             ]
-            if not self.pending and bill is None:
+            if model.history_edit(row, month):
+                pairs.append(("人工修正", model.history_edit(row, month)))
+            if bill is None:
                 return pairs
         if self.pending:
-            if not pairs:
-                pairs = [("支付状态", "待核对")]
+            pairs = [("支付状态", "待核对")]
             for candidate in self.pending:
                 pairs.extend([
                     ("待核原因", model.reasons[candidate.id]),
@@ -435,10 +473,12 @@ class MonthDetailDialog(PaymentDialog):
                     ("台账行号", str(row.row)),
                     ("台账编号 / 收费模式", f"{row.code or '未填'} / {row.mode or '未填'}"),
                 ]
+            # 有冲突账单时上方已列出候选。这里说明桌号和合同的核实结果，避免引导用户查找不存在的账单。
             why = {
                 "待同步": "该账期尚未同步接口账单。",
-                "待核对": "当月账单与桌台无法唯一对应，合同绑定和设备类型待核实。",
-                "无合同": "当月未匹配到合同账单。",
+                "待核对": "本月没有匹配到该桌的账单，请在后台核实桌号和合同绑定。",
+                "无合同": (f"桌号已由 {row.previous_no} 改为 {row.no}，本月未绑定合同。"
+                        if row.previous_no else "当月未匹配到合同账单。"),
             }.get(self.state, "该月暂无对应接口账单。")
             return [("支付状态（接口）", self.state), ("说明", why)]
 

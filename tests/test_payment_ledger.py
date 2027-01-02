@@ -406,7 +406,7 @@ def test_shared_bill_channel_difference_merges_without_issue():
     assert bills[0].channel == "MANUAL+WX_PAY" and bills[0].channel_text == "手动+微信"
 
 
-def test_manual_link_binds_unbound_row_and_persists(tmp_path):
+def test_manual_link_persists_but_cannot_override_bill_issue(tmp_path):
     row = replace(binding(), code="", state="未绑合同")
     bill = entry(state="1", issue="订单 866 与 836 返回值不一致（减免后金额 0.01 / 0.0）")
     ledger = Ledger([row]).synced(CUTOVER, [bill])
@@ -416,14 +416,16 @@ def test_manual_link_binds_unbound_row_and_persists(tmp_path):
 
     linked = ledger.with_manual_link(bill.id, [row.row])
     view = CollectionView(linked)
-    assert view.payment(row, CUTOVER) == "已付" and view.unmatched[CUTOVER] == []
-    assert (row.row, CUTOVER) in view.manual_matched
+    assert view.payment(row, CUTOVER) == "待核对" and view.unmatched[CUTOVER] == [bill]
+    assert not view.manual_matched and view.reasons[bill.id] == bill.issue
 
     path = tmp_path / "cache.json"
     linked.save(path)
     reloaded = Ledger.load(path)
     assert reloaded.manual_links == {bill.id: [row.row]}
-    assert CollectionView(reloaded).payment(row, CUTOVER) == "已付"
+    assert CollectionView(reloaded).payment(row, CUTOVER) == "待核对"
+    corrected = CollectionView(reloaded.synced(CUTOVER, [replace(bill, issue="")]))
+    assert corrected.payment(row, CUTOVER) == "已付" and (row.row, CUTOVER) in corrected.manual_matched
 
     cleared = reloaded.with_manual_link(bill.id, [])
     assert cleared.manual_links == {} and CollectionView(cleared).unmatched[CUTOVER] == [bill]
@@ -508,7 +510,7 @@ def test_unified_payment_detail_end_to_end(tmp_path, monkeypatch):
     from windows.payment import PaymentHub, PaymentSession, page as mod
 
     row = replace(binding(), club="147斯诺克俱乐部", no="40-09", code="HT001")
-    bill = entry(id="202", contract="HT001", state="1", order="36", count=5, pay_count=5,
+    bill = entry(id="202", contract="HT001", club=row.club, state="1", order="36", count=5, pay_count=5,
                  payable="1750", channel="WX_PAY", order_no="DD202612001",
                  order_original="5250", order_price="5250", rent="350", total_rent="1750")
     ledger = Ledger([row]).synced(CUTOVER, [bill]).with_manual_link(bill.id, [row.row])

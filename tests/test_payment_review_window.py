@@ -137,13 +137,27 @@ def test_marking_extra_history_row_preserves_current_bill(page):
     assert not page.ledger.manual_links and page.ledger.bindings == original.bindings
 
 
-def test_historical_period_has_only_bill_review(page):
+def test_historical_period_has_no_review_and_annual_review_only_includes_api_months(page, monkeypatch):
     page.month.setCurrentText(HISTORY[-1])
-    assert not page.differences.isVisible()
-    dialog = page._open_conflict(HISTORY[-1], "103")
-    assert dialog.stack.count() == 1 and dialog.stack.currentWidget() is dialog.bill_page
-    assert dialog.current_bill().id == "103"
-    assert dialog.count_labels["实际绑定数"].text() == "—"
+    assert not page.differences.isVisible() and not page.pending.isVisible()
+    assert page._open_conflict(HISTORY[-1], "103") is None
+    assert page.origin.text() == "表格预填" and "账单待核" not in page.info.text()
+    assert page.pay_state.findText("待核对") < 0 and not page.cards[3].detail.text()
+    column = page.headers.index(HISTORY[-1])
+    assert "接口补缴" not in page.table.horizontalHeaderItem(column).toolTip()
+
+    # 旧版人工归属可修正付款状态，但不能让历史账单重新出现在年度核对菜单。
+    assert page.session.apply_local(page.ledger.with_manual_link("103", [2]))
+    assert not page.pending.isVisible() and page.origin.text() == "表格预填、接口补缴"
+    page.set_period("2026")
+    assert page.pending.text() == "冲突核对 (2)" and "2 笔账单待核" in page.info.text()
+    months = []
+    monkeypatch.setattr(page, "_month_menu", lambda button, values, callback: months.extend(values))
+    page._show_pending()
+    assert months == [CUTOVER]
+    page.set_period(CUTOVER)
+    assert page.pending.isVisible() and page.differences.isVisible()
+    assert page._open_conflict(CUTOVER, "102").current_bill().id == "102"
 
 
 def test_contract_bill_and_binding_counts_follow_bill_not_filter(page, monkeypatch, tmp_path):

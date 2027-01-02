@@ -21,6 +21,35 @@ def bill(number, code, state="0"):
     return Bill(str(number), code, "甲球房", "", 1, state, False, "350", "100")
 
 
+def test_edit_remark_keeps_renumbering_and_new_device_notes_through_sync(tmp_path):
+    from database.payment_codec import decode, encode, pack_meta
+
+    old = history(2, "293-11", venue="293")
+    devices = [desk(n, f"293-{n}", venue="293", status="0") for n in (12, 13)]
+    early = CollectionView(Ledger([old])).with_remark(old, "改号前已核对")
+    paired = CollectionView(early.with_roster(devices).renumbered(2, 12))
+    assert paired.remark(paired.current[0]) == "改号前已核对"
+    view = CollectionView(Ledger([old]).with_roster(devices).renumbered(2, 12))
+    first, added = view.current
+    assert view.remark(first) == "293-11 改为 293-12"
+    view = CollectionView(view.with_remark(first, "原桌已改号"))
+    ledger = view.with_remark(added, "新增桌台")
+    refreshed = ledger.synced(CUTOVER, [], {"roster": devices}).imported([replace(old, row=20)])
+    refreshed.save(tmp_path / "ledger.json")
+    saved = Ledger.load(tmp_path / "ledger.json")
+    view = CollectionView(decode(pack_meta(saved), encode(saved)))
+    first, added = view.current
+    assert first.previous_no == old.no and first.remark == "293-11 改为 293-12"
+    assert view.remark(first) == "原桌已改号" and view.remark(added) == "新增桌台"
+    assert not view.can_edit_history(added, HISTORY[-1])
+
+    # 清空显示内容不删除改号依据，同号换机不带走之前设备的备注。
+    ledger = view.with_remark(first, "")
+    updated = CollectionView(ledger.with_roster([devices[0], dict(devices[1], id="16")]))
+    assert [updated.remark(r) for r in updated.current] == ["", ""]
+    assert updated.current[0].previous_no == old.no
+
+
 def test_cancelled_table_overrides_cached_dues_until_confirmed_new_contract(tmp_path):
     from core.payment_year import PaymentYear
     from database.payment_codec import decode, encode, pack_meta
@@ -415,6 +444,41 @@ def test_new_desk_remains_pending_if_contract_or_identity_is_uncertain():
     assert CollectionView(earlier).payment(view.current[0], CUTOVER) == "待核对"
 
 
+def test_renumbered_and_new_desks_share_unbound_checks_across_synced_months():
+    from core.payment_year import PaymentYear
+    from database.payment_codec import decode, encode, pack_meta
+
+    # 旧表保留 11 号桌的未付记录，清单中已确认为 12 号。两台在用设备都未绑合同。
+    club = "追球者台球俱乐部"
+    old = replace(history(2, "293-11", club, "293"), mode="试用")
+    devices = [desk(n, f"293-{n}", club, "293", status="0", createTime=day)
+               for n, day in [(12, "2026-08-06"), (13, "2026-12-27")]]
+    rentals = [dict(tableNo=d["name"], clubName=club, installTime=d["createTime"], contractId=None,
+                    contractNo="") for d in devices]
+    meta = dict(roster=devices, equipments=rentals)
+    months = (CUTOVER, "2027-01")
+    ledger = Ledger([old]).synced_window({m: [] for m in months}, meta).renumbered(2, 12)
+    restored = decode(pack_meta(ledger), encode(ledger))
+    for source in (restored, restored.imported([replace(old, row=9)])):
+        view = CollectionView(source)
+        row, added = view.current
+        assert row.previous_no == "293-11" and row.no == "293-12" and added.no == "293-13"
+        assert view.payment(row, HISTORY[-1]) == "未付" and view.payment(row, "2027-02") == "待同步"
+        assert not view.differences and not view.unmatched and not view.conflicts
+        for month in months:
+            assert view.groups(month, pay_state="无合同") == ([row, added], [], [], [])
+            assert not view.groups(month, pay_state="待核对")[0]
+            assert PaymentYear(view, month[:4]).payment(row, month) == "无合同"
+
+    # 本期有绑定或明确的争议账单时，不能仅凭设备档案的空合同号放行。
+    row = restored.bindings[0]
+    bound = replace(restored, bridge_by_month={CUTOVER: {"C": [row.no]}})
+    assert CollectionView(bound).payment(row, CUTOVER) == "待核对"
+    disputed = replace(bill(1, "C"), no=row.no, club=club, issue="账单字段冲突")
+    view = CollectionView(restored.synced(CUTOVER, [disputed], meta))
+    assert view.payment(row, CUTOVER) == "待核对" and view.unmatched[CUTOVER] == [disputed]
+
+
 def test_confirmed_renumber_keeps_history_and_separates_monthly_bills(tmp_path):
     old = history(2, "T-01")
     devices = [desk(10, "02"), desk(11, "03")]
@@ -647,13 +711,14 @@ def test_confirmed_start_keeps_original_rows_and_only_charges_bound_devices_from
     assert settled.groups("2027-01")[3] == settled.current and not settled.groups(CUTOVER)[3]
 
 
-def test_confirmed_start_preserves_early_payments_for_review_and_blocks_manual_allocation():
+def test_confirmed_start_preserves_early_payment_without_historical_review_or_allocation():
     old = history(2, "A", code="C")
     paid = replace(bill(1, "C", "1"), pay_count=1)
     ledger = Ledger([old], related_bills={HISTORY[-1]: [paid]}).with_roster([desk(10, "A")])
     ledger = ledger.with_billing_start("甲球房", "01", "C", "2027-01", {"10": "a"})
     view = CollectionView(ledger)
-    assert ledger.bills_for(HISTORY[-1]) == view.unmatched[HISTORY[-1]] == [paid]
+    assert ledger.bills_for(HISTORY[-1]) == [paid]
+    assert not view.unmatched and not view.conflicts and not view.supplements
     assert view.payment(old, HISTORY[-1]) == "/" and not view.paid[2]
     assert not view.matches and not view.trial_flags
     with pytest.raises(ValueError, match="起收月"):

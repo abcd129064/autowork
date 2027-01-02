@@ -71,12 +71,15 @@ class DetailValue(BodyLabel):
     def __init__(self, value, parent):
         super().__init__(parent)
         selectable_text(self)
-        # 连续的订单号和合同号没有自然断行点。软换行只供显示，复制仍用原值。
-        self.raw = value or "—"
-        self.setText(re.sub(r"[A-Za-z0-9_-]{16}(?=[A-Za-z0-9_-]{4})", r"\g<0>" + "\u200b", self.raw))
+        self.set_value(value)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setWordWrap(True)
         self.setTextColor(ui_color("title"), ui_color("title", True))
+
+    def set_value(self, value):
+        # 连续的订单号和合同号没有自然断行点。软换行只供显示，复制仍用原值。
+        self.raw = value or "—"
+        self.setText(re.sub(r"[A-Za-z0-9_-]{16}(?=[A-Za-z0-9_-]{4})", r"\g<0>" + "\u200b", self.raw))
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
