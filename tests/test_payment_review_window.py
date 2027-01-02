@@ -206,6 +206,24 @@ def test_contract_review_opens_without_bills_and_keeps_trial_and_formal_separate
     assert months == [CUTOVER]
 
 
+def test_paid_unbound_contract_stays_in_review_with_zero_bound_desks(page):
+    row = replace(page.ledger.bindings[0], code="F")
+    contract = dict(contractNo="F", clubName=row.club, startTime="2026-12-01",
+                    contractState="EFFECTIVE", equipmentNum=1, payNum=1)
+    meta = dict(roster=page.ledger.table_meta["roster"][:1], equipments=[], contracts={"1": contract})
+    paid = Bill("101", "F", row.club, "", 1, "1", False, "350", "51", pay_count=1, channel="MANUAL")
+    assert page.session.apply_local(Ledger([row]).synced(CUTOVER, [paid], meta))
+    dialog = page._open_conflict(CUTOVER, contracts=True)
+    dialog.resize(dialog.minimumSize())
+    review = dialog.contract_page
+    review.scope.setCurrentItem("核对")
+    QApplication.processEvents()
+    assert review.table.item(0, 0).text() == "需核对" and review.table.item(0, 6).text() == "0"
+    assert "本期账单已付" in review.details.toPlainText() and row.no in review.details.toPlainText()
+    assert review.details.verticalScrollBar().maximum() == 0 and not review.bill_btn.isVisible()
+    assert page.model.payment(row, CUTOVER) == "已付" and not page.pending.isVisible()
+
+
 def test_contract_review_can_filter_copy_jump_and_export_original_selection(page, tmp_path, monkeypatch):
     from openpyxl import load_workbook
     from core.payment_contracts import ContractIssue

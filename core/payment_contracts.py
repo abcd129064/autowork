@@ -367,6 +367,25 @@ class _Audit:
                 and self.totals[club] > max(count, self.active[club])):
             group.note(f"同球房生效正式合同合计 {self.totals[club]} 台，在用 {self.active[club]} 台", level)
 
+    def _paid_single_desk(self, group, bill, rows):
+        # 账单指定的桌号和转正候选也会进入 claimed。只有逐桌明细已经匹配的实付才算确认。
+        if (not bill or bill.payment != "已付" or not bill.positive or bill.issue or bill.trial
+                or bill.count != 1 or bill.pay_count != 1 or len(group.claimed) != 1 or len(rows) != 1):
+            return False
+        row, = rows
+        key = row.row, self.month
+        if (self.model.matches.get(key) != bill or key in self.model.ambiguous or key in self.model.reminder_blocks
+                or self.model.trial_contract(row, self.month) or self.model.is_gift(row, self.month)
+                or self.model.cancellation_date(row, self.month)):
+            return False
+
+        # 同期清单须能确认同场地唯一在用设备，换机、退单和重复桌号保留原级别。
+        no = row.no.upper()
+        devices = self.devices[no]
+        return (len(devices) == 1 and no in self.active_tables[group.club] and no not in self.unavailable
+                and row.row not in self.model.roster.flags and bool(row.venue)
+                and row.venue == text(devices[0].get("roomCode")))
+
     def review(self, group):
         club, code = group.club, group.code
         bills = group.bills
@@ -445,9 +464,16 @@ class _Audit:
                         and group.claimed == group.bound)
         name_only = (group in self.verified_names and len(group.reasons) == len(group.name_desks)
                      and (bill_matches or (trial and not bills)))
+        reason = "。".join(group.reasons) + "。"
         if name_only:
             level = "核对"
-        return ContractIssue(self.month, club, code, group.kind, level, "。".join(group.reasons) + "。",
+        # 旧合同即使后来到期，只要覆盖付款账期，仍按该月的设备和实付记录核对。
+        elif (group.kind == "正式" and group.in_period(self.month) and bound == 0 and count == pay == 1
+              and len(group.reasons) == 1 and self._paid_single_desk(group, bill, rows)):
+            level = "核对"
+            reason = ("本期账单已付，正式合同尚未绑定球桌。\n"
+                      f"合同设备 {count} 台，收费设备 {pay} 台，实际绑定 {bound} 台。")
+        return ContractIssue(self.month, club, code, group.kind, level, reason,
                              count, pay, bound, bill.count if bill else None, bill.pay_count if bill else None,
                              tuple(sorted(tables)), tuple(sorted(b.id for b in bills)),
                              tuple(r.row for r in rows), missing, name_only)

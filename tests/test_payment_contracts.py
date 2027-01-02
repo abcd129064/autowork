@@ -137,6 +137,80 @@ def test_combined_capacity_only_warns_for_unbound_contract():
     assert view.groups(CUTOVER)[2] == [[history()]]
 
 
+@pytest.mark.parametrize("channel", ["WX_PAY", "MANUAL"])
+@pytest.mark.parametrize("code", ["F", ""])
+def test_paid_unbound_contract_keeps_unique_desk_and_only_needs_review(channel, code):
+    row = history(code=code)
+    meta = source(equipments=[rental(contractNo="", contractId="")])
+    paid = replace(DUE, state="1", channel=channel)
+    view, issues = check(meta, [paid], [row])
+    issue, = issues
+    assert issue.level == "核对" and not issue.name_only
+    assert (issue.equipment_count, issue.bill_pay_count, issue.bound_count) == (1, 1, 0)
+    assert issue.reason.splitlines() == ["本期账单已付，正式合同尚未绑定球桌。",
+                                         "合同设备 1 台，收费设备 1 台，实际绑定 0 台。"]
+    assert issue.tables == (row.no,) and issue.row_numbers == (row.row,)
+    assert view.matches == {(row.row, CUTOVER): paid} and not view.unmatched.get(CUTOVER)
+    assert view.payment(row, CUTOVER) == "已付" and not view.eligible(row, CUTOVER)
+    assert not view.table_fields(row)["contract_no"] and not view.ledger.manual_links
+
+
+def test_paid_unbound_uses_billing_period_and_actual_trial_binding():
+    meta = source(roster=[device(feeStatus="40")], equipments=[rental(contractNo="", contractId="")],
+                  contracts={"1": contract(contractState="EXPIRED", endTime="2026-12-31")})
+    row = history(code="", mode="试用")
+    paid = replace(DUE, state="1")
+    view, issues = check(meta, [paid], [row])
+    assert issues[0].level == "核对" and view.payment(row, CUTOVER) == "已付"
+
+    # 设备仍绑试用合同时，即使正式账单已付也只能提示转正候选。
+    meta.update(contracts={"1": contract()}, trial_contracts={"2": contract("T", 1, 0)},
+                equipments=[rental(contractId="2", contractNo="T")])
+    view, issues = check(meta, [paid], [replace(row, code="T")])
+    formal = next(i for i in issues if i.contract == "F")
+    assert formal.level == "严重" and "疑似转正" in formal.reason
+    assert not view.matches and view.trial_reviews[row.row, CUTOVER] == [paid]
+    assert view.payment(view.current[0], CUTOVER) == "试用"
+
+
+@pytest.mark.parametrize("changes", [
+    {"state": "0"}, {"refund": True}, {"payable": "0"}, {"issue": "重复支付"},
+    {"trial": True}, {"count": 2}, {"pay_count": 2}, {"pay_count": None},
+])
+def test_unbound_contract_requires_one_confirmed_paid_charge(changes):
+    paid = replace(DUE, **({"state": "1", "no": "01-1"} | changes))
+    _, issues = check(source(equipments=[]), [paid])
+    issue, = issues
+    assert issue.level == "严重" and "本期账单已付" not in issue.reason
+
+
+@pytest.mark.parametrize("change", [
+    {"roster": [device(), device(2)]}, {"roster": [device(status="2")]},
+    {"roster": [device(), device(2, name="01-1")]}, {"roster_warning": True},
+    {"contracts": {"1": contract(total=2)}}, {"contracts": {"1": contract(endTime="2026-11-30")}},
+])
+def test_paid_unbound_needs_a_unique_active_desk_and_no_other_issue(change):
+    meta = source(equipments=[], **change)
+    rows = [history(n, code="") for n in range(1, len(meta["roster"]) + 1)]
+    view, issues = check(meta, [replace(DUE, state="1")], rows)
+    assert any(i.contract == "F" and i.level == "严重" for i in issues)
+    assert not view.groups(CUTOVER)[2]
+
+
+def test_paid_unbound_does_not_relax_multi_desk_or_overlapping_capacity():
+    meta = source(roster=[device(), device(2)], equipments=[], contracts={"1": contract(total=2, charged=2)})
+    paid = replace(DUE, state="1", count=2, pay_count=2)
+    view, issues = check(meta, [paid], [history(), history(2)])
+    assert len(view.matches) == 2 and issues[0].level == "严重"
+
+    # 同一桌已收到款仍要核对同店多份合同叠加后的台数。
+    meta = source(equipments=[], contracts={"1": contract(), "2": contract("G")})
+    view, issues = check(meta, [replace(DUE, state="1")])
+    issue = next(i for i in issues if i.contract == "F")
+    assert view.payment(history(), CUTOVER) == "已付"
+    assert issue.level == "严重" and "合计 2 台" in issue.reason
+
+
 def test_unbilled_binding_is_an_advisory_for_the_bound_desk_only():
     meta = source(roster=[device(), device(2)], equipments=[rental(), rental(2, contractNo="", contractId="")])
     rows = [history(), history(2, code="")]
