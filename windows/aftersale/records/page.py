@@ -688,7 +688,7 @@ class RecordsPage(QWidget):
         self._lbl_stats = CaptionLabel("正在查询…", self)
         bottom.addWidget(self._lbl_stats)
         self._btn_columns = ToolButton(FluentIcon.VIEW, self)
-        self._btn_columns.setToolTip("设置表格显示哪些列（也可在表头上点击右键）")
+        self._btn_columns.setToolTip("选择显示列")
         self._btn_columns.clicked.connect(self._open_column_menu_from_button)
         bottom.addWidget(self._btn_columns)
         # 初始 tooltip 按当前隐藏列数动态生成
@@ -786,7 +786,7 @@ class RecordsPage(QWidget):
         overview.addLayout(row)
 
         def metric(title, action=None):
-            card, label, number, detail = make_overview_card(self, row)
+            card, label, number, detail = make_overview_card(self, row, detail=True)
             label.setText(title)
             if action:
                 card.setCursor(Qt.PointingHandCursor)
@@ -972,18 +972,16 @@ class RecordsPage(QWidget):
                 # 不能说「暂无记录」，提示刷新按修正后的页码重查
                 self._state_panel.show_state(
                     "当前页没有可显示的记录",
-                    f"共 {self._total} 条记录，请点刷新重新加载当前页。",
+                    f"共 {self._total} 条记录",
                     primary=("刷新", self._on_retry_clicked))
             elif self._has_active_filters():
                 self._state_panel.show_state(
                     "没有符合当前筛选条件的记录",
-                    "当前周期、类型、状态或关键词筛选下没有结果。",
                     primary=("清除筛选", self._clear_filters),
                     secondary=("刷新", self._on_retry_clicked))
             else:
                 self._state_panel.show_state(
                     "暂无售后记录",
-                    "点击「新增记录」录入第一条，或刷新重新查询。",
                     primary=("新增记录", self._on_add),
                     secondary=("刷新", self._on_retry_clicked))
             return

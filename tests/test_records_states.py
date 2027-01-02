@@ -166,6 +166,7 @@ def test_empty_database_shows_empty_state_with_actions(qapp, db):
         assert page._table.rowCount() == 0
         assert page._table_stack.currentWidget() is page._state_panel
         assert page._state_panel.title.text() == "暂无售后记录"
+        assert page._state_panel.desc.isHidden()
         assert page._state_panel.btn_primary.text() == "新增记录"
         assert page._state_panel.btn_primary.isVisible() is True
         assert page._state_panel.btn_secondary.text() == "刷新"
@@ -189,6 +190,7 @@ def test_empty_result_with_filter_offers_clear_filters(qapp, db):
             and page._lbl_stats.text() == "共 0 条"))
         assert page._table_stack.currentWidget() is page._state_panel
         assert page._state_panel.title.text() == "没有符合当前筛选条件的记录"
+        assert page._state_panel.desc.isHidden()
         assert page._state_panel.btn_primary.text() == "清除筛选"
         assert page._state_panel.btn_primary.isVisible() is True
         assert page._has_active_filters() is True

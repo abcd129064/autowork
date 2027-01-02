@@ -525,14 +525,6 @@ class AboutView(QWidget):
             QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         header_lay.addWidget(self.title_label)
 
-        self.subtitle_label = CaptionLabel(
-            "版本信息、项目链接与开放源代码许可", header)
-        # 副标题色值与 SettingsHubPage 的「修改后立即生效并自动保存」保持同源
-        self.subtitle_label.setTextColor(
-            QColor(0, 0, 0, 170), QColor(255, 255, 255, 170))
-        self.subtitle_label.setWordWrap(False)
-        header_lay.addWidget(self.subtitle_label)
-
         lay.addWidget(header)
 
     def _build_summary_card(self, lay: QVBoxLayout, show_update: bool) -> None:
@@ -805,7 +797,6 @@ class AboutView(QWidget):
         """恢复关于页 token 字排（字号/字重），与全局字体大小覆盖共存时保留层级。"""
         _apply_font_kind(self.title_label, "number")
         self.title_label.setMinimumHeight(UI_V2["type"]["number"]["line"])
-        _apply_font_kind(self.subtitle_label, "caption")
         for label, kind, weight_kind in (
                 (self.app_name_label, "title", None),
                 (self.copyright_label, "caption", None),

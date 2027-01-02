@@ -125,7 +125,7 @@ function renderDaily(daily: Array<{ date: string; count: number }>) {
       formatter: (ps: any) => {
         const p = ps[0];
         const full = dailyDates[p.dataIndex] || p.name;
-        return `${full}<br/>${p.marker}售后量：${p.value} 条（点击看当天明细）`;
+        return `${full}<br/>${p.marker}售后量：${p.value} 条`;
       }
     },
     grid: { left: 40, right: 20, top: 30, bottom: 30 },
@@ -304,7 +304,7 @@ onBeforeUnmount(() => {
         <el-card
           shadow="never"
           class="kpi-card kpi-clickable"
-          :title="`点击查看${card.label}明细`"
+          :title="`查看${card.label}明细`"
           @click="goListWith(card.query)"
         >
           <div class="kpi-body">
@@ -327,7 +327,6 @@ onBeforeUnmount(() => {
           <div class="flex justify-between items-center">
             <span class="card-title">近 90 天售后量</span>
             <div class="flex items-center gap-2">
-              <span class="chart-hint">点击某天可筛选当天记录</span>
               <el-button link type="primary" @click="goStats">
                 查看看板
               </el-button>
@@ -342,7 +341,6 @@ onBeforeUnmount(() => {
         <el-card shadow="never">
           <div class="flex justify-between items-center">
             <span class="card-title">问题类型分布</span>
-            <span class="chart-hint">点击类型可筛选该类记录</span>
           </div>
           <div ref="typeRef" class="chart-box chart-clickable" />
         </el-card>
@@ -435,11 +433,6 @@ onBeforeUnmount(() => {
 
 .chart-clickable {
   cursor: pointer;
-}
-
-.chart-hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
 }
 
 .kpi-body {

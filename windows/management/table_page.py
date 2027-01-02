@@ -575,9 +575,6 @@ class TablePage(QWidget):
                 # 行尾操作入口：文字链接样式，点击与右键同一套整行菜单
                 ops = QTableWidgetItem("操作")
                 ops.setForeground(QColor(current_accent_hex()))
-                ops.setToolTip(
-                    "点击打开操作菜单：修改 SNK 标识、打开 ToDesk、"
-                    "SSH 终端、SFTP 文件管理、查看售后记录")
                 ops.setTextAlignment(
                     Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter)
                 ops.setFlags(ops.flags() & ~Qt.ItemFlag.ItemIsEditable)

@@ -80,9 +80,9 @@ class _MemberDialog(QDialog):
         lay.setSpacing(SPACE[3])
 
         self.edt_name = self._row(lay, "成员名 *")
-        self.edt_name.setPlaceholderText("如「张工」，录入下拉靠它记忆写法")
+        self.edt_name.setPlaceholderText("如张工")
         self.edt_alias = self._row(lay, "别名")
-        self.edt_alias.setPlaceholderText("可选，表格与时间轴优先显示别名")
+        self.edt_alias.setPlaceholderText("可选")
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(SPACE[2])

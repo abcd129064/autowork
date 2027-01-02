@@ -20,7 +20,7 @@ from qfluentwidgets import (
     TableWidget, SearchLineEdit, PushButton, PrimaryPushButton, ToolButton,
     FluentIcon, ComboBox, RoundMenu, CheckBox, Action,
     TransparentDropDownPushButton, LineEdit, PlainTextEdit, FluentWindow,
-    ProgressBar, TitleLabel, BodyLabel, CaptionLabel, CalendarPicker,
+    ProgressBar, TitleLabel, BodyLabel, CalendarPicker,
     PasswordLineEdit, CardWidget, setCustomStyleSheet, qconfig, isDarkTheme,
     MessageBox, TreeWidget, MessageBoxBase, SwitchButton,
 )
@@ -121,7 +121,7 @@ class FileListPanel(QWidget):
         header.addWidget(self._lbl_title, 1)
         # 图片预览入口：标题行右侧，选中图片条目后可用
         self._btn_preview = ToolButton(FluentIcon.PHOTO, self)
-        self._btn_preview.setToolTip("预览选中图片（卡片查看 + 左右翻页）")
+        self._btn_preview.setToolTip("预览选中图片")
         self._btn_preview.setEnabled(False)
         self._btn_preview.clicked.connect(self._open_image_preview)
         header.addWidget(self._btn_preview)
@@ -132,6 +132,7 @@ class FileListPanel(QWidget):
         layout.addLayout(header)
 
         self._list = _FileNameTable(self, self)
+        self._list.setToolTip("文件名支持字符级选取")
         # 滚动模式跟随管理面板设置页的全局开关，覆盖本表默认值；不接这条联动，用户在设置里关掉平滑滚动后，这张表仍旧惯性滚动
         apply_table_smooth_mode(self._list, panel="management")
         self._list.setColumnCount(1)
@@ -182,10 +183,6 @@ class FileListPanel(QWidget):
         self._btn_collect.setEnabled(False)
         self._btn_collect.clicked.connect(self._on_collect_btn)
         layout.addWidget(self._btn_collect)
-
-        # 这行提示是面板唯一的功能发现入口：三个操作都没有常驻按钮
-        hint = CaptionLabel("拖选复制、双击打开图片、右键更多", self)
-        layout.addWidget(hint)
 
     def _apply_theme(self):
         """按当前主题应用面板背景。两个主题各一套固定色，分别对齐 qfluentwidgets 的暗底与亮底；用半透明色会把下层页面内容透出来。"""

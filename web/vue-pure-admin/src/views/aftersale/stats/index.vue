@@ -673,46 +673,45 @@ onBeforeUnmount(() => {
       <el-row :gutter="16" v-loading="loading">
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
-            地区分布<span class="chart-hint">点击扇区跳列表筛选</span>
+            地区分布
           </div>
           <div ref="regionRef" class="chart-box chart-clickable" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
-            每日售后量<span class="chart-hint">点击柱子按发生日期筛选</span>
+            每日售后量
           </div>
           <div ref="dailyRef" class="chart-box chart-clickable" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
-            我方问题占比<span class="chart-hint">点击扇区跳列表筛选</span>
+            我方问题占比
           </div>
           <div ref="ourRef" class="chart-box chart-clickable" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
-            问题类型分布<span class="chart-hint">点击条目跳列表筛选</span>
+            问题类型分布
           </div>
           <div ref="issueRef" class="chart-box chart-clickable" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
             未解决时长分布
-            <span class="chart-hint">仅统计未解决记录 · 超期越久越需优先处理</span>
           </div>
           <div ref="agingRef" class="chart-box" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
             球房售后排行 TOP10
-            <span class="chart-hint">点击条目跳列表筛选该球房</span>
+
           </div>
           <div ref="roomTopRef" class="chart-box chart-clickable" />
         </el-col>
         <el-col :xs="24" :sm="12" :lg="12" class="mb-4">
           <div class="chart-title">
             球桌售后排行 TOP10
-            <span class="chart-hint">球房·桌号联合统计 · 点击跳列表筛选</span>
+            <span class="chart-hint">按球房和桌号统计</span>
           </div>
           <div ref="tableTopRef" class="chart-box chart-clickable" />
         </el-col>

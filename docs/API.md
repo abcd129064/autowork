@@ -3680,7 +3680,7 @@ Pivot 二级导航容器页基类（顶部横排 SegmentedWidget + 下方 QStack
 | 内部主要类 / 函数（包内模块） | 说明 |
 |------|------|
 | `ComponentGalleryHub`（hub.py） | Pivot 容器：`tokens_page` / `icon_page` / `qfw_page` / `custom_page` 四个 `LazyTab` 子页 |
-| `ComponentCard` / `CatalogTab`（cards.py） | 统一展示卡（名称、来源、用途、实时预览、复制名称按钮）与支持类别下拉 + 关键词搜索的目录容器（`set_filter(keyword, category)`） |
+| `ComponentCard` / `CatalogTab`（cards.py） | 统一展示卡（名称、来源、实时预览、复制名称按钮，用途按需显示且始终可搜索）与支持类别下拉 + 关键词搜索的目录容器（`set_filter(keyword, category)`） |
 | `build_qfw_groups` / `build_icon_page`（qfw_catalog.py） | qfw 13 类共 120 项目录与 FluentIcon 全量图标墙（搜索 + 点击复制 `FluentIcon.枚举名`） |
 | `build_custom_groups`（custom_catalog.py） | 自研控件 7 组目录（输入增强 / 设置卡片 / 状态标签 / 指标展示 / 表格与委托 / 异步反馈 / 工具栏与容器） |
 | `build_styles_page`（styles_tab.py） | 语义色板、NEUTRAL 灰阶、`ui_color` 角色、字排、间距圆角、日志高亮规则与 QSS 链路展示 |

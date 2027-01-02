@@ -399,7 +399,7 @@ class MonthDetailDialog(PaymentDialog):
 
         if bill.issue:
             layout.addWidget(DetailValue(bill.issue, parent))
-        note = CaptionLabel("订单可含多月、多桌。均摊金额仅供参考，无法据此确认单桌实收。", parent)
+        note = CaptionLabel("整单可能含多月、多桌，均摊金额仅供参考。", parent)
         note.setTextColor(ui_color("secondary"), ui_color("secondary", True))
         note.setWordWrap(True)
         layout.addWidget(note)

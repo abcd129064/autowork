@@ -82,6 +82,16 @@ def _open_differences(page):
     return dialog
 
 
+def test_table_summary_description_only_for_exception_or_filter(page):
+    assert page.description.isHidden()
+    assert "球桌管理清单" in page.cards[0].toolTip()
+    page._filter_status(2)
+    assert not page.description.isHidden()
+    assert "不计催款" in page.description.text()
+    page._filter_status(0)
+    assert page.description.isHidden()
+
+
 def test_two_entry_points_share_window_and_locate_exact_bill(page):
     dialog = _open_differences(page)
     assert page._open_conflict(CUTOVER, "102") is dialog

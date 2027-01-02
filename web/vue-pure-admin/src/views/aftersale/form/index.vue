@@ -197,7 +197,7 @@ defineExpose({ getRef, resetForContinue });
         <el-form-item label="问题类型" prop="issue_type">
           <el-select
             v-model="newFormInline.issue_type"
-            placeholder="选择/输入问题类型"
+            placeholder="选择或输入"
             class="w-full"
             clearable
             filterable
@@ -220,7 +220,6 @@ defineExpose({ getRef, resetForContinue });
             v-model="newFormInline.occurred_at"
             type="date"
             class="w-full"
-            placeholder="发生日期"
             value-format="YYYY-MM-DD"
           />
         </el-form-item>
@@ -237,7 +236,7 @@ defineExpose({ getRef, resetForContinue });
             :debounce="300"
             value-key="roomName"
             clearable
-            placeholder="输入球房名搜索球桌：唯一命中自动带出，多条点选带出桌号/SNK/地区"
+            placeholder="搜索球房"
             @select="onTablePicked"
             @input="onRoomInput"
           >
@@ -257,7 +256,6 @@ defineExpose({ getRef, resetForContinue });
           <el-input
             v-model="newFormInline.table_no"
             clearable
-            placeholder="选桌自动带出"
           />
         </el-form-item>
       </re-col>
@@ -266,7 +264,7 @@ defineExpose({ getRef, resetForContinue });
         <el-form-item label="地区" prop="region">
           <el-select
             v-model="newFormInline.region"
-            placeholder="选择/输入地区（选桌自动带出）"
+            placeholder="选择或输入"
             class="w-full"
             clearable
             filterable
@@ -334,14 +332,14 @@ defineExpose({ getRef, resetForContinue });
                       </el-icon>
                     </div>
                     <div v-if="!phrases.length" class="qp-empty">
-                      暂无常用句，在下方输入添加
+                      暂无常用句
                     </div>
                   </div>
                   <div class="qp-add">
                     <el-input
                       v-model="newPhrase"
                       size="small"
-                      placeholder="输入新的常用句，回车添加"
+                      placeholder="新增常用句"
                       @keyup.enter="onAddPhrase"
                     />
                     <el-button size="small" type="primary" @click="onAddPhrase">
@@ -356,7 +354,7 @@ defineExpose({ getRef, resetForContinue });
               type="textarea"
               :rows="2"
               clearable
-              placeholder="请描述客户反馈的问题（可点右上「常用句」快速填入）"
+              placeholder="问题现象"
             />
           </div>
         </el-form-item>
@@ -446,7 +444,7 @@ defineExpose({ getRef, resetForContinue });
         <el-form-item label="响应时间" prop="response_time">
           <el-select
             v-model="newFormInline.response_time"
-            placeholder="选择/输入响应时间"
+            placeholder="选择或输入"
             class="w-full"
             clearable
             filterable
@@ -468,7 +466,6 @@ defineExpose({ getRef, resetForContinue });
           <el-input
             v-model="newFormInline.resolver"
             clearable
-            placeholder="默认上次填写"
           />
         </el-form-item>
       </re-col>
@@ -478,7 +475,7 @@ defineExpose({ getRef, resetForContinue });
           <el-input
             v-model="newFormInline.creator"
             clearable
-            :placeholder="isEdit ? '可留空则不修改' : '默认上次填写，留空由后端写登录用户'"
+            :placeholder="isEdit ? '留空不修改' : '留空用登录账号'"
           />
         </el-form-item>
       </re-col>

@@ -303,6 +303,10 @@ def test_catalog_contracts_and_text_rules(qapp):
             for bad in ("·", "•", "——"):
                 assert bad not in spec["desc"] and bad not in spec["name"]
 
+    q_specs = {s["name"]: s for g in q_groups for s in g["entries"]}
+    assert not q_specs["PushButton"]["show_desc"]
+    assert q_specs["MessageBoxBase"]["show_desc"]
+
     custom_names = {s["name"] for g in c_groups for s in g["entries"]}
     for required in ("FittedSpinBox", "FittedDoubleSpinBox", "SettingRow",
                      "SettingGroup", "YesNoSegment", "TagPill", "RateRing",

@@ -996,10 +996,7 @@ class SessionWork(QWidget):
             # 一条隧道都没有就提示暂无隧道
             self.lbl_hint.setText("暂无隧道")
         else:
-            # 顺带解释为什么行里没有 RDP，免得用户找不着，提示第二句解释 RDP 为啥不在行里，给出手动替代办法
-            self.lbl_hint.setText(
-                "断开仅关闭会话，注册保留；删除移除注册不可恢复。"
-                "RDP 未开通：现有隧道只映射远端 22 端口，请用 SSH/SFTP，已有会话在「会话窗口」查看")
+            self.lbl_hint.setText("当前隧道仅映射 22 端口，不支持 RDP")
 
     def _add_row(self, rec, running, frps_state=None, st=None):
         """把一条注册记录填成一行，11 列按序号摆好。"""
@@ -1395,10 +1392,9 @@ class VisitorWork(QWidget):
                                    "清除已保存的设备密码，账号保留",
                                    lambda: self._clear_credentials(cred.KIND_DEVICE))
         al.addLayout(btns)
-        # 底部灰字提示强调两套凭据互不覆盖，取消记住只在本次有效
+        # 两套连接方式的凭据独立保存，避免混用
         al.addWidget(_hint_label(
-            "此处填设备凭据，与 TCP 直连凭据互不覆盖；取消「记住密码」仅本次有效。"
-            "注册后的隧道列表与连接入口见「会话总览」。", add_card))
+            "设备凭据与 TCP 直连凭据独立保存", add_card))
         lay.addWidget(self.add_card)
 
         # TCP 直连表单卡，管不经 frpc 的直连会话
@@ -1499,7 +1495,7 @@ class VisitorWork(QWidget):
         tl.addSpacing(8)
         # 底部补一句直连凭据跟设备凭据分开存的说明，省得用户以为填一处通用
         tl.addWidget(_hint_label(
-            "此处填直连主机凭据，与设备凭据互不覆盖；主机可填局域网地址或 frps 转发端口。",
+            "直连凭据与设备凭据独立保存",
             self.tcp_card))
         # 先藏 TCP 卡，下面按保存的模式决定显隐
         self.tcp_card.setVisible(False)
@@ -2119,10 +2115,6 @@ class FrpsProxiesWork(QWidget):
         # 装行内链接委托，回调传 _on_proxy_ops_link 处理点击
         install_ops_links(self.table, self._on_proxy_ops_link)
 
-        self.lbl_hint = _hint_label("显示 frps 服务端已注册的代理", body)
-        # 底部灰字提示写清这里显示的是服务端数据，加到布局末尾
-        lay.addWidget(self.lbl_hint)
-
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(body)
@@ -2381,8 +2373,6 @@ class TunnelConfWork(QWidget):
         head = QHBoxLayout()
         # 卡片第一行左边写 frpc 服务器标题，紧挨着放接入点说明
         head.addWidget(BodyLabel("frpc 服务器", card))
-        # 浅灰小字说明所有访客共用这一个接入点，右面留弹簧
-        head.addWidget(_hint_label("所有访客共用的接入点", card, wrap=False))
         head.addStretch(1)
         self.lbl_state = CaptionLabel("", card)
         head.addWidget(self.lbl_state)
@@ -2450,8 +2440,6 @@ class TunnelConfWork(QWidget):
         mhead = QHBoxLayout()
         # 标题写管理通道，跟左边 frpc 服务器卡区分清楚
         mhead.addWidget(BodyLabel("管理通道", mcard))
-        # 副标题说清这张卡管在线感知和通道自检
-        mhead.addWidget(_hint_label("frps 在线感知与通道自检", mcard, wrap=False))
         mhead.addStretch(1)
         self.lbl_channel = CaptionLabel("", mcard)
         # 状态字放右上角，一眼看到感知在线不
@@ -2504,9 +2492,9 @@ class TunnelConfWork(QWidget):
         mbtns.addStretch(1)
         # 三个管理按钮加进横排后把整行放进卡片布局
         ml.addLayout(mbtns)
-        # 底部提示把质量探测开关在哪指清楚，防止老用户找不到
+        # 管理感知依赖 frps 面板及访问账号
         ml.addWidget(_hint_label(
-            "需启用 frps 面板并配置访问账号；质量探测开关在「会话总览」表上方",
+            "需启用 frps 面板并配置访问账号",
             mcard, wrap=False))
         # 管理通道卡三张卡排第二，塞进外层布局
         lay.addWidget(mcard)

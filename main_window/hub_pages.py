@@ -252,7 +252,7 @@ class SettingsHubPage(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(4)
         title_col.addWidget(TitleLabel("设置", self))
-        d = CaptionLabel("修改后立即生效并自动保存", self)
+        d = CaptionLabel("即时生效，自动保存", self)
         d.setTextColor(QColor(0, 0, 0, 170), QColor(255, 255, 255, 170))
         d.setWordWrap(False)  # 副标题固定一行，不随分段控件挤压换行
         title_col.addWidget(d)
@@ -327,7 +327,7 @@ class SettingsHubPage(QWidget):
         acts = {"auto": win._act_theme_auto, "light": win._act_theme_light,
                 "dark": win._act_theme_dark}
         g.addRow(SettingRow(
-            FluentIcon.SYNC, "主题模式", "切换浅色、深色或跟随系统",
+            FluentIcon.SYNC, "主题模式", "",
             make_combo([("跟随系统", "auto"), ("浅色", "light"),
                         ("深色", "dark")],
                        list(acts).index(mode if mode in acts else "auto"),
@@ -348,7 +348,7 @@ class SettingsHubPage(QWidget):
             int(settings.get("font_size", 10)), 10, 20, " pt",
             win._set_font_size_inline)
         g.addRow(SettingRow(
-            FluentIcon.FONT_SIZE, "字号大小", "界面文字大小",
+            FluentIcon.FONT_SIZE, "字号大小", "",
             self._spin_font_size))
 
         # 字体：ComboBox 内联
@@ -365,7 +365,7 @@ class SettingsHubPage(QWidget):
             font_items, cur_idx,
             lambda v: win._set_font_family_inline(v), width=230)
         g.addRow(SettingRow(
-            FluentIcon.FONT, "字体", "界面文字使用的字体",
+            FluentIcon.FONT, "字体", "",
             self._combo_font_family))
 
         # 缩放只给固定档位：Qt 在非整数比例下会出现半像素边框错位，档位制是绕过该渲染缺陷最省事的做法
@@ -391,7 +391,7 @@ class SettingsHubPage(QWidget):
         # 默认经典布局：老用户升级后按钮位置保持不变，面板布局作为可选项
         classic = bool(settings.get("classic_layout", True))
         g.addRow(SettingRow(
-            FluentIcon.TILES, "布局模式", "面板布局或经典布局",
+            FluentIcon.TILES, "布局模式", "",
             make_combo([("面板布局", False), ("经典布局", True)],
                        1 if classic else 0,
                        lambda v: win._on_layout_selected(
@@ -418,7 +418,7 @@ class SettingsHubPage(QWidget):
             make_switch(is_acrylic_enabled(), set_acrylic_enabled)))
         g.addRow(SettingRow(
             FluentIcon.QUIET_HOURS, "动画效果",
-            "菜单和弹窗的过渡动画，关闭后立即显示",
+            "",
             make_switch(is_animation_enabled(), set_animation_enabled)))
         # 大屏性能模式：像素阈值自动降级的手动覆盖
         g.addRow(SettingRow(
@@ -514,7 +514,7 @@ class SettingsHubPage(QWidget):
         # 按钮定宽 170：摘要文本在「全部关闭 / 自定义　N 项」之间变长变短，不定宽会让整行在每次勾选时左右跳动
         g.addRow(SettingRow(
             FluentIcon.SPEED_HIGH, "表格平滑滚动",
-            "下拉勾选各面板的平滑滚动，可多选；全部面板为总控",
+            "",
             smooth_btn))
 
         # 渲染加速状态：把两处「静默生效」的机制
@@ -576,7 +576,7 @@ class SettingsHubPage(QWidget):
                         lambda on: _persist("single_random_session_code", on))))
         g.addRow(SettingRow(
             FluentIcon.FOLDER, "生成后自动打开所在目录",
-            "单杆视频生成完成后自动用资源管理器打开输出目录",
+            "",
             make_switch(bool(settings.get("single_auto_open_dir", False)),
                         lambda on: _persist("single_auto_open_dir", on))))
         return g
@@ -625,7 +625,7 @@ class SettingsHubPage(QWidget):
                         if v == _cur_iv), 1)
         g.addRow(SettingRow(
             FluentIcon.DATE_TIME, "自动刷新间隔",
-            "两次数据库检查之间的时间",
+            "",
             make_combo(_interval_items, _iv_idx,
                        lambda v: (aftersale_db.set_auto_refresh_interval(v),
                                   _apply()))))
@@ -662,7 +662,7 @@ class SettingsHubPage(QWidget):
                         if v == _cur_iv), 1)
         g.addRow(SettingRow(
             FluentIcon.DATE_TIME, "自动刷新间隔",
-            "两次数据库检查之间的时间",
+            "",
             make_combo(_interval_items, _iv_idx,
                        lambda v: (ledger_db.set_auto_refresh_interval(v),
                                   _apply()))))
@@ -745,7 +745,7 @@ class SettingsHubPage(QWidget):
                             {"restore_remote_sessions": v}))))
 
         g.addRow(SettingRow(
-            FluentIcon.PEOPLE, "SSH 用户名", "远程主机的登录用户名",
+            FluentIcon.PEOPLE, "SSH 用户名", "",
             make_line_edit(str(settings.get("ssh_user", "") or ""),
                            lambda t: win._save_settings(
                                {"ssh_user": t.strip()}),
@@ -759,7 +759,7 @@ class SettingsHubPage(QWidget):
                            "SSH 密码", password=True)))
 
         g.addRow(SettingRow(
-            FluentIcon.FOLDER, "SFTP 默认路径", "远程文件传输的起始目录",
+            FluentIcon.FOLDER, "SFTP 默认路径", "",
             make_line_edit(str(settings.get("sftp_default_remote_path", "") or ""),
                            lambda t: win._save_settings(
                                {"sftp_default_remote_path": t.strip()}),
@@ -789,7 +789,7 @@ class SettingsHubPage(QWidget):
             _e.editingFinished.connect(_save_frpc)
 
         g.addRow(SettingRow(
-            FluentIcon.CONNECT, "FRP 服务器地址", "内网穿透服务器地址", e_addr))
+            FluentIcon.CONNECT, "FRP 服务器地址", "", e_addr))
         g.addRow(SettingRow(
             FluentIcon.SPEED_HIGH, "FRP 服务器端口", "默认 7000", e_port))
         g.addRow(SettingRow(
@@ -806,7 +806,7 @@ class SettingsHubPage(QWidget):
 
         g.addRow(SettingRow(
             FluentIcon.ROBOT, "启用 AI 日志分析",
-            "对采集的 SSH 日志做智能分析",
+            "",
             make_switch(bool(settings.get("forensic_ai_analysis", True)),
                         lambda v: win._save_settings(
                             {"forensic_ai_analysis": v}))))
@@ -870,7 +870,7 @@ class SettingsHubPage(QWidget):
         e_model.editingFinished.connect(_save_model)
 
         g.addRow(SettingRow(FluentIcon.PALETTE, "模型厂商",
-                            "OpenAI 兼容接口的服务商", combo))
+                            "", combo))
         g.addRow(SettingRow(FluentIcon.VPN, "API Key",
                             "按厂商分别保存，清空即删除当前厂商的 Key",
                             e_key))
@@ -905,7 +905,7 @@ class SettingsHubPage(QWidget):
                                {"upload_port": _int_or(t.strip(), 22)}),
                            "端口号（默认 22）", width=120)))
         g.addRow(SettingRow(
-            FluentIcon.FOLDER, "远程目录", "服务器上的存储路径",
+            FluentIcon.FOLDER, "远程目录", "",
             make_line_edit(
                 str(settings.get("upload_remote_dir",
                                  "/lhcos-data/videos") or ""),
@@ -975,8 +975,8 @@ class SettingsHubPage(QWidget):
                             {"home_log_exclude_frp": bool(v)}))))
 
         tip = CaptionLabel(
-            "按序匹配，命中行整行着色\n"
-            "正则写法与 Python re 一致，示例 ERROR|Exception", parent)
+            "按序匹配\n"
+            "正则示例：ERROR|Exception", parent)
         # 说明必须换行：窄窗口下不换行会被直接截断，用户看不到正则写法约定
         tip.setWordWrap(True)
         tip.setTextColor(QColor(0, 0, 0, 170), QColor(255, 255, 255, 170))

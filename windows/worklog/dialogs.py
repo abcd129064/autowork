@@ -69,7 +69,7 @@ class _TemplateNameDialog(QDialog):
         lay.setContentsMargins(SPACE[5], SPACE[4], SPACE[5], SPACE[4])
         lay.setSpacing(SPACE[3])
         self.edt = LineEdit(self)
-        self.edt.setPlaceholderText("模板名称，如每日站会")
+        self.edt.setPlaceholderText("如每日站会")
         self.edt.setText(initial)
         lay.addWidget(self.edt)
         foot = QHBoxLayout()
@@ -188,7 +188,7 @@ class EditWorklogDialog(QDialog):
 
         r = _FieldRow("工作内容", body, required=True)
         self.edt_title = LineEdit(body)
-        self.edt_title.setPlaceholderText("做了什么，一句话讲清")
+        self.edt_title.setPlaceholderText("工作内容")
         r.ctl.addWidget(self.edt_title, 1)
         lay.addWidget(r)
 

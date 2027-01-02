@@ -125,7 +125,7 @@ class SignerStatsDialog(MessageBoxBase):
         rows = list(stats or [])
         self.titleLabel = TitleLabel("署名统计", self)
         self.contentLabel = CaptionLabel(
-            "各署名的四分类计数与总和（与在线模板计数表同口径）", self)
+            "统计口径与在线模板一致", self)
         self.viewLayout.addWidget(self.titleLabel)
         self.viewLayout.addWidget(self.contentLabel)
 

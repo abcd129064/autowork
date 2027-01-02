@@ -73,7 +73,7 @@ class RecycleBinDialog(QDialog):
         title = TitleLabel("记录回收站", head)
         title.setFont(px_font(TYPE_SCALE_PX["lg"], FONT_WEIGHTS["bold"]))
         lay.addWidget(title)
-        sub = CaptionLabel("已删除的记录在此保留，恢复后重新进入统计", head)
+        sub = CaptionLabel("恢复后重新计入统计", head)
         sub.setFont(px_font(TYPE_SCALE_PX["sm"]))
         sub.setTextColor(*text_color_tier(3))
         lay.addWidget(sub)

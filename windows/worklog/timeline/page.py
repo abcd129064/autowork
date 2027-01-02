@@ -169,10 +169,6 @@ class TimelinePage(WorklogPage):
         bar.addWidget(self.date_box)
 
         bar.addRight()
-        self._note = CaptionLabel("时间轴为只读回看视图", bar)
-        self._note.setFont(px_font(TYPE_SCALE_PX["sm"]))
-        self._note.setTextColor(*text_color_tier(3))
-        bar.addWidget(self._note)
         self.lay.addWidget(bar)
 
     # 取数

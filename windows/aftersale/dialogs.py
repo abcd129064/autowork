@@ -195,11 +195,6 @@ class QuickPhraseDialog(QDialog):
             UI["space"]["md"], UI["space"]["md"])
         root.setSpacing(UI["space"]["sm"])
 
-        tip = CaptionLabel(
-            "点击复制", self)
-        tip.setWordWrap(True)
-        root.addWidget(tip)
-
         self._list = QListWidget(self)
         self._list.setFixedHeight(UI["size"]["quick_list"])
         self._list.setSelectionMode(
@@ -213,7 +208,7 @@ class QuickPhraseDialog(QDialog):
         add_row = QHBoxLayout()
         add_row.setSpacing(UI["space"]["xs"])
         self._input = LineEdit(self)
-        self._input.setPlaceholderText("输入新的常用句，回车或点「添加」…")
+        self._input.setPlaceholderText("新增常用句")
         self._input.returnPressed.connect(self._on_add)
         add_row.addWidget(self._input, 1)
         self._btn_add = PushButton(FluentIcon.ADD, "添加", self)

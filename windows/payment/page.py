@@ -213,6 +213,7 @@ class PaymentPage(QWidget):
 
         self.description = CaptionLabel(self)
         self.description.setWordWrap(True)
+        self.description.hide()
         self.query_layout = QGridLayout()
         self.query_layout.setSpacing(SPACE["xs"])
         self.query_layout.setColumnStretch(0, 1)
@@ -847,29 +848,34 @@ class PaymentPage(QWidget):
         all_rows, unpaid, rooms, trials = annual.groups(**filters) if annual else self.model.groups(month, **filters)
         if self.view == TABLES:
             rows = self._table_rows(all_rows, unpaid, rooms, month, ready)
-            note = (
-                ("按球桌管理清单统计，含退单和手动版本，排除公司测试。" if live and has_roster
-                 else "球桌清单尚未更新，暂按历史台账展示。" if live
-                 else "右键历史月份可修改支付状态，已确认的接口补缴优先。"),
-                "按所选账期的已付状态统计，零元账单不作为收款凭证。",
-                "选月未付按账期统计，试用和未核实的账单不计入催款。",
-                "含买断、未填、待核对等状态。" if live else "含买断、免赠、未填等表格状态。"
-            )[self.status_index]
+            scopes = (
+                "球桌管理清单含退单和手动版本，排除公司测试" if live and has_roster
+                else "历史台账以已确认的接口补缴为准" if not live else "",
+                "零元账单不计收款",
+                "试用和待核账单不计催款",
+                "含买断、未填、待核对等状态" if live else "含买断、免赠、未填等状态",
+            )
+            for card, scope in zip(self.cards, scopes):
+                card.setToolTip(scope if not annual else "")
+            note = "球桌清单尚未更新，暂按历史台账展示。" if live and not has_roster else ""
+            if self.status_index:
+                note = " ".join(part for part in (note, scopes[self.status_index]) if part)
         elif self.view == ROOMS:
             rows = rooms
-            note = ("仅列正式合同已开始、当期应付金额大于零且未付的桌台。催款前请核实减免与到账情况。"
+            note = ("仅列已起收的正式合同，当期应付大于零且未付。催款前核实减免与到账情况。"
                     if live and "contracts" in self.model.ledger.table_meta
-                    else "同一场地只列一次。催款前请核实当期应付、减免与到账情况。")
+                    else "催款前核实当期应付、减免与到账情况。")
         else:
             rows = [r for r in trials if month in self.model.paid[r.row]] if not annual and self.only.isChecked() else trials
-            note = "曾有已付记录且仍标为试用。首个已付月按现有记录计算，当前试用状态需到后台核实。"
+            note = "首个已付月按现有记录计算，试用状态需后台核实。"
         if annual:
             note = {
-                TABLES: "每桌只列一次。不同月份有已付和未付时，两项都计入。待同步月份不算未付。",
-                ROOMS: "按球房和场地汇总可催款月份。未付桌数按桌去重，逐月列出欠费桌号。",
-                TRIALS: "仅列年内有实际付款且当前仍处于试用状态的桌台。首个和最近已付月限所选年度。",
+                TABLES: "已付与未付可同时计入，待同步月份不计未付。",
+                ROOMS: "未付桌数按桌去重，逐月列出欠费桌号。",
+                TRIALS: "仅统计所选年度内的付款记录，试用状态需后台核实。",
             }[self.view]
         self.description.setText(note)
+        self.description.setVisible(bool(note))
         self.headers = self._column_headers(index)
         if self.view == TABLES:
             self.headers.append("备注")

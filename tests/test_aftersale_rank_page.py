@@ -126,6 +126,8 @@ def test_rank_page_load_summary_and_cards(qapp, db):
         assert page._card_rooms[2].text() == "2"
         assert page._card_total[2].text() == "4"
         assert page._card_unresolved[2].text() == "2"
+        for card in (page._card_rooms, page._card_tables, page._card_total, page._card_unresolved):
+            assert card[3] is None
         # 图表行数与表格一致
         assert len(page._chart._rows) == page._table.rowCount()
         # 操作列含「下钻」（球房全局榜）

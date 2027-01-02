@@ -324,7 +324,7 @@ class DahuaCameraWork(QWidget):
 
         # 这一段连着处理布局和间距和界面控件，前后顺序接起来看更清楚
         self._ed_addr = LineEdit(login_card)
-        self._ed_addr.setPlaceholderText("设备地址，支持隧道 host:port")
+        self._ed_addr.setPlaceholderText("host:port")
         _field("服务器地址", self._ed_addr)
         self._ed_user = LineEdit(login_card)
         self._ed_user.setText("admin")
@@ -392,7 +392,7 @@ class DahuaCameraWork(QWidget):
         pv.addWidget(self._preview, 1)
         self._pv_layout = pv  # 全屏时借出画布，退出时按索引还原
         self._lb_pv_hint = CaptionLabel(
-            "连接后点击「开始预览」", preview_card)
+            "未预览", preview_card)
         pv.addWidget(self._lb_pv_hint)
         pbar = QHBoxLayout()
         self._btn_play = PrimaryPushButton(FluentIcon.VIDEO, "开始预览", preview_card)
@@ -474,7 +474,7 @@ class DahuaCameraWork(QWidget):
 
         # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         self._ptz_note = CaptionLabel(
-            "方向/预置点仅 PT 机型有效；固定镜头机型此区域置灰。", ptz_card)
+            "仅云台机型支持", ptz_card)
         self._ptz_note.setWordWrap(True)
         ptz.addWidget(self._ptz_note)
         ptz.addStretch(1)
@@ -486,7 +486,6 @@ class DahuaCameraWork(QWidget):
         phead = QHBoxLayout()
         phead.addWidget(BodyLabel("预置点", self._preset_panel))
         phead.addStretch(1)
-        phead.addWidget(CaptionLabel("PTZ Preset(SET/GOTO/DEL)", self._preset_panel))
         pp.addLayout(phead)
 
         # 先把布局和间距准备好，再接着处理业务方法调用，几步连着做完

@@ -19,7 +19,7 @@ from windows.camera.camera_page import _PreviewCanvas
 
 logger = logging.getLogger(__name__)
 
-_TOP_NOTE = "全部参数按通道生效；能力位不支持的控件置灰"
+_TOP_NOTE = "参数按通道生效"
 _TIP_NA = "设备侧未开放：core/dahua_sdk 暂无该字段的读写接口，按设计稿置灰占位"
 
 # 固件收写入但不落库时的提示，写后读回比对才发现
@@ -1167,11 +1167,6 @@ class EncodePage(QWidget):
         head.addWidget(_badge(card, "P3 只读", "p3"))
         head.addStretch(1)
         v.addLayout(head)
-        desc = CaptionLabel(
-            "聚焦模式 / 当前焦距 / 变倍位置 / 对焦状态 —— 只读展示。", card)
-        set_label_tone(desc, "secondary")
-        desc.setWordWrap(True)
-        v.addWidget(desc)
         self._lb_focus = CaptionLabel("未读取", card)
         set_label_tone(self._lb_focus, "secondary")
         self._lb_focus.setWordWrap(True)
@@ -1412,7 +1407,7 @@ class EncodePage(QWidget):
                 set_label_tone(self._lb_state, "warning")
             else:
                 # 把显示文案和样式外观放在一起做，处理完的结果直接给后面用
-                self._lb_state.setText("已读取（改完点各卡片「应用」）")
+                self._lb_state.setText("已读取")
                 set_label_tone(self._lb_state, "success")
             _toast(self, "已读取全部" if not pending["bad"]
                    else f"读取完成，{pending['bad']} 项失败",

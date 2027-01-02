@@ -216,8 +216,7 @@ class SettingsPage(QWidget):
         vbox.setSpacing(8)
         vbox.addWidget(BodyLabel("性能", card))
         vbox.addWidget(CaptionLabel(
-            "仅影响售后面板的菜单/下拉动画与记录列表滚动表现；"
-            "未单独拨动时跟随主界面全局开关", card))
+            "默认跟随全局设置", card))
         # 菜单弹出动画
         row_ani = QHBoxLayout()
         row_ani.setSpacing(8)

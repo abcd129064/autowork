@@ -421,7 +421,9 @@ class RankPage(QWidget):
         cards_row = QHBoxLayout()
         cards_row.setSpacing(8)
         self._card_rooms = self._make_card(cards_row)
+        self._card_rooms[0].setToolTip("去重后非空球房数")
         self._card_tables = self._make_card(cards_row)
+        self._card_tables[0].setToolTip("按球房和桌号去重")
         self._card_total = self._make_card(cards_row)
         self._card_unresolved = self._make_card(cards_row)
         root.addLayout(cards_row)
@@ -578,7 +580,7 @@ class RankPage(QWidget):
         return QDate.currentDate()
 
     def _make_card(self, layout) -> tuple:
-        """造一张概览卡挂到布局上，返回 (卡片, 标签, 数字, 说明) 四元组。"""
+        """创建只显示标题和数值的概览卡。"""
         return make_overview_card(self, layout)
 
     # 筛选条件
@@ -777,35 +779,27 @@ class RankPage(QWidget):
         base = "font-size: 24px; font-weight: 500; background: transparent;"
 
         # 四张卡按固定顺序解包元组，元组结构由 _make_card 保证
-        _c, lbl, num, sub = self._card_rooms
+        _c, lbl, num, _ = self._card_rooms
         lbl.setText("覆盖球房")
         num.setText(str(int(s.get("rooms") or 0)))
         set_label_tone(num, "number", base)
-        # 副标题写明「去重」：球房数不等于记录里出现过的球房次数，不写清楚会有人拿它跟记录数相除来核对占比
-        sub.setText("去重非空球房数")
 
-        _c, lbl, num, sub = self._card_tables
+        _c, lbl, num, _ = self._card_tables
         lbl.setText("覆盖球桌")
         num.setText(str(int(s.get("tables") or 0)))
         set_label_tone(num, "number", base)
-        # 球桌的唯一键是「球房 + 桌号」，不是桌号本身：
-        # 各家球房的 1 号桌是同一串字符，按桌号去重会把它们合成一张
-        sub.setText("按球房与桌号去重")
 
-        _c, lbl, num, sub = self._card_total
+        _c, lbl, num, _ = self._card_total
         lbl.setText("记录总数")
         num.setText(str(total))
         set_label_tone(num, "number", base)
-        # 总数受左侧筛选影响，副标题点明口径，免得有人拿它跟售后首页的累计数对不上就来报 bug
-        sub.setText("当前筛选口径")
 
         # 最后一张才可能染色，前三张固定用基础样式重置，防止上一次的样式残留到别的卡上
-        _c, lbl, num, sub = self._card_unresolved
+        _c, lbl, num, _ = self._card_unresolved
         lbl.setText("未解决")
         num.setText(str(unresolved))
         # 未解决为 0 时去掉染色：0 还标红会让人以为还有积压要处理
         set_label_tone(num, "danger" if unresolved else "number", base)
-        sub.setText("待处理积压" if unresolved else "全部已处理")
 
     def _update_rank_title(self):
         """按层级与下钻状态更新标题与面包屑。下钻时标题固定写「球桌」：下钻后的榜单本来就是该球房下的球桌，沿用「球房排行」会与内容自相矛盾。"""

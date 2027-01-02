@@ -83,8 +83,8 @@ def _hex_rgba(hex_color: str, alpha: int) -> str:
     return f"rgba({r}, {g}, {b}, {alpha})"
 
 
-def make_overview_card(parent, layout) -> tuple:
-    """造一张概览卡挂到 layout 上，返回 (卡片, 标题, 数字, 说明) 四元组。"""
+def make_overview_card(parent, layout, *, detail=False) -> tuple:
+    """概览卡默认只显示标题和数值，启用 detail 时增加分项。"""
     card = CardWidget(parent)
     lay = QVBoxLayout(card)
     lay.setContentsMargins(14, 10, 14, 10)
@@ -92,10 +92,11 @@ def make_overview_card(parent, layout) -> tuple:
     lbl = CaptionLabel("", card)
     num = QLabel("0", card)
     num.setStyleSheet("font-size: 24px; font-weight: 500; background: transparent;")
-    sub = CaptionLabel("", card)
     lay.addWidget(lbl)
     lay.addWidget(num)
-    lay.addWidget(sub)
+    sub = CaptionLabel("", card) if detail else None
+    if sub is not None:
+        lay.addWidget(sub)
     layout.addWidget(card, 1)
     return (card, lbl, num, sub)
 

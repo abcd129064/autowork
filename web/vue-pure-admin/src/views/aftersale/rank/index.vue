@@ -84,9 +84,8 @@ function renderRank() {
         if (!row) return "";
         return (
           `<b>${row.name}</b><br/>售后量：${row.total} 条（${row.share}%）` +
-          `<br/>未解决：${row.unresolved} · 我方问题：${row.our_problem}` +
-          `<br/>最近发生：${row.last_occurred || "-"}` +
-          `<br/><span style="color:#909399">点击跳记录列表</span>`
+          `<br/>未解决：${row.unresolved}　我方问题：${row.our_problem}` +
+          `<br/>最近发生：${row.last_occurred || "-"}`
         );
       }
     },
@@ -344,7 +343,7 @@ function onTableSort(data: { prop: string; order: string | null }) {
           {{ card.value }}
         </div>
       </div>
-      <div class="summary-hint">跟随上方筛选口径 · 占比按记录总数计算</div>
+      <div class="summary-hint">占比按记录总数计算</div>
     </div>
 
     <!-- ③④ 两级排行：左图右表 -->
@@ -398,7 +397,6 @@ function onTableSort(data: { prop: string; order: string | null }) {
         <el-col :xs="24" :lg="10">
           <div class="chart-title">
             {{ chartTitle }}
-            <span class="chart-hint">点击条目跳记录列表筛选</span>
           </div>
           <div
             ref="rankRef"
@@ -409,13 +407,6 @@ function onTableSort(data: { prop: string; order: string | null }) {
         <el-col :xs="24" :lg="14">
           <div class="chart-title">
             明细排行
-            <span class="chart-hint">
-              {{
-                level === "room"
-                  ? "点球房行下钻该球房桌号榜"
-                  : "点行跳记录列表 · 列头可排序"
-              }}
-            </span>
           </div>
           <el-table
             :data="rows"
@@ -601,11 +592,6 @@ function onTableSort(data: { prop: string; order: string | null }) {
   display: flex;
   align-items: baseline;
   gap: 8px;
-}
-
-.chart-hint {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
 }
 
 .chart-clickable {

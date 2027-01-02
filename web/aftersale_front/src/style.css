@@ -78,7 +78,6 @@ body { font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; fon
 .kpi .num { font-size: 24px; font-weight: 600; margin-top: 2px; }
 .kpi .num.g { color: var(--success); } .kpi .num.r { color: var(--danger); }
 .kpi .num.b { color: var(--info); } .kpi .num.y { color: var(--warning); } .kpi .num.a { color: var(--accent-d); }
-.kpi .sub { font-size: 11px; color: var(--td); }
 
 .filter-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 16px;
   background: var(--surface); border: 1px solid var(--border); }
@@ -112,7 +111,6 @@ body { font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; fon
 .charts-panel { background: var(--surface); border: 1px solid var(--border); margin-bottom: 12px; min-width: 0; }
 .charts-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .charts-head b { font-size: 13px; }
-.charts-head .hint { font-size: 11px; color: var(--td); }
 .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 14px; }
 /* 打破 grid 1fr 的 min-content 约束：否则 ECharts 固定宽 canvas 会顶住轨道，窗口缩小时整页横向溢出 */
 .chart-card { border: 1px solid var(--el-border-color-lighter); padding: 8px 10px 4px; background: var(--el-fill-color-blank); min-width: 0; }

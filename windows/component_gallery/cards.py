@@ -23,11 +23,12 @@ CARD_HEIGHT = 208
 
 
 def entry(name, desc, factory, source="qfluentwidgets", width=CARD_WIDTH,
-          height=CARD_HEIGHT, wide=False):
+          height=CARD_HEIGHT, wide=False, show_desc=False):
     """构造一条目录项规格：factory(parent) 返回可直接交互的预览控件。"""
     return {
         "name": str(name),
         "desc": str(desc),
+        "show_desc": bool(show_desc),
         "factory": factory,
         "source": str(source),
         "width": int(width),
@@ -129,7 +130,7 @@ class CopyTile(QAbstractButton):
 
 
 class ComponentCard(SimpleCardWidget):
-    """组件名称、来源与说明在上，实物预览占满余下空间。"""
+    """组件名称、来源与必要说明在上，实物预览占满余下空间。"""
 
     def __init__(self, spec, category="", parent=None):
         super().__init__(parent)
@@ -161,15 +162,17 @@ class ComponentCard(SimpleCardWidget):
         # qfw 组件在分组标题处统一标明来源，自研组件逐项列出模块。
         if spec["source"] != "qfluentwidgets":
             box.addWidget(make_secondary_label(spec["source"], self))
-        self.desc_label = make_secondary_label(spec["desc"], self)
-        self.desc_label.setWordWrap(True)
-        self.desc_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        line = max(TYPE["caption"]["line"], self.desc_label.fontMetrics().lineSpacing())
-        desc_width = spec["width"] - pad * 2
-        fits = self.desc_label.fontMetrics().horizontalAdvance(spec["desc"]) <= desc_width
-        self.desc_label.setFixedHeight(line if spec["wide"] and fits else line * 2)
-        box.addWidget(self.desc_label)
-        box.addSpacing(SPACE["2xs"])
+        self.desc_label = None
+        if spec.get("show_desc") and spec["desc"]:
+            self.desc_label = make_secondary_label(spec["desc"], self)
+            self.desc_label.setWordWrap(True)
+            self.desc_label.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+            line = max(TYPE["caption"]["line"], self.desc_label.fontMetrics().lineSpacing())
+            desc_width = spec["width"] - pad * 2
+            fits = self.desc_label.fontMetrics().horizontalAdvance(spec["desc"]) <= desc_width
+            self.desc_label.setFixedHeight(line if spec["wide"] and fits else line * 2)
+            box.addWidget(self.desc_label)
+            box.addSpacing(SPACE["2xs"])
 
         # 交互示例使用真实控件。表格和设置行直接铺开，普通控件在预览区居中。
         preview = QFrame(self)
@@ -294,8 +297,6 @@ class CatalogTab(QWidget):
         header = QHBoxLayout()
         header.setSpacing(SPACE["sm"])
         header.addWidget(section_title(group["title"], section))
-        if group.get("desc"):
-            header.addWidget(make_secondary_label(group["desc"], section))
         header.addStretch(1)
         if all(spec["source"] == "qfluentwidgets" for spec in group["entries"]):
             header.addWidget(make_secondary_label("qfluentwidgets", section))

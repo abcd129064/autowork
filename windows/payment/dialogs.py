@@ -238,7 +238,7 @@ class ReminderDialog(PaymentDialog):
         content.setReadOnly(True)
         content.setPlainText(message)
         self.viewLayout.addWidget(content, 1)
-        self.viewLayout.addWidget(CaptionLabel("仅复制到剪贴板，不会发送消息。", self.widget))
+        self.viewLayout.addWidget(CaptionLabel("仅复制，不发送", self.widget))
 
     def validate(self):
         QApplication.clipboard().setText(self.copy_text)

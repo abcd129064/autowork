@@ -89,14 +89,9 @@ def test_about_page_structure_and_legacy_contract(page):
     assert isinstance(page.on_check_update, type(None))
     assert page.version_text and isinstance(page.version_text, str)
     assert page.version_text in page.version_label.text()
-    # 头部与 SettingsHubPage 同源：TitleLabel + 单行 CaptionLabel 副标题，无横幅色块
     assert isinstance(page.title_label, TitleLabel)
-    assert isinstance(page.subtitle_label, CaptionLabel)
     assert page.title_label.text() == "关于"
-    assert page.subtitle_label.text()
-    assert not page.subtitle_label.wordWrap()
-    assert page.subtitle_label.lightColor.alpha() == 170
-    assert page.subtitle_label.darkColor.alpha() == 170
+    assert not hasattr(page, "subtitle_label")
     assert not page.findChildren(QFrame, "aboutHeroBanner")
     assert not hasattr(page, "hero_banner")
     assert not hasattr(page, "hero_icon_label")

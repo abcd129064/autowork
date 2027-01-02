@@ -54,7 +54,7 @@ class SignerSettingsCard(CardWidget):
         vbox = _card_vbox(self)
         vbox.addWidget(BodyLabel("默认署名", self))
         vbox.addWidget(CaptionLabel(
-            "录入页署名的预填值\n与批量整理的筛选署名共用同一配置", self))
+            "与批量整理共用署名", self))
         row = QHBoxLayout()
         row.setSpacing(UI_V2["space"]["xs"])
         self.sign_edit = LineEdit(self)
@@ -95,7 +95,6 @@ class AutoRefreshCard(CardWidget):
         super().__init__(parent)
         vbox = _card_vbox(self)
         vbox.addWidget(BodyLabel("自动刷新", self))
-        vbox.addWidget(CaptionLabel("数据变化时自动刷新，不打断当前浏览", self))
         row_sw, self.sw_enabled = _switch_row(
             self, "自动刷新记录", ledger_db.auto_refresh_enabled(), self._on_toggle)
         vbox.addLayout(row_sw)
@@ -184,7 +183,6 @@ class SettingsPage(QWidget):
         card = CardWidget(parent)
         vbox = _card_vbox(card)
         vbox.addWidget(BodyLabel("性能", card))
-        vbox.addWidget(CaptionLabel("仅影响跑视频面板的菜单动画与记录列表滚动表现", card))
         row_ani, self.sw_animation = _switch_row(
             card, "菜单弹出动画", get_animation("video"),
             self._on_animation_toggled, "关闭后菜单直接弹出无过渡")

@@ -349,7 +349,7 @@ class RoomPage(QWidget):
             show_info_bar(f"球房刷新失败，仍显示上次数据：{first_line}", "warning",
                           title="同步失败", parent=self, duration=5000)
         else:
-            self._lbl_info.setText("球房数据加载失败，请点同步数据重试")
+            self._lbl_info.setText("球房数据加载失败，可重试同步")
             show_info_bar(first_line, "error", title="球房数据加载失败",
                           parent=self, duration=5000)
 
@@ -432,7 +432,7 @@ class RoomPage(QWidget):
         if self._all_rooms:
             self._batch_ctl.refresh_count_label(force=True)
         elif not (self._worker and self._worker.isRunning()):
-            self._lbl_info.setText("暂无球房数据，请点同步数据")
+            self._lbl_info.setText("暂无球房数据")
 
     def _count_base_and_tips(self):
         """底部计数主体与筛选提示，选中提示由批量控制器追加。"""

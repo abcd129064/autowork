@@ -34,7 +34,7 @@ class PortFakeWidget(QWidget):
         v.setSpacing(8)
 
         tip = CaptionLabel(
-            "占用后真实监听端口，支持多个同时占用，关闭弹窗自动释放", self)
+            "关闭弹窗自动释放端口", self)
         # 允许折行：窄窗口下说明不会被截断
         tip.setWordWrap(True)
         v.addWidget(tip)

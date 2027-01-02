@@ -95,6 +95,7 @@ def test_four_states_and_actions(qapp, db_env, monkeypatch):
         page._sync_view_state()
         assert page._table_stack.currentWidget() is page._state_panel
         assert page._state_panel.title.text() == "未找到匹配记录"
+        assert page._state_panel.desc.isHidden()
         assert page._state_panel.btn_secondary.isVisible() is False or page.isVisible() is False
         loads.clear()
         page._state_panel._on_secondary()  # 「查看全部记录」回调

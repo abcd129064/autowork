@@ -58,22 +58,18 @@
           <div class="kpi a" @click="setKpi('all')">
             <div class="lab">售后总数</div>
             <div class="num a">{{ stats.total ?? '-' }}</div>
-            <div class="sub">全库记录</div>
           </div>
           <div class="kpi g" @click="setKpi('unresolved')">
             <div class="lab">未解决</div>
             <div class="num r">{{ stats.unresolved ?? '-' }}</div>
-            <div class="sub">待跟进:点击筛选</div>
           </div>
           <div class="kpi b" @click="setKpi('initiative')">
-            <div class="lab">我们主动发起</div>
+            <div class="lab">主动发起</div>
             <div class="num b">{{ stats.initiative ?? '-' }}</div>
-            <div class="sub">点击筛选</div>
           </div>
           <div class="kpi y" @click="setKpi('our')">
             <div class="lab">我方问题</div>
             <div class="num y">{{ stats.our_problem ?? '-' }}</div>
-            <div class="sub">点击筛选</div>
           </div>
         </div>
 
@@ -81,7 +77,6 @@
         <div class="charts-panel">
           <div class="charts-head">
             <b>图表统计</b>
-            <span class="hint">跟随上方筛选条件</span>
             <div style="flex:1"></div>
             <el-switch v-model="chartsVisible" size="small" style="--el-switch-on-color: var(--accent)" />
           </div>
@@ -93,7 +88,6 @@
             <!-- 自定义图表（二期 A） -->
             <div class="chart-card" style="grid-column:1 / -1">
               <div class="c-title">自定义图表
-                <span style="font-weight:400;color:var(--td);margin-left:8px;font-size:11px">自由组合维度与度量</span>
               </div>
               <div class="cust-toolbar">
                 <span class="lbl">维度</span>
@@ -207,7 +201,7 @@
         <div class="it"><span class="k">是否解决</span><span class="v">{{ dlg.row.resolved || '—' }}</span></div>
         <div class="it"><span class="k">解决人</span><span class="v">{{ dlg.row.resolver || '—' }}</span></div>
         <div class="it"><span class="k">响应时间</span><span class="v">{{ dlg.row.response_time || '—' }}</span></div>
-        <div class="it"><span class="k">我们主动发起</span><span class="v">{{ dlg.row.is_initiative || '否' }}</span></div>
+        <div class="it"><span class="k">主动发起</span><span class="v">{{ dlg.row.is_initiative || '否' }}</span></div>
         <div class="it"><span class="k">是否我们的问题</span><span class="v">{{ dlg.row.is_our_problem || '否' }}</span></div>
         <div class="it full"><span class="k">解决方案</span><span class="v">{{ dlg.row.solution || '—' }}</span></div>
       </div>

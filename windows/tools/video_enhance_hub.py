@@ -94,12 +94,13 @@ def _page_head(parent, title, sub):
     f.setWeight(QFont.Bold)          # qfw TitleLabel 默认 DemiBold，稿要 700
     t.setFont(f)
     v.addWidget(t)
-    s = CaptionLabel(sub, head)
-    sf = QFont(s.font())
-    sf.setPixelSize(TYPE_SCALE_PX["base"])
-    s.setFont(sf)
-    s.setWordWrap(True)
-    v.addWidget(s)
+    if sub:
+        s = CaptionLabel(sub, head)
+        sf = QFont(s.font())
+        sf.setPixelSize(TYPE_SCALE_PX["base"])
+        s.setFont(sf)
+        s.setWordWrap(True)
+        v.addWidget(s)
     return head
 
 
@@ -348,9 +349,7 @@ class EnhanceTaskPage(VePage):
 
     def __init__(self, hub, parent=None):
         # 把业务方法调用和布局和间距放在一起做，处理完的结果直接给后面用
-        super().__init__(hub, "增强任务",
-                        "批量添加录像，按「滤镜调参 / 编码输出」的当前参数逐个跑 ffmpeg；"
-                        "单条失败只标红该行，不中断整批", parent)
+        super().__init__(hub, "增强任务", "", parent)
         self.setObjectName("veTaskPage")
         body = QWidget(self)
         _transparent(body)
@@ -362,8 +361,7 @@ class EnhanceTaskPage(VePage):
         self.strip = _StatStrip(["队列中", "进行中", "已完成", "失败", "总进度"], body)
         bl.addWidget(self.strip)
 
-        card, cv, right = _card(body, "任务列表",
-                               "勾选的行才会被跑；「开始增强」期间参数改动不影响已启动的批次")
+        card, cv, right = _card(body, "任务列表", "运行中的任务不受参数修改影响")
         # QSplitter 只认 minimumHeight：220 表格加标题与底部按钮行需约 340，不设下限会被压到 144 高导致表格盖住「开始增强」按钮
         card.setMinimumHeight(340)
         self.btn_add = PushButton(FluentIcon.FOLDER_ADD, "添加文件", card)
@@ -897,15 +895,12 @@ class FilterPage(VePage):
 
     def __init__(self, hub, parent=None):
         # 这组调用配合完成一段连贯处理，结果留给后面接着用
-        super().__init__(hub, "滤镜调参",
-                        "滤镜固定顺序：去噪 → 放大 → 锐化 → 色彩 → 补帧。"
-                        "先降噪再放大，避免把噪声一起放大；锐化放在放大之后，锐的是插值边缘。",
-                        parent)
+        super().__init__(hub, "滤镜调参", "处理顺序：去噪、放大、锐化、色彩、补帧", parent)
         self.setObjectName("veFilterPage")
         body, lay = self.add_scrolled_body()
 
         # 预设
-        card, cv, right = _card(body, "预设", "选预设会覆盖下方全部开关与数值；再手动改则自动切到「自定义」")
+        card, cv, right = _card(body, "预设", "应用预设会覆盖当前参数")
         self.lbl_preset = CaptionLabel("", card)
         right.addWidget(self.lbl_preset)
         row = QHBoxLayout()
@@ -974,8 +969,7 @@ class FilterPage(VePage):
                                  _combo_val(self.cmb_denoise, "hqdn3d")))
         r.addWidget(self.cmb_denoise, 1)
         cv.addLayout(r)
-        cv.addWidget(_hint(card, "nlmeans / bm3d 质量高但极慢；"
-                                 "bm3d 需要 -filter_complex，本批处理链路不支持，选中会在开始时直接报错"))
+        cv.addWidget(_hint(card, "nlmeans 耗时较长，当前批处理不支持 bm3d"))
 
         # 把传入的运行字段和运行字段保存到成员属性里，后续方法不用再问外面要
         self.sld_luma = _FSlider(0, 5, 0.1, parent=card)
@@ -992,7 +986,7 @@ class FilterPage(VePage):
             r.addWidget(w, 1)
             cv.addLayout(r)
         # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
-        cv.addWidget(_hint(card, "时序强度过高会拖影，快速移动的球会糊尾"))
+        cv.addWidget(_hint(card, "强度过高会导致运动拖影"))
         self._denoise_widgets = (self.cmb_denoise, self.sld_luma, self.sld_chroma,
                                  self.sld_temporal)
         return card
@@ -1018,8 +1012,6 @@ class FilterPage(VePage):
         r = _field(card, "强度")
         r.addWidget(self.sld_sharpen, 1)
         cv.addLayout(r)
-        self.lbl_sharpen_hint = _hint(card, "")
-        cv.addWidget(self.lbl_sharpen_hint)
 
         # 连续完成布局和间距以及信号回调，每一步都在为下一句做铺垫
         r = _field(card, "USM 矩阵")
@@ -1035,10 +1027,7 @@ class FilterPage(VePage):
         r.addWidget(self.spin_ly)
         r.addWidget(self.sld_usm, 1)
         cv.addLayout(r)
-        cv.addWidget(_hint(card, "两个整数是 unsharp 的 luma_msize_x/y，只有 unsharp 会读；"
-                                 "滑块是强度，cas 用 sharpen_amount、unsharp 用 usm_amount"))
-        cv.addWidget(_hint(card, "⚠ cas 强度上限 1，再锐只能换 unsharp+cas 靠 USM 加量；"
-                                 "接近 1 时暗部易出振铃与颗粒放大，建议配合去噪一起用"))
+        cv.addWidget(_hint(card, "CAS 强度过高易出现振铃与噪点"))
         self._sharpen_widgets = (self.cmb_sharpen, self.sld_sharpen, self.spin_lx,
                                  self.spin_ly, self.sld_usm)
         return card
@@ -1077,7 +1066,6 @@ class FilterPage(VePage):
         self.spin_height.valueChanged.connect(
             lambda v: self._set("scale_height", int(v)))
         r.addWidget(self.spin_height)
-        r.addWidget(_hint(card, "宽度按 scale=-2:H 自动取偶"))
         r.addStretch(1)
         cv.addLayout(r)
 
@@ -1115,16 +1103,13 @@ class FilterPage(VePage):
             r.addWidget(w, 1)
             cv.addLayout(r)
         # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
-        cv.addWidget(_hint(card, "台球录像常见偏灰，对比度 +0.03~0.06、饱和度 +0.05~0.10 "
-                                 "通常就够；再高会失真"))
         self._color_widgets = (self.sld_contrast, self.sld_saturation,
                                self.sld_brightness, self.sld_gamma)
         return card
 
     def _build_interp(self, parent):
         # 把布局和间距和实例字段赋值放在一起做，处理完的结果直接给后面用
-        card, cv, right = _card(parent, "补帧",
-                                "minterpolate 运动补偿、blend 混合、GPU 光流硬件插帧")
+        card, cv, right = _card(parent, "补帧")
         self.sw_interp = self._switch(card, "interp_on")
         right.addWidget(self.sw_interp)
         r = QHBoxLayout()
@@ -1196,8 +1181,7 @@ class FilterPage(VePage):
 
     def _build_preview(self, parent):
         # 这一段连着处理界面控件和信号回调，前后顺序接起来看更清楚
-        card, cv, right = _card(parent, "滤镜链实时预览",
-                               "参数一动即重算，这就是最终传给 ffmpeg 的 -vf 值")
+        card, cv, right = _card(parent, "滤镜链实时预览")
         self.btn_copy_vf = PushButton(FluentIcon.COPY, "复制", card)
         self.btn_copy_vf.clicked.connect(self._on_copy_vf)
         right.addWidget(self.btn_copy_vf)
@@ -1308,12 +1292,8 @@ class FilterPage(VePage):
         text, color = self._interp_hint(p)
         _paint(self.lbl_interp_hint, text, color)
         # 三种算法各有生效字段：cas 只看 sharpen_amount，unsharp 只看 usm_*，unsharp+cas 两组都生效
-        # 判定必须由两个标志位组合出来——只按「字符串里有没有 cas」判，两级算法会被说成只有 cas 生效，用户拖 usm 滑块时界面上没有任何东西解释它为什么在动
         algo = str(p.get("sharpen_algo") or "cas")
         has_usm, has_cas = "unsharp" in algo, "cas" in algo
-        live = ([f"unsharp 的 usm_amount 与 {p.get('usm_lx')}×{p.get('usm_ly')} 矩阵"]
-                if has_usm else []) + (["cas 的 sharpen_amount"] if has_cas else [])
-        self.lbl_sharpen_hint.setText("当前生效：" + "、".join(live))
         on = bool(p.get("sharpen_on"))
         for w in (self.spin_lx, self.spin_ly, self.sld_usm):
             w.setEnabled(on and has_usm)
@@ -1368,7 +1348,7 @@ class EncodePage(VePage):
 
     def __init__(self, hub, parent=None):
         # 下面几步连续调用方法把这段流程走完，顺序有先后
-        super().__init__(hub, "编码输出", "编码器、码率模式、音频与容器、输出位置与命名", parent)
+        super().__init__(hub, "编码输出", "", parent)
         self.setObjectName("veEncodePage")
         body, lay = self.add_scrolled_body()
 
@@ -1397,8 +1377,7 @@ class EncodePage(VePage):
 
     def _build_encoder(self, parent):
         # 把中间变量计算和布局和间距放在一起做，处理完的结果直接给后面用
-        card, cv, _right = _card(parent, "视频编码器",
-                                "可用项按「环境检测」的探测结果动态置灰")
+        card, cv, _right = _card(parent, "视频编码器")
         r = _field(card, "编码器")
         self.cmb_encoder = _combo(card, [(k, v["label"]) for k, v in ve.ENCODERS.items()])
         self.cmb_encoder.currentIndexChanged.connect(self._on_encoder)
@@ -1467,9 +1446,7 @@ class EncodePage(VePage):
         self.lbl_kbps = _hint(card, "")
         r.addWidget(self.lbl_kbps, 1)
         cv.addLayout(r)
-        cv.addWidget(_hint(card, "码率算式 kbps = MB × 8192 × 0.98 / 时长；"
-                                 "第一遍 -an -f null 只统计不产出，第二遍带音频。"
-                                 "两种模式互斥，未启用的那一组置灰。"))
+        cv.addWidget(_hint(card, "目标体积模式执行两遍编码"))
         return card
 
     def _build_audio(self, parent):
@@ -1567,8 +1544,7 @@ class EncodePage(VePage):
         r.addWidget(self.cmb_exist)
         r.addStretch(1)
         cv.addLayout(r)
-        cv.addWidget(_hint(card, "输出路径若与源文件本身重合，引擎会强制加序号让开——"
-                                 "ffmpeg 会一边读一边截断自己的输入，源片会直接毁掉"))
+        cv.addWidget(_hint(card, "输出与源文件重名时自动添加序号"))
         return card
 
     def _on_pick_out(self):
@@ -1583,8 +1559,7 @@ class EncodePage(VePage):
 
     def _build_cmd(self, parent):
         # 这一段连着处理布局和间距和中间变量计算，前后顺序接起来看更清楚
-        card, cv, right = _card(parent, "最终命令预览",
-                               "取任务列表里选中行的真实路径拼出来，没选中就用第一行")
+        card, cv, right = _card(parent, "最终命令预览")
         self.btn_copy = PushButton(FluentIcon.COPY, "复制完整命令", card)
         self.btn_copy.clicked.connect(self._on_copy)
         right.addWidget(self.btn_copy)
@@ -1592,9 +1567,6 @@ class EncodePage(VePage):
         self.cmd_view.setMinimumHeight(140)
         self.cmd_view.setMaximumHeight(240)
         cv.addWidget(self.cmd_view)
-        cv.addWidget(_hint(card, "-progress pipe:1 -nostats 是进度解析的关键：ffmpeg 会输出"
-                                 "机器可读的 out_time_ms= / frame= / speed= 键值行，"
-                                 "用 out_time_ms/1e6/总时长 算百分比，比正则刮 time= 稳"))
         return card
 
     def _on_copy(self):
@@ -1640,9 +1612,7 @@ class EncodePage(VePage):
         enc = p.get("encoder") or "libx264"
         spec = ve.ENCODERS.get(enc, {})
         self.lbl_preset_hint.setText(
-            f"合法档位：{', '.join(str(x) for x in spec.get('presets', []))}"
-            + ("｜x264/x265 每上一档约慢 2 倍、同 CRF 体积小 5~10%" if not spec.get("hw")
-               else "｜nvenc 用 p1…p7，p7 最慢最好"))
+            "慢档位通常压缩率更高" if not spec.get("hw") else "p7 质量较高，耗时最长")
         self.lbl_crf_hint.setText(spec.get("crf_hint", ""))
         is_size = p.get("rate_mode") == "size"
         _paint(self.lbl_rate_tag, "目标体积生效中" if is_size else "CRF 生效中",
@@ -1654,8 +1624,7 @@ class EncodePage(VePage):
         self.btn_pick_out.setEnabled(p.get("out_mode") == "custom")
         self.out_dir_edit.setEnabled(p.get("out_mode") == "custom")
         if not compiled:
-            self.lbl_enc_state.setText("尚未探测环境：编码器可用性未知，"
-                                       "到「环境检测」点一次「重新探测」才会置灰不可用项")
+            self.lbl_enc_state.setText("编码器可用性尚未检测")
         elif enc in tested and not tested[enc][0]:
             self.lbl_enc_state.setText(f"✘ {enc} 在这台机器上跑不通：{tested[enc][1]}")
         else:
@@ -1701,9 +1670,7 @@ class EnvPage(VePage):
 
     def __init__(self, hub, parent=None):
         # 这一段按顺序调用相关方法，把数据一步步处理到位
-        super().__init__(hub, "环境检测",
-                        "ffmpeg / ffprobe 可执行文件定位与能力探测 —— "
-                        "本页任何一项失败，「增强任务」的开始按钮就置灰", parent)
+        super().__init__(hub, "环境检测", "", parent)
         self.setObjectName("veEnvPage")
         body, lay = self.add_scrolled_body()
 
@@ -1723,7 +1690,6 @@ class EnvPage(VePage):
 
         # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         lay.addWidget(self._build_filters(body))
-        lay.addWidget(self._build_degrade(body))
         lay.addStretch(1)
 
         # 把这几个信号和对应的处理函数接上，触发时各自走自己的回调
@@ -1733,8 +1699,7 @@ class EnvPage(VePage):
 
     def _build_paths(self, parent):
         # 把界面控件和信号回调放在一起做，处理完的结果直接给后面用
-        card, cv, right = _card(parent, "可执行文件路径",
-                               "留空 = 用 shutil.which 从 PATH 探测；填了 = 以填写值为准")
+        card, cv, right = _card(parent, "可执行文件路径", "留空时从 PATH 查找")
         self.btn_redetect = PrimaryPushButton(FluentIcon.SYNC, "重新探测", card)
         self.btn_redetect.clicked.connect(self._on_redetect)
         right.addWidget(self.btn_redetect)
@@ -1763,9 +1728,7 @@ class EnvPage(VePage):
         # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
         self.lbl_source = _hint(card, "")
         cv.addWidget(self.lbl_source)
-        cv.addWidget(_hint(card, "同一份路径也在「设置 → 应用配置 → 路径配置」里出现 "
-                                 "ffmpeg 和 ffprobe 两行，两处编辑的是同一个 paths.json 键，"
-                                 "改哪边都生效。本页的「浏览」是快捷入口，不是第二份配置。"))
+        cv.addWidget(_hint(card, "与应用配置共用路径"))
         return card
 
     def _on_pick_exe(self, key):
@@ -1837,7 +1800,7 @@ class EnvPage(VePage):
 
     def _build_encoders(self, parent):
         # 这一段连着处理业务方法调用和中间变量计算，前后顺序接起来看更清楚
-        card, cv, _right = _card(parent, "可用编码器", "解析 ffmpeg -encoders 后逐个真编一帧")
+        card, cv, _right = _card(parent, "可用编码器")
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(4)
@@ -1849,15 +1812,12 @@ class EnvPage(VePage):
             self._enc_labels[name] = lab
         # 这段把这块容器的布局规则配好，控件位置和间隔交给布局排
         cv.addLayout(grid)
-        cv.addWidget(_hint(card, "注意：编码器编译进来 ≠ 能跑。*_nvenc 还要有 NVIDIA 驱动，"
-                                 "所以每个都真编一帧黑场才算数，单次不到 200ms；"
-                                 "失败的那一项会在「编码输出」里置灰并带上 stderr 摘要"))
+        cv.addWidget(_hint(card, "编码器通过实际试编码检测"))
         return card
 
     def _build_filters(self, parent):
         # 先把业务方法调用准备好，再接着处理中间变量计算，几步连着做完
-        card, cv, _right = _card(parent, "可用滤镜",
-                                "解析 ffmpeg -filters；本页结果决定「滤镜调参」里哪些选项真的能跑")
+        card, cv, _right = _card(parent, "可用滤镜")
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(4)
@@ -1873,20 +1833,6 @@ class EnvPage(VePage):
         self.lbl_fruc = CaptionLabel("", card)
         self.lbl_fruc.setWordWrap(True)
         cv.addWidget(self.lbl_fruc)
-        cv.addWidget(_hint(card, "探测结果只缓存在内存、不写 settings，避免与真实环境脱节；"
-                                 "只在三种时机重跑：打开本页、点「重新探测」、ffmpeg 路径被修改"))
-        return card
-
-    def _build_degrade(self, parent):
-        # 集中搭这块区域的布局和控件摆放，边距间距按统一规则调好
-        card, cv, _right = _card(parent, "缺失时的降级表现")
-        cv.addWidget(_hint(card, "✘ ffmpeg 未找到：「增强任务」的开始按钮置灰，本页页顶常驻红色提示，"
-                                 "并给出两条出路 —— ① 到本页填可执行文件路径；"
-                                 "② 到「设置 → 路径配置」填 ffmpeg 行。"
-                                 "本工具不会自动下载、不会自动装包，这是 AGENTS.md §3.2 的硬约束。"))
-        cv.addWidget(_hint(card, "⚠ ffmpeg 找到但缺 libvmaf：不影响增强主流程，"
-                                 "只把「质量对比」子页的 VMAF 选项置灰，PSNR / SSIM 仍可用 —— "
-                                 "这两个是 ffmpeg 内建，不依赖外部库。"))
         return card
 
     def refresh(self):
@@ -1983,9 +1929,7 @@ class ComparePage(VePage):
 
     def __init__(self, hub, parent=None):
         # 这一段按顺序调用相关方法，把数据一步步处理到位
-        super().__init__(hub, "质量对比",
-                        "对一对「源 / 输出」文件跑客观指标与抽帧对比；"
-                        "也可直接从历史记录里挑一行", parent)
+        super().__init__(hub, "质量对比", "", parent)
         self.setObjectName("veComparePage")
         body, lay = self.add_scrolled_body()
 
@@ -2034,10 +1978,7 @@ class ComparePage(VePage):
         r.addStretch(1)
         cv.addLayout(r)
         # _hint 是纯 CaptionLabel，不解析 markdown，强调只能靠措辞不能靠
-        cv.addWidget(_hint(card, "锐化类滤镜会降低 VMAF / PSNR —— 它们改变了像素、"
-                                 "偏离了参考源，而这类指标衡量的是「与源的接近程度」，"
-                                 "不是「好不好看」。所以本页把客观分与主观抽帧并排展示，"
-                                 "不把 VMAF 当唯一结论。"))
+        cv.addWidget(_hint(card, "VMAF、PSNR、SSIM 衡量与源画面的接近程度"))
         lay.addWidget(card)
 
         # 构造时把连接地址存到 self 上，整个对象生命周期都能用
@@ -2045,7 +1986,7 @@ class ComparePage(VePage):
         lay.addWidget(self.strip)
 
         # 把这块界面的布局和尺寸约束设好，窗口缩放时跟着规则走
-        card2, c2, _r2 = _card(body, "抽帧对比", "同一时间点各跑一次单帧 ffmpeg 输出 PNG")
+        card2, c2, _r2 = _card(body, "抽帧对比")
         panes = QHBoxLayout()
         panes.setSpacing(12)
         self.pane_src = _ImagePane("源　处理前", card2)
@@ -2058,7 +1999,7 @@ class ComparePage(VePage):
         lay.addWidget(card2)
 
         # 先把布局和间距准备好，再接着处理中间变量计算，几步连着做完
-        card3, c3, right3 = _card(body, "运行输出", "评测命令与 ffmpeg 逐行输出")
+        card3, c3, right3 = _card(body, "运行输出")
         self.btn_clear_log = PushButton(FluentIcon.DELETE, "清空", card3)
         self.btn_clear_log.clicked.connect(lambda: self.log_view.clear())
         right3.addWidget(self.btn_clear_log)
@@ -2067,7 +2008,7 @@ class ComparePage(VePage):
         lay.addWidget(card3)
 
         # 把业务方法调用和中间变量计算放在一起做，处理完的结果直接给后面用
-        card4, c4, right4 = _card(body, "历史记录", "仅本地留档在 config/misc.json，不参与任何同步")
+        card4, c4, right4 = _card(body, "历史记录", "仅保存在本机")
         self.btn_hist_clear = PushButton(FluentIcon.DELETE, "清空", card4)
         self.btn_hist_clear.clicked.connect(self._on_clear_history)
         right4.addWidget(self.btn_hist_clear)
@@ -2089,8 +2030,7 @@ class ComparePage(VePage):
         # 双击把该行填回「对比对象」，省得手抄两个长路径
         self.hist.cellDoubleClicked.connect(self._on_hist_double)
         c4.addWidget(self.hist)
-        c4.addWidget(_hint(card4, f"上限 {ve.HISTORY_LIMIT} 条环形裁剪；"
-                                  "不含任何凭据字段，无需 DPAPI"))
+        c4.addWidget(_hint(card4, f"最多保留 {ve.HISTORY_LIMIT} 条"))
         lay.addWidget(card4)
         lay.addStretch(1)
 
@@ -2358,7 +2298,6 @@ class VideoEnhanceHub(PivotPage):
         self.switchTo(self.task_page)
 
         # 把处理好的结果通过信号抛给监听方，这边不直接改别的控件
-        self.lbl_popout_hint.setText("弹出工作台")
         self.paramsChanged.emit()
         self.stateChanged.emit()
 
@@ -2370,13 +2309,8 @@ class VideoEnhanceHub(PivotPage):
         # 基类给 pivot_row 设了 AlignLeft|AlignTop，那会让整行只占 sizeHint 宽度，addStretch 顶不出去；清掉对齐后行才铺满，Pivot 自身仍靠左
         row.setAlignment(Qt.Alignment())
         row.addStretch(1)
-        row.addWidget(self.lbl_popout_hint, 0, Qt.AlignVCenter)
         row.addWidget(self.btn_popout, 0, Qt.AlignVCenter)
         row.setContentsMargins(24, 10, 16, 0)
-
-    def _sync_popout_hint(self):
-        """覆盖基类：按钮由布局定位，这里只让提示文本跟随按钮显隐。"""
-        self.lbl_popout_hint.setVisible(self.btn_popout.isVisible())
 
     def _reposition_popout_btn(self):
         """覆盖基类的 move() 定位：按钮在布局里，手动挪会打架。"""

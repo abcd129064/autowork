@@ -82,7 +82,7 @@ class TunnelPanelWindow(FramelessWindow):
         install_ops_links(self._table, self._on_ops_link)
 
         # 空态提示常驻但默认隐藏：用可见性切换代替反复创建销毁控件
-        self._hint = CaptionLabel("暂无活跃隧道 —— 通过远程面板连接或球桌右键远程后在此显示", self)
+        self._hint = CaptionLabel("暂无活跃隧道", self)
         set_label_tone(self._hint, "secondary")
         self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._hint)

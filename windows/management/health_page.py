@@ -405,9 +405,6 @@ class TrendPage(QWidget):
         for i, (_, _, w) in enumerate(self._RANK_COLUMNS):
             self._rank_table.setColumnWidth(i, w)
         r_lay.addWidget(self._rank_table)
-        r_tip = CaptionLabel("双击排行行可跳转设备页查看", rank_card)
-        set_label_tone(r_tip, "secondary")
-        r_lay.addWidget(r_tip)
         root.addWidget(rank_card)
         root.addStretch(1)
 
@@ -942,7 +939,7 @@ class HealthPage(QWidget):
                              | Qt.ItemFlag.ItemIsUserCheckable)
                 it0.setData(Qt.ItemDataRole.UserRole, r.get("name") or "")
                 it0.setCheckState(Qt.CheckState.Unchecked)
-                it0.setToolTip("点击勾选后可标记已处理")
+                it0.setToolTip("标记已处理")
                         # 勾选框同样要上底色，否则整行标黄会在首列断开一截
                 if stale:
                     highlight_cell(it0)

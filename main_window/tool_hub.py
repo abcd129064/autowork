@@ -167,9 +167,9 @@ class SingleVideoWork(QWidget):
         cl.setContentsMargins(16, 14, 16, 14)
         cl.setSpacing(8)
 
-        # 顶部一句话交代用途与耗时特征，避免用户误以为可以秒出结果
+        # 提示逐帧渲染的耗时，避免误以为任务会立刻完成
         cl.addWidget(BodyLabel(
-            "从日志生成带计分水印的单杆视频，逐帧渲染耗时较长", card))
+            "逐帧渲染耗时较长", card))
 
         # 表单区：左边参数、右边日志预览
         # 左侧字段成对定宽不随窗口忽宽忽窄；右侧预览吃掉剩余宽度，方便开跑前核对日志
@@ -618,7 +618,7 @@ class PortFakeWork(QWidget):
         body, lay, card, cl = _tool_body_and_card(self)
 
         cl.addWidget(BodyLabel(
-            "占用后真实监听端口，支持多个同时占用，离开本页自动释放", card))
+            "离开本页自动释放端口", card))
 
         # 参数行：端口 / 协议 / 绑定地址 / 随机 / 占用 / 全部释放参数行整体横排、尾部 addStretch 收口，窗口变宽时控件不会被拉开
         prow = QHBoxLayout()
@@ -1398,9 +1398,6 @@ class NewLogWork(QWidget):
 
         body, lay, card, cl = _tool_body_and_card(self)
 
-        cl.addWidget(BodyLabel(
-            "按署名筛选记录，批量归类视频与日志，完成后可打包上传", card))
-
         # 先搭好这块区域的布局骨架，后面控件按这里的规则往里摆
         row = QHBoxLayout()
         row.addWidget(BodyLabel("筛选署名:", card))
@@ -1781,19 +1778,13 @@ class VideoRepairWork(QWidget):
         v.addLayout(head)
         self._paint(self.lbl_verdict, "未选择文件", _C_MUTED)
 
-        # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
-        desc = BodyLabel(
-            "修复断电导致的 mp4 无法打开，媒体数据保持不变", card)
-        desc.setWordWrap(True)
-        v.addWidget(desc)
-
         # 连续把容器边距、控件间隔和摆放顺序整理好，版面保持一致
         row = QHBoxLayout()
         row.addWidget(BodyLabel("损坏文件:", card))
         self.broken_edit = LineEdit(card)
         # 只读：路径只由选择器写入，手输的相对路径在体检阶段还要再解析一遍
         self.broken_edit.setReadOnly(True)
-        self.broken_edit.setPlaceholderText("选择打不开的 .mp4 文件")
+        self.broken_edit.setPlaceholderText("MP4 文件")
         self.broken_edit.setFixedWidth(460)
         row.addWidget(self.broken_edit)
         self.btn_browse = PushButton(FluentIcon.FOLDER, "浏览", card)
@@ -1829,8 +1820,8 @@ class VideoRepairWork(QWidget):
 
         # 先把界面控件准备好，再接着处理业务方法调用，几步连着做完
         desc = BodyLabel(
-            "损坏文件缺配置头，分辨率与帧率要借同机录制的正常视频补上。"
-            "分辨率不一致会花屏。", card)
+            "参考视频须由同一设备录制。"
+            "分辨率不一致可能花屏。", card)
         desc.setWordWrap(True)
         v.addWidget(desc)
 
@@ -1838,7 +1829,7 @@ class VideoRepairWork(QWidget):
         row = QHBoxLayout()
         row.addWidget(BodyLabel("正常视频:", card))
         self.ref_edit = LineEdit(card)
-        self.ref_edit.setPlaceholderText("同机录制、能正常播放的 mp4")
+        self.ref_edit.setPlaceholderText("正常 MP4 文件")
         self.ref_edit.setFixedWidth(460)
         row.addWidget(self.ref_edit)
         self.btn_ref_browse = PushButton(FluentIcon.FOLDER, "浏览", card)
@@ -2384,7 +2375,7 @@ class FrameExtractWork(QWidget):
         body, lay, card, cl = _tool_body_and_card(self)
 
         cl.addWidget(BodyLabel(
-            "从多个视频抽帧生成训练集，每个视频保留 50 张", card))
+            "每个视频保留 50 张", card))
 
         # 把布局和间距和界面控件放在一起做，处理完的结果直接给后面用
         row = QHBoxLayout()
@@ -2405,7 +2396,6 @@ class FrameExtractWork(QWidget):
         row2.addWidget(BodyLabel("输出目录:", card))
         self.out_edit = LineEdit(card)
         self.out_edit.setText(last_out)
-        self.out_edit.setPlaceholderText("切帧产物根目录（每个视频一个同名子文件夹）")
         row2.addWidget(self.out_edit, 1)
         self.btn_browse = PushButton(FluentIcon.FOLDER, "浏览", card)
         self.btn_browse.clicked.connect(self._on_browse_out)

@@ -2635,7 +2635,7 @@ class _MomSearchDialog(QDialog):
         row = QHBoxLayout()
         self._edit = LineEdit(self)
         self._edit.setFixedHeight(32)
-        self._edit.setPlaceholderText("输入书名或作者关键词，如：我的女友是丧尸")
+        self._edit.setPlaceholderText("书名或作者")
         self._edit.setText(str(query or ""))
         self._btn = PushButton("搜索", self)
         self._btn.setFixedHeight(32)
@@ -2644,7 +2644,7 @@ class _MomSearchDialog(QDialog):
         row.addWidget(self._edit, 1)
         row.addWidget(self._btn)
         row.addWidget(self._btn_close)
-        self._status = CaptionLabel("支持按书名或作者关键词搜索，结果边搜边出", self)
+        self._status = CaptionLabel("", self)
         self._lst = QListWidget(self)
         self._btn_open = PushButton("打开选中书籍", self)
         v.addLayout(row)
@@ -2695,7 +2695,7 @@ class _MomSearchDialog(QDialog):
         state = f"搜索完成，共找到 {len(items)} 本" if done else f"搜索中（已扫 {scanned}/{total_n} 分片），已找到 {len(items)} 本"
         if len(items) and not done and len(items) >= 60:
             state += "（仅显示前 60 本）"
-        self._status.setText(state + ("，双击或点「打开」开始阅读" if items else ""))
+        self._status.setText(state)
 
     def _on_failed(self, w, msg):
         if w is self._worker:
@@ -3114,8 +3114,6 @@ class MoyuReaderWidget(QWidget):
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(4)
         bv_title = BodyLabel("系统日志（实时）", boss_view)
-        bv_cap = CaptionLabel("自动采集　滚动刷新", boss_view)
-        set_label_tone(bv_cap, "secondary")
         self._boss_log = QTextBrowser(boss_view)
         self._boss_log.setReadOnly(True)
         self._boss_log.setFont(QFont("Consolas", 10))
@@ -3125,7 +3123,6 @@ class MoyuReaderWidget(QWidget):
         self._boss_log.verticalScrollBar().setValue(
             self._boss_log.verticalScrollBar().maximum())
         bv.addWidget(bv_title)
-        bv.addWidget(bv_cap)
         bv.addWidget(self._boss_log, 1)
         self._stack.addWidget(boss_view)
 
@@ -3285,7 +3282,7 @@ class MoyuReaderWidget(QWidget):
         dlg.resize(560, 420)
         v = QVBoxLayout(dlg)
         edit = PlainTextEdit(dlg)
-        edit.setPlaceholderText("粘贴小说文本后点击「开始阅读」")
+        edit.setPlaceholderText("粘贴小说文本")
         v.addWidget(edit)
         h = QHBoxLayout()
         h.addStretch(1)
@@ -3422,7 +3419,7 @@ class MoyuReaderWidget(QWidget):
         v = QVBoxLayout(dlg)
         filt = LineEdit(dlg)
         filt.setFixedHeight(32)
-        filt.setPlaceholderText("输入章节号或章节名关键词筛选目录")
+        filt.setPlaceholderText("章节号或章节名")
         v.addWidget(filt)
         lst = QListWidget(dlg)
         current = self._url_edit.text().strip()

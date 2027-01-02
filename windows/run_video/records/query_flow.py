@@ -81,12 +81,12 @@ class QueryFlowMixin:
                 primary=("重试", self._on_refresh))
         elif self._has_non_default_filter():
             self._state_panel.show_state(
-                "未找到匹配记录", "当前日期范围或筛选条件下没有跑视频记录",
+                "未找到匹配记录",
                 primary=("清除筛选", lambda: self._apply_filter_preset("今天")),
                 secondary=("查看全部记录", lambda: self._apply_filter_preset("全部")))
         else:
             self._state_panel.show_state(
-                "暂无跑视频记录", "当前还没有已保存的跑视频台账",
+                "暂无跑视频记录",
                 primary=("填写录入", self._goto_entry_page))
 
     def _has_non_default_filter(self) -> bool:

@@ -499,14 +499,10 @@ class AftersaleForm(QWidget):
         if not on or not row:
             self._link_bar.setVisible(False)
             return
-        # 城市两种来源：新库叫 city，老库只有 region，按序兜底
-        city = str(row.get("city") or row.get("region") or "").strip()
         parts = ["已关联 %s %s 号桌" % (
             str(row.get("roomName") or ""), str(row.get("name") or ""))]
         if str(row.get("snk_code") or ""):
             parts.append("SNK: %s" % str(row.get("snk_code")))
-        if city:
-            parts.append("城市自动带出")
         self._link_bar.setText("✓　" + "　|　".join(parts))
         self._link_bar.setVisible(True)
 

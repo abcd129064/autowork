@@ -74,7 +74,7 @@ class AddTableRecordCard(QWidget):
         vbox.setSpacing(8)
         vbox.addWidget(BodyLabel("手动添加球桌记录", card))
         vbox.addWidget(CaptionLabel(
-            "直接在下方填写并提交，写入本地数据库（下次同步可能被接口数据覆盖）", card))
+            "本地新增记录可能被下次同步覆盖", card))
 
         # 这一段连着处理界面控件和业务方法调用，前后顺序接起来看更清楚
         form = QFormLayout()
@@ -250,8 +250,7 @@ class AdminSettingsPage(QWidget):
         vbox.setSpacing(8)
         vbox.addWidget(BodyLabel("性能", card))
         vbox.addWidget(CaptionLabel(
-            "管理面板表格与远程会话表格的平滑滚动动画；"
-            "未单独拨动时跟随主界面全局开关", card))
+            "默认跟随全局设置", card))
 
         # 先把布局和间距准备好，再接着处理界面控件，几步连着做完
         row_mgmt = QHBoxLayout()
@@ -313,25 +312,24 @@ class AdminSettingsPage(QWidget):
         vbox.setSpacing(8)
         vbox.addWidget(BodyLabel("收集与上传", card))
         vbox.addWidget(CaptionLabel(
-            "精度/问题文件收集打包上传；文件收集到 视频/日志目录/upload", card))
+            "文件收集至视频/日志目录下的 upload 文件夹", card))
 
         # 把显示文案和业务方法调用放在一起做，处理完的结果直接给后面用
         form = QFormLayout()
         form.setSpacing(8)
         self._edit_upload_host = LineEdit(card)
-        self._edit_upload_host.setPlaceholderText("上传服务器 IP")
+        self._edit_upload_host.setPlaceholderText("IP 或域名")
         form.addRow("上传服务器:", self._edit_upload_host)
         self._edit_upload_port = LineEdit(card)
-        self._edit_upload_port.setPlaceholderText("端口号（默认 22）")
+        self._edit_upload_port.setPlaceholderText("默认 22")
         form.addRow("上传端口:", self._edit_upload_port)
         self._edit_upload_dir = LineEdit(card)
         self._edit_upload_dir.setPlaceholderText("如 /lhcos-data/videos")
         form.addRow("远程目录:", self._edit_upload_dir)
         self._edit_upload_user = LineEdit(card)
-        self._edit_upload_user.setPlaceholderText("上传用户名（默认 root）")
+        self._edit_upload_user.setPlaceholderText("默认 root")
         form.addRow("上传用户名:", self._edit_upload_user)
         self._edit_upload_pass = PasswordLineEdit(card)
-        self._edit_upload_pass.setPlaceholderText("上传密码")
         form.addRow("上传密码:", self._edit_upload_pass)
         vbox.addLayout(form)
         return card
@@ -344,8 +342,6 @@ class AdminSettingsPage(QWidget):
         vbox.setContentsMargins(16, 14, 16, 14)
         vbox.setSpacing(8)
         vbox.addWidget(BodyLabel("设备状态数据源", card))
-        vbox.addWidget(CaptionLabel(
-            "球房运维管理数据接口", card))
         self._source_combo = ComboBox(card)
         self._source_combo.addItems([text for text, _ in self._SOURCE_OPTIONS])
         # 固定宽度而非自适应：选项文本包含域名，自适应会随字体缩放忽宽忽窄，让整张卡片在切换数据源时抖动
@@ -367,10 +363,8 @@ class AdminSettingsPage(QWidget):
         form = QFormLayout()
         form.setSpacing(8)
         user_edit = LineEdit(card)
-        user_edit.setPlaceholderText("账号")
         form.addRow("账号:", user_edit)
         pass_edit = PasswordLineEdit(card)
-        pass_edit.setPlaceholderText("密码")
         form.addRow("密码:", pass_edit)
         vbox.addLayout(form)
         self._user_edits[api_key] = user_edit

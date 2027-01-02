@@ -4,11 +4,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout
 
-from qfluentwidgets import TitleLabel, CaptionLabel
+from qfluentwidgets import TitleLabel
 
 from core.design_tokens import TYPE_SCALE_PX
 from windows.pivot_page import PivotPage
-from windows.worklog.common import Hairline, text_color_tier
+from windows.worklog.common import Hairline
 
 
 class WorkLogHub(PivotPage):
@@ -56,7 +56,7 @@ class WorkLogHub(PivotPage):
         self.lock_pivot_width()
 
     def _build_head(self):
-        """页头：标题 24px、副标题 13px、右端弹出按钮，下面接 Pivot 下划线。"""
+        """页头标题与弹出按钮。"""
         lay = self.layout()
         head = QWidget(self)
         row = QHBoxLayout(head)
@@ -72,25 +72,13 @@ class WorkLogHub(PivotPage):
         title.setFont(tf)
         col.addWidget(title)
 
-        sub = CaptionLabel("每日工作留痕与量化管理", head)
-        sf = QFont(sub.font())
-        sf.setPixelSize(TYPE_SCALE_PX["base"])
-        sub.setFont(sf)
-        sub.setTextColor(*text_color_tier(3))
-        col.addWidget(sub)
-
         row.addLayout(col)
         row.addStretch(1)
-        self.lbl_popout_hint.setText("弹出此窗口")
-        row.addWidget(self.lbl_popout_hint, 0, Qt.AlignBottom)
         row.addWidget(self.btn_popout, 0, Qt.AlignBottom)
 
         lay.insertWidget(0, head)
         # 页头插入后布局是 [head, pivot_row, stack]，下划线落在 Pivot 与页签体之间
         lay.insertWidget(2, Hairline(self))
-
-    def _sync_popout_hint(self):
-        self.lbl_popout_hint.setVisible(self.btn_popout.isVisible())
 
     def _reposition_popout_btn(self):
         """覆盖基类的 move() 定位：本 Hub 的弹出按钮在页头布局里，不再手动挪位。"""

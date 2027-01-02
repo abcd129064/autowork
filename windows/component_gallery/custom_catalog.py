@@ -113,15 +113,15 @@ def _input_group():
 
     return {"key": "c_input", "title": "输入增强", "desc": "数值、日期与布尔判定的项目封装控件", "entries": [
         entry("FittedSpinBox", "按字体和样本值计算输入框宽度",
-              f_spin, source="core.spin_fit_patch", width=SIZE["date"]),
+              f_spin, source="core.spin_fit_patch", width=SIZE["date"], show_desc=True),
         entry("FittedDoubleSpinBox", "按小数位数适配宽度，步长为 0.5",
-              f_dspin, source="core.spin_fit_patch", width=SIZE["date"]),
+              f_dspin, source="core.spin_fit_patch", width=SIZE["date"], show_desc=True),
         entry("YesNoSegment", "二选一判断，支持读写字符串",
-              yn, source="windows.aftersale.common", width=SIZE["date"]),
+              yn, source="windows.aftersale.common", width=SIZE["date"], show_desc=True),
         entry("YesNoSegment 筛选", "增加「全部」选项，适用于列表筛选",
-              yn_all, source="windows.aftersale.common", width=SIZE["date"]),
+              yn_all, source="windows.aftersale.common", width=SIZE["date"], show_desc=True),
         entry("DateBox", "显示日期与星期，支持按天切换",
-              dbox, source="windows.worklog.common", width=SIZE["date"]),
+              dbox, source="windows.worklog.common", width=SIZE["date"], show_desc=True),
     ]}
 
 
@@ -191,15 +191,15 @@ def _settings_group():
         entry("SettingRow", "左边图标和文字、右边放开关的设置行",
               sw_row, source="windows.setting_cards", width=520, height=192, wide=True),
         entry("SettingRow 下拉", "下拉设置行，右侧内嵌下拉框，回调返回选项数据",
-              combo_row, source="windows.setting_cards", width=520, height=192, wide=True),
+              combo_row, source="windows.setting_cards", width=520, height=192, wide=True, show_desc=True),
         entry("SettingRow 数字", "数字设置行，右侧内嵌自适应宽度的数值微调框",
-              spin_row, source="windows.setting_cards", width=520, height=192, wide=True),
+              spin_row, source="windows.setting_cards", width=520, height=192, wide=True, show_desc=True),
         entry("SettingRow 输入", "右边带输入框的设置行，敲完字焦点移走后回调，不会敲一下写一次盘",
-              edit_row, source="windows.setting_cards", width=520, height=192, wide=True),
+              edit_row, source="windows.setting_cards", width=520, height=192, wide=True, show_desc=True),
         entry("SettingGroup", "设置分组容器，由组标题与纵向排列的 SettingRow 组成",
-              group, source="windows.setting_cards", width=520, height=308, wide=True),
+              group, source="windows.setting_cards", width=520, height=308, wide=True, show_desc=True),
         entry("SubRow", "轻量子项行，无独立卡片背景，用于折叠卡片内部",
-              sub_row, source="windows.setting_cards", width=520, height=176, wide=True),
+              sub_row, source="windows.setting_cards", width=520, height=176, wide=True, show_desc=True),
     ]}
 
 
@@ -243,11 +243,11 @@ def _tag_group():
         entry("TagPill", "软底色配小圆点的状态胶囊，成功、进行中、报错",
               pills, source="windows.worklog.common", width=300),
         entry("AvatarDot", "二十像素的小圆头像，写姓氏首字，颜色按成员编号固定分",
-              avatars, source="windows.worklog.common", width=240),
+              avatars, source="windows.worklog.common", width=240, show_desc=True),
         entry("ColorLabel", "按取色回调着色的标签，主题或强调色变化时自动重刷",
-              color_labels, source="windows.worklog.common", width=272, height=176),
+              color_labels, source="windows.worklog.common", width=272, height=176, show_desc=True),
         entry("Hairline", "1px 分隔线，颜色取自当前主题的 border 令牌",
-              hairline_demo, source="windows.worklog.common", width=276, height=172),
+              hairline_demo, source="windows.worklog.common", width=276, height=172, show_desc=True),
     ]}
 
 
@@ -286,16 +286,16 @@ def _metric_group():
 
     return {"key": "c_metric", "title": "指标与展示", "desc": "汇总卡片、图标块、完成率环与自绘卡片外壳", "entries": [
         entry("IconBlock", "软底圆角图标块，图标与半透明底色随主题色联动",
-              iblock, source="windows.worklog.common", width=200, height=176),
+              iblock, source="windows.worklog.common", width=200, height=176, show_desc=True),
         entry("RateRing", "一圈进度环中间写百分比，一般摆放在汇总卡片左边",
               ring, source="windows.worklog.common", width=200, height=196),
         entry("SummaryCard", "量化汇总卡片，由图标块、标题与数值单位组成",
               summary, source="windows.worklog.common", width=276, height=164),
         entry("metric_labels", "跑视频和收款共用的无图标概览卡布局，可附一行分项",
               metric, source="windows.record_widgets", width=SIZE["field_wide"],
-              height=SIZE["overview_card"] + UI_V2["space"]["3xl"]),
+              height=SIZE["overview_card"] + UI_V2["space"]["3xl"], show_desc=True),
         entry("CardBox", "不用 QSS 自己画出来的卡片底，主题重刷不会被盖掉",
-              cardbox, source="windows.worklog.common", width=276, height=164),
+              cardbox, source="windows.worklog.common", width=276, height=164, show_desc=True),
     ]}
 
 
@@ -439,19 +439,19 @@ def _table_group():
     return {"key": "c_table", "title": "表格与委托", "desc": "轻量委托、操作列链接、骨架屏与只读选择方案", "entries": [
         entry("RecordTable", "只读记录表，支持整行复制和按字段保留手动列宽",
               _record_table_card, source="windows.record_widgets",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True, show_desc=True),
         entry("LeanTableDelegate", "轻量表格绘制委托，缓存文字渲染位图以提升绘制效率",
               _lean_table_card, source="core.lean_table_delegate",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True, show_desc=True),
         entry("install_ops_links", "操作列文字链接委托，单元格内自绘多段链接，替代行内按钮",
               _ops_links_card, source="core.ops_link_delegate",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True, show_desc=True),
         entry("TableSkeleton", "查询骨架屏覆盖层，延迟显示避免闪烁，纯自绘无控件开销",
               _skeleton_card, source="windows.table_skeleton",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True, show_desc=True),
         entry("_ReadOnlySelectDelegate", "只读选择委托，双击弹出只读编辑器，支持复制不修改数据",
               _readonly_select_card, source="windows.management.common",
-              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True),
+              width=_TABLE_CARD_W, height=_TABLE_CARD_H, wide=True, show_desc=True),
     ]}
 
 
@@ -521,7 +521,7 @@ def _feedback_group():
               task_demo, source="windows.aftersale.records.task_feedback",
               width=340, height=196, wide=True),
         entry("show_info_bar", "统一 InfoBar 封装，固定右下角展示，支持同键更新与动作按钮",
-              info_bar_demo, source="core.utils", width=272, height=168),
+              info_bar_demo, source="core.utils", width=272, height=168, show_desc=True),
     ]}
 
 
@@ -563,9 +563,9 @@ def _container_group():
 
     return {"key": "c_container", "title": "工具栏与容器", "desc": "流式工具栏与 Hub 二级导航容器", "entries": [
         entry("FlowToolbarScrollArea", "流式工具栏滚动容器，自动折行并锁定高度，避免挤压表格",
-              flow_toolbar, source="core.flow_widgets", width=336, height=206, wide=True),
+              flow_toolbar, source="core.flow_widgets", width=336, height=206, wide=True, show_desc=True),
         entry("PivotPage", "Hub 二级导航容器基类，由顶部 Pivot 与工作区栈组成",
-              mini_pivot, source="windows.pivot_page", width=296, height=246),
+              mini_pivot, source="windows.pivot_page", width=296, height=246, show_desc=True),
     ]}
 
 
