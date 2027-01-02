@@ -927,10 +927,13 @@ class PaymentPage(QWidget):
         months = self.months if self.wide.isChecked() else self.months[start:start + 5]
         return [*headers[:2], *reversed(months), *headers[2:], "合同编号", "合同开始时间", "安装时间", "退单日期"]
 
-    def _column_spec(self, col, title):
+    def _column_spec(self, col, title, flagged_months):
         # 年度月份用短标题，和月度明细分开记宽度。球房、桌号等公共字段跨视图沿用。
-        if self.annual and col in self.month_columns:
-            return ("annual", title[-2:]), f"{int(title[-2:])}月", SPACE["3xl"] + SPACE["2xs"]
+        if col in self.month_columns:
+            extra = SPACE["lg"] if title in flagged_months else 0
+            if self.annual:
+                return ("annual", title[-2:]), f"{int(title[-2:])}月", SPACE["3xl"] + SPACE["2xs"] + extra
+            return title, title, SIZE["button_min_w"] + extra
         if self.annual and title == "未付桌号":
             return ("annual", title), title, SIZE["resolver"]
         width = COLUMN_WIDTHS["球房"] if title == "备注" else COLUMN_WIDTHS.get(title, SIZE["button_min_w"])
@@ -945,17 +948,21 @@ class PaymentPage(QWidget):
         self.headers = list(headers)
         self.month_columns = {}
         self.current_months = []
+        flagged_months = set()
         if self.view == TABLES:
             months = self.annual.months if self.annual else self.months
             self.month_columns = {i: h for i, h in enumerate(headers) if h in months}
             self.current_months = list(self.month_columns.values())
+            # 核对图标和文字共用列宽。按整个月份预留空间，筛选或翻页时不让列宽来回变化。
+            for marks in (self.model.contract_alerts, self.model.trial_reviews, self.model.reminder_blocks):
+                flagged_months.update(month for _, month in marks)
 
         table.setUpdatesEnabled(False)
         try:
             if self.view == ROOMS:
                 table.clearSpans()
             table.clearContents()
-            table.set_columns([self._column_spec(i, title) for i, title in enumerate(headers)],
+            table.set_columns([self._column_spec(i, title, flagged_months) for i, title in enumerate(headers)],
                               expand=("球房", "未付桌号", "分月未付桌号", "合同编号", "销售负责人", "台账编号", "备注"))
             table.setRowCount(len(self.group_rows))
             for col, key in enumerate(headers):

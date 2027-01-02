@@ -89,6 +89,30 @@ def _stay_open(dialog):
     assert dialog.isVisible() and not dialog.result()
 
 
+def test_payment_detail_uses_one_mask_with_native_sibling(page):
+    from windows.payment.details import MonthDetailDialog
+    from windows.payment.dialogs import DeskEditDialog
+
+    # 相机预览等控件取过原生句柄后，同一宿主的遮罩也可能成为原生子窗口。
+    host = page.window()
+    peer = QWidget(host)
+    peer.winId()
+    detail = MonthDetailDialog(page, page.model, page.ledger.bindings[0], CUTOVER)
+    _show(detail, host, "详情")
+    detail.edit_remark.click()
+    QApplication.processEvents()
+    editor = host.findChild(DeskEditDialog)
+    for dialog in (detail, editor):
+        assert dialog.isVisible() and dialog.window() is host
+        assert not dialog.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        assert dialog.testAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        assert dialog.geometry() == host.rect() == dialog.windowMask.geometry()
+
+    _finish(editor, editor.cancelButton.click, QDialog.DialogCode.Rejected)
+    assert detail.isVisible() and detail.windowMask.isVisible()
+    _finish(detail, detail.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
 def test_jump_invalid_then_return_accepts(page):
     from windows.payment.dialogs import JumpDialog
 

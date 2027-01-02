@@ -213,6 +213,38 @@ def test_dragged_width_follows_field_across_month_and_year(hub):
     assert not hub.rooms_page.table.horizontalHeader().stretchLastSection()
 
 
+def test_contract_icon_has_space_for_payment_status_in_both_views(hub, formal_meta, monkeypatch):
+    from core import payment_contracts
+    from windows.payment.common import SPACE
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return cls(2027, 1, 16)
+
+    # 生效合同已绑桌但没出账，三个字的支付状态与核对图标要在同一格中显示。
+    monkeypatch.setattr(payment_contracts, "date", Today)
+    page = hub.tables_page
+    row = hub.session.ledger.bindings[0]
+    meta = formal_meta(row, roster=[dict(id="1", name=row.no, roomName=row.club, roomCode=row.venue,
+                                       status="0", feeStatus="0")],
+                       equipments=[dict(tableNo=row.no, clubName=row.club, contractNo=row.code)])
+    meta["contracts"][row.code].update(equipmentNum="1", payNum="1")
+    assert hub.session.apply_local(Ledger([row]).synced(CUTOVER, [], meta))
+    table = page.table
+    for period in (CUTOVER, CUTOVER[:4]):
+        page.set_period(period)
+        col = page.headers.index(CUTOVER)
+        normal = table.columnWidth(page.headers.index(HISTORY[-1]))
+        item = table.item(0, col)
+        assert item.text() == "未出账" and not item.icon().isNull()
+        assert "核对出账周期" in item.toolTip()
+        assert table.columnWidth(col) == normal + SPACE["lg"]
+        table.setColumnWidth(col, normal)
+        page._on_header_clicked(col)
+        assert table.columnWidth(col) == normal
+
+
 def test_compact_and_full_width_keep_month_and_manual_columns_visible(hub):
     from core.design_tokens import WINDOW_MIN_H, WINDOW_MIN_W
 

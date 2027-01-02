@@ -24,6 +24,11 @@ class PaymentDialog(MessageBoxBase):
             # QFW 构造时需要宿主尺寸。让独立弹窗脱离临时宿主，避免销毁时递归释放父子控件。
             host.removeEventFilter(self)
             self.setParent(None, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        else:
+            # 同一宿主里有原生子窗口时，Windows 会把透明弹窗单独合成一层。
+            # 内嵌弹窗保留宿主背景，只让 QFW 遮罩着色，避免整页重影。
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+            self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self._target_width = width or DIALOG_SIZE["S"][0]
         self._target_height = height
 
