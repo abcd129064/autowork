@@ -178,20 +178,86 @@ def test_login_failure_and_cancellation_never_replace_saved_account(page, login_
     assert page.session.lease_token == "offline"
 
 
-def test_saved_account_challenge_and_forget(page, login_form, monkeypatch):
+def _captcha_image(color=Qt.GlobalColor.white):
     from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QPixmap
 
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image = QPixmap(96, 32)
+    image.fill(color)
+    assert image.save(buffer, "PNG")
+    return bytes(buffer.data())
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_wrong_code_replaces_image_and_uuid_without_resubmitting(page, login_form, monkeypatch, saved):
+    from PySide6.QtGui import QColor
+
+    login, tasks = login_form
+    account = {"username": "user", "password": "demo-pass"}
+    if saved:
+        monkeypatch.setattr(login, "saved_account", lambda: account)
+    colors = [Qt.GlobalColor.red, Qt.GlobalColor.blue]
+    monkeypatch.setattr(login, "captcha", Mock(side_effect=[
+        (str(i), _captcha_image(color)) for i, color in enumerate(colors, 1)]))
+    dialog = login.LeaseLogin(page, manage=True, challenge=("0", _captcha_image()))
+    _show(dialog, page.window(), "登录")
+    if not saved:
+        dialog.username.setText(account["username"])
+        dialog.secret.setText(account["password"])
+    login.authenticate.side_effect = ValueError("登录失败")
+
+    # 每次失败只取一张新图，保留账号密码，等待用户输入新的验证码。
+    for i, color in enumerate(colors, 1):
+        dialog.code.setText("wrong")
+        dialog.code.returnPressed.emit()
+        tasks.pop().run()
+        assert len(tasks) == 1 and dialog.uuid is None and not dialog.code.text()
+        assert not dialog.yesButton.isEnabled() and not dialog.reload.isEnabled()
+        tasks.pop().run()
+        assert not tasks and login.authenticate.call_count == login.captcha.call_count == i
+        assert dialog.image.isVisible() and dialog.image.pixmap().toImage().pixelColor(0, 0) == QColor(color)
+        assert dialog.credentials() == {**account, "uuid": str(i), "code": ""}
+        assert dialog.message.text() == "登录失败" and dialog.window().focusWidget() == dialog.code
+        assert dialog.yesButton.isEnabled() and dialog.reload.isEnabled()
+        login.remember_account.assert_not_called()
+
+    login.authenticate.side_effect = None
+    dialog.code.setText("correct")
+    dialog.yesButton.click()
+    _finish(dialog, tasks.pop().run, QDialog.DialogCode.Accepted)
+    login.authenticate.assert_called_with({**account, "uuid": "2", "code": "correct"}, with_expiry=True)
+
+
+@pytest.mark.parametrize("failure", [ValueError("获取验证码失败"), ("bad", b"invalid")])
+def test_auto_refresh_failure_allows_manual_retry_without_loop(page, login_form, monkeypatch, failure):
+    login, tasks = login_form
+    login.authenticate.side_effect = ValueError("登录失败")
+    monkeypatch.setattr(login, "captcha", Mock(side_effect=[failure, ("fresh", _captcha_image())]))
+    dialog = login.LeaseLogin(page, challenge=("old", _captcha_image()))
+    _show(dialog, page.window(), "登录")
+    dialog.username.setText("user")
+    dialog.secret.setText("demo-pass")
+    dialog.code.setText("wrong")
+    dialog.yesButton.click()
+    tasks.pop().run()
+    tasks.pop().run()
+    assert not tasks and dialog.uuid is None and dialog.reload.isEnabled()
+    assert "验证码" in dialog.message.text() and dialog.image.pixmap().isNull()
+    dialog.reload.click()
+    tasks.pop().run()
+    assert dialog.uuid == "fresh" and not dialog.image.pixmap().isNull()
+    assert login.authenticate.call_count == 1 and not tasks
+    _finish(dialog, dialog.cancelButton.click, QDialog.DialogCode.Rejected)
+
+
+def test_saved_account_challenge_and_forget(page, login_form, monkeypatch):
     login, tasks = login_form
     account = {"username": "user", "password": "demo-pass"}
     monkeypatch.setattr(login, "saved_account", lambda: account)
     monkeypatch.setattr(login, "forget_account", Mock(return_value=True))
-    buffer = QBuffer()
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image = QPixmap(96, 32)
-    image.fill(Qt.GlobalColor.white)
-    assert image.save(buffer, "PNG")
-    dialog = login.LeaseLogin(page, challenge=("challenge", bytes(buffer.data())))
+    dialog = login.LeaseLogin(page, challenge=("challenge", _captcha_image()))
     _show(dialog, page.window(), "登录")
     assert dialog.username.isReadOnly() and dialog.username.text() == "user"
     assert dialog.secret.isHidden() and not dialog.secret.text()

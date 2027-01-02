@@ -49,7 +49,7 @@ class LeaseLogin(PaymentDialog):
         self.uuid = None
         self._submitting = False
         self._cancelled = False
-        self._opening_error = error
+        self._login_error = error
 
         root = self.viewLayout
         root.addWidget(CaptionLabel(service_url(), self))
@@ -159,7 +159,13 @@ class LeaseLogin(PaymentDialog):
         if self._cancelled:
             return
         self.task = None
+        # 只有带验证码提交的登录失败才换图。取图前清空 uuid，取图失败时不会循环请求。
+        if self.uuid:
+            self._login_error = message
+            self._request_code()
+            return
         self._busy(False)
+        self._login_error = ""
         self.uuid = None
         self.image.clear()
         self.code.clear()
@@ -187,8 +193,8 @@ class LeaseLogin(PaymentDialog):
         self.uuid = uuid
         self.code.setVisible(bool(uuid))
         self.reload.setText("换一张")
-        self.message.setText(self._opening_error or ("请填写验证码。" if uuid else "本次登录无需验证码。"))
-        self._opening_error = ""
+        self.message.setText(self._login_error or ("请填写验证码。" if uuid else "本次登录无需验证码。"))
+        self._login_error = ""
         if uuid:
             (self.code if self.username.text() else self.username).setFocus()
         elif self._submitting:
